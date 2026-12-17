@@ -37,7 +37,7 @@ pnpm check           # lint + typecheck + test + guardians + db:types:check + te
 
 - Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
 - El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` solo para esa transacción; sin él, las políticas no devuelven filas. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
-- Las contraseñas locales de esos roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican.
+- `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
 - El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
 - La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
 
@@ -49,6 +49,6 @@ pnpm check           # lint + typecheck + test + guardians + db:types:check + te
 
 ## Notas de toolchain
 
-- El servidor ejecuta TypeScript directamente con el type stripping de Node 24, sin paso de compilación. Por eso `tsconfig.base.json` exige `erasableSyntaxOnly` (nada de `enum`, `namespace` ni parameter properties) e imports relativos con extensión `.ts`.
+- El servidor ejecuta TypeScript directamente con el type stripping de Node 24, sin paso de compilación: su «build» es el typecheck (`pnpm typecheck`), y `pnpm build` no compila nada del servidor (construirá la web cuando exista). Por eso `tsconfig.base.json` exige `erasableSyntaxOnly` (nada de `enum`, `namespace` ni parameter properties) e imports relativos con extensión `.ts`.
 - TypeScript está fijado en 6.0.3 y no en 7.x: typescript-eslint 8.76 declara `typescript >=4.8.4 <6.1.0`. Revisar cuando typescript-eslint admita TypeScript 7.
 - Node 24 está en LTS de mantenimiento hasta 04-2028. Mejora pendiente: pasar a Node 26 (LTS activo) cuando esté instalado en el equipo del propietario, actualizando `engines`, `.nvmrc` y la imagen Docker a la vez.
