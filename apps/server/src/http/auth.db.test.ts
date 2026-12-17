@@ -278,6 +278,8 @@ describe('password change', () => {
     expect(await accountFailures(user.email)).toBe(0);
     const b = browser(h.app);
     expect((await b.call('POST', '/api/auth/login', { email: user.email, password: user.password })).status).toBe(401);
+    // That refusal is the email's second: the next attempt waits a second unless the delay has passed.
+    await elapseDelay(user.email);
     expect((await b.call('POST', '/api/auth/login', { email: user.email, password: newPassword })).body?.state).toBe('mfa_verify');
     expect((await platformEventsAbout(user.id)).map((e) => e.action)).toContain('identity.password.changed');
     // Three TOTP codes for one user may wait for the next 30-second step.
