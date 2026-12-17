@@ -17,6 +17,12 @@ const BINARY_TYPE = /^application\/octet-stream\s*$/i;
  * type, and a cross-origin script needs a preflight for both; the origin checks still apply.
  */
 export function csrfGuard(origins: readonly string[], binaryUploads: readonly RegExp[] = []): MiddlewareHandler {
+  // A pattern that matches part of a path would open the exception to other paths; g and y make
+  // test() depend on the previous call.
+  for (const path of binaryUploads) {
+    const anchored = path.source.startsWith('^') && path.source.endsWith('$') && !path.source.endsWith('\\$');
+    if (!anchored || path.global || path.sticky) throw new TypeError(`binary upload paths are anchored (^…$) and without g or y: ${String(path)}`);
+  }
   const allowed = new Set(origins.map((o) => new URL(o).origin));
   return async (c, next) => {
     if (SAFE.has(c.req.method)) return next();

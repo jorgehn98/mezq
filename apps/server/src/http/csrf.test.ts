@@ -29,6 +29,13 @@ describe('csrfGuard with binary uploads', () => {
     expect(await send('PUT', `${upload}/extra`, 'application/octet-stream')).toBe(415);
   });
 
+  it('accepts only patterns anchored at both ends, without stateful flags', () => {
+    for (const loose of [/uploads/, /^\/api\/uploads/, /uploads$/, /^\/api\/uploads\$/, /^\/api\/uploads$/g, /^\/api\/uploads$/y]) {
+      expect(() => csrfGuard([origin], [loose]), String(loose)).toThrow(TypeError);
+    }
+    expect(() => csrfGuard([origin], [/^\/api\/uploads\/[0-9a-f-]+$/])).not.toThrow();
+  });
+
   it('still requires the origin on a declared path', async () => {
     expect(await send('PUT', upload, 'application/octet-stream', { origin: 'https://evil.test' })).toBe(403);
     expect(await send('PUT', upload, 'application/octet-stream', { origin, 'sec-fetch-site': 'cross-site' })).toBe(403);
