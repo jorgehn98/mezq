@@ -60,7 +60,31 @@ describe.each(Object.entries(themes))('%s theme', (_name, t) => {
   });
 });
 
+/** `over` at `alpha` laid on `under`, as `bg-x/NN` paints it. */
+function mix(over: string | undefined, under: string | undefined, alpha: number): string {
+  if (!over || !under) throw new Error('missing token');
+  const channel = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return `#${[1, 3, 5].map((i) => Math.round(alpha * channel(over, i) + (1 - alpha) * channel(under, i)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+// The destructive button (Revoke, Suspend, Remove) is destructive text on a destructive tint: 10%
+// in light, 20% in dark (button.tsx), laid on the card or the canvas.
+describe.each([
+  ['light', themes.light, 0.1],
+  ['dark', themes.dark, 0.2],
+] as const)('%s destructive button', (_name, t, alpha) => {
+  it.each(['card', 'background', 'popover'])('reads at 4.5:1 on %s', (surface) => {
+    expect(contrast(t.destructive, mix(t.destructive, t[surface], alpha))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 describe('components keep the measured tokens', () => {
+  it('the destructive button keeps the tints measured above', () => {
+    const button = read('../src/components/ui/button.tsx');
+    expect(button).toContain('bg-destructive/10 text-destructive');
+    expect(button).toContain('dark:bg-destructive/20');
+  });
+
   it('control borders use the input token at full strength', () => {
     expect(read('../src/components/ui/button.tsx')).not.toMatch(/border-input\/\d/);
   });

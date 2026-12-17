@@ -52,6 +52,9 @@
   --neutral: #4b5652;
   --neutral-surface: #e9e6df;
   --neutral-border: #d0cbc0;
+
+  /* Behind a modal dialog: dims the page in both themes (never a lighter wash). */
+  --scrim: rgb(22 32 30 / 0.45);
 }
 
 .dark {
@@ -97,6 +100,8 @@
   --neutral: #bcc4c0;
   --neutral-surface: #1f2927;
   --neutral-border: #34413e;
+
+  --scrim: rgb(0 0 0 / 0.6);
 }
 
 @theme inline {
@@ -118,6 +123,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
   --color-link: var(--link);
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
