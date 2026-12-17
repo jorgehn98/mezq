@@ -1,22 +1,30 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
 import { totpCodes } from '../apps/server/src/cores/identity/testing.ts';
 import { capture, expectSessionCookie, grantOperator, mailedLink, watchConsole } from './support.ts';
 
 // Stage E1 end to end (T09): the operator creates an organization and invites its administrator,
 // who invites a reviewer; five failed sign-ins lock the reviewer, the administrator unlocks them,
-// and the audit trail shows it and exports it. Every page is checked for console errors.
+// and the audit trail shows it and exports it. Around that flow: a failed sign-out, two accounts in
+// two tabs, the account's language, the inactivity warning, a password change and the operator's
+// account commands. Every page is checked for console errors.
 
+const ORIGIN = 'http://localhost:3000';
 const run = Date.now().toString(36);
 const PASSWORD = 'una frase de paso larga 1';
+const NEW_PASSWORD = 'otra frase de paso larga 2';
 const slug = `e2e-${run}`;
+const orgName = `Laboratorios E2E ${run}`;
 const people = {
   operator: { email: `op-${run}@e2e.mezq.test`, name: 'Olga Operadora' },
   admin: { email: `admin-${run}@e2e.mezq.test`, name: 'Ana Admin' },
   reviewer: { email: `reviewer-${run}@e2e.mezq.test`, name: 'Rita Revisora' },
 };
 const codes = new Map<string, () => Promise<string>>();
+const code = (email: string) => (codes.get(email) as () => Promise<string>)();
 const t = es;
+const json = (status: number, error: string) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
 
 async function newPage(browser: Browser) {
   const context = await browser.newContext();
@@ -28,22 +36,44 @@ async function newPage(browser: Browser) {
 async function enrollTotp(page: Page, email: string) {
   await expect(page.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
   const secret = (await page.locator('code').innerText()).replace(/\s/g, '');
-  const code = totpCodes(secret);
-  codes.set(email, code);
-  await page.getByLabel(t.auth.enroll.code, { exact: true }).fill(await code());
+  codes.set(email, totpCodes(secret));
+  await page.getByLabel(t.auth.enroll.code, { exact: true }).fill(await code(email));
   await page.getByRole('button', { name: t.auth.enroll.submit }).click();
 }
 
-async function signIn(page: Page, email: string, password = PASSWORD) {
+/**
+ * Signs in with password and TOTP. `retry`: right after an unlock, Auth may still hold the ban
+ * until identity.sync_ban lifts it (IDN-D5), and the login answers the generic refusal meanwhile.
+ */
+async function signIn(page: Page, email: string, password = PASSWORD, retry = false) {
   await page.goto('/app/login');
-  await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(email);
-  await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(password);
-  await page.getByRole('button', { name: t.auth.signIn.submit }).click();
+  await expect(async () => {
+    await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(email);
+    await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(password);
+    await page.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(page.getByRole('heading', { name: t.auth.verify.title })).toBeVisible({ timeout: 4_000 });
+  }).toPass({ timeout: retry ? 60_000 : 15_000, intervals: [1_000, 2_000, 4_000] });
+  await page.getByLabel(t.auth.verify.code, { exact: true }).fill(await code(email));
+  await page.getByRole('button', { name: t.auth.verify.submit }).click();
+}
+
+/** The skip link moves focus to the content without touching the address or the page's state. */
+async function skipToContent(page: Page) {
+  const url = page.url();
+  await page.locator('body').focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: t.common.skipToContent })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main')).toBeFocused();
+  expect(page.url()).toBe(url);
 }
 
 async function acceptAsNewUser(page: Page, email: string, name: string) {
   await page.goto(await mailedLink(email, '/app/invite'));
   await expect(page.getByRole('heading', { name: t.auth.invite.title })).toBeVisible();
+  await expect(page.getByText(email)).toBeVisible();
+  await skipToContent(page);
+  // The invitation is still there after the skip link: its token was not a fragment to replace.
   await expect(page.getByText(email)).toBeVisible();
   await capture(page, `invite-${name.split(' ')[0]?.toLowerCase()}`);
   await page.getByLabel(t.auth.invite.displayName, { exact: true }).fill(name);
@@ -56,18 +86,24 @@ async function acceptAsNewUser(page: Page, email: string, name: string) {
   await expect(page.getByRole('heading', { level: 1, name: t.app.myWork.title })).toBeVisible();
 }
 
+async function openUserMenu(page: Page, messages = t) {
+  await page.getByRole('button', { name: messages.app.user.menu }).first().click();
+}
+
 test('E1: operator, administrator and reviewer, lockout and unlock, audit and export', async ({ browser }) => {
   const operator = await newPage(browser);
   const admin = await newPage(browser);
   const reviewer = await newPage(browser);
+  const twoTabs = await browser.newContext();
 
   await test.step('the operator chooses a password from the recovery mail', async () => {
-    await grantOperator(people.operator.email, people.operator.name);
+    await grantOperator(people.operator.email, people.operator.name, ORIGIN);
     const { page } = operator;
     await page.goto(await mailedLink(people.operator.email, '/app/recover'));
     await expect(page.getByRole('heading', { name: t.auth.recover.confirmTitle })).toBeVisible();
-    // The token leaves the address bar as soon as the page has read it.
+    // The token leaves the address bar as soon as the page has read it, and the skip link keeps it.
     await expect(page).toHaveURL(/\/app\/recover$/);
+    await skipToContent(page);
     await capture(page, 'recover-confirm');
     await page.getByLabel(t.auth.recover.password, { exact: true }).fill(PASSWORD);
     await page.getByLabel(t.auth.recover.repeat, { exact: true }).fill(PASSWORD);
@@ -77,7 +113,13 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
 
   await test.step('the operator signs in, proves the mailbox and enrolls TOTP', async () => {
     const { page, context } = operator;
-    await signIn(page, people.operator.email);
+    await page.goto('/app/login');
+    // A submit with errors takes focus to the first invalid field.
+    await page.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(page.getByLabel(t.auth.signIn.email, { exact: true })).toBeFocused();
+    await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.operator.email);
+    await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
+    await page.getByRole('button', { name: t.auth.signIn.submit }).click();
     // Without a proven mailbox the page asks for the mailed link (IDN-D14).
     await expect(page.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
     await capture(page, 'enroll-proof');
@@ -91,16 +133,18 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
   await test.step('the operator creates an organization and invites its administrator', async () => {
     const { page } = operator;
     await expect(page.getByRole('heading', { level: 1, name: t.ops.title })).toBeVisible();
-    await page.getByLabel(t.ops.name, { exact: true }).fill(`Laboratorios E2E ${run}`);
+    await page.getByLabel(t.ops.name, { exact: true }).fill(orgName);
     await page.getByLabel(t.ops.slug, { exact: true }).fill(slug);
     await page.getByRole('button', { name: t.ops.create }).click();
-    await expect(page.getByRole('heading', { level: 1, name: `Laboratorios E2E ${run}` })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: orgName })).toBeVisible();
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.admin.email);
     await page.getByRole('button', { name: t.ops.invite }).click();
     await expect(page.getByRole('status').filter({ hasText: people.admin.email })).toBeVisible();
-    await capture(page, 'ops-organization');
     await page.getByRole('link', { name: t.ops.back }).click();
-    await expect(page.getByRole('link', { name: `Laboratorios E2E ${run}` })).toBeVisible();
+    await page.getByLabel(t.ops.search, { exact: true }).fill(slug);
+    await page.getByRole('button', { name: t.app.filter }).click();
+    await expect(page.getByRole('link', { name: orgName })).toBeVisible();
+    await expect(page.getByRole('row')).toHaveCount(2);
     await capture(page, 'ops-organizations');
   });
 
@@ -118,11 +162,25 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await capture(page, 'invitations');
   });
 
+  await test.step('the operator only reads the invitations of an organization that has its administrator (ORG-D8)', async () => {
+    const { page } = operator;
+    await page.getByRole('link', { name: orgName }).click();
+    await expect(page.getByText(t.ops.invitationsReadOnly)).toBeVisible();
+    await expect(page.getByRole('cell', { name: people.admin.email, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp(`^(${t.app.invitations.resend}|${t.app.invitations.revoke})`) })).toHaveCount(0);
+    // The operator's account commands answer in place: an account that is not locked stays as it was.
+    await page.getByRole('button', { name: `${t.ops.unlock}: ${people.admin.name}` }).click();
+    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Solicitud de prueba');
+    await page.getByRole('dialog').getByRole('button', { name: t.ops.unlock }).click();
+    await expect(page.getByText(t.ops.notLocked)).toBeVisible();
+    await capture(page, 'ops-organization');
+  });
+
   await test.step('the reviewer accepts and sees no administration', async () => {
     const { page } = reviewer;
     await acceptAsNewUser(page, people.reviewer.email, people.reviewer.name);
     await expect(page.getByRole('link', { name: t.app.nav.members })).toHaveCount(0);
-    await page.getByRole('button', { name: t.app.user.menu }).first().click();
+    await openUserMenu(page);
     await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
     await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
     await capture(page, 'login');
@@ -138,13 +196,13 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
       await page.getByRole('button', { name: t.auth.signIn.submit }).click();
       const response = await answer;
       if (response.status() === 401) refused += 1;
-      else if (response.status() === 429) await page.waitForTimeout(Number(response.headers()['retry-after'] ?? '1') * 1000 + 250);
+      else if (response.status() === 429) await new Promise((r) => setTimeout(r, Number(response.headers()['retry-after'] ?? '1') * 1000 + 250));
       else throw new Error(`unexpected login answer ${response.status()}`);
     }
     await expect(page.getByRole('alert')).toHaveText(t.auth.signIn.invalid);
   });
 
-  await test.step('the administrator sees the lock and unlocks the account with a reason', async () => {
+  await test.step('the administrator sees the lock, unlocks the account with a reason and downloads the report', async () => {
     const { page } = admin;
     await page.getByRole('link', { name: t.app.nav.members }).first().click();
     const row = page.getByRole('row').filter({ hasText: people.reviewer.email });
@@ -155,61 +213,194 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel(t.app.reason, { exact: true }).fill('Confirmado por teléfono con la persona');
     await capture(page, 'unlock-dialog');
-    await dialog.getByRole('button', { name: t.app.members.unlock }).click();
-    await expect(page.getByText(t.app.members.done)).toBeVisible();
-    await expect(row.getByText(t.app.members.accountStatus.active, { exact: true })).toBeVisible();
+    // Right after the lock, the ban sync may hold the account (IDN-D5): the dialog says so
+    // (409, "another operation") and the administrator tries again a moment later.
+    await expect(async () => {
+      await dialog.getByRole('button', { name: t.app.members.unlock }).click();
+      await expect(page.getByText(t.app.members.done)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 60_000 });
+    // The account is active again (its membership always was): no lock left on the row.
+    await expect(row.getByText(t.app.members.accountStatus.locked)).toHaveCount(0);
+    await expect(row.getByText(t.app.members.accountStatus.active, { exact: true })).toHaveCount(2);
     const report = page.waitForEvent('download');
-    await page.getByRole('link', { name: t.app.members.report }).click();
+    await page.getByRole('button', { name: t.app.members.report }).click();
     expect((await report).suggestedFilename()).toBe(`users-and-roles-${slug}.csv`);
   });
 
-  await test.step('the unlocked reviewer signs in with password and TOTP', async () => {
+  await test.step('the unlocked reviewer signs in, saves English to the account, and a failed sign-out stays on screen', async () => {
     const { page, context } = reviewer;
-    await signIn(page, people.reviewer.email);
-    await expect(page.getByRole('heading', { name: t.auth.verify.title })).toBeVisible();
-    await capture(page, 'verify');
-    await page.getByLabel(t.auth.verify.code, { exact: true }).fill(await (codes.get(people.reviewer.email) as () => Promise<string>)());
-    await page.getByRole('button', { name: t.auth.verify.submit }).click();
+    await signIn(page, people.reviewer.email, PASSWORD, true);
     await expect(page).toHaveURL(new RegExp(`/app/o/${slug}$`));
     await expectSessionCookie(context);
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/auth/me') && r.request().method() === 'PATCH');
+    await openUserMenu(page);
+    await page.getByRole('menuitemradio', { name: 'English' }).click();
+    expect((await saved).status()).toBe(204);
+    // A language choice leaves the menu open; Escape closes it.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
+
+    await page.route('**/api/auth/logout', (route) => route.fulfill(json(503, 'internal')));
+    await openUserMenu(page, en);
+    await page.getByRole('menuitem', { name: en.app.user.signOut }).click();
+    await expect(page.getByRole('alert')).toContainText(en.app.user.signOutFailed);
+    await expect(page).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    await page.unroute('**/api/auth/logout');
+    await page.getByRole('button', { name: en.app.retry }).click();
+    await expect(page.getByText(en.auth.signIn.signedOut)).toBeVisible();
   });
 
-  await test.step('the audit trail shows the unlock and exports', async () => {
+  await test.step('the audit trail reads as actions and people, and exports within its limit', async () => {
     const { page } = admin;
     await page.getByRole('link', { name: t.app.nav.audit }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: t.app.audit.title })).toBeVisible();
-    await expect(page.getByText('organizations.membership.account_unlocked')).toBeVisible();
-    await page.getByLabel(t.app.audit.action, { exact: true }).fill('organizations.invitation.created');
+    const unlockLabel = t.app.audit.actions['organizations.membership.account_unlocked'];
+    const trail = page.locator('main ol');
+    await expect(trail.getByText(unlockLabel)).toBeVisible();
+    // The unlocked account is named, not shown as an id.
+    await expect(trail.getByText(`${t.app.audit.objectTypes.user} · ${people.reviewer.name}`).first()).toBeVisible();
+    await page.getByLabel(t.app.audit.action, { exact: true }).selectOption({ label: t.app.audit.actions['organizations.invitation.created'] });
     await page.getByRole('button', { name: t.app.filter }).click();
-    await expect(page.getByText('organizations.membership.account_unlocked')).toHaveCount(0);
-    await expect(page.getByText('organizations.invitation.created', { exact: true })).toHaveCount(2);
+    await expect(trail.getByText(unlockLabel)).toHaveCount(0);
+    await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(2);
+    await page.getByLabel(t.app.audit.actor, { exact: true }).selectOption({ label: `${people.admin.name} (${people.admin.email})` });
+    await page.getByRole('button', { name: t.app.filter }).click();
+    await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(1);
     await capture(page, 'audit');
+
+    // Over 10 000 events: refused here, before asking.
+    await page.getByLabel(t.app.audit.fromSeq, { exact: true }).fill('1');
+    await page.getByLabel(t.app.audit.toSeq, { exact: true }).fill('20000');
+    await page.getByRole('button', { name: t.app.audit.download }).click();
+    await expect(page.getByText(t.app.audit.tooLarge)).toBeVisible();
+    // A refused export stays on the page.
+    await page.getByLabel(t.app.audit.toSeq, { exact: true }).fill('');
+    await page.route('**/audit/export**', (route) => route.fulfill(json(503, 'internal')));
+    await page.getByRole('button', { name: t.app.audit.download }).click();
+    await expect(page.getByRole('alert')).toContainText(t.app.downloadFailed);
+    await expect(page.getByRole('heading', { level: 1, name: t.app.audit.title })).toBeVisible();
+    await capture(page, 'audit-export-error');
+    await page.unroute('**/audit/export**');
     const exported = page.waitForEvent('download');
     await page.getByRole('button', { name: t.app.audit.download }).click();
     expect((await exported).suggestedFilename()).toMatch(new RegExp(`^audit-${slug}-1-\\d+\\.csv$`));
   });
 
-  await test.step('the open app polls its session without extending it, and warns before it ends', async () => {
-    const page = await admin.context.newPage();
+  await test.step('two tabs, two accounts: nothing cached for one is shown to the other, and the app speaks the account language', async () => {
+    // A login form left open in one tab while the administrator signs in in another.
+    const context = twoTabs;
+    const second = await context.newPage();
+    const first = await context.newPage();
+    const errors = [...[first, second].map(watchConsole)];
+    await second.goto('/app/login');
+    await expect(second.getByRole('heading', { level: 1, name: t.auth.signIn.title })).toBeVisible();
+    await signIn(first, people.admin.email);
+    await expect(first).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    await first.getByRole('link', { name: t.app.nav.members }).first().click();
+    await expect(first.getByRole('cell', { name: people.reviewer.email })).toBeVisible();
+    // The same browser now signs the reviewer in from the form left open: the cookie, and so the
+    // first tab's session, is the reviewer's.
+    await second.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.reviewer.email);
+    await second.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
+    await second.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await second.getByLabel(t.auth.verify.code, { exact: true }).fill(await code(people.reviewer.email));
+    await second.getByRole('button', { name: t.auth.verify.submit }).click();
+    await expect(second).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    // The reviewer saved English to the account: this browser had Spanish, and the app switches.
+    await expect(second.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
+    // The first tab now holds the reviewer's session too: the administrator's member list is gone.
+    await expect(first.getByRole('cell', { name: people.reviewer.email })).toHaveCount(0);
+    await expect(first.getByRole('link', { name: new RegExp(`^(${t.app.nav.members}|${en.app.nav.members})$`) })).toHaveCount(0);
+    expect(errors.flat()).toEqual([]);
+    await Promise.all([first.close(), second.close()]);
+  });
+
+  await test.step('the inactivity warning stays open while background reads run, and says when keeping the session fails', async () => {
+    // Playwright's clock is the whole context's: this runs in a context of its own, the reviewer's.
+    const page = await twoTabs.newPage();
     const errors = watchConsole(page);
-    const polls: (string | undefined)[] = [];
+    let polls = 0;
     page.on('request', (r) => {
-      if (r.url().endsWith('/api/auth/session')) polls.push(r.headers()['x-mezq-poll']);
+      if (r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === '1') polls += 1;
     });
     await page.clock.install();
     await page.goto(`/app/o/${slug}`);
-    await expect(page.getByRole('heading', { level: 1, name: t.app.myWork.title })).toBeVisible();
-    expect(polls.length).toBeGreaterThan(0);
-    expect(polls.every((header) => header === '1')).toBe(true);
+    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
+    expect(polls).toBeGreaterThan(0);
     await page.clock.fastForward('13:30');
-    const dialog = page.getByRole('dialog', { name: t.app.idle.title });
+    const dialog = page.getByRole('dialog', { name: en.app.idle.title });
     await expect(dialog).toBeVisible();
+    // Count every time a dialog leaves the page: none may while the warning is due.
+    await page.evaluate(() => {
+      const w = window as unknown as { removedDialogs: number };
+      w.removedDialogs = 0;
+      new MutationObserver((records) => {
+        for (const record of records)
+          for (const node of record.removedNodes) if (node instanceof Element && (node.matches('[role="dialog"]') || node.querySelector('[role="dialog"]'))) w.removedDialogs += 1;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const before = polls;
+    // Twenty seconds: past the re-read of the deadline every fifteen while the warning is open.
+    for (let second = 0; second < 20; second += 1) {
+      await page.clock.runFor(1000);
+      await expect(dialog).toBeVisible();
+    }
+    await expect.poll(() => polls).toBeGreaterThan(before);
+    expect(await page.evaluate(() => (window as unknown as { removedDialogs: number }).removedDialogs)).toBe(0);
     await capture(page, 'idle-warning');
+
+    await page.route('**/api/auth/session', (route) =>
+      route.request().headers()['x-mezq-poll'] === '1' ? route.continue() : route.fulfill(json(503, 'internal')),
+    );
+    await dialog.getByRole('button', { name: en.app.idle.stay }).click();
+    await expect(dialog.getByText(en.app.idle.stayFailed)).toBeVisible();
+    await page.unroute('**/api/auth/session');
     const stay = page.waitForRequest((r) => r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === undefined);
-    await dialog.getByRole('button', { name: t.app.idle.stay }).click();
+    await dialog.getByRole('button', { name: en.app.idle.stay }).click();
     await stay;
     expect(errors).toEqual([]);
+    await twoTabs.close();
+  });
+
+  await test.step('a session that cannot be read is an error, not a sign-out; the login skips an open session', async () => {
+    const page = await operator.context.newPage();
+    const errors = watchConsole(page);
+    await page.route('**/api/auth/session', (route) => route.fulfill(json(500, 'internal')));
+    await page.goto('/app/ops');
+    await expect(page.getByRole('heading', { level: 1, name: t.errors.errorTitle })).toBeVisible();
+    await expect(page).toHaveURL(/\/app\/ops$/);
+    await capture(page, 'session-error');
+    await page.unroute('**/api/auth/session');
+    await page.goto('/app/login');
+    await expect(page).toHaveURL(/\/app\/ops$/);
+    expect(errors).toEqual([]);
     await page.close();
+  });
+
+  await test.step('the operator changes the password, signs in with the new one and resets an administrator\'s MFA', async () => {
+    const { page } = operator;
+    await page.goto('/app/ops');
+    await openUserMenu(page);
+    await page.getByRole('menuitem', { name: t.app.user.password }).click();
+    await expect(page.getByRole('heading', { level: 1, name: t.app.account.title })).toBeVisible();
+    await page.getByLabel(t.app.account.current, { exact: true }).fill(PASSWORD);
+    await page.getByLabel(t.app.account.password, { exact: true }).fill(NEW_PASSWORD);
+    await page.getByLabel(t.app.account.repeat, { exact: true }).fill(NEW_PASSWORD);
+    await page.getByLabel(t.app.account.code, { exact: true }).fill(await code(people.operator.email));
+    await capture(page, 'change-password');
+    await page.getByRole('button', { name: t.app.account.submit }).click();
+    await expect(page.getByText(t.auth.signIn.passwordChanged)).toBeVisible();
+    await signIn(page, people.operator.email, NEW_PASSWORD);
+    await expect(page).toHaveURL(/\/app\/ops$/);
+
+    await page.getByLabel(t.ops.search, { exact: true }).fill(slug);
+    await page.getByRole('button', { name: t.app.filter }).click();
+    await page.getByRole('link', { name: orgName }).click();
+    await page.getByRole('button', { name: `${t.ops.resetMfa}: ${people.admin.name}` }).click();
+    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('TOTP perdido, petición confirmada');
+    await page.getByRole('dialog').getByRole('button', { name: t.ops.resetMfa }).click();
+    await expect(page.getByText(t.ops.mfaWasReset)).toBeVisible();
   });
 
   for (const { page, errors } of [operator, admin, reviewer]) {

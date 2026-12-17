@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { grantOperatorEnv } from './grant-operator.ts';
 
 // Helpers of the end-to-end flow: the local Mailpit, a console watch and optional screenshots.
 
@@ -26,9 +27,12 @@ export async function mailedLink(email: string, path: string, skip: ReadonlySet<
   throw new Error(`no ${path} link mailed`);
 }
 
-/** Makes `email` a platform operator (IDN-D16); a new account gets a recovery mail to choose its password. */
-export async function grantOperator(email: string, name: string): Promise<void> {
-  await promisify(execFile)('node', ['scripts/ops-grant-operator.mjs', '--email', email, '--name', name]);
+/**
+ * Makes `email` a platform operator (IDN-D16) on the local stack; a new account gets a recovery mail
+ * to choose its password. The script sees only the environment grantOperatorEnv builds.
+ */
+export async function grantOperator(email: string, name: string, origin: string): Promise<void> {
+  await promisify(execFile)(process.execPath, ['scripts/ops-grant-operator.mjs', '--email', email, '--name', name], { env: grantOperatorEnv(origin) });
 }
 
 /**
@@ -72,7 +76,9 @@ export async function capture(page: Page, name: string): Promise<void> {
         },
         [locale, theme] as const,
       );
-      await page.waitForTimeout(250);
+      // The root layout writes the active language to <html lang> once the page has re-rendered in it.
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?![\s\S]*\bdark\b)/);
       await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: true });
     }
   }

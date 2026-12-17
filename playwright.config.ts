@@ -15,11 +15,13 @@ const clientIp = `2001:db8:${hex()}:${hex()}::1`;
 
 export default defineConfig({
   testDir: 'e2e',
+  // e2e/*.test.ts are unit tests of the helpers (vitest); Playwright runs the specs.
+  testMatch: '**/*.spec.ts',
   // One flow over shared accounts, in order; TOTP steps wait for fresh 30-second codes.
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  timeout: 6 * 60_000,
+  timeout: 10 * 60_000,
   expect: { timeout: 15_000 },
   reporter: 'list',
   outputDir: 'e2e/.results',
