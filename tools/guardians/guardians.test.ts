@@ -168,6 +168,40 @@ const cases: Case[] = [
     to: 'apps/server/src/kernel/db.ts',
   },
   {
+    // A package that exports only under the `import` condition resolves only in ESM mode.
+    rule: 'imports-not-allowed',
+    files: {
+      'apps/server/package.json':
+        '{ "name": "@fx/server", "type": "module", "exports": { "./kernel": { "import": "./src/kernel/db.ts" } } }\n',
+      'apps/web/src/esm-import.ts': "import { kernel } from '@fx/server/kernel';\nexport const k = kernel;\n",
+    },
+    links: { 'apps/web/node_modules/@fx/server': '../../../server' },
+    from: 'apps/web/src/esm-import.ts',
+    to: 'apps/server/src/kernel/db.ts',
+  },
+  {
+    rule: 'unresolved-import',
+    files: { [`${id}/missing.ts`]: "export { x } from './nowhere.ts';\n" },
+    from: `${id}/missing.ts`,
+    to: './nowhere.ts',
+  },
+  {
+    rule: 'unresolved-import',
+    files: { [`${id}/missing-alias.ts`]: "export { y } from '@cores/ghost/index.ts';\n" },
+    from: `${id}/missing-alias.ts`,
+    to: '@cores/ghost/index.ts',
+  },
+  {
+    rule: 'unresolved-import',
+    files: {
+      'apps/server/package.json': '{ "name": "@fx/server", "type": "module", "exports": { "./kernel": "./src/kernel/db.ts" } }\n',
+      'apps/web/src/missing-package.ts': "import type { X } from '@fx/server/nope';\nexport type Y = X;\n",
+    },
+    links: { 'apps/web/node_modules/@fx/server': '../../../server' },
+    from: 'apps/web/src/missing-package.ts',
+    to: '@fx/server/nope',
+  },
+  {
     rule: 'imports-unowned',
     files: { [`${id}/tool.ts`]: "export { x } from '../../../../../tools/x.ts';\n", 'tools/x.ts': 'export const x = 1;\n' },
     from: `${id}/tool.ts`,

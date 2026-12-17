@@ -15,6 +15,7 @@ export const RULES = [
   'imports-unowned',
   'owner-cycle',
   'dynamic-import',
+  'unresolved-import',
   'foreign-schema-sql',
   'foreign-schema-types',
   'foreign-schema-client',

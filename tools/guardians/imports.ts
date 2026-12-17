@@ -43,6 +43,8 @@ export function checkImports(map: OwnerMap, facts: FileFacts[]): Violation[] {
     if (fromName === undefined || fromOwners.length > 1) continue; // the meta rules report it
     // A module name built at runtime cannot be checked, so it has to be listed in the ratchet.
     if (f.dynamicImports > 0) out.push({ rule: 'dynamic-import', from: f.file, to: '<dynamic>' });
+    // An internal import that resolves to nothing could hide a crossing, so it fails on its own.
+    for (const specifier of f.unresolved) out.push({ rule: 'unresolved-import', from: f.file, to: specifier });
     for (const imp of f.imports) {
       if (imp.external || imp.target === undefined) continue;
       const toOwners = ownersOf(map, imp.target);

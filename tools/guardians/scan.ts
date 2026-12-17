@@ -19,6 +19,8 @@ export interface ImportFact {
 export interface FileFacts {
   file: string;
   imports: ImportFact[];
+  /** Workspace-internal specifiers (relative, `#`, workspace packages, path aliases) that resolve to nothing. */
+  unresolved: string[];
   /** `import(expr)` whose argument is not a string literal. */
   dynamicImports: number;
   /**
@@ -55,6 +57,31 @@ export function sourceFiles(root: string): string[] {
       ? readdirSync(join(root, group)).flatMap((pkg) => listFiles(root, `${group}/${pkg}/src`))
       : [],
   );
+}
+
+/** Names of the root, apps/* and packages/* package.json files: imports of these are ours. */
+function workspacePackages(root: string): string[] {
+  const manifests = [join(root, 'package.json')];
+  for (const group of ['apps', 'packages']) {
+    if (!existsSync(join(root, group))) continue;
+    for (const pkg of readdirSync(join(root, group))) manifests.push(join(root, group, pkg, 'package.json'));
+  }
+  return manifests
+    .filter((m) => existsSync(m))
+    .map((m) => (JSON.parse(readFileSync(m, 'utf8')) as { name?: string }).name)
+    .filter((name): name is string => typeof name === 'string');
+}
+
+/** Whether `specifier` points inside the workspace, so failing to resolve it is an error, not a package we lack. */
+function isInternal(specifier: string, options: ts.CompilerOptions, packages: string[]): boolean {
+  if (/^[./#]/.test(specifier)) return true;
+  if (packages.some((name) => specifier === name || specifier.startsWith(`${name}/`))) return true;
+  return Object.keys(options.paths ?? {}).some((pattern) => {
+    const star = pattern.indexOf('*');
+    return star < 0
+      ? specifier === pattern
+      : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
+  });
 }
 
 /** Options of the nearest tsconfig.json between the file and the repo root, or TypeScript's defaults. */
@@ -143,19 +170,36 @@ function kyselyBindings(source: ts.SourceFile) {
  */
 export function scanFiles(root: string, files: string[]): FileFacts[] {
   const optionsCache = new Map<string, ts.CompilerOptions>();
+  const packages = workspacePackages(root);
   return files
     .filter((f) => CODE.test(f))
     .map((file) => {
       const abs = join(root, file);
-      const source = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true);
       const options = compilerOptionsFor(root, file, optionsCache);
+      // NodeNext resolves `import` and `require` with different export conditions, so the file's module
+      // format is set here and each import is resolved in the mode of its own syntax.
+      const source = ts.createSourceFile(
+        abs,
+        readFileSync(abs, 'utf8'),
+        {
+          languageVersion: ts.ScriptTarget.Latest,
+          impliedNodeFormat: ts.getImpliedNodeFormatForFile(abs, undefined, ts.sys, options),
+        },
+        true,
+      );
       const isKysely = kyselyBindings(source);
       const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
-      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [] };
+      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [] };
 
-      const addImport = (specifier: string) => {
-        const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys).resolvedModule;
-        if (!resolved) return facts.imports.push({ external: !specifier.startsWith('.') });
+      const addImport = (usage: ts.StringLiteralLike) => {
+        const specifier = usage.text;
+        const mode = ts.getModeForUsageLocation(source, usage, options);
+        const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys, undefined, undefined, mode).resolvedModule;
+        if (!resolved) {
+          if (isInternal(specifier, options, packages)) facts.unresolved.push(specifier);
+          else facts.imports.push({ external: true });
+          return;
+        }
         // The real path decides, not `isExternalLibraryImport`: TypeScript sets that flag for workspace
         // packages too, because they are reached through a node_modules symlink.
         const rel = toPosix(relative(root, resolved.resolvedFileName));
@@ -174,18 +218,18 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
           node.moduleSpecifier &&
           ts.isStringLiteral(node.moduleSpecifier)
         ) {
-          addImport(node.moduleSpecifier.text);
+          addImport(node.moduleSpecifier);
         } else if (
           ts.isImportEqualsDeclaration(node) &&
           ts.isExternalModuleReference(node.moduleReference) &&
           ts.isStringLiteral(node.moduleReference.expression)
         ) {
-          addImport(node.moduleReference.expression.text);
+          addImport(node.moduleReference.expression);
         } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
-          addImport(node.argument.literal.text);
+          addImport(node.argument.literal);
         } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           const [arg] = node.arguments;
-          if (arg && ts.isStringLiteralLike(arg)) addImport(arg.text);
+          if (arg && ts.isStringLiteralLike(arg)) addImport(arg);
           else facts.dynamicImports++;
         } else if (ts.isTaggedTemplateExpression(node) && isKysely(node.tag, 'sql')) {
           facts.sqlTexts.push(templateText(node.template));
