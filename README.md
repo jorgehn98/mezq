@@ -23,6 +23,7 @@ pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
+pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000

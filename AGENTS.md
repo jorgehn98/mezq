@@ -14,6 +14,7 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 - `pnpm db:start` (idempotent, keeps data) and `pnpm db:reset` (rebuilds only the local database) manage the local Supabase stack; `pnpm test:db` and `pnpm db:types:check` need it running.
 - `pnpm db:types` regenerates the committed per-schema Kysely types after a migration.
 - `pnpm guardians`: the boundary checks described below.
+- `pnpm audit:verify --stream <org id|platform> | --all`: verifies the audit hash chains and prints the first broken event (`docs/decisions/audit.md`, AUD-D7). It needs a role that bypasses RLS: `MEZQ_AUDIT_VERIFY_DATABASE_URL`, or the local stack.
 - `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests, build and the build checks. It must pass before a PR is marked Ready.
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.

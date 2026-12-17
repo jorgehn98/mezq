@@ -17,6 +17,10 @@
 | 0012 | [Cores, niveles y mapa de propietarios (revisión para E1)](0012-cores-levels-e1.md) | accepted |
 | 0013 | [Único origen, sesión opaca y RLS por organización](0013-bff-opaque-session-tenant-rls.md) | accepted |
 
+## Logs de decisiones por core
+
+- [`audit`](audit.md) (`AUD-D*`)
+
 ## Pendiente
 
 - Presupuesto mensual, dominio, DPA firmados y uso previsto del piloto (ver brief).

@@ -1,5 +1,5 @@
 {
-  "$comment": "Who owns what (docs/decisions/0012). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level, paths and schemas.",
+  "$comment": "Who owns what (docs/decisions/0012). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level from 0012 (audit 1, identity 2, organizations 3, ai and knowledge 4, documents and corpus 5, cases 6, evaluations 7, reviews 8, exports 9), paths and schemas.",
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
   "owners": {
@@ -9,6 +9,13 @@
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"]
+    },
+    "audit": {
+      "kind": "core",
+      "level": 1,
+      "description": "Hash-chained, append-only audit trail: one stream per organization plus platform. Channel: record(tx, event) in the caller's transaction; read model, export and verification.",
+      "paths": ["apps/server/src/cores/audit"],
+      "schemas": ["audit"]
     },
     "contracts": {
       "kind": "platform",
