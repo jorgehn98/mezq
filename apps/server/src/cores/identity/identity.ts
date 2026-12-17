@@ -619,20 +619,33 @@ export function createIdentity(options: IdentityOptions) {
 
     /**
      * Mails a new enrollment link on the user's request (a lost or filtered mail), voiding the live
-     * one, when the last link was mailed at least ten minutes ago; a sign-in never does (IDN-D14).
+     * one, when the last link was requested or mailed at least ten minutes ago, mailed or not yet,
+     * so requests in a row queue one job; a sign-in never does (IDN-D14).
      * Undefined when the session cannot enroll or needs no link.
      */
     async requestEnrollLink(token: string): Promise<{ ok: true } | { ok: false; retryAfter: number } | undefined> {
       const session = await pendingSession(token);
       if (session?.state !== 'mfa_enroll' || session.mailbox_proven) return undefined;
       return db.transaction().execute(async (trx) => {
-        const user = await trx.selectFrom('users').select(['enroll_token_until']).where('id', '=', session.user_id).forUpdate().executeTakeFirstOrThrow();
+        const user = await trx
+          .selectFrom('users')
+          .select(['enroll_token_until', 'enroll_link_requested_at'])
+          .where('id', '=', session.user_id)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
         const at = now();
-        if (user.enroll_token_until !== null && user.enroll_token_until > at) {
-          const wait = user.enroll_token_until.getTime() - ENROLL_LINK_MS + ENROLL_RENEW_MS - at.getTime();
-          if (wait > 0) return { ok: false as const, retryAfter: Math.ceil(wait / 1000) };
-        }
-        await trx.updateTable('users').set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null }).where('id', '=', session.user_id).execute();
+        // The last link: the one requested (mailed or not yet) or the live one's mailing, whichever is later.
+        const last = Math.max(
+          user.enroll_link_requested_at?.getTime() ?? 0,
+          user.enroll_token_until && user.enroll_token_until > at ? user.enroll_token_until.getTime() - ENROLL_LINK_MS : 0,
+        );
+        const wait = last + ENROLL_RENEW_MS - at.getTime();
+        if (wait > 0) return { ok: false as const, retryAfter: Math.ceil(wait / 1000) };
+        await trx
+          .updateTable('users')
+          .set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null, enroll_link_requested_at: at })
+          .where('id', '=', session.user_id)
+          .execute();
         await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id });
         return { ok: true as const };
       });
@@ -990,14 +1003,16 @@ export function createIdentity(options: IdentityOptions) {
       if (!user) return 'not_found';
       if (user.leased) return 'busy';
       if (user.status !== 'locked') return 'not_locked';
+      // From here the account's id as Postgres returns it, never the caller's spelling: the event's
+      // object_id is compared as text (AUD-D3).
       const at = now();
       await view
         .updateTable('users')
         .set((eb) => ({ status: 'active', failed_attempts: 0, credential_generation: eb('credential_generation', '+', 1), updated_at: at }))
-        .where('id', '=', userId)
+        .where('id', '=', user.id)
         .execute();
       await clearRefusals(view, user.email);
-      await scheduleBanSync(view, userId, String(at.getTime()));
+      await scheduleBanSync(view, user.id, String(at.getTime()));
       const pending = randomUUID();
       await view
         .insertInto('pending_events')
@@ -1009,7 +1024,7 @@ export function createIdentity(options: IdentityOptions) {
           actor_role: actor.role,
           action: actions.accountUnlocked.name,
           object_type: 'user',
-          object_id: userId,
+          object_id: user.id,
           old_values: JSON.stringify({ status: 'locked' }),
           new_values: JSON.stringify({ status: 'active' }),
           reason: valid.data,
@@ -1035,7 +1050,8 @@ export function createIdentity(options: IdentityOptions) {
       if (actor.userId === null) throw new TypeError('an unlock is done by a user');
       const by = { ...actor, userId: actor.userId };
       const outcome = await withUser(db, by.userId, (trx) => this.unlockAccountIn(trx, by, userId, reason, ctx));
-      if (outcome === 'unlocked') await this.liftBan(userId, ctx);
+      // Postgres writes UUIDs in lowercase; the caller's spelling may differ.
+      if (outcome === 'unlocked') await this.liftBan(userId.toLowerCase(), ctx);
       return outcome;
     },
     /**
@@ -1110,8 +1126,11 @@ export function createIdentity(options: IdentityOptions) {
       return row !== undefined;
     },
 
-    /** The job handlers of this core, to register in the worker. */
-    jobHandlers(mailer: Mailer): Record<string, JobHandler> {
+    /**
+     * The job handlers of this core, to register in the worker. Without a mailer the mail jobs wait
+     * in the queue; the ban sync and the pending platform events still run.
+     */
+    jobHandlers(mailer: Mailer | undefined): Record<string, JobHandler> {
       const recipient = async (userId: string | null) => {
         const user = userId ? await findUser(db, { id: userId }) : undefined;
         return user && { email: user.email, name: user.display_name, locale: user.locale as Locale, status: user.status };
@@ -1120,7 +1139,40 @@ export function createIdentity(options: IdentityOptions) {
         if (error instanceof IdentityError) throw new JobError(error.code, error.code === 'auth_unavailable');
         throw error;
       };
+      const system: Record<string, JobHandler> = {
+        async [PENDING_EVENTS_JOB](job) {
+          const actorId = job.subjectId;
+          if (!actorId) return;
+          // Exactly once: the rows are deleted and recorded on the platform stream in one transaction
+          // (their email, address and reason then live in the trail only). A concurrent run waits on
+          // the deleted rows and then finds none; a failed record rolls the deletion back.
+          await withUser(db, actorId, async (trx) => {
+            const deleted = await trx.deleteFrom('pending_events').where('actor_user_id', '=', actorId).returningAll().execute();
+            const rows = deleted.sort((x, y) => x.occurred_at.getTime() - y.occurred_at.getTime() || (x.id < y.id ? -1 : 1));
+            for (const row of rows) {
+              const action = Object.values(actions).find((a) => a.name === row.action);
+              if (!action) throw new JobError('unknown_action', false);
+              await audit(trx, { ip: row.ip, requestId: row.request_id }, {
+                actor: { userId: row.actor_user_id, name: row.actor_name, email: row.actor_email, role: row.actor_role },
+                action,
+                object: { type: row.object_type, id: row.object_id },
+                oldValues: row.old_values as AuditEvent['oldValues'],
+                newValues: row.new_values as AuditEvent['newValues'],
+                reason: row.reason,
+                occurredAt: row.occurred_at,
+              });
+            }
+          });
+        },
+        async [SYNC_BAN_JOB](job) {
+          if (!job.subjectId) return;
+          // A busy account is retried with the worker's backoff; a changed state has queued a new job.
+          if ((await syncBan(job.subjectId).catch(unavailable)) === 'busy') throw new JobError('account_busy', true);
+        },
+      };
+      if (!mailer) return system;
       return {
+        ...system,
         async [RECOVERY_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);
           if (to?.status !== 'active') return;
@@ -1151,46 +1203,9 @@ export function createIdentity(options: IdentityOptions) {
             .executeTakeFirst();
           if (minted) await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
         },
-        async [PENDING_EVENTS_JOB](job) {
-          const actorId = job.subjectId;
-          if (!actorId) return;
-          // Exactly once: each row is locked, recorded on the platform stream and marked in one
-          // transaction; a concurrent run skips the rows this one holds.
-          await withUser(db, actorId, async (trx) => {
-            const rows = await trx
-              .selectFrom('pending_events')
-              .selectAll()
-              .where('actor_user_id', '=', actorId)
-              .where('recorded_at', 'is', null)
-              .orderBy('occurred_at')
-              .orderBy('id')
-              .forUpdate()
-              .skipLocked()
-              .execute();
-            for (const row of rows) {
-              const action = Object.values(actions).find((a) => a.name === row.action);
-              if (!action) throw new JobError('unknown_action', false);
-              await trx.updateTable('pending_events').set({ recorded_at: now() }).where('id', '=', row.id).execute();
-              await audit(trx, { ip: row.ip, requestId: row.request_id }, {
-                actor: { userId: row.actor_user_id, name: row.actor_name, email: row.actor_email, role: row.actor_role },
-                action,
-                object: { type: row.object_type, id: row.object_id },
-                oldValues: row.old_values as AuditEvent['oldValues'],
-                newValues: row.new_values as AuditEvent['newValues'],
-                reason: row.reason,
-                occurredAt: row.occurred_at,
-              });
-            }
-          });
-        },
         async [LOCKED_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);
           if (to) await sendFromJob(mailer, lockedMail(to));
-        },
-        async [SYNC_BAN_JOB](job) {
-          if (!job.subjectId) return;
-          // A busy account is retried with the worker's backoff; a changed state has queued a new job.
-          if ((await syncBan(job.subjectId).catch(unavailable)) === 'busy') throw new JobError('account_busy', true);
         },
       };
     },

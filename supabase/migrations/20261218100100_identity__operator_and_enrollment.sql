@@ -11,5 +11,7 @@ alter table identity.users
   add column enroll_token_hash text unique check (enroll_token_hash ~ '^[0-9a-f]{64}$'),
   add column enroll_token_until timestamptz(3),
   add column enroll_token_job uuid,
+  -- When the user last asked for a new link: the ten-minute interval holds even before it is mailed.
+  add column enroll_link_requested_at timestamptz(3),
   add check ((enroll_token_hash is null) = (enroll_token_until is null)),
   add check ((enroll_token_hash is null) = (enroll_token_job is null));

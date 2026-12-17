@@ -4,9 +4,11 @@ import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, elapseDelay, makeOperator, openSessions, refusals, userStatus } from '../cores/identity/testing.ts';
+import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
+import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { sha256Hex } from '../kernel/hash.ts';
 import { createIdentity } from '../cores/identity/index.ts';
-import { auth, urls } from '../kernel/testing/db.ts';
+import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, type Browser } from './auth-testing.ts';
 
 const h = harness();
@@ -183,6 +185,27 @@ describe('the operator', () => {
   });
 });
 
+describe('an id in capitals', () => {
+  it('is recorded under the account’s own id, as Postgres writes it', async () => {
+    const user = await enrolledUser(h);
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      if (attempt > 1) await elapseDelay(user.email);
+      await login(browser(h.app), user.email, `wrong password ${attempt}`);
+    }
+    const operator = await enrolledUser(h);
+    await makeOperator(operator.id);
+    const path = `/api/ops/identity/users/${user.id.toUpperCase()}/unlock`;
+    let answer = await operator.browser.call('POST', path, { reason: 'Verificado' });
+    for (let tries = 0; answer.status === 409 && tries < 50; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      answer = await operator.browser.call('POST', path, { reason: 'Verificado' });
+    }
+    expect(answer).toMatchObject({ status: 200, body: { status: 'unlocked' } });
+    const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
+    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: operator.id, attempt: 1, token: crypto.randomUUID() }, new AbortController().signal);
+    expect((await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked')).toMatchObject({ object_id: user.id });
+  }, 30_000);
+});
 describe('granting the operator role', () => {
   it('makes an account an operator once, recorded, and only from a role that may write the operator list', async () => {
     const ctx = { ip: null, requestId: null };

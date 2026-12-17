@@ -5,10 +5,11 @@ import { serve } from '@hono/node-server';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
+import { jobHandlers } from './http/jobs.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { createPool } from './kernel/db.ts';
-import { startJobWorker, type JobHandler } from './kernel/jobs/worker.ts';
+import { startJobWorker } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { mailpitMailer } from './kernel/mail/mailpit.ts';
 import { scalewayMailer } from './kernel/mail/scaleway.ts';
@@ -86,12 +87,7 @@ const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const jobHandlers: Record<string, JobHandler> = {
-  ...(identity && mailer ? identity.jobHandlers(mailer) : {}),
-  // Without a mailer the organizations' mail jobs wait, but access events are still copied.
-  ...(organizations ? organizations.jobHandlers(mailer) : {}),
-};
-const worker = pool ? startJobWorker(pool, jobHandlers) : undefined;
+const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, mailer })) : undefined;
 
 const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);

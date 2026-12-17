@@ -43,7 +43,6 @@ export interface PendingEvents {
   occurred_at: Timestamp;
   old_values: Json | null;
   reason: string | null;
-  recorded_at: Timestamp | null;
   request_id: string | null;
 }
 
@@ -79,6 +78,7 @@ export interface Users {
   credential_generation: Generated<number>;
   display_name: string;
   email: string;
+  enroll_link_requested_at: Timestamp | null;
   enroll_token_hash: string | null;
   enroll_token_job: string | null;
   enroll_token_until: Timestamp | null;

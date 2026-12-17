@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
-import { takeLease, userStatus } from '../cores/identity/testing.ts';
+import { pendingEventsOf, takeLease, userStatus } from '../cores/identity/testing.ts';
 import { urls } from '../kernel/testing/db.ts';
 import { browser, harness } from './auth-testing.ts';
 import { inviteMember, lockAccount, operator, organizationWithAdmin } from './org-testing.ts';
@@ -84,6 +84,8 @@ describe("an administrator's unlock", () => {
       throw new Error('no platform event');
     });
     expect(unlocked).toHaveLength(1);
+    // Recorded and gone: the actor's email, address and reason stay in the audit trail only.
+    expect(await pendingEventsOf(admin.id)).toBe(0);
     expect(unlocked[0]).toMatchObject({
       actor_user_id: admin.id,
       actor_role: 'org_admin',

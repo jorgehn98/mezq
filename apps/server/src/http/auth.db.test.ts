@@ -15,7 +15,7 @@ import {
 } from '../cores/identity/testing.ts';
 import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
-import { mailpitUrl } from '../kernel/testing/db.ts';
+import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
@@ -259,6 +259,17 @@ describe('the enrollment link (IDN-D14)', () => {
     expect(await b.call('POST', '/api/auth/mfa/proof', { token: first.token })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
     const second = await linkIn(user.email, [first.id]);
     expect((await b.call('POST', '/api/auth/mfa/proof', { token: second.token })).status).toBe(204);
+  });
+  it('waits ten minutes between requested links even before the job mails one, and queues a single job', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    await linkIn(user.email);
+    await ageEnrollLink(user.id, 10);
+    const answers: number[] = [];
+    for (let i = 0; i < 3; i++) answers.push((await b.call('POST', '/api/auth/mfa/link', {})).status);
+    expect(answers).toEqual([202, 429, 429]);
+    expect((await queuedJobs(ENROLL_MAIL_JOB, user.id)).filter((key) => key.includes(':requested:'))).toHaveLength(1);
   });
   it('is not replaced while it is live: another mail job mints and sends nothing', async () => {
     const user = await newUser(h);

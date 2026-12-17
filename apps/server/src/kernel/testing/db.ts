@@ -20,3 +20,14 @@ export const mailpitUrl = process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.
 export interface ProbeDB {
   items: { id: Generated<string>; organization_id: string; label: string };
 }
+
+/** Idempotency keys of the jobs of `kind` for `subjectId`, oldest first. */
+export async function queuedJobs(kind: string, subjectId: string): Promise<string[]> {
+  const pool = openPool(urls.admin, 1);
+  try {
+    const { rows } = await pool.query<{ key: string }>('select idempotency_key as key from kernel.jobs where kind = $1 and subject_id = $2 order by created_at', [kind, subjectId]);
+    return rows.map((r) => r.key);
+  } finally {
+    await pool.end();
+  }
+}

@@ -92,7 +92,7 @@
           "identity.login_guards": ["select", "insert", "update"],
           "identity.totp_uses": ["select", "insert", "update"],
           "identity.platform_operators": ["select"],
-          "identity.pending_events": ["select", "insert", "update"]
+          "identity.pending_events": ["select", "insert", "delete"]
         },
         "mezq_operator": {
           "schema identity": ["usage"],
