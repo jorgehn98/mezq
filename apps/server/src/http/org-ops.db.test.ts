@@ -156,6 +156,20 @@ describe('the operator in an active organization (ORG-D8)', () => {
     expect(await invitationRow(pending)).toMatchObject({ status: 'pending' });
   }, 60_000);
 
+  it('revokes no invitation of a suspended organization either', async () => {
+    const opr = await operator(h);
+    const { id } = await pendingOrganization(opr);
+    const invitation = (await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: newEmail() })).body?.id as string;
+    expect((await opr.browser.call('POST', `/api/ops/organizations/${id}/suspend`, { reason: 'Impago' })).status).toBe(200);
+    for (const command of ['resend', 'revoke']) {
+      expect(await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations/${invitation}/${command}`, {})).toMatchObject({
+        status: 403,
+        body: { error: 'organization_suspended' },
+      });
+    }
+    expect(await invitationRow(invitation)).toMatchObject({ status: 'pending' });
+  }, 30_000);
+
   it('never lets a grant of the operator role and an acceptance by the same account both commit', async () => {
     const opr = await operator(h);
     const { id } = await pendingOrganization(opr);

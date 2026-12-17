@@ -80,6 +80,12 @@ export const addPlaceholderMembers = (organizationId: string, count: number) =>
            from generate_series(1, ${count}) n`.execute(db),
   );
 
+/** The membership periods of a user in an organization, oldest first. */
+export const periodsOf = (organizationId: string, userId: string) =>
+  asOwner((db) =>
+    db.selectFrom('membership_periods').select(['started_at', 'ended_at']).where('organization_id', '=', organizationId).where('user_id', '=', userId).orderBy('started_at').execute(),
+  );
+
 /** The organization's status and its active administrators, as stored. */
 export const organizationState = (organizationId: string) =>
   asOwner(async (db) => ({

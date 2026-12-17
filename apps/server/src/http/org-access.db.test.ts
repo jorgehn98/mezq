@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
+import { holdHead, platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
 import { elapseDelay, lockWaiters, userStatus } from '../cores/identity/testing.ts';
-import { holdMembershipEnd } from '../cores/organizations/testing.ts';
+import { holdMembershipEnd, periodsOf } from '../cores/organizations/testing.ts';
 import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl } from '../kernel/testing/db.ts';
@@ -105,4 +105,26 @@ describe('access events in organization streams', () => {
     const copied = (await streamEvents(id)).map((e) => e.source_event_id);
     expect(copied).not.toContain(after);
     expect(copied.some((source) => source !== null)).toBe(true);
-  }, 60_000);});
+  }, 60_000);
+
+  it('takes the end of a deactivation after a copy holding the membership, so no copy falls after it', async () => {
+    const { id, slug, admin } = await organizationWithAdmin(h, await op);
+    const member = await inviteMember(h, admin, slug, ['qa_reviewer'], 'Elsa Espera');
+    const actor = { userId: admin.id, name: 'Admin Prueba', email: admin.email, role: 'org_admin' };
+    // The copy takes the membership row, then waits for the stream's head.
+    const head = await holdHead(id);
+    const copy = h.organizations.copyAccessEventsOf(member.id);
+    await lockWaiters(1, ['mezq_app'], '%chain_heads%');
+    // The deactivation waits for the membership row; meanwhile the member acts.
+    const deactivation = h.organizations.deactivateMember(actor, id, member.id, 'Baja', { ip: null, requestId: null });
+    await lockWaiters(1, ['mezq_app'], '%"memberships"%');
+    await browser(h.app).call('POST', '/api/auth/login', { email: member.email, password: 'wrong password!!' });
+    await head.end();
+    await copy;
+    expect(await deactivation).toBe('done');
+    const [period] = await periodsOf(id, member.id);
+    const copies = (await streamEvents(id)).filter((e) => e.source_event_id !== null && (e.actor_user_id === member.id || e.object_id === member.id));
+    expect(copies.length).toBeGreaterThan(0);
+    expect(copies.filter((e) => e.occurred_at > (period?.ended_at as Date))).toEqual([]);
+  }, 60_000);
+});

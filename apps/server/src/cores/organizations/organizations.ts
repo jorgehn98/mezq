@@ -169,15 +169,11 @@ export function createOrganizations(options: OrganizationsOptions) {
     return own && isAdmin(own.roles) ? org : 'forbidden';
   }
 
-  /** An active member's membership in the organization in scope. */
-  const activeMember = (trx: Trx, organizationId: string, userId: string) =>
-    trx
-      .selectFrom('memberships')
-      .select(['id', 'roles'])
-      .where('organization_id', '=', organizationId)
-      .where('user_id', '=', userId)
-      .where('status', '=', 'active')
-      .executeTakeFirst();
+  /** An active member's membership in the organization in scope; `lock` holds its row to the end. */
+  const activeMember = (trx: Trx, organizationId: string, userId: string, lock = false) => {
+    const query = trx.selectFrom('memberships').select(['id', 'roles']).where('organization_id', '=', organizationId).where('user_id', '=', userId).where('status', '=', 'active');
+    return (lock ? query.forUpdate() : query).executeTakeFirst();
+  };
 
   /** Active administrators of the organization in scope, leaving out `except` when given. */
   async function activeAdmins(trx: Trx, organizationId: string, except: string | null): Promise<number> {
@@ -539,7 +535,8 @@ export function createOrganizations(options: OrganizationsOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const org = await authorize(trx, organizationId, actor);
         if (typeof org === 'string') return org;
-        if (actor.role === 'operator' && org.status === 'active') return 'organization_active';
+        if (actor.role === 'operator' && org.status === 'suspended') return 'organization_suspended';
+        if (actor.role === 'operator' && org.status !== 'pending_admin') return 'organization_active';
         const revoked = await trx
           .updateTable('invitations')
           .set({ status: 'revoked', token_hash: null, expires_at: null, updated_at: new Date() })
@@ -757,7 +754,9 @@ export function createOrganizations(options: OrganizationsOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const org = await authorize(trx, organizationId, actor);
         if (typeof org === 'string') return org;
-        const member = await activeMember(trx, organizationId, userId);
+        // The membership row first: a copy of access events holding it finishes before the end of
+        // the period is taken, so nothing it copied falls after that end (ORG-D7).
+        const member = await activeMember(trx, organizationId, userId, true);
         if (!member) return 'not_found';
         if (isAdmin(member.roles) && (await activeAdmins(trx, organizationId, userId)) === 0) return 'last_admin';
         const at = new Date();

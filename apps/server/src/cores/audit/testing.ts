@@ -43,13 +43,27 @@ export class Rollback extends Error {}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Locks the head of `stream` as a writer would, until `end()` commits. */
+export async function holdHead(stream: string) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  await client.query('begin');
+  await client.query('select seq from audit.chain_heads where stream_id = $1 for update', [stream]);
+  return {
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
+}
+
 /** Every event of an organization's stream, oldest first, read as the owner. */
 export async function streamEvents(organizationId: string) {
   const owner = new pg.Pool({ connectionString: urls.admin, max: 1 });
   try {
     return await schemaDb<AuditDB>(owner, 'audit')
       .selectFrom('events')
-      .select(['seq', 'action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'old_values', 'new_values', 'reason', 'source_event_id'])
+      .select(['seq', 'action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'old_values', 'new_values', 'reason', 'source_event_id', 'occurred_at'])
       .where('stream_id', '=', organizationId)
       .orderBy('seq')
       .execute();
