@@ -48,10 +48,12 @@ Railway usa la readiness (`healthcheckPath`) para decidir si un despliegue nuevo
 Al redesplegar, Railway envía SIGTERM al despliegue anterior y SIGKILL `drainingSeconds` (30) después. El contenedor arranca `node` directamente, sin pnpm, para que la señal llegue al servidor (`apps/server/src/main.ts`):
 
 1. Deja de aceptar conexiones y cierra las keep-alive ociosas. A la vez, el worker de jobs deja de reclamar trabajo y avisa al job en curso con la señal de aborto de su handler.
-2. Espera hasta 20 s a las peticiones en curso y al job en curso. Las peticiones que sigan abiertas al vencer el límite se cortan. El job que siga en marcha se libera (`kernel.jobs` vuelve a `queued` con `last_error_code = 'shutdown_timeout'`, sin gastar intento), así que otra instancia lo toma enseguida en vez de esperar a que caduque la lease. Su token deja de valer, de modo que nada de lo que escriba después ese handler llega a la base.
+2. Espera hasta 20 s a las peticiones en curso y al job en curso. Las peticiones que sigan abiertas al vencer el límite se cortan. Si el handler del job sigue en marcha, se abandona y su job se libera (`kernel.jobs` vuelve a `queued` con `last_error_code = 'shutdown_timeout'`, sin gastar intento), así que otra instancia lo toma enseguida en vez de esperar a que caduque la lease. Su token deja de valer, de modo que nada de lo que escriba después ese handler llega a la base. Si el handler ya había terminado, su resultado (éxito o fallo) se escribe aunque se pase del límite; nunca se libera un job cuyo resultado se conoce. El log indica el desenlace con un código: `released`, `release_lost` (otro claim ya era dueño del job) o `release_failed` (la base no respondió; el job espera a que caduque su lease).
 3. Cierra el pool de la base y sale con código 0. Si algo se queda colgado, sale con código 1 a los 25 s, antes del SIGKILL.
 
 Un job que termina dentro del plazo se registra con normalidad; uno cuyo handler lanza al recibir la señal también vuelve a la cola sin gastar intento (código `shutdown`).
+
+Un handler abandonado no se puede detener: puede seguir vivo hasta que el proceso sale, mientras otra instancia ejecuta el mismo job. Por eso los efectos externos de cada handler (Storage, correo, llamadas al modelo) tienen que ser idempotentes, con el identificador del job o del sujeto como clave, y ningún handler puede dar por hecho que su resultado quedará registrado.
 
 ## ClamAV
 

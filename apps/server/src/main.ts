@@ -58,12 +58,13 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     process.exit(1);
   }, HARD_EXIT_MS).unref();
   // A job still running at the deadline is released, so another instance can take it at once.
-  const [drained, workerStopped] = await Promise.all([
+  const [drained, workerOutcome] = await Promise.all([
     drainHttp(server, SHUTDOWN_TIMEOUT_MS),
-    worker?.stop(SHUTDOWN_TIMEOUT_MS) ?? true,
+    worker?.stop(SHUTDOWN_TIMEOUT_MS) ?? 'stopped',
   ]);
   if (!drained) console.log('requests still running at the deadline were cut');
-  if (!workerStopped) console.log('the job still running at the deadline was released');
+  // Outcome codes only: `released`, `release_lost` (another claim owned it) or `release_failed`.
+  if (workerOutcome !== 'stopped') console.log(`job still running at the deadline: ${workerOutcome}`);
   await pool?.end();
   console.log('stopped');
   process.exit(0);
