@@ -14,7 +14,7 @@ El contexto del producto y las decisiones técnicas están en [docs/decisions/](
 ```sh
 pnpm install --frozen-lockfile
 pnpm db:start        # Supabase local (Docker); aplica migraciones pendientes sin borrar datos
-pnpm dev             # API en http://localhost:3000 (GET /api/health)
+pnpm dev             # web y API en http://localhost:5173 (Vite reenvía /api al servidor en :3000)
 pnpm lint
 pnpm typecheck
 pnpm test            # tests unitarios
@@ -23,8 +23,10 @@ pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
-pnpm build
-pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build
+pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
+pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
+pnpm start           # sirve el build (web + API) en http://localhost:3000
+pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build + test:dist
 ```
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
@@ -43,8 +45,8 @@ pnpm check           # lint + typecheck + test + guardians + db:types:check + te
 
 ## Estructura
 
-- `apps/server`: servicio Node (Hono sobre `@hono/node-server`). Sirve la API en `/api/*`.
-- `apps/web`: frontend (esqueleto; se completa en la etapa E0, T04).
+- `apps/server`: servicio Node (Hono sobre `@hono/node-server`). Sirve la API en `/api/*` y, en el mismo origen, el build de la web: HTML prerenderizado para `/es` y `/en`, la SPA para `/app/*` y `/` redirigido por `Accept-Language`. Las cabeceras de seguridad (CSP con hashes de los scripts en línea, HSTS y demás) están en `apps/server/src/http/security.ts`.
+- `apps/web`: frontend con React Router en modo framework (`ssr: false` + prerender, decisión 0007), Tailwind 4 y componentes shadcn (Base UI). El sistema de diseño está en [DESIGN.md](DESIGN.md); los textos, en catálogos ES/EN tipados (`apps/web/src/i18n`).
 - `packages/contracts`: tipos compartidos entre web y servidor.
 
 ## Notas de toolchain
