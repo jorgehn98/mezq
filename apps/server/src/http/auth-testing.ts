@@ -29,6 +29,12 @@ interface Harness {
 
 interface HarnessOptions {
   failureFloorMs?: number;
+  /**
+   * Whose job handlers runJobs registers. Workers of every test file share the queue, so a file
+   * that needs only the organizations' jobs leaves identity's (sync_ban holds an account's lease)
+   * to the identity tests.
+   */
+  jobs?: 'all' | 'organizations';
   /** Answers some calls to Auth instead of Auth (by URL path), or delays them, to simulate an incident. */
   fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
 }
@@ -57,7 +63,8 @@ export function harness(options: HarnessOptions = {}): Harness {
     organizations,
     authCalls: () => calls,
     async runJobs(until) {
-      const worker = startJobWorker(pool, { ...identity.jobHandlers(mailer), ...organizations.jobHandlers(mailer) }, { idleMs: 50 });
+      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer) };
+      const worker = startJobWorker(pool, handlers, { idleMs: 50 });
       try {
         return await until();
       } finally {

@@ -137,7 +137,13 @@ describe('the operator', () => {
     expect((await operator.browser.call('POST', path, { reason: '   ' })).status).toBe(400);
     expect((await operator.browser.call('POST', `/api/ops/identity/users/${crypto.randomUUID()}/unlock`, { reason: 'x' })).status).toBe(404);
     expect(await operator.browser.call('POST', path, { reason: 'Llamada verificada del usuario' })).toMatchObject({ status: 200, body: { status: 'unlocked' } });
-    expect(await operator.browser.call('POST', path, { reason: 'otra vez' })).toMatchObject({ status: 200, body: { status: 'not_locked' } });
+    // The unlock queued identity.sync_ban, which holds the account while any test's worker runs it (409).
+    let again = await operator.browser.call('POST', path, { reason: 'otra vez' });
+    for (let tries = 0; again.status === 409 && tries < 50; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      again = await operator.browser.call('POST', path, { reason: 'otra vez' });
+    }
+    expect(again).toMatchObject({ status: 200, body: { status: 'not_locked' } });
 
     expect(await userStatus(user.id)).toBe('active');
     expect(await banned(user.id)).toBe(false);

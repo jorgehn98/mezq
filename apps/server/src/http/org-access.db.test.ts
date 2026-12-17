@@ -6,7 +6,7 @@ import { inviteExisting, inviteMember, operator, organizationWithAdmin, unlockMe
 
 // Access events copied to organization streams (ORG-D7), over HTTP on the local stack.
 
-const h = harness();
+const h = harness({ jobs: 'organizations' });
 afterAll(() => h.end());
 const op = operator(h);
 

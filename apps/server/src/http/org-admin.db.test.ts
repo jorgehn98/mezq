@@ -9,7 +9,7 @@ import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithA
 // An organization's administration over HTTP, on the local stack (SC-05): members, roles, reports,
 // the audit trail, isolation between organizations and the last administrator under concurrency.
 
-const h = harness();
+const h = harness({ jobs: 'organizations' });
 afterAll(() => h.end());
 
 const op = operator(h);

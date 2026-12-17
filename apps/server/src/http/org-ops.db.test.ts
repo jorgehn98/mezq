@@ -10,7 +10,7 @@ import { acceptAsNewUser, invitationTokenFor, newEmail, newSlug, operator, organ
 
 // The operator console and the invitation flow over HTTP, on the local stack (SC-05).
 
-const h = harness();
+const h = harness({ jobs: 'organizations' });
 afterAll(() => h.end());
 
 describe('the operator console', () => {
