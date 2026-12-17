@@ -3,6 +3,7 @@ import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { POLL_HEADER, REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import {
   accountFailures,
+  ageEnrollLink,
   ageSessions,
   elapseDelay,
   endReasons,
@@ -245,6 +246,20 @@ describe('the enrollment link (IDN-D14)', () => {
     expect(await again.call('POST', '/api/auth/mfa/proof', { token: link.token })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
   });
 
+  it('can be asked for again ten minutes after it was sent, which voids it; a sooner request waits', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    const first = await linkIn(user.email);
+    const sooner = await b.call('POST', '/api/auth/mfa/link', {});
+    expect(sooner).toMatchObject({ status: 429, body: { error: 'too_many_attempts' } });
+    expect(Number(sooner.headers.get('retry-after'))).toBeGreaterThan(500);
+    await ageEnrollLink(user.id, 10);
+    expect((await b.call('POST', '/api/auth/mfa/link', {})).status).toBe(202);
+    expect(await b.call('POST', '/api/auth/mfa/proof', { token: first.token })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    const second = await linkIn(user.email, [first.id]);
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: second.token })).status).toBe(204);
+  });
   it('is not replaced while it is live: another mail job mints and sends nothing', async () => {
     const user = await newUser(h);
     const b = browser(h.app);

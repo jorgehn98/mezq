@@ -188,13 +188,23 @@ export const expireLease = (userId: string) =>
 export const bumpGeneration = (userId: string) =>
   asOwner((db) => db.updateTable('users').set((eb) => ({ credential_generation: eb('credential_generation', '+', 1) })).where('id', '=', userId).execute());
 
-/** Waits until at least `count` mezq_app statements wait on a row lock. */
-export async function lockWaiters(count: number): Promise<void> {
+/** Holds the account row as another transaction would (`for no key update`) until `end()` commits. */
+export const holdAccount = (userId: string) => holding([['select id from identity.users where id = $1 for no key update', [userId]]]);
+
+/** Moves the minting of the user's live enrollment link `minutes` into the past. */
+export const ageEnrollLink = (userId: string, minutes: number) =>
+  asOwner((db) =>
+    db.updateTable('users').set({ enroll_token_until: sql<Date>`enroll_token_until - make_interval(mins => ${minutes})` }).where('id', '=', userId).execute(),
+  );
+
+/** Waits until at least `count` statements of `roles` (mezq_app by default) wait on a row lock. */
+export async function lockWaiters(count: number, roles: string[] = ['mezq_app']): Promise<void> {
   const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
   try {
     for (let tries = 0; tries < 200; tries++) {
       const { rows } = await pool.query<{ n: number }>(
-        "select count(*)::int as n from pg_stat_activity where usename = 'mezq_app' and wait_event_type = 'Lock'",
+        "select count(*)::int as n from pg_stat_activity where usename = any($1) and wait_event_type = 'Lock'",
+        [roles],
       );
       if ((rows[0]?.n ?? 0) >= count) return;
       await sleep(25);

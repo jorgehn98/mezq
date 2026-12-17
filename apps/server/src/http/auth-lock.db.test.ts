@@ -148,7 +148,16 @@ describe('the operator', () => {
     expect(await userStatus(user.id)).toBe('active');
     expect(await banned(user.id)).toBe(false);
     expect(await accountFailures(user.email)).toBe(0);
-    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({
+    // The platform event is recorded by identity.pending_events (IDN-D10).
+    const unlocked = await h.runJobs(async () => {
+      for (let tries = 0; tries < 200; tries++) {
+        const found = (await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked');
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no unlock event');
+    });
+    expect(unlocked).toMatchObject({
       action: 'identity.account.unlocked',
       actor_user_id: operator.id,
       actor_role: 'operator',

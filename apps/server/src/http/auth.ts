@@ -74,6 +74,14 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
     return c.json<MfaEnrollResponse>(enrollment);
   });
 
+  // A new enrollment link on the user's request (a lost mail), ten minutes after the last one (IDN-D14).
+  auth.post('/mfa/link', async (c) => {
+    const result = await identity.requestEnrollLink(sessionToken(c) ?? '');
+    if (!result) return fail(c, 'unauthenticated', 401);
+    if (!result.ok) return refused(c, { ok: false, error: 'too_many_attempts', retryAfter: result.retryAfter });
+    return c.body(null, 202);
+  });
+
   // The enrollment link's token, posted by the page it opens from a session waiting to enroll.
   auth.post('/mfa/proof', async (c) => {
     const body = await readBody(c, mailboxProofRequest);

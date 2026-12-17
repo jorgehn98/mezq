@@ -29,6 +29,8 @@ const TOTP_REUSE_MS = 2 * 60_000;
 const RECOVERY_WINDOW_MS = 5 * 60_000;
 /** How long an enrollment link works (IDN-D14). */
 const ENROLL_LINK_MS = 60 * 60_000;
+/** How long after a link was mailed the user may ask for a new one, which voids it (IDN-D14). */
+const ENROLL_RENEW_MS = 10 * 60_000;
 /** supabase/config.jsonc mfa.max_enrolled_factors: the most factors an enrollment or a reset may delete. */
 const MAX_FACTORS = 10;
 /** Added to the worst case of an operation's calls to Auth (database work, scheduling). */
@@ -56,6 +58,8 @@ export const ENROLL_MAIL_JOB = 'identity.enroll_mail';
  * Identity registers no handler for it; the composition does.
  */
 export const ACCESS_EVENT_JOB = 'identity.access_event';
+/** Records on the platform stream the access events an actor's transaction left pending (IDN-D10). */
+export const PENDING_EVENTS_JOB = 'identity.pending_events';
 
 export interface IdentityOptions {
   /** The `mezq_app` pool. */
@@ -614,6 +618,27 @@ export function createIdentity(options: IdentityOptions) {
     },
 
     /**
+     * Mails a new enrollment link on the user's request (a lost or filtered mail), voiding the live
+     * one, when the last link was mailed at least ten minutes ago; a sign-in never does (IDN-D14).
+     * Undefined when the session cannot enroll or needs no link.
+     */
+    async requestEnrollLink(token: string): Promise<{ ok: true } | { ok: false; retryAfter: number } | undefined> {
+      const session = await pendingSession(token);
+      if (session?.state !== 'mfa_enroll' || session.mailbox_proven) return undefined;
+      return db.transaction().execute(async (trx) => {
+        const user = await trx.selectFrom('users').select(['enroll_token_until']).where('id', '=', session.user_id).forUpdate().executeTakeFirstOrThrow();
+        const at = now();
+        if (user.enroll_token_until !== null && user.enroll_token_until > at) {
+          const wait = user.enroll_token_until.getTime() - ENROLL_LINK_MS + ENROLL_RENEW_MS - at.getTime();
+          if (wait > 0) return { ok: false as const, retryAfter: Math.ceil(wait / 1000) };
+        }
+        await trx.updateTable('users').set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null }).where('id', '=', session.user_id).execute();
+        await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id });
+        return { ok: true as const };
+      });
+    },
+
+    /**
      * Step 2: the TOTP code of a pending session (the first code of an enrollment, or the code of
      * an enrolled factor). On success the pending session ends and a new `active` one, with a new
      * token, replaces it. Undefined when there is no usable pending session; 409 while the account is busy.
@@ -934,45 +959,85 @@ export function createIdentity(options: IdentityOptions) {
     },
 
     /**
-     * Unlocks a locked account, with a mandatory reason (contracts' reasonText). `actor` is the
-     * operator or an organization administrator; the caller has authorized them. The Auth ban is
-     * lifted after the commit, at once and by a job.
+     * Unlocks a locked account inside the caller's transaction `trx` (IDN-D10): an organization's
+     * command commits it with its own event, or nothing. No call to Auth. The account row is locked
+     * until that transaction ends, after any row the caller locked first (organization → user,
+     * IDN-D13); an account whose lease another operation holds answers `busy` with no effect, and
+     * the new credential generation fences out any operation that took the lease before. The status
+     * goes back to `active`, counters and the email's throttle are cleared and identity.sync_ban is
+     * queued. The platform event waits in identity.pending_events for PENDING_EVENTS_JOB, because
+     * the caller's transaction records on another stream (AUD-D2). `actor` must be a user (the
+     * operator or an organization administrator) whom the caller authorized; the row is written in
+     * that user's scope (`app.user_id`). After the commit, liftBan lifts the Auth ban at once.
      */
-    async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'> {
+    async unlockAccountIn<DB>(
+      trx: Transaction<DB>,
+      actor: AuditActor & { userId: string },
+      userId: string,
+      reason: string,
+      ctx: RequestContext,
+    ): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'> {
       const valid = reasonText.safeParse(reason);
       if (!valid.success) return 'invalid_reason';
-      if (!(await findUser(db, { id: userId }))) return 'not_found';
-      const outcome = await leased(userId, 0, (lease) =>
-        settle(
-          lease,
-          async (trx, user) => {
-            if (user.status !== 'locked') return 'not_locked' as const;
-            const at = now();
-            await trx
-              .updateTable('users')
-              .set((eb) => ({ status: 'active', failed_attempts: 0, credential_generation: eb('credential_generation', '+', 1), updated_at: at }))
-              .where('id', '=', user.id)
-              .execute();
-            await clearRefusals(trx, user.email);
-            await scheduleBanSync(trx, user.id, String(at.getTime()));
-            await audit(trx, ctx, {
-              actor,
-              action: actions.accountUnlocked,
-              object: { type: 'user', id: user.id },
-              oldValues: { status: 'locked' },
-              newValues: { status: 'active' },
-              reason: valid.data,
-            });
-            return 'unlocked' as const;
-          },
-          'busy' as const,
-        ),
-      );
-      // After the lease is released: syncBan takes it too.
-      if (outcome === 'unlocked') await bestEffort('unban_failed', ctx, userId, () => syncBan(userId));
-      return outcome;
+      // The caller's transaction seen through this schema: same connection, so it commits with the caller.
+      const view = (trx as unknown as Trx).withoutPlugins().withSchema('identity');
+      const user = await view
+        .selectFrom('users')
+        .select([...USER_COLUMNS, sql<boolean>`lease_until is not null and lease_until > clock_timestamp()`.as('leased')])
+        .where('id', '=', userId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!user) return 'not_found';
+      if (user.leased) return 'busy';
+      if (user.status !== 'locked') return 'not_locked';
+      const at = now();
+      await view
+        .updateTable('users')
+        .set((eb) => ({ status: 'active', failed_attempts: 0, credential_generation: eb('credential_generation', '+', 1), updated_at: at }))
+        .where('id', '=', userId)
+        .execute();
+      await clearRefusals(view, user.email);
+      await scheduleBanSync(view, userId, String(at.getTime()));
+      const pending = randomUUID();
+      await view
+        .insertInto('pending_events')
+        .values({
+          id: pending,
+          actor_user_id: actor.userId,
+          actor_name: actor.name,
+          actor_email: actor.email,
+          actor_role: actor.role,
+          action: actions.accountUnlocked.name,
+          object_type: 'user',
+          object_id: userId,
+          old_values: JSON.stringify({ status: 'locked' }),
+          new_values: JSON.stringify({ status: 'active' }),
+          reason: valid.data,
+          ip: ctx.ip,
+          request_id: ctx.requestId,
+          occurred_at: at,
+        })
+        .execute();
+      await enqueue(view, { kind: PENDING_EVENTS_JOB, idempotencyKey: `${PENDING_EVENTS_JOB}:${pending}`, subjectId: actor.userId });
+      return 'unlocked';
     },
 
+    /** Lifts the Auth ban of an account just unlocked, best effort and holding no lock; the queued sync_ban covers a failure. */
+    async liftBan(userId: string, ctx: RequestContext): Promise<void> {
+      await bestEffort('unban_failed', ctx, userId, () => syncBan(userId));
+    },
+
+    /**
+     * The operator's unlock (IDN-D10): unlockAccountIn in its own transaction, in the operator's
+     * scope, then the immediate unban.
+     */
+    async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'> {
+      if (actor.userId === null) throw new TypeError('an unlock is done by a user');
+      const by = { ...actor, userId: actor.userId };
+      const outcome = await withUser(db, by.userId, (trx) => this.unlockAccountIn(trx, by, userId, reason, ctx));
+      if (outcome === 'unlocked') await this.liftBan(userId, ctx);
+      return outcome;
+    },
     /**
      * Removes the user's TOTP factors after a lost device, with a mandatory reason: every Mezq
      * session is revoked first, then Auth removes the factors, then the reset is recorded. The next
@@ -1085,6 +1150,38 @@ export function createIdentity(options: IdentityOptions) {
             .returning('id')
             .executeTakeFirst();
           if (minted) await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
+        },
+        async [PENDING_EVENTS_JOB](job) {
+          const actorId = job.subjectId;
+          if (!actorId) return;
+          // Exactly once: each row is locked, recorded on the platform stream and marked in one
+          // transaction; a concurrent run skips the rows this one holds.
+          await withUser(db, actorId, async (trx) => {
+            const rows = await trx
+              .selectFrom('pending_events')
+              .selectAll()
+              .where('actor_user_id', '=', actorId)
+              .where('recorded_at', 'is', null)
+              .orderBy('occurred_at')
+              .orderBy('id')
+              .forUpdate()
+              .skipLocked()
+              .execute();
+            for (const row of rows) {
+              const action = Object.values(actions).find((a) => a.name === row.action);
+              if (!action) throw new JobError('unknown_action', false);
+              await trx.updateTable('pending_events').set({ recorded_at: now() }).where('id', '=', row.id).execute();
+              await audit(trx, { ip: row.ip, requestId: row.request_id }, {
+                actor: { userId: row.actor_user_id, name: row.actor_name, email: row.actor_email, role: row.actor_role },
+                action,
+                object: { type: row.object_type, id: row.object_id },
+                oldValues: row.old_values as AuditEvent['oldValues'],
+                newValues: row.new_values as AuditEvent['newValues'],
+                reason: row.reason,
+                occurredAt: row.occurred_at,
+              });
+            }
+          });
         },
         async [LOCKED_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);

@@ -81,7 +81,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, grantOperator; userProfiles and userNames for organizations.",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userNames for organizations.",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {
@@ -91,7 +91,8 @@
           "identity.sessions": ["select", "insert", "update"],
           "identity.login_guards": ["select", "insert", "update"],
           "identity.totp_uses": ["select", "insert", "update"],
-          "identity.platform_operators": ["select"]
+          "identity.platform_operators": ["select"],
+          "identity.pending_events": ["select", "insert", "update"]
         },
         "mezq_operator": {
           "schema identity": ["usage"],
@@ -108,6 +109,15 @@
             "permissive": true,
             "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
             "check": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "identity.pending_events": {
+          "pending_events_actor": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": "(actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)"
           }
         },
         "identity.platform_operators": {

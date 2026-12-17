@@ -9,6 +9,7 @@ export {
   ENROLL_MAIL_JOB,
   IDLE_MS,
   LOCKED_MAIL_JOB,
+  PENDING_EVENTS_JOB,
   loginFloorFromEnv,
   PENDING_MS,
   RECOVERY_MAIL_JOB,
