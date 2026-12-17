@@ -30,7 +30,7 @@ describe('csrfGuard with binary uploads', () => {
   });
 
   it('accepts only patterns anchored at both ends, without stateful flags', () => {
-    for (const loose of [/uploads/, /^\/api\/uploads/, /uploads$/, /^\/api\/uploads\$/, /^\/api\/uploads$/g, /^\/api\/uploads$/y]) {
+    for (const loose of [/uploads/, /^\/api\/uploads/, /uploads$/, /^\/api\/uploads\$/, /^\/api\/uploads$/g, /^\/api\/uploads$/y, /^\/api\/a|\/b$/]) {
       expect(() => csrfGuard([origin], [loose]), String(loose)).toThrow(TypeError);
     }
     expect(() => csrfGuard([origin], [/^\/api\/uploads\/[0-9a-f-]+$/])).not.toThrow();
