@@ -198,25 +198,43 @@ export function createDocuments(options: DocumentsOptions) {
     });
   }
 
-  /** The scan's outcome for the job that owns it: clean (promoted, extraction queued) or rejected. */
+  /**
+   * The scan's outcome for the job that owns it: clean (promoted, extraction queued) or rejected.
+   * Quarantine goes only once this outcome is the one recorded: a late result of a job that no
+   * longer owns the version must not remove the bytes a current retry is scanning.
+   */
   async function settleScan(organizationId: string, versionId: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
-    await withTenant(db, organizationId, null, async (trx) => {
+    const recorded = await withTenant(db, organizationId, null, async (trx) => {
       if (outcome.clean) {
         const clean = await transition(trx, versionId, 'scanning', { state: 'clean', promoted_at: sql<Date>`now()` }, { jobId });
-        if (!clean) return;
+        if (!clean) return false;
         await startJob(trx, organizationId, versionId, EXTRACT_JOB, clean.retries);
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, { old: { state: 'scanning' }, new: { state: 'clean', sha256: clean.sha256 } });
       } else {
         const rejected = await transition(trx, versionId, 'scanning', { state: 'rejected', rejection_code: outcome.code, rejection_detail: outcome.detail ?? null }, { jobId });
-        if (!rejected) return;
+        if (!rejected) return false;
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, {
           old: { state: 'scanning' },
           new: { state: 'rejected', code: outcome.code, detail: outcome.detail ?? null },
         });
       }
+      return true;
     });
-    // After the commit: a repeated delivery deletes it again, which is harmless.
-    await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
+    // After the commit, and only for the outcome that counted.
+    if (recorded) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
+  }
+
+  /**
+   * Removes the quarantine of a version that no longer needs it: one that failed its upload, was
+   * rejected, or was promoted. A failed scan keeps its bytes for «Retry», and one still moving keeps
+   * them for its job. A storage failure propagates, so the failure handler that calls it is
+   * postponed and tried again (decision 0014) until no terminal version keeps quarantined bytes.
+   */
+  async function cleanUpIfDone(organizationId: string, versionId: string): Promise<void> {
+    const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').select(['state', 'failed_stage', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
+    if (!version) return;
+    const done = version.state === 'failed' ? version.failed_stage === 'upload' : version.state === 'rejected' || version.promoted_at !== null;
+    if (done) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
   }
 
   /** Reads a quarantined upload whole (at most its declared size, which is at most 50 MiB). */
@@ -288,9 +306,12 @@ export function createDocuments(options: DocumentsOptions) {
       if (job.organizationId && job.subjectId) await runScan(job.organizationId, job.subjectId, job.id, signal);
     },
     // Attempts spent, a definitive failure or a last lease that expired: the version shows it,
-    // keeping its quarantined bytes for «Retry». Only for the job that still owns the version.
+    // keeping its quarantined bytes for «Retry». Only for the job that still owns the version. A
+    // version the job already settled, whose cleanup kept failing, has its quarantine removed here.
     async onFailure(job) {
-      if (job.organizationId && job.subjectId) await failVersion(job.organizationId, job.subjectId, 'scanning', 'scan', job.code, job.id);
+      if (!job.organizationId || !job.subjectId) return;
+      await failVersion(job.organizationId, job.subjectId, 'scanning', 'scan', job.code, job.id);
+      await cleanUpIfDone(job.organizationId, job.subjectId);
     },
   };
 
@@ -336,10 +357,12 @@ export function createDocuments(options: DocumentsOptions) {
     async run(job) {
       if (job.organizationId && job.subjectId) await expireUpload(job.organizationId, job.subjectId);
     },
-    // The expiry itself failed for good: nothing may wait for it, so an upload still open fails.
+    // The expiry itself failed for good (its cleanup included): nothing may wait for it, so an upload
+    // still open fails, and the quarantine of a failed upload is removed, or this is tried again.
     async onFailure(job) {
       if (!job.organizationId || !job.subjectId) return;
       for (const from of ['uploading', 'receiving'] as const) await failVersion(job.organizationId, job.subjectId, from, 'upload', 'upload_expired');
+      await cleanUpIfDone(job.organizationId, job.subjectId);
     },
   };
 
@@ -463,6 +486,26 @@ export function createDocuments(options: DocumentsOptions) {
       // The expiry ended this receipt (past its deadline) while the bytes were on their way.
       await dropQuarantine(organizationId, versionId);
       return 'upload_expired';
+    },
+
+    /**
+     * The uploader cancels an upload still open (DOC-D2), before closing its connection: the version
+     * fails as `upload_cancelled`, audited, also in the middle of a receipt, whose token no longer
+     * counts (its own end then changes nothing), and its quarantine goes. A version whose bytes
+     * already arrived is past cancelling (`conflict`).
+     */
+    async cancelUpload(actor: Actor, organizationId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'conflict'> {
+      const outcome = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const version = await trx.selectFrom('versions').select('state').where('id', '=', versionId).where('uploaded_by', '=', actor.userId).forUpdate().executeTakeFirst();
+        if (!version) return 'not_found' as const;
+        if (version.state !== 'uploading' && version.state !== 'receiving') return 'conflict' as const;
+        const from = version.state;
+        await transition(trx, versionId, from, { state: 'failed', failure_code: 'upload_cancelled', failed_stage: 'upload', receive_token: null, receiving_since: null });
+        await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code: 'upload_cancelled' } });
+        return 'done' as const;
+      });
+      if (outcome === 'done') await dropQuarantine(organizationId, versionId);
+      return outcome;
     },
 
     /**

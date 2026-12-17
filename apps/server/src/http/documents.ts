@@ -97,6 +97,15 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
     return c.json<CommandResponse>({ status: 'done' });
   });
 
+  // The uploader cancels before closing the connection, so the version says it was cancelled, not cut.
+  routes.post('/uploads/:versionId/cancel', allow(DOCUMENT_WRITERS), async (c) => {
+    const [versionId] = ids(c, 'versionId') ?? [];
+    if (!versionId) return fail(c, 'not_found', 404);
+    const outcome = await documents.cancelUpload(actorOf(c), scope(c).orgId, versionId, c.get('ctx'));
+    if (outcome !== 'done') return fail(c, outcome, STATUS[outcome] ?? 400);
+    return c.json<CommandResponse>({ status: 'done' });
+  });
+
   routes.get('/:documentId', allow(DOCUMENT_READERS), async (c) => {
     const [documentId] = ids(c, 'documentId') ?? [];
     const { orgId, userId } = scope(c);

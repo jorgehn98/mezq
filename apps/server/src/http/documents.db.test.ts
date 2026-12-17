@@ -26,7 +26,7 @@ const store: ObjectStore = {
   put: (...args) => (faults.put ?? real.put)(...args),
   get: (...args) => (faults.get ?? real.get)(...args),
   copy: (...args) => real.copy(...args),
-  delete: (...args) => real.delete(...args),
+  delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
 // One clamd config object: a test points it away and back to make scans fail and succeed.
 const clamd = { ...localClamd() };
@@ -265,6 +265,79 @@ describe('the scan', () => {
   });
 });
 
+describe('quarantine', () => {
+  it('is kept for the retry a late result of a job that no longer owns the version would have removed', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, clean());
+    const [first] = await queuedJobIds(SCAN_JOB, up.versionId);
+    const scanKind = h.documents?.jobKinds()[SCAN_JOB];
+    // While the first job reads quarantine, it loses the version: it fails, and «Retry» starts another.
+    faults.get = async (bucket, key, options) => {
+      delete faults.get;
+      await scanKind?.onFailure({ id: first as string, kind: SCAN_JOB, organizationId: orgId, subjectId: up.versionId, state: 'dead', code: 'lease_expired' });
+      expect(await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/retry`, {})).toMatchObject({ status: 200 });
+      return real.get(bucket, key, options);
+    };
+    try {
+      // The first job goes on to a clean outcome that no longer counts.
+      await scanKind?.run({ id: first as string, kind: SCAN_JOB, organizationId: orgId, subjectId: up.versionId, attempt: 1, maxAttempts: 1, token: randomUUID() }, new AbortController().signal);
+    } finally {
+      delete faults.get;
+    }
+    expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).not.toBeNull();
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'clean' });
+  });
+
+  it('never stays with a terminal version: a cleanup that keeps failing is tried again by the failure handlers', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const rejected = await upload(reviewer, slug, { name: 'eicar.txt', bytes: Buffer.from(EICAR) });
+    await until(reviewer, slug, rejected.documentId, rejected.versionId);
+    const refused = (await intent(reviewer, slug, clean())).body as { versionId: string; uploadUrl: string };
+    expect((await put(reviewer.browser, refused.uploadUrl, Buffer.from('x'))).status).toBe(400);
+    const kinds = h.documents?.jobKinds();
+    const cases = [
+      { versionId: rejected.versionId, kind: SCAN_JOB },
+      { versionId: refused.versionId, kind: UPLOAD_EXPIRY_JOB },
+    ];
+    // Bytes left behind by cleanups whose attempts all failed.
+    for (const { versionId } of cases) await real.put(QUARANTINE_BUCKET, `${orgId}/${versionId}`, Buffer.from('restos'));
+    faults.delete = () => Promise.reject(new StorageError(503));
+    try {
+      for (const { versionId, kind } of cases) {
+        const failed = { id: randomUUID(), kind, organizationId: orgId, subjectId: versionId, state: 'dead' as const, code: 'storage_failed' };
+        // Storage still down: the handler fails, so the worker postpones it and tries again.
+        await expect(kinds?.[kind]?.onFailure(failed)).rejects.toBeInstanceOf(StorageError);
+      }
+    } finally {
+      delete faults.delete;
+    }
+    for (const { versionId, kind } of cases) {
+      await kinds?.[kind]?.onFailure({ id: randomUUID(), kind, organizationId: orgId, subjectId: versionId, state: 'dead', code: 'storage_failed' });
+      expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${versionId}`)).toBeNull();
+    }
+  });
+});
+
+describe('the uploader', () => {
+  it('cancels an upload in course: it fails as upload_cancelled, audited, and the connection’s end changes nothing', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const file = clean();
+    const created = (await intent(reviewer, slug, file)).body as { documentId: string; versionId: string; uploadUrl: string };
+    const slow = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
+    const receiving = put(reviewer.browser, created.uploadUrl, slow.body, { 'content-length': String(file.bytes.length) });
+    await until(reviewer, slug, created.documentId, created.versionId, (v) => v.state === 'receiving');
+    expect(await reviewer.browser.call('POST', `${created.uploadUrl}/cancel`, {})).toMatchObject({ status: 200, body: { status: 'done' } });
+    slow.release();
+    await receiving;
+    expect(await versionOf(reviewer, slug, created.documentId, created.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'upload', code: 'upload_cancelled' } });
+    const events = (await streamEvents(orgId)).filter((e) => e.object_id === created.versionId);
+    expect(events.map((e) => [e.action, e.actor_role, e.new_values])).toEqual([['documents.version.failed', 'qa_reviewer', { state: 'failed', stage: 'upload', code: 'upload_cancelled' }]]);
+    expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${created.versionId}`)).toBeNull();
+    // Past cancelling once the bytes arrived.
+    const done = await upload(reviewer, slug, clean());
+    expect(await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/uploads/${done.versionId}/cancel`, {})).toMatchObject({ status: 409, body: { error: 'conflict' } });
+  });
+});
 describe('an upload that does not arrive whole', () => {
   it('fails its version with the reason, audited, and leaves nothing behind; the limits hold', async () => {
     const { orgId, slug, reviewer } = await lab();
