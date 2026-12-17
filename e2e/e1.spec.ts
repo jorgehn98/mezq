@@ -168,11 +168,9 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await expect(page.getByText(t.ops.invitationsReadOnly)).toBeVisible();
     await expect(page.getByRole('cell', { name: people.admin.email, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: new RegExp(`^(${t.app.invitations.resend}|${t.app.invitations.revoke})`) })).toHaveCount(0);
-    // The operator's account commands answer in place: an account that is not locked stays as it was.
-    await page.getByRole('button', { name: `${t.ops.unlock}: ${people.admin.name}` }).click();
-    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Solicitud de prueba');
-    await page.getByRole('dialog').getByRole('button', { name: t.ops.unlock }).click();
-    await expect(page.getByText(t.ops.notLocked)).toBeVisible();
+    // The operator sees the administrator's account status: unlocking is offered for a locked account only.
+    await expect(page.getByRole('button', { name: `${t.ops.resetMfa}: ${people.admin.name}` })).toBeVisible();
+    await expect(page.getByRole('button', { name: `${t.ops.unlock}: ${people.admin.name}` })).toHaveCount(0);
     await capture(page, 'ops-organization');
   });
 
@@ -264,10 +262,25 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(unlockLabel)).toHaveCount(0);
     await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(2);
-    await page.getByLabel(t.app.audit.actor, { exact: true }).selectOption({ label: `${people.admin.name} (${people.admin.email})` });
+    // "Who" is found by searching the members, not picked from a fixed list.
+    await page.getByLabel(t.app.audit.personSearch, { exact: true }).fill('Ana');
+    const person = page.getByLabel(t.app.audit.person, { exact: true });
+    await expect(person.getByRole('option', { name: new RegExp(people.admin.name) })).toHaveCount(1);
+    await expect(person.getByRole('option', { name: new RegExp(people.reviewer.name) })).toHaveCount(0);
+    await person.selectOption({ label: `${people.admin.name} · ${people.admin.email}` });
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(1);
     await capture(page, 'audit');
+    // "From" after "To": the error is on the dates.
+    await page.getByLabel(t.app.audit.from, { exact: true }).fill('2026-12-18T10:00');
+    await page.getByLabel(t.app.audit.to, { exact: true }).fill('2026-12-17T10:00');
+    await page.getByRole('button', { name: t.app.filter }).click();
+    await expect(page.getByLabel(t.app.audit.from, { exact: true })).toBeFocused();
+    await expect(page.getByText(t.app.audit.invalidDates)).toHaveCount(2);
+    await expect(page.getByText(t.app.audit.invalidObjectId)).toHaveCount(0);
+    await capture(page, 'audit-dates-error');
+    await page.getByLabel(t.app.audit.from, { exact: true }).fill('');
+    await page.getByLabel(t.app.audit.to, { exact: true }).fill('');
 
     // Over 10 000 events: refused here, before asking.
     await page.getByLabel(t.app.audit.fromSeq, { exact: true }).fill('1');
@@ -299,17 +312,38 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await expect(first).toHaveURL(new RegExp(`/app/o/${slug}$`));
     await first.getByRole('link', { name: t.app.nav.members }).first().click();
     await expect(first.getByRole('cell', { name: people.reviewer.email })).toBeVisible();
+    // The administrator starts a password change and types secrets into it.
+    await openUserMenu(first);
+    await first.getByRole('menuitem', { name: t.app.user.password }).click();
+    await first.getByLabel(t.app.account.current, { exact: true }).fill('lo que la administradora escribió');
+    await first.getByLabel(t.app.account.password, { exact: true }).fill(NEW_PASSWORD);
+    await first.getByLabel(t.app.account.code, { exact: true }).fill('123456');
+
     // The same browser now signs the reviewer in from the form left open: the cookie, and so the
-    // first tab's session, is the reviewer's.
+    // first tab's session, is no longer the administrator's from the password step on.
     await second.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.reviewer.email);
     await second.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
     await second.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(second.getByRole('heading', { name: t.auth.verify.title })).toBeVisible();
+    // Before the TOTP is done, the first tab has already left the administrator's form and data.
+    await expect(first).toHaveURL(/\/app\/verify$/);
+    await expect(first.getByLabel(t.app.account.current, { exact: true })).toHaveCount(0);
+    await expect(first.getByRole('cell', { name: people.reviewer.email })).toHaveCount(0);
+
     await second.getByLabel(t.auth.verify.code, { exact: true }).fill(await code(people.reviewer.email));
     await second.getByRole('button', { name: t.auth.verify.submit }).click();
     await expect(second).toHaveURL(new RegExp(`/app/o/${slug}$`));
     // The reviewer saved English to the account: this browser had Spanish, and the app switches.
     await expect(second.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
-    // The first tab now holds the reviewer's session too: the administrator's member list is gone.
+    // The first tab follows to where it was, as the reviewer: an empty form, nothing of what was typed.
+    await expect(first).toHaveURL(/\/app\/account\/password$/);
+    await expect(first.getByLabel(en.app.account.current, { exact: true })).toHaveValue('');
+    await expect(first.getByLabel(en.app.account.password, { exact: true })).toHaveValue('');
+    await expect(first.getByLabel(en.app.account.code, { exact: true })).toHaveValue('');
+    // Back in its history, the administrator's member list is not shown to the reviewer either.
+    await first.goBack();
+    await expect(first).toHaveURL(new RegExp(`/app/o/${slug}/members$`));
+    await expect(first.getByRole('heading', { level: 1, name: en.app.pageError.forbiddenTitle })).toBeVisible();
     await expect(first.getByRole('cell', { name: people.reviewer.email })).toHaveCount(0);
     await expect(first.getByRole('link', { name: new RegExp(`^(${t.app.nav.members}|${en.app.nav.members})$`) })).toHaveCount(0);
     expect(errors.flat()).toEqual([]);
