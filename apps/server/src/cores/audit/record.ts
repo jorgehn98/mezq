@@ -30,6 +30,11 @@ export interface AuditEvent {
   ip?: string | null;
   /** The platform event this organization event copies. */
   sourceEventId?: string | null;
+  /**
+   * When the action happened, for an event recorded later from a pending row of the acting core
+   * (IDN-D10); by default the server clock now. It is hashed like every other field.
+   */
+  occurredAt?: Date;
 }
 
 export interface RecordedEvent {
@@ -62,7 +67,7 @@ export async function record<DB>(trx: Transaction<DB>, event: AuditEvent): Promi
   if (event.action.reasonRequired && reason === null) {
     throw new AuditError('audit_reason_required', `${event.action.name} requires a reason`);
   }
-  return append(trx, { ...event, action: event.action.name, reason }, now());
+  return append(trx, { ...event, action: event.action.name, reason }, event.occurredAt ?? now());
 }
 
 /** An event whose action and reason were already checked: by record(), or when its source was recorded. */
