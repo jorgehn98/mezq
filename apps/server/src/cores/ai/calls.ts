@@ -205,6 +205,8 @@ export interface BudgetChange {
   actor: AuditActor;
   reason?: string | null;
   requestId?: string | null;
+  /** The client IP of the request that changed it, as every audited command records. */
+  ip?: string | null;
 }
 
 /**
@@ -243,6 +245,7 @@ export async function setMonthlyBudget<DB>(trx: Transaction<DB>, change: BudgetC
     newValues: { monthly_limit_micro_usd: change.monthlyLimitMicroUsd },
     reason: change.reason ?? null,
     requestId: change.requestId ?? null,
+    ip: change.ip ?? null,
   });
 }
 /** The default monthly limit of a new organization (owner, 2026-12-17): 50 USD (AI-D4). */

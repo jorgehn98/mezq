@@ -34,6 +34,8 @@ describe('an organization’s AI budget', () => {
     expect(await operatorBrowser.call('POST', `/api/ops/organizations/${crypto.randomUUID()}/ai-budget`, { monthlyLimitUsd: '1', reason: 'x' })).toMatchObject({ status: 404 });
     const changed = (await streamEvents(id)).filter((e) => e.action === 'ai.budget.changed').at(-1);
     expect(changed).toMatchObject({ actor_role: 'operator', old_values: { monthly_limit_micro_usd: 50_000_000 }, new_values: { monthly_limit_micro_usd: 75_500_000 }, reason: 'Piloto ampliado' });
+    // Like every audited command, with the client IP of the request (the test browsers use 2001:db8::/32).
+    expect(changed?.ip).toMatch(/^2001:db8:/);
 
     expect(await admin.browser.call('GET', `/api/orgs/${slug}/ai-budget`)).toMatchObject({ status: 200, body: { month, limitMicroUsd: 75_500_000, usedMicroUsd: 0 } });
     const reviewer = await inviteMember(h, admin, slug, ['qa_reviewer']);

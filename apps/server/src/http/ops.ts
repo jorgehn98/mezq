@@ -102,7 +102,7 @@ export function operatorRoutes(identity: Identity, organizations: Organizations,
       actor,
       body,
       c.get('ctx'),
-      ai && ((trx, organizationId) => setMonthlyBudget(trx, { organizationId, monthlyLimitMicroUsd: ai.defaultMicroUsd, actor, requestId: c.get('ctx').requestId })),
+      ai && ((trx, organizationId) => setMonthlyBudget(trx, { organizationId, monthlyLimitMicroUsd: ai.defaultMicroUsd, actor, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip })),
     );
     if (created === 'slug_taken') return failOrg(c, 'slug_taken', 409);
     return c.json<{ id: string }>(created, 201);
@@ -163,7 +163,7 @@ export function operatorRoutes(identity: Identity, organizations: Organizations,
       if (!body) return failOrg(c, 'invalid_request', 400);
       const id = idOf(c, 'id');
       if (!id || !(await organizations.organizationDetail(id))) return failOrg(c, 'not_found', 404);
-      await ai.budgets.change({ organizationId: id, monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor: actorOf(c), reason: body.reason, requestId: c.get('ctx').requestId });
+      await ai.budgets.change({ organizationId: id, monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor: actorOf(c), reason: body.reason, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip });
       return c.json<CommandResponse>({ status: 'done' });
     });
   }
