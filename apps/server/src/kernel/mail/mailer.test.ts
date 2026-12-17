@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
 import { MailError, type MailMessage } from './mailer.ts';
 import { mailpitMailer } from './mailpit.ts';
 import { scalewayMailer } from './scaleway.ts';
@@ -19,6 +21,30 @@ function stubFetch(status: number, body: unknown) {
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   };
   return { fetch: fn, calls };
+}
+
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise((resolve) => s.close(resolve))));
+});
+
+/** A loopback server that answers 307 towards a second one, which counts what reaches it. */
+async function redirectingServers() {
+  const listen = async (handler: (res: import('node:http').ServerResponse) => void) => {
+    const counter = { hits: 0, url: '' };
+    const server = createServer((req, res) => {
+      counter.hits++;
+      req.resume();
+      handler(res);
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    counter.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return counter;
+  };
+  const second = await listen((res) => res.end('{"emails":[{"id":"x"}],"ID":"x"}'));
+  const first = await listen((res) => res.writeHead(307, { location: `${second.url}/api/v1/send` }).end());
+  return { first, second };
 }
 
 const mailer = (fetch: typeof globalThis.fetch) =>
@@ -56,6 +82,23 @@ describe('scalewayMailer', () => {
     expect(String((error as Error).message)).not.toMatch(/ana@|scw-secret/);
   });
 
+  it.each([
+    ['no email ids', JSON.stringify({ emails: [] })],
+    ['an unreadable body', 'not json'],
+  ])('treats a 200 with %s as sent but unconfirmed, never to be retried', async (_name, body) => {
+    const fetch = (() => Promise.resolve(new Response(body, { status: 200 }))) as typeof globalThis.fetch;
+    await expect(mailer(fetch).send(message)).rejects.toMatchObject({ code: 'mail_unconfirmed', retryable: false });
+  });
+
+  it('never follows a redirect, so neither the message nor the key leaves for another host', async () => {
+    const { first, second } = await redirectingServers();
+    // The real fetch, aimed at a local server that redirects to another one.
+    const local = ((_url: string | URL | Request, init?: RequestInit) => fetch(first.url, init)) as typeof fetch;
+    await expect(mailer(local).send(message)).rejects.toBeInstanceOf(MailError);
+    expect(first.hits).toBe(1);
+    expect(second.hits).toBe(0);
+  });
+
   it('reports a network failure as retryable', async () => {
     const failing = (() => Promise.reject(new TypeError('fetch failed'))) as typeof fetch;
     await expect(mailer(failing).send(message)).rejects.toMatchObject({ code: 'mail_unavailable', retryable: true });
@@ -74,6 +117,14 @@ describe('scalewayMailer', () => {
 });
 
 describe('mailpitMailer', () => {
+  it('never follows a redirect', async () => {
+    const { first, second } = await redirectingServers();
+    const mailpit = mailpitMailer({ url: first.url, from: { email: 'no-reply@mezq.test' } });
+    await expect(mailpit.send(message)).rejects.toBeInstanceOf(MailError);
+    expect(first.hits).toBe(1);
+    expect(second.hits).toBe(0);
+  });
+
   it.each(['http://mail.example.test:54324', 'https://127.0.0.1:54324', 'http://10.0.0.5:54324'])(
     'refuses a URL off the loopback interface: %s',
     (url) => {

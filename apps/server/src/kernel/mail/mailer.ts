@@ -26,11 +26,13 @@ export interface Mailer {
  * content, credentials or the provider's answer, which can echo them.
  * - `mail_invalid`: the message was refused before sending.
  * - `mail_rejected`: the provider refused it (4xx other than 429); retrying will not help.
- * - `mail_unavailable`: rate limit, provider error, timeout or network failure; retry later. A
- *   timeout may hide a send that went through, so a retry can deliver the message twice.
+ * - `mail_unconfirmed`: the provider accepted the request (2xx) but its answer is unreadable or has
+ *   no ids. The message may be on its way, so it is not retried.
+ * - `mail_unavailable`: rate limit, provider error, redirect, timeout or network failure; retry
+ *   later. A timeout may hide a send that went through, so a retry can deliver the message twice.
  */
 export class MailError extends Error {
-  readonly code: 'mail_invalid' | 'mail_rejected' | 'mail_unavailable';
+  readonly code: 'mail_invalid' | 'mail_rejected' | 'mail_unconfirmed' | 'mail_unavailable';
   readonly retryable: boolean;
   constructor(code: MailError['code'], detail: string) {
     super(`${code}: ${detail}`);
@@ -69,6 +71,8 @@ export async function postJson(
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
+      // A redirect would resend the message, and any credential header, to wherever it points.
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
@@ -82,6 +86,6 @@ export async function postJson(
   try {
     return await response.json();
   } catch {
-    throw new MailError('mail_unavailable', 'unreadable answer from the provider');
+    throw new MailError('mail_unconfirmed', 'unreadable answer from the provider');
   }
 }

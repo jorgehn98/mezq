@@ -35,7 +35,7 @@ export function mailpitMailer(options: MailpitOptions): Mailer {
         timeoutMs,
       );
       const id = (answer as { ID?: unknown } | null)?.ID;
-      if (typeof id !== 'string') throw new MailError('mail_unavailable', 'answer without a message id');
+      if (typeof id !== 'string') throw new MailError('mail_unconfirmed', 'answer without a message id');
       return { ids: [id] };
     },
   };
