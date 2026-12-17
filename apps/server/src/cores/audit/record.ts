@@ -94,7 +94,8 @@ export async function record<DB>(trx: Transaction<DB>, event: AuditEvent): Promi
     .values({ organization_id: organizationId, seq: 0, hash: GENESIS_HASH })
     .onConflict((oc) => oc.column('stream_id').doNothing())
     .execute();
-  // A writer that lost the insert race waits here for the winner's commit, then reads its head.
+  // A writer that lost the race to create the head waited in the insert above until the winner
+  // committed; here each writer waits for the current holder of the head (AUD-D2).
   const head = await db
     .selectFrom('chain_heads')
     .select(['seq', 'hash'])

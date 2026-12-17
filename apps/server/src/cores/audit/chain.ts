@@ -37,7 +37,7 @@ export interface ChainedEvent {
 }
 
 /**
- * The chain link of decision 0008: `hash = SHA-256(JCS(event) ‖ prev_hash)`, where the event is every
+ * The chain link of decision 0008 (AUD-D1): `hash = SHA-256(JCS(event) ‖ prev_hash)`, where the event is every
  * hashed column above and prev_hash is the previous event's hash in lowercase hex (GENESIS_HASH for
  * the first). The one definition record(), the export and the verification share.
  */
