@@ -14,7 +14,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Identity, Refusal } from '../cores/identity/index.ts';
-import { clearSessionCookie, requestContext, requireSession, sessionToken, setSessionCookie, type SessionEnv } from './session.ts';
+import { clearSessionCookie, requireSession, sessionToken, setSessionCookie, type SessionEnv } from './session.ts';
 
 type Schema<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
 
@@ -45,9 +45,9 @@ function refused(c: Context, refusal: Refusal) {
  * /api/auth (decision 0013): the login steps, the session, logout, recovery and password change.
  * Every answer is `no-store`; refusals are generic (contracts' AuthErrorCode).
  */
-export function authRoutes(identity: Identity, ipHeader: string | undefined): Hono<SessionEnv> {
+export function authRoutes(identity: Identity): Hono<SessionEnv> {
   const auth = new Hono<SessionEnv>();
-  const ctxOf = (c: Context) => requestContext(c, ipHeader);
+  const ctxOf = (c: Context<SessionEnv>) => c.get('ctx');
   auth.use(bodyLimit({ maxSize: 16 * 1024, onError: (c) => fail(c, 'invalid_request', 413) }));
   auth.use(async (c, next) => {
     await next();
@@ -88,8 +88,10 @@ export function authRoutes(identity: Identity, ipHeader: string | undefined): Ho
     return c.body(null, 204);
   });
 
-  auth.get('/session', requireSession(identity, ipHeader, ['mfa_enroll', 'mfa_verify', 'active']), (c) => {
+  auth.get('/session', requireSession(identity, ['mfa_enroll', 'mfa_verify', 'active']), (c) => {
     const s = c.get('session');
+    // Between password and TOTP nothing of the profile is shown (IDN-D4).
+    if (s.state !== 'active') return c.json<SessionResponse>({ state: s.state, expiresAt: s.expiresAt.toISOString() });
     return c.json<SessionResponse>({
       state: s.state,
       user: s.user,
@@ -115,10 +117,10 @@ export function authRoutes(identity: Identity, ipHeader: string | undefined): Ho
       return c.body(null, 204);
     }
     if (result.error === 'too_many_attempts') return refused(c, result);
-    return result.error === 'weak_password' ? fail(c, 'weak_password', 422) : fail(c, 'invalid_recovery', 400);
+    return result.error === 'invalid_recovery' ? fail(c, 'invalid_recovery', 400) : fail(c, result.error, 422);
   });
 
-  auth.post('/password', requireSession(identity, ipHeader), async (c) => {
+  auth.post('/password', requireSession(identity), async (c) => {
     const body = await readBody(c, passwordChangeRequest);
     if (!body) return fail(c, 'invalid_request', 400);
     const result = await identity.changePassword(c.get('session').user.id, body.currentPassword, body.newPassword, body.code, ctxOf(c));
@@ -126,7 +128,9 @@ export function authRoutes(identity: Identity, ipHeader: string | undefined): Ho
       clearSessionCookie(c);
       return c.body(null, 204);
     }
-    return result.error === 'weak_password' ? fail(c, 'weak_password', 422) : refused(c, result);
+    if (result.error === 'weak_password' || result.error === 'same_password') return fail(c, result.error, 422);
+    // What is left is a refusal; TypeScript does not narrow a member whose error is a union of literals.
+    return refused(c, result as Refusal);
   });
 
   return auth;

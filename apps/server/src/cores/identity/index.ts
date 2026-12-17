@@ -8,6 +8,7 @@ export {
   LOCKED_MAIL_JOB,
   PENDING_MS,
   RECOVERY_MAIL_JOB,
+  SYNC_BAN_JOB,
   type Identity,
   type IdentityOptions,
   type Refusal,

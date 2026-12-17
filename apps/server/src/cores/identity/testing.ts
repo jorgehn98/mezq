@@ -5,7 +5,7 @@ import pg from 'pg';
 import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { urls } from '../../kernel/testing/db.ts';
-import { accountKey } from './guards.ts';
+import { accountKey, ipGuardKey } from './guards.ts';
 
 // Helpers for the identity tests (here and in the http composition): TOTP codes, and direct access
 // to identity's tables as the owner, to move time forward or read state the channels do not expose.
@@ -117,3 +117,81 @@ export const endReasons = (userId: string) =>
       (r) => r.end_reason,
     ),
   );
+/** Sets the account's consecutive failures, with the last one an hour ago (no delay pending). */
+export const setFailures = (email: string, failures: number) =>
+  asOwner((db) =>
+    db
+      .insertInto('login_guards')
+      .values({ key: accountKey(email), failures, last_failure_at: sql<Date>`now() - interval '1 hour'` })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ failures, last_failure_at: sql<Date>`now() - interval '1 hour'` }))
+      .execute(),
+  );
+
+/** Failures counted for the client network of `ip`. */
+export const ipFailures = (ip: string | null) =>
+  asOwner(async (db) => (await db.selectFrom('login_guards').select('failures').where('key', '=', ipGuardKey(ip)).executeTakeFirst())?.failures ?? 0);
+
+/** Holds a transaction open as the owner after running `statements`, until `end()` commits it. */
+async function holding(statements: [string, unknown[]][]) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  await client.query('begin');
+  for (const [text, values] of statements) await client.query(text, values);
+  return {
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
+}
+
+/** Locks the account's guard row, as a concurrent login would, until `end()`. */
+export const holdAccountLock = async (email: string) => {
+  await asOwner((db) => db.insertInto('login_guards').values({ key: accountKey(email) }).onConflict((oc) => oc.column('key').doNothing()).execute());
+  return holding([['select 1 from identity.login_guards where key = $1 for update', [accountKey(email)]]]);
+};
+
+/** Ends the user's open sessions (a logout, or a revocation with `locking`) in a transaction left open until `end()`. */
+export const holdSessionEnd = (userId: string, locking = false) =>
+  holding([
+    ...(locking ? [["update identity.users set status = 'locked' where id = $1", [userId]] as [string, unknown[]]] : []),
+    ["update identity.sessions set ended_at = now(), end_reason = 'logout' where user_id = $1 and ended_at is null", [userId]],
+  ]);
+
+/** Marks an MFA change in progress on the account, as a concurrent request holding the lease would. */
+export const holdMfaLease = (userId: string) =>
+  asOwner((db) =>
+    db
+      .updateTable('users')
+      .set({ mfa_lease: sql<string>`gen_random_uuid()`, mfa_lease_until: sql<Date>`now() + interval '1 minute'` })
+      .where('id', '=', userId)
+      .execute(),
+  );
+
+/** Waits until at least `count` mezq_app statements wait on a row lock. */
+export async function lockWaiters(count: number): Promise<void> {
+  const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  try {
+    for (let tries = 0; tries < 200; tries++) {
+      const { rows } = await pool.query<{ n: number }>(
+        "select count(*)::int as n from pg_stat_activity where usename = 'mezq_app' and wait_event_type = 'Lock'",
+      );
+      if ((rows[0]?.n ?? 0) >= count) return;
+      await sleep(25);
+    }
+    throw new Error(`fewer than ${count} statements waiting on a lock`);
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Supabase Auth sessions of the user still open in the local stack. */
+export async function supabaseSessions(userId: string): Promise<number> {
+  const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  try {
+    const { rows } = await pool.query<{ n: number }>('select count(*)::int as n from auth.sessions where user_id = $1', [userId]);
+    return rows[0]?.n ?? 0;
+  } finally {
+    await pool.end();
+  }
+}

@@ -1,7 +1,17 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
-import { POLL_HEADER } from '@mezq/contracts/auth';
-import { accountFailures, ageSessions, elapseDelay, endReasons, idleSessions, openSessions, totpCodes } from '../cores/identity/testing.ts';
+import { POLL_HEADER, REQUEST_ID_HEADER } from '@mezq/contracts/auth';
+import {
+  accountFailures,
+  ageSessions,
+  elapseDelay,
+  endReasons,
+  idleSessions,
+  ipFailures,
+  openSessions,
+  supabaseSessions,
+  totpCodes,
+} from '../cores/identity/testing.ts';
 import { browser, enrolledUser, harness, newUser, ORIGIN, signIn } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
@@ -22,7 +32,11 @@ describe('login with mandatory TOTP', () => {
     expect(login.headers.get('cache-control')).toBe('no-store');
     const pending = b.cookie;
 
-    expect(await b.call('GET', '/api/auth/session')).toMatchObject({ status: 200, body: { state: 'mfa_enroll', user: { email: user.email } } });
+    // Between password and TOTP the session shows its state and expiry, nothing of the profile.
+    const pendingView = await b.call('GET', '/api/auth/session');
+    expect(pendingView.status).toBe(200);
+    expect(Object.keys(pendingView.body ?? {}).sort()).toEqual(['expiresAt', 'state']);
+    expect(pendingView.body?.state).toBe('mfa_enroll');
     // A pending session reaches nothing but the enrollment routes.
     expect((await b.call('GET', '/api/anything')).status).toBe(403);
     expect((await b.call('POST', '/api/auth/password', { currentPassword: 'x', newPassword: 'y'.repeat(12), code: '123456' })).status).toBe(403);
@@ -56,6 +70,9 @@ describe('login with mandatory TOTP', () => {
     await signIn({ ...user, code: () => Promise.resolve(reused) }, b);
     await b.call('POST', '/api/auth/logout');
     expect(await b.call('POST', '/api/auth/login', { email: user.email, password: user.password })).toMatchObject({ body: { state: 'mfa_verify' } });
+    expect((await b.call('GET', '/api/anything')).status).toBe(403);
+    expect(await b.call('GET', '/api/auth/session')).toMatchObject({ status: 200, body: { state: 'mfa_verify' } });
+    expect((await b.call('GET', '/api/auth/session')).body).not.toHaveProperty('user');
     expect(await b.call('POST', '/api/auth/mfa/verify', { code: reused })).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
     expect(b.cookie).toBeDefined();
     expect((await b.call('GET', '/api/auth/session')).body?.state).toBe('mfa_verify');
@@ -89,6 +106,18 @@ describe('login with mandatory TOTP', () => {
   });
 });
 
+describe('client IP', () => {
+  it('trusts only a single address in the proxy header, and counts any other request under one unknown key', async () => {
+    const user = await newUser(h);
+    const before = await ipFailures(null);
+    const listed = browser(h.app, '192.0.2.1, 198.51.100.2');
+    expect((await listed.call('POST', '/api/auth/login', { email: user.email, password: 'wrong password!!' })).status).toBe(401);
+    expect(await ipFailures(null)).toBe(before + 1);
+    const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
+    expect(failed?.ip).toBeNull();
+  });
+});
+
 describe('CSRF', () => {
   const login = (headers: Record<string, string>) =>
     browser(h.app).call('POST', '/api/auth/login', { email: 'a@example.test', password: 'whatever!!!!' }, headers);
@@ -118,11 +147,13 @@ describe('session lifetime', () => {
     await idleSessions(user.id, 14);
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(200);
     await idleSessions(user.id, 15);
-    expect(await user.browser.call('GET', '/api/anything')).toMatchObject({ status: 401, body: { error: 'unauthenticated' } });
+    const ended = await user.browser.call('GET', '/api/anything');
+    expect(ended).toMatchObject({ status: 401, body: { error: 'unauthenticated' } });
     expect(user.browser.cookie).toBeUndefined();
     expect(await endReasons(user.id)).toEqual(['rotated', 'idle']);
     const expired = (await platformEventsAbout(user.id)).at(-1);
-    expect(expired).toMatchObject({ action: 'identity.session.expired', new_values: { cause: 'idle' } });
+    // The event carries the id of the request that found the session idle, which that request answered with.
+    expect(expired).toMatchObject({ action: 'identity.session.expired', new_values: { cause: 'idle' }, request_id: ended.headers.get(REQUEST_ID_HEADER) });
   });
 
   it('does not count a poll as activity', async () => {
@@ -202,7 +233,8 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     const failed = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.reauth.failed');
     expect(failed.map((e) => e.new_values)).toEqual([{ stage: 'totp' }, { stage: 'password' }]);
     expect(failed[0]?.ip).toBe('192.0.2.44');
-    // The Supabase sessions it opened are all closed: Mezq keeps none.
+    // Mezq kept its own session only, and every Supabase session the checks opened is closed.
     expect(await openSessions(user.id)).toHaveLength(1);
+    expect(await supabaseSessions(user.id)).toBe(0);
   });
 });

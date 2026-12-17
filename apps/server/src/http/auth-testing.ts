@@ -7,7 +7,7 @@ import { startJobWorker } from '../kernel/jobs/worker.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
 import { createApp } from './app.ts';
-import { SESSION_COOKIE } from './session.ts';
+import { SESSION_COOKIE, type SessionEnv } from './session.ts';
 
 // Helpers for the HTTP tests of the identity routes: the app on the local stack (real Supabase Auth,
 // Postgres and Mailpit), browsers that keep their cookie, and users at each step of the login.
@@ -16,7 +16,7 @@ export const ORIGIN = 'https://mezq.test';
 export const PASSWORD = 'una frase de paso larga 1';
 
 export interface Harness {
-  app: Hono;
+  app: Hono<SessionEnv>;
   identity: Identity;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
@@ -25,12 +25,19 @@ export interface Harness {
   end: () => Promise<void>;
 }
 
-export function harness(options: { failureFloorMs?: number } = {}): Harness {
+export interface HarnessOptions {
+  failureFloorMs?: number;
+  /** Answers some calls to Auth instead of Auth (by URL path), to simulate an incident. */
+  fault?: (path: string) => Response | undefined;
+}
+
+export function harness(options: HarnessOptions = {}): Harness {
   const pool = new pg.Pool({ connectionString: urls.app, max: 8 });
   let calls = 0;
   const counting: typeof fetch = (input, init) => {
     calls += 1;
-    return fetch(input, init);
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return Promise.resolve(options.fault?.(url.pathname) ?? fetch(input, init));
   };
   const identity = createIdentity({
     pool,
@@ -56,8 +63,8 @@ export function harness(options: { failureFloorMs?: number } = {}): Harness {
   };
 }
 
-/** A documentation-range IPv6 address of its own, so tests never share an IP guard. */
-export const randomIp = () => `2001:db8::${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}`;
+/** A documentation-range IPv6 address in a /64 of its own (the IP guard counts per /64), so tests never share an IP guard. */
+export const randomIp = () => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`;
 
 export interface Answer {
   status: number;
@@ -66,7 +73,7 @@ export interface Answer {
 }
 
 /** A browser on Mezq's origin: same-origin JSON requests that carry and update the session cookie. */
-export function browser(app: Hono, ip = randomIp()) {
+export function browser(app: Hono<SessionEnv>, ip = randomIp()) {
   let cookie: string | undefined;
   return {
     get cookie() {

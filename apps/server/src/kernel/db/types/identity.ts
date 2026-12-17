@@ -49,6 +49,8 @@ export interface Users {
   email: string;
   id: string;
   locale: string;
+  mfa_lease: string | null;
+  mfa_lease_until: Timestamp | null;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
 }

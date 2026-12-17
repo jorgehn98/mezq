@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { delaySeconds, retryAfter, type Guard } from './guards.ts';
+import { delaySeconds, ipGuardKey, retryAfter, type Guard } from './guards.ts';
 
 describe('login guard delays (IDN-D5)', () => {
   it('make an account wait 1, 2 and 4 s from its second consecutive failure', () => {
@@ -19,5 +19,16 @@ describe('login guard delays (IDN-D5)', () => {
     const ip: Guard = { key: 'ip:x', kind: 'ip', failures: 20, lastFailureAt: ago(60_000) };
     expect(retryAfter(ip, at)).toBe(452);
     expect(retryAfter({ ...ip, lastFailureAt: ago(15 * 60_000 + 1) }, at)).toBe(0);
+  });
+});
+
+describe('network guard keys', () => {
+  it('count IPv6 clients per /64, IPv4-mapped addresses as IPv4, and requests without an IP under one key', () => {
+    expect(ipGuardKey('2001:DB8:0:0:1::1')).toBe(ipGuardKey('2001:db8::ffff:2'));
+    expect(ipGuardKey('2001:db8:0:1::1')).not.toBe(ipGuardKey('2001:db8::1'));
+    expect(ipGuardKey('::ffff:192.0.2.1')).toBe(ipGuardKey('192.0.2.1'));
+    expect(ipGuardKey('192.0.2.1')).not.toBe(ipGuardKey('192.0.2.2'));
+    expect(ipGuardKey(null)).toMatch(/^ip:[0-9a-f]{64}$/);
+    expect(ipGuardKey(null)).not.toBe(ipGuardKey('0.0.0.0'));
   });
 });

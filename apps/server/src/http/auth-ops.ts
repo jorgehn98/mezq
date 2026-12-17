@@ -2,7 +2,7 @@ import { reasonRequest, type OperatorCommandResponse } from '@mezq/contracts/aut
 import { Hono, type Context } from 'hono';
 import type { Identity } from '../cores/identity/index.ts';
 import { fail, readBody } from './auth.ts';
-import { requestContext, requireSession, type SessionEnv } from './session.ts';
+import { requireSession, type SessionEnv } from './session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -11,9 +11,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * reason. Only an active session of a user listed in identity.platform_operators gets through.
  * An organization administrator's unlock is composed with organizations (T08) on the same channel.
  */
-export function identityOpsRoutes(identity: Identity, ipHeader: string | undefined): Hono<SessionEnv> {
+export function identityOpsRoutes(identity: Identity): Hono<SessionEnv> {
   const ops = new Hono<SessionEnv>();
-  ops.use(requireSession(identity, ipHeader));
+  ops.use(requireSession(identity));
   ops.use(async (c, next) => {
     if (!(await identity.isOperator(c.get('session').user.id))) return fail(c, 'forbidden', 403);
     c.header('Cache-Control', 'no-store');
@@ -28,13 +28,14 @@ export function identityOpsRoutes(identity: Identity, ipHeader: string | undefin
     if (!UUID.test(userId)) return fail(c, 'not_found', 404);
     const { user } = c.get('session');
     const actor = { userId: user.id, name: user.displayName, email: user.email, role: 'operator' };
-    return { userId, reason: body.reason, actor, ctx: requestContext(c, ipHeader) };
+    return { userId, reason: body.reason, actor, ctx: c.get('ctx') };
   }
 
   ops.post('/users/:userId/unlock', async (c) => {
     const input = await commandInput(c);
     if (input instanceof Response) return input;
     const status = await identity.unlockAccount(input.actor, input.userId, input.reason, input.ctx);
+    if (status === 'invalid_reason') return fail(c, 'invalid_request', 400);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<OperatorCommandResponse>({ status });
   });
 
@@ -42,6 +43,8 @@ export function identityOpsRoutes(identity: Identity, ipHeader: string | undefin
     const input = await commandInput(c);
     if (input instanceof Response) return input;
     const status = await identity.resetMfa(input.actor, input.userId, input.reason, input.ctx);
+    if (status === 'invalid_reason') return fail(c, 'invalid_request', 400);
+    if (status === 'busy') return fail(c, 'conflict', 409);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<OperatorCommandResponse>({ status });
   });
 

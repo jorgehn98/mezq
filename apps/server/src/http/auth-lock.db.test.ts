@@ -1,3 +1,4 @@
+import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
@@ -35,7 +36,8 @@ describe('account lock', () => {
       expect(await userStatus(user.id)).toBe('active');
     }
     await elapseDelay(user.email);
-    expect(await login(attacker, user.email, 'wrong password 5')).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    const fifth = await login(attacker, user.email, 'wrong password 5');
+    expect(fifth).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
 
     expect(await userStatus(user.id)).toBe('locked');
     expect(await banned(user.id)).toBe(true);
@@ -51,6 +53,10 @@ describe('account lock', () => {
     const events = await platformEventsAbout(user.id);
     expect(events.filter((e) => e.action === 'identity.login.failed')).toHaveLength(5);
     expect(events.at(-1)).toMatchObject({ action: 'identity.account.locked', actor_role: 'system', new_values: { failures: 5 } });
+    // Both events of the fifth attempt carry the one id that request answered with.
+    const requestId = fifth.headers.get(REQUEST_ID_HEADER);
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(events.slice(-2).map((e) => e.request_id)).toEqual([requestId, requestId]);
     const mail = await h.runJobs(async () => {
       for (;;) {
         const [found] = await mailsTo(user.email);
@@ -150,6 +156,36 @@ describe('the operator', () => {
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
     expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_enroll');
     expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.mfa.reset', new_values: { factors: 1 }, actor_role: 'operator' });
+  });
+});
+
+describe('the reason of an operator command', () => {
+  const factors = async (userId: string) => {
+    const admin = createClient(auth.url, auth.secretKey, { auth: { persistSession: false, autoRefreshToken: false } }).auth.admin;
+    return (await admin.mfa.listFactors({ userId })).data?.factors.length;
+  };
+
+  it('is checked before anything changes: a reason the audit cannot store leaves factor, sessions and trail as they were', async () => {
+    const user = await enrolledUser(h);
+    const operator = await enrolledUser(h);
+    await makeOperator(operator.id);
+    const path = `/api/ops/identity/users/${user.id}/mfa/reset`;
+    for (const reason of ['con\u0000nulo', 'dos\nlíneas', 'suelto \ud800', 'x'.repeat(501)]) {
+      expect(await operator.browser.call('POST', path, { reason })).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
+    }
+    // The channel itself refuses it too, for callers outside HTTP (organizations, T08).
+    const actor = { userId: operator.id, name: 'Op', email: operator.email, role: 'operator' };
+    expect(await h.identity.resetMfa(actor, user.id, 'con\u0000nulo', { ip: null, requestId: null })).toBe('invalid_reason');
+    expect(await h.identity.unlockAccount(actor, user.id, ' \u0007 ', { ip: null, requestId: null })).toBe('invalid_reason');
+    expect(await factors(user.id)).toBe(1);
+    expect(await openSessions(user.id)).toHaveLength(1);
+    expect((await platformEventsAbout(user.id)).map((e) => e.action)).not.toContain('identity.mfa.reset');
+
+    // A valid reason is stored normalized (NFC) and trimmed.
+    expect((await operator.browser.call('POST', path, { reason: '  Cafe\u0301 perdido  ' })).status).toBe(200);
+    expect(await factors(user.id)).toBe(0);
+    expect(await openSessions(user.id)).toEqual([]);
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.mfa.reset', reason: 'Caf\u00e9 perdido', new_values: { factors: 1 } });
   });
 });
 

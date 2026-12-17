@@ -41,8 +41,11 @@ export interface AuthSession {
    * user. False for a wrong or expired code.
    */
   upgrade(factorId: string, code: string): Promise<boolean>;
-  /** Sets the password (the session must be aal2 when the user has TOTP). */
-  setPassword(password: string): Promise<'ok' | 'weak_password'>;
+  /**
+   * Sets the password (the session must be aal2 when the user has TOTP). Auth then signs every
+   * other session of the user out in the same transaction (`LogoutAllExceptMe`, GoTrue v2.199).
+   */
+  setPassword(password: string): Promise<'ok' | 'weak_password' | 'same_password'>;
   /** Revokes this session (`local`) or every session of the user (`global`). */
   signOut(scope: 'local' | 'global'): Promise<void>;
 }
@@ -130,6 +133,7 @@ export function authGateway(config: AuthConfig) {
         const { error } = await client.updateUser({ password });
         if (!error) return 'ok';
         if (isAuthApiError(error) && error.code === 'weak_password') return 'weak_password';
+        if (isAuthApiError(error) && error.code === 'same_password') return 'same_password';
         return unavailable(error);
       },
       async signOut(scope) {
@@ -140,10 +144,14 @@ export function authGateway(config: AuthConfig) {
   }
 
   return {
-    /** Opens an aal1 session, or null when Auth refuses the email and password (or the user is banned). */
-    async signInWithPassword(email: string, password: string, ip: string | null): Promise<AuthSession | null> {
+    /**
+     * Opens an aal1 session; null when Auth refuses the email and password; `banned` when Auth bars
+     * the user, which it answers before checking the password, so it says nothing about the secret.
+     */
+    async signInWithPassword(email: string, password: string, ip: string | null): Promise<AuthSession | null | 'banned'> {
       const client = userClient(ip);
       const { data, error } = await client.signInWithPassword({ email, password });
+      if (isAuthApiError(error) && error.code === 'user_banned') return 'banned';
       if (error) return refused(error) ? null : unavailable(error);
       return session(client, data.user.id, data.session.access_token, verifiedTotp(data.user));
     },

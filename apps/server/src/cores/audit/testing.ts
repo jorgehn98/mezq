@@ -53,7 +53,7 @@ export async function platformEventsAbout(id: string) {
   try {
     return await schemaDb<AuditDB>(owner, 'audit')
       .selectFrom('events')
-      .select(['action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'new_values', 'reason', 'ip', 'session_ref'])
+      .select(['action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'new_values', 'reason', 'ip', 'session_ref', 'request_id'])
       .where('stream_id', '=', 'platform')
       .where((w) =>
         UUID.test(id) ? w.or([w('actor_user_id', '=', id), w('object_id', '=', id)]) : w(sql<string>`new_values ->> 'email_hash'`, '=', id),

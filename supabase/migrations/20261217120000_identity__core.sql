@@ -13,6 +13,11 @@ create table identity.users (
   display_name text not null check (btrim(display_name) <> ''),
   locale text not null check (locale in ('es', 'en')),
   status text not null default 'active' check (status in ('active', 'locked', 'deactivated')),
+  -- A TOTP enrollment, the verification of a new factor or an MFA reset in progress holds this
+  -- lease while it calls Auth, so two of them never interleave on one account (IDN-D12).
+  mfa_lease uuid,
+  mfa_lease_until timestamptz(3),
+  check ((mfa_lease is null) = (mfa_lease_until is null)),
   created_at timestamptz(3) not null default now(),
   updated_at timestamptz(3) not null default now()
 );

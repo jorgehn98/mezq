@@ -39,8 +39,21 @@ export type RecoveryConfirmRequest = z.infer<typeof recoveryConfirmRequest>;
 export const passwordChangeRequest = z.strictObject({ currentPassword: anyPassword, newPassword, code: totpCode });
 export type PasswordChangeRequest = z.infer<typeof passwordChangeRequest>;
 
+/**
+ * An audited reason (Annex 11): NFC-normalized, trimmed, 1 to 500 characters, one line of text. No
+ * control characters (Postgres refuses \u0000) and no lone surrogates (the audit hash cannot cover
+ * them), so the audit event can always be written once the command has run.
+ */
+export const reasonText = z
+  .string()
+  .normalize('NFC')
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates');
+
 /** Body of the operator's unlock and MFA reset commands: the reason is mandatory and audited. */
-export const reasonRequest = z.strictObject({ reason: z.string().trim().min(1).max(500) });
+export const reasonRequest = z.strictObject({ reason: reasonText });
 export type ReasonRequest = z.infer<typeof reasonRequest>;
 
 /** `mfa_enroll` and `mfa_verify` are pending: only the MFA routes answer them. */
@@ -52,18 +65,26 @@ export type AuthStepResponse = { state: SessionState };
 /** Body of `POST /api/auth/mfa/enroll`: the QR code as an SVG data URI, and the secret for manual entry. */
 export type MfaEnrollResponse = { qrCode: string; secret: string; uri: string };
 
-/** Body of `GET /api/auth/session`. Times are ISO 8601 UTC. */
-export type SessionResponse = {
-  state: SessionState;
-  user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };
-  /** When the session ends without activity. */
-  idleExpiresAt: string;
-  /** When the session ends regardless of activity. */
-  expiresAt: string;
-};
+/**
+ * Body of `GET /api/auth/session`. Times are ISO 8601 UTC. A pending session (between password and
+ * TOTP) gets only its state and expiry: the profile is shown to an active session alone.
+ */
+export type SessionResponse =
+  | { state: 'mfa_enroll' | 'mfa_verify'; expiresAt: string }
+  | {
+      state: 'active';
+      user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };
+      /** When the session ends without activity. */
+      idleExpiresAt: string;
+      /** When the session ends regardless of activity. */
+      expiresAt: string;
+    };
 
 /** Body of a successful operator command on an account. */
 export type OperatorCommandResponse = { status: 'unlocked' | 'not_locked' | 'reset' };
+
+/** Response header carrying the request's id, the same one its audit events hold. */
+export const REQUEST_ID_HEADER = 'x-request-id';
 
 /**
  * Error bodies. Login, MFA, recovery and password answers are generic on purpose: they never
@@ -75,6 +96,8 @@ export type AuthErrorCode =
   | 'too_many_attempts'
   | 'invalid_recovery'
   | 'weak_password'
+  | 'same_password'
+  | 'conflict'
   | 'unauthenticated'
   | 'forbidden'
   | 'not_found'
