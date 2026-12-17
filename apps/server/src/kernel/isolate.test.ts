@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { IsolateError, runIsolated } from './isolate.ts';
 
 const tasks = new URL('./testing/isolate-tasks.ts', import.meta.url);
-const limits = { memoryMb: 32, timeoutMs: 10_000 };
+const limits = { memoryMb: 32, timeoutMs: 10_000, maxInputBytes: 1024 * 1024, maxOutputBytes: 1024 * 1024 };
 const failure = (promise: Promise<unknown>) =>
   promise.then(
     () => 'resolved',
@@ -37,6 +37,21 @@ describe('runIsolated', () => {
     await expect(running).rejects.toThrow('lease lost');
   });
 
+  it('gives the task none of the server’s environment, its secrets included', async () => {
+    process.env.MEZQ_TEST_SECRET = 'not for tasks';
+    try {
+      expect(await runIsolated(tasks, { task: 'env' }, limits)).toEqual([]);
+    } finally {
+      delete process.env.MEZQ_TEST_SECRET;
+    }
+  });
+
+  it('refuses an input or a result past its size limit', async () => {
+    const text = 'x'.repeat(2 * 1024 * 1024);
+    expect(await failure(runIsolated(tasks, { task: 'echo', text }, limits))).toEqual({ code: 'isolate_input_too_large', message: 'isolate_input_too_large' });
+    expect(await failure(runIsolated(tasks, { task: 'big' }, limits))).toEqual({ code: 'isolate_output_too_large', message: 'isolate_output_too_large' });
+  });
+
   it('passes on a safe error code of the task, never its message', async () => {
     expect(await failure(runIsolated(tasks, { task: 'coded', text: 'Patient John Doe' }, limits))).toEqual({ code: 'pdf_encrypted', message: 'pdf_encrypted' });
     expect(await failure(runIsolated(tasks, { task: 'uncoded', text: 'John Doe' }, limits))).toEqual({ code: 'isolate_failed', message: 'isolate_failed' });
@@ -46,7 +61,7 @@ describe('runIsolated', () => {
     // A process of its own: its stdout and stderr are what would reach the logs.
     const script = `
       import { runIsolated } from ${JSON.stringify(new URL('./isolate.ts', import.meta.url).href)};
-      console.log(await runIsolated(new URL(${JSON.stringify(tasks.href)}), { task: 'chatty', text: 'John Doe' }, { memoryMb: 32, timeoutMs: 10000 }));`;
+      console.log(await runIsolated(new URL(${JSON.stringify(tasks.href)}), { task: 'chatty', text: 'John Doe' }, { memoryMb: 32, timeoutMs: 10000, maxInputBytes: 1048576, maxOutputBytes: 1048576 }));`;
     const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8' });
     expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: 'done\n', stderr: '' });
   });

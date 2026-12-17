@@ -13,6 +13,10 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       const kept: string[] = [];
       for (let i = 0; ; i++) kept.push(`${i}`.repeat(1000));
     }
+    case 'env':
+      return Object.keys(process.env);
+    case 'big':
+      return 'x'.repeat(2 * 1024 * 1024);
     case 'spin':
       for (;;);
     case 'coded':
