@@ -3,10 +3,11 @@
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
   "migrator": "postgres",
+  "extensions": ["pg_stat_statements", "pgcrypto", "uuid-ossp", "vector"],
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withUser/withTenant, jobs, clock, canonical hash, mail and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"],

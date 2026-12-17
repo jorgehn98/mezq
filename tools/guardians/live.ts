@@ -21,6 +21,8 @@ export const LIVE_RULES = [
   'live-unowned-role',
   'live-foreign-trigger',
   'live-security-definer',
+  'live-platform-grant',
+  'live-unlisted-extension',
 ] as const;
 
 export const isLiveRule = (rule: string) => (LIVE_RULES as readonly string[]).includes(rule);
@@ -145,6 +147,32 @@ const TRIGGERS = `
     join pg_proc p on p.oid = t.tgfoid join pg_namespace fn on fn.oid = p.pronamespace
    where not t.tgisinternal and tn.nspname <> fn.nspname and (tn.nspname = any($1) or fn.nspname = any($1))`;
 
+// What Mezq's roles hold, granted by name, on the platform schemas and on their tables, columns and
+// functions. owners.json cannot declare these (they are no owner's), so each one is a ratchet entry.
+const PLATFORM_ACL = `
+  with platform as (select unnest($1::text[]) as nspname),
+  acl as (
+    select 'schema ' || n.nspname as object, a.grantee, a.privilege_type, a.is_grantable
+      from pg_namespace n join platform p using (nspname), aclexplode(n.nspacl) a
+    union all
+    select n.nspname || '.' || c.relname, a.grantee, a.privilege_type, a.is_grantable
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace join platform p using (nspname), aclexplode(c.relacl) a
+    union all
+    select n.nspname || '.' || c.relname || '.' || t.attname, a.grantee, a.privilege_type, a.is_grantable
+      from pg_attribute t join pg_class c on c.oid = t.attrelid join pg_namespace n on n.oid = c.relnamespace
+      join platform p using (nspname), aclexplode(t.attacl) a
+     where not t.attisdropped
+    union all
+    select n.nspname || '.' || p2.proname || '(' || pg_get_function_identity_arguments(p2.oid) || ')', a.grantee, a.privilege_type, a.is_grantable
+      from pg_proc p2 join pg_namespace n on n.oid = p2.pronamespace join platform p using (nspname), aclexplode(p2.proacl) a
+  )
+  select r.rolname as role, object, lower(privilege_type) as privilege, is_grantable as grantable
+    from acl join pg_roles r on r.oid = acl.grantee where r.rolname like 'mezq%'`;
+
+// Extensions in Supabase's extensions schema: USAGE there reaches whatever they let PUBLIC run.
+const EXTENSIONS = `
+  select extname as name from pg_extension where extnamespace = 'extensions'::regnamespace`;
+
 const SECURITY_DEFINER = `
   select n.nspname as schema, n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as name
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
@@ -182,7 +210,9 @@ const policyShape = (p: PolicyDeclaration) =>
  * Checks the database `db` is connected to, as the migrator, against the owner map: grants and
  * policies match the declared ones exactly, no grant can be handed on, no default privilege reaches
  * anyone, tenant tables have row level security, the migrator owns every object of the declared
- * schemas, and every schema, object and `mezq_*` role belongs to an owner.
+ * schemas, every schema, object and `mezq_*` role belongs to an owner, Mezq's roles hold
+ * nothing on the platform schemas beyond the ratchet's exceptions (and nothing they could hand
+ * on), and the extensions schema holds only the extensions owners.json lists.
  */
 export async function checkLiveDatabase(db: Queryable, map: OwnerMap): Promise<Violation[]> {
   const owners = schemaOwners(map);
@@ -240,6 +270,14 @@ export async function checkLiveDatabase(db: Queryable, map: OwnerMap): Promise<V
   const triggers = await db.query<{ table_schema: string; table_name: string; function_name: string }>(TRIGGERS, [declared]);
   for (const r of triggers.rows) {
     out.push({ rule: 'live-foreign-trigger', from: ownerOf(r.table_schema), to: `${r.table_name} -> ${r.function_name}` });
+  }
+  for (const r of (await db.query<{ role: string; object: string; privilege: string; grantable: boolean }>(PLATFORM_ACL, [[...PLATFORM_SCHEMAS]])).rows) {
+    out.push({ rule: 'live-platform-grant', from: r.role, to: `${r.object} ${r.privilege}` });
+    if (r.grantable) out.push({ rule: 'live-grantable-privilege', from: r.role, to: `${r.object} ${r.privilege}` });
+  }
+  const allowed = new Set(map.extensions ?? []);
+  for (const { name } of (await db.query<{ name: string }>(EXTENSIONS)).rows) {
+    if (!allowed.has(name)) out.push({ rule: 'live-unlisted-extension', from: '-', to: name });
   }
   for (const r of (await db.query<{ schema: string; name: string }>(SECURITY_DEFINER, [declared])).rows) {
     out.push({ rule: 'live-security-definer', from: ownerOf(r.schema), to: r.name });

@@ -169,6 +169,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     const { orgId, userId } = scope(c);
     const filters = {
       actorUserId: query.actor,
+      actorRole: query.actorRole,
       action: query.action,
       objectType: query.objectType,
       objectId: query.objectId,

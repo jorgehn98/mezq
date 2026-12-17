@@ -1,0 +1,36 @@
+import { isolatedTask } from '../isolate.ts';
+
+// Tasks for the tests of runIsolated(); each test names the one it runs in the input.
+
+type Input = { task: string; text?: string };
+
+isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
+  switch (task) {
+    case 'echo':
+      return { upper: text?.toUpperCase(), bytes: new TextEncoder().encode(text) };
+    case 'heap': {
+      // Keeps every string reachable, so the heap only grows.
+      const kept: string[] = [];
+      for (let i = 0; ; i++) kept.push(`${i}`.repeat(1000));
+    }
+    case 'env':
+      return Object.keys(process.env);
+    case 'big':
+      return 'x'.repeat(2 * 1024 * 1024);
+    case 'spin':
+      for (;;);
+    case 'coded':
+      throw Object.assign(new Error(`could not parse ${text}`), { code: 'pdf_encrypted' });
+    case 'uncoded':
+      throw new Error(`Patient ${text} could not be parsed`);
+    case 'chatty':
+      console.log(`content: ${text}`);
+      console.error(`content: ${text}`);
+      return 'done';
+    case 'slow':
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return 'late';
+    default:
+      throw new Error('unknown task');
+  }
+});

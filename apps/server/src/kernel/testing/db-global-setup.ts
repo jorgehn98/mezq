@@ -1,5 +1,7 @@
 import pg from 'pg';
+import type { TestProject } from 'vitest/node';
 import { TENANT_PREDICATE } from '../tenant.ts';
+import { startClamd } from './clamd.ts';
 import { urls } from './db.ts';
 
 // `probe` is a minimal tenant table with the standard policy. It exists only while the database
@@ -31,7 +33,20 @@ async function run(sql: string): Promise<void> {
   }
 }
 
-export default async function setup(): Promise<() => Promise<void>> {
-  await run(PROBE);
-  return () => run('drop schema if exists probe cascade');
+export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const clamd = await startClamd();
+  try {
+    await run(PROBE);
+  } catch (error) {
+    clamd.stop();
+    throw error;
+  }
+  project.provide('clamdPort', clamd.port);
+  return async () => {
+    try {
+      await run('drop schema if exists probe cascade');
+    } finally {
+      clamd.stop();
+    }
+  };
 }

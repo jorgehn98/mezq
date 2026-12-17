@@ -49,6 +49,11 @@ export interface OwnerMap {
   tenantScope: string;
   /** The role that runs the migrations and owns every object of the declared schemas. */
   migrator: string;
+  /**
+   * Every extension allowed in Supabase's extensions schema: mezq_app holds USAGE there (decision
+   * 0014), which reaches whatever these extensions let PUBLIC run.
+   */
+  extensions?: string[];
   owners: Record<string, Owner>;
 }
 

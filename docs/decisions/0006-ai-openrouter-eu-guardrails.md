@@ -31,3 +31,9 @@ Elegida por el propietario: "OpenRouter Business UE", porque da acceso a modelos
 
 ## More information
 Verificado 2026-12-17: openrouter.ai/business/eu, openrouter.ai/docs/guides/features/guardrails, …/in-region-routing, …/routing/provider-selection, eu.openrouter.ai/api/v1/models y /embeddings/models. Incidente ZDR de noviembre de 2026 confirmado solo por fuentes secundarias. `[NEED: legal review]` del DPA de OpenRouter.
+
+## Precisiones de 0014 (2026-12-17)
+- Perfiles como código (`cores/ai/profiles.ts`), espejados con su hash en `ai.profiles`. Cada perfil fija modelo, proveedor, parámetros, precios máximos y la lista de ids de modelo aceptados en la respuesta, porque la respuesta de embeddings puede devolver el modelo sin calificar.
+- Una respuesta de un proveedor o un modelo no aceptado queda `rejected_route`: se registra su coste y no se usa el resultado.
+- Embeddings de 1024 dimensiones. Candidatos con ZDR en `eu.openrouter.ai` sin *safety retention*: `cohere/embed-v4`, `cohere/embed-multilingual-v3.0`, `amazon/titan-embed-text-v2` (Bedrock eu-west-1), `openai/text-embedding-3-large` y `-small` (Azure UE) y `mistralai/mistral-embed-2312`. Gemini queda fuera.
+- Presupuesto por organización en micro-USD enteros: se reserva el peor caso antes de enviar y se liquida con el coste real. En embeddings, un error después del envío se reintenta y queda registrado; en generación da `outcome_unknown`.

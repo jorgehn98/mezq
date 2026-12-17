@@ -7,7 +7,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
-import { claim, complete, enqueue, fail, heartbeat, release, type ClaimedJob } from './queue.ts';
+import { claim, complete, enqueue, fail, heartbeat, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
 const otherPool = new pg.Pool({ connectionString: urls.app });
@@ -210,5 +210,37 @@ describe('fail', () => {
     await expect(fail(kernel, job, { code: 'Patient John Doe not found', retryable: false })).rejects.toMatchObject({
       code: '23514',
     });
+  });
+});
+
+describe('reconcileFailures', () => {
+  const failOnError = (error: unknown) => {
+    throw error;
+  };
+
+  it('hands each failure to one reconciler at a time, even when several run at once', async () => {
+    const kind = newKind();
+    for (let i = 0; i < 6; i++) {
+      const { id } = await enqueueOne(kind);
+      await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unsupported_format' where id = $1", [id]);
+    }
+    const seen: string[] = [];
+    const slowly = async (job: { id: string }) => {
+      seen.push(job.id);
+      await sleep(30);
+    };
+    const counts = await Promise.all([reconcileFailures(kernel, kind, slowly, failOnError), reconcileFailures(otherKernel, kind, slowly, failOnError)]);
+    expect(counts[0] + counts[1]).toBe(6);
+    expect(new Set(seen).size).toBe(6);
+    expect(seen).toHaveLength(6);
+    expect(await reconcileFailures(kernel, kind, slowly, failOnError)).toBe(0);
+  });
+
+  it('leaves jobs that are queued, running or succeeded alone', async () => {
+    const kind = newKind();
+    for (let i = 0; i < 3; i++) await enqueueOne(kind);
+    expect(await complete(kernel, (await claim(kernel, kind, 60_000)) as ClaimedJob)).toBe(true);
+    expect(await claim(kernel, kind, 60_000)).toBeDefined(); // running; the third stays queued
+    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError)).toBe(0);
   });
 });

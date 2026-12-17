@@ -85,6 +85,8 @@ export type SessionResponse =
   | {
       state: 'active';
       user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };
+      /** Whether the account is a platform operator, which opens the operator console. */
+      isOperator: boolean;
       /** When the session ends without activity. */
       idleExpiresAt: string;
       /** When the session ends regardless of activity. */

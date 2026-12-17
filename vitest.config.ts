@@ -11,7 +11,7 @@ export default defineConfig({
         },
       },
       {
-        // Needs the local Supabase stack: `pnpm db:start`.
+        // Needs the local Supabase stack (`pnpm db:start`) and Docker: the global setup starts ClamAV.
         test: {
           name: 'db',
           include: ['apps/*/src/**/*.db.test.ts', 'tools/guardians/**/*.db.test.ts'],

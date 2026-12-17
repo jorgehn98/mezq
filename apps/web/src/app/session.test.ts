@@ -6,6 +6,7 @@ const NOW = Date.parse('2026-12-17T10:00:00.000Z');
 const active = (idle: string, end = '2026-12-17T20:00:00.000Z'): SessionResponse => ({
   state: 'active',
   user: { id: 'u', email: 'a@example.org', displayName: 'A', locale: 'es' },
+  isOperator: false,
   idleExpiresAt: idle,
   expiresAt: end,
 });

@@ -105,6 +105,10 @@ describe('an administrator', () => {
     expect(items[0]?.seq).toBeGreaterThan(items[1]?.seq ?? Infinity);
     expect((await auditor.browser.call('GET', `/api/orgs/${slug}/audit?action=organizations.organization.created`)).body).toMatchObject({ total: 1 });
     expect((await auditor.browser.call('GET', `/api/orgs/${slug}/audit?actor=nope`)).status).toBe(400);
+    const byOperator = await auditor.browser.call('GET', `/api/orgs/${slug}/audit?actorRole=operator`);
+    expect(byOperator.body?.total).toBeGreaterThan(0);
+    expect(new Set((byOperator.body?.items as { actor: { role: string } }[]).map((e) => e.actor.role))).toEqual(new Set(['operator']));
+    expect((await auditor.browser.call('GET', `/api/orgs/${slug}/audit?actorRole=superuser`)).status).toBe(400);
     const exported = await h.app.request(`/api/orgs/${slug}/audit/export?format=json&fromSeq=1&toSeq=2`, { headers: { cookie: `__Host-mezq_sid=${auditor.browser.cookie}` } });
     expect(exported.headers.get('x-audit-from-seq')).toBe('1');
     expect(exported.headers.get('x-audit-to-seq')).toBe('2');
