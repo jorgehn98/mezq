@@ -70,16 +70,21 @@ export function parseReply(reply: string): ScanVerdict {
 /** Marks a failure of the content's source, as opposed to the connection. */
 class SourceFailed extends Error {}
 
-/** The content's chunks, and how to stop the source when the scan ends before it does. */
+/** The content's chunks, how to stop the source when the scan ends before it does, and how to let it go. */
 interface Source {
   next(): Promise<IteratorResult<Uint8Array>>;
   cancel(): void;
+  release(): void;
 }
 
 function sourceOf(content: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | Uint8Array): Source {
   if (content instanceof Uint8Array) {
     let sent = false;
-    return { next: () => Promise.resolve(sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: content })), cancel: () => undefined };
+    return {
+      next: () => Promise.resolve(sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: content })),
+      cancel: () => undefined,
+      release: () => undefined,
+    };
   }
   if (content instanceof ReadableStream) {
     // Through the reader: cancelling it ends a read that is still waiting, which an iterator's
@@ -88,10 +93,12 @@ function sourceOf(content: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array
     return {
       next: () => reader.read() as Promise<IteratorResult<Uint8Array>>,
       cancel: () => void reader.cancel().catch(() => undefined),
+      // The caller's stream is usable (or collectable) again however the scan ended.
+      release: () => reader.releaseLock(),
     };
   }
   const iterator = content[Symbol.asyncIterator]();
-  return { next: () => iterator.next(), cancel: () => void Promise.resolve(iterator.return?.()).catch(() => undefined) };
+  return { next: () => iterator.next(), cancel: () => void Promise.resolve(iterator.return?.()).catch(() => undefined), release: () => undefined };
 }
 
 /** Scans `content`, streamed as it arrives; the caller keeps its own copy of the bytes. */
@@ -170,6 +177,7 @@ export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array
     socket.destroy();
     // A source still producing (the deadline, a failed send) is cancelled; its own errors are not ours.
     if (!drained) source.cancel();
+    source.release();
   }
 }
 

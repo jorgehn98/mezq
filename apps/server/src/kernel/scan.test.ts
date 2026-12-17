@@ -66,6 +66,25 @@ describe('scan against a misbehaving clamd', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('leaves a stream it read whole unlocked', async () => {
+    const clamd = await fakeClamd((socket) => {
+      socket.on('error', () => undefined);
+      let received = Buffer.alloc(0);
+      socket.on('data', (chunk: Buffer) => {
+        received = Buffer.concat([received, chunk]);
+        if (received.subarray(-4).equals(Buffer.alloc(4))) socket.end('stream: OK\0');
+      });
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(16).fill(0x41));
+        controller.close();
+      },
+    });
+    expect(await codeOf(scan(clamd, stream))).toBe('resolved');
+    expect(stream.locked).toBe(false);
+  });
+
   it('never passes content when clamd answered before the whole of it was sent', async () => {
     const clamd = await fakeClamd((socket) => {
       socket.on('error', () => undefined);
@@ -92,6 +111,7 @@ describe('scan against a misbehaving clamd', () => {
     expect(await codeOf(scan({ ...clamd, timeoutMs: 200 }, blocked))).toBe('scan_unavailable');
     expect(performance.now() - started).toBeLessThan(2_000);
     expect(cancelled).toBe(true);
+    expect(blocked.locked).toBe(false);
   });
 
   it('refuses an answer that is not a verdict', async () => {
