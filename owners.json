@@ -233,6 +233,83 @@
         }
       }
     },
+    "ai": {
+      "kind": "core",
+      "level": 4,
+      "description": "The gateway to OpenRouter's EU API (decision 0006, docs/decisions/ai.md): profiles as code mirrored with their hash, one ai.calls row per attempt with metadata only, monthly budgets in micro-USD reserved before sending. Channels: embed, complete and setMonthlyBudget.",
+      "paths": ["apps/server/src/cores/ai"],
+      "schemas": ["ai"],
+      "grants": {
+        "mezq_app": {
+          "schema ai": ["usage"],
+          "ai.profiles": ["select", "insert"],
+          "ai.budgets": ["select", "insert", "update"],
+          "ai.calls": ["select", "insert"],
+          "ai.calls.status": ["update"],
+          "ai.calls.error_code": ["update"],
+          "ai.calls.cost_micro_usd": ["update"],
+          "ai.calls.generation_id": ["update"],
+          "ai.calls.provider": ["update"],
+          "ai.calls.model": ["update"],
+          "ai.calls.data_region": ["update"],
+          "ai.calls.prompt_tokens": ["update"],
+          "ai.calls.completion_tokens": ["update"],
+          "ai.calls.output_hash": ["update"],
+          "ai.calls.latency_ms": ["update"],
+          "ai.calls.finished_at": ["update"]
+        }
+      },
+      "policies": {
+        "ai.profiles": {
+          "profiles_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          },
+          "profiles_register": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "true"
+          }
+        },
+        "ai.budgets": {
+          "budgets_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "budgets_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          }
+        },
+        "ai.calls": {
+          "calls_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "calls_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          }
+        }
+      }
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

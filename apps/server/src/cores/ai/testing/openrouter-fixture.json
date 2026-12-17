@@ -1,0 +1,35 @@
+{
+  "$comment": "OpenRouter's answers per profile, which the fake (fake-openrouter.ts) copies and fills in. `pnpm ai:smoke --record` replaces this file with the live answers to its synthetic requests, keeping only the fields of fixture.ts and emptying the vectors, and only when every profile passes. Until then `source` says where the shapes come from, and the embeddings profile has no generation record: the docs do not show one.",
+  "source": "OpenRouter API reference (openapi.yaml: POST /embeddings, POST /chat/completions, GET /generation), read on 2026-12-17; not yet recorded live",
+  "profiles": {
+    "embedding-titan-v2-1024": {
+      "answer": {
+        "id": "embd-1234567890",
+        "object": "list",
+        "model": "amazon/titan-embed-text-v2",
+        "data": [{ "object": "embedding", "index": 0, "embedding": [] }],
+        "usage": { "prompt_tokens": 8, "total_tokens": 8, "cost": 0.00000016 }
+      },
+      "generation": null
+    },
+    "completion-sonnet-5-5": {
+      "answer": {
+        "id": "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG",
+        "object": "chat.completion",
+        "model": "anthropic/claude-sonnet-5.5",
+        "choices": [{ "index": 0, "finish_reason": "stop", "message": { "role": "assistant", "content": "{}" } }],
+        "usage": { "prompt_tokens": 10, "completion_tokens": 15, "total_tokens": 25, "cost": 0.000187 }
+      },
+      "generation": {
+        "data": {
+          "id": "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG",
+          "api_type": "completions",
+          "model": "anthropic/claude-sonnet-5.5",
+          "provider_name": "Amazon Bedrock",
+          "data_region": "europe",
+          "total_cost": 0.000187
+        }
+      }
+    }
+  }
+}

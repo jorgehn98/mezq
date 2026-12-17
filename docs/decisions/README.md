@@ -22,6 +22,7 @@
 - [`audit`](audit.md) (`AUD-D*`)
 - [`identity`](identity.md) (`IDN-D*`)
 - [`organizations`](organizations.md) (`ORG-D*`)
+- [`ai`](ai.md) (`AI-D*`)
 
 ## Pendiente
 

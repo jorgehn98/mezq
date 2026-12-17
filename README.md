@@ -25,6 +25,9 @@ pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
 pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
 pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
+pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/guardrail.json (manual, clave de gestión; AI-D7)
+pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
+pnpm ai:stale-calls        # reservas de IA que siguen en vuelo más de una hora (AI-D4)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
@@ -33,6 +36,8 @@ pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnp
 ```
 
 `pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
+
+Tras cambiar un perfil de IA (`apps/server/src/cores/ai/profiles.ts`), una base local que ya lo tenía registrado rechaza sus llamadas con `profile_mismatch`: hace falta `pnpm db:reset` (AI-D1).
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
 

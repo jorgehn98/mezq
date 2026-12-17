@@ -1,0 +1,18 @@
+{
+  "$comment": "The OpenRouter Guardrail assigned to the deployment's API key (decision 0006, AI-D7). pnpm ai:guardrail:verify compares it with the live one: every field below must match exactly, limit_usd must be a positive number (the owner sets the monthly figure) and the key whose hash is MEZQ_OPENROUTER_KEY_HASH must be assigned to it. Changing it is a controlled change, like a profile.",
+  "fields": {
+    "allowed_data_regions": ["europe"],
+    "allowed_providers": ["amazon-bedrock", "azure", "mistral"],
+    "allowed_models": ["amazon/titan-embed-text-v2", "anthropic/claude-sonnet-5.5"],
+    "enforce_zdr_anthropic": true,
+    "enforce_zdr_google": true,
+    "enforce_zdr_openai": true,
+    "enforce_zdr_other": true,
+    "enforce_zdr_xai": true,
+    "allow_safety_retention_google": false,
+    "allow_safety_retention_openai": false,
+    "allow_safety_retention_other": false,
+    "allow_provisional_providers": false,
+    "reset_interval": "monthly"
+  }
+}
