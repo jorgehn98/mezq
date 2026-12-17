@@ -194,24 +194,18 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const { page } = reviewer;
     await acceptAsNewUser(page, people.reviewer.email, people.reviewer.name);
     await expect(page.getByRole('link', { name: t.app.nav.members })).toHaveCount(0);
-    await openUserMenu(page);
-    await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
-    await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
-    await capture(page, 'login');
-  });
-
-  await test.step('the administrator uploads documents, follows their scan, downloads a clean one and sees why another was rejected', async () => {
-    const { page } = admin;
+    // Review uploads to the library (DOC-D7): a clean file, followed to its state, downloaded; and
+    // EICAR, refused with its reason. The list says where each upload ended.
     await page.getByRole('link', { name: t.app.nav.documents }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: t.app.documents.title })).toBeVisible();
     await expect(page.getByRole('heading', { name: t.app.documents.emptyTitle })).toBeVisible();
     await capture(page, 'documents-empty');
     const picker = page.locator('input[type=file]');
     await picker.setInputFiles({ name: 'SOP-QA-012 Gestión de desviaciones.txt', mimeType: 'text/plain', buffer: Buffer.from('SOP-QA-012\nGestión de desviaciones: registro, evaluación del impacto y CAPA.\n') });
-    await expect(page.getByRole('status').filter({ hasText: 'SOP-QA-012' })).toBeVisible();
+    const uploads = page.locator('section', { has: page.getByRole('heading', { name: t.app.documents.uploadsTitle }) });
+    await expect(uploads.getByRole('status').getByText(t.app.documents.states.clean)).toBeVisible({ timeout: 60_000 });
     const clean = page.getByRole('row').filter({ hasText: 'SOP-QA-012' });
-    // The list polls while the version is in the pipeline: scanned clean, the extraction waits for T13.
-    await expect(clean.getByText(t.app.documents.states.clean)).toBeVisible({ timeout: 60_000 });
+    await expect(clean.getByText(t.app.documents.states.clean)).toBeVisible();
     await picker.setInputFiles({ name: 'eicar.txt', mimeType: 'text/plain', buffer: Buffer.from(EICAR) });
     const rejected = page.getByRole('row').filter({ hasText: 'eicar.txt' });
     await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
@@ -229,16 +223,26 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await capture(page, 'document');
     const file = page.waitForEvent('download');
     await page.getByRole('button', { name: `${t.app.documents.download}: SOP-QA-012 Gestión de desviaciones.txt` }).click();
-    expect((await file).suggestedFilename()).toBe('SOP-QA-012 Gestión de desviaciones.txt');
+    expect((await file).suggestedFilename()).toBe('SOP-QA-012 Gestión de desviaciones.txt');    await openUserMenu(page);
+    await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
+    await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
+    await capture(page, 'login');
+  });
 
+  await test.step('administration sees no documents (Annex 11), and reads the organization’s AI usage', async () => {
+    const { page } = admin;
+    await page.goto(`/app/o/${slug}`);
+    await expect(page.getByRole('heading', { level: 1, name: t.app.myWork.title })).toBeVisible();
+    await expect(page.getByRole('link', { name: t.app.nav.documents })).toHaveCount(0);
+    await page.goto(`/app/o/${slug}/documents`);
+    await expect(page.getByRole('heading', { name: t.app.pageError.forbiddenTitle })).toBeVisible();
     await page.getByRole('link', { name: t.app.nav.aiUsage }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: t.app.aiUsage.title })).toBeVisible();
-    // The limit the operator set; nothing used yet, so all of it is still available.
+    // The limit the operator set; nothing used yet.
     await expect(page.locator('dl > div', { hasText: t.app.aiUsage.limit }).getByText('75,50 US$')).toBeVisible();
     await expect(page.locator('dl > div', { hasText: t.app.aiUsage.used }).getByText('0,00 US$')).toBeVisible();
     await capture(page, 'ai-usage');
   });
-
   await test.step('five failed sign-ins lock the reviewer', async () => {
     const { page } = reviewer;
     let refused = 0;
