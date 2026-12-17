@@ -1,4 +1,4 @@
-import { auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
+import { AUDIT_ACTOR_ROLES, auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -135,9 +135,9 @@ export default function Audit() {
             {(c) => (
               <NativeSelect {...c} {...text('actorRole')}>
                 <option value="">{t.anyActorRole}</option>
-                {Object.entries(t.actorRoles).map(([role, label]) => (
+                {AUDIT_ACTOR_ROLES.map((role) => (
                   <option key={role} value={role}>
-                    {label}
+                    {t.actorRoles[role]}
                   </option>
                 ))}
               </NativeSelect>
