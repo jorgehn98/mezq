@@ -1,0 +1,360 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { RULES, runGuardians } from './check.ts';
+import type { OwnerMap, RatchetEntry, Violation } from './map.ts';
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+
+describe('the repository', () => {
+  const report = runGuardians(repoRoot);
+
+  it('crosses no boundary outside the ratchet', () => {
+    expect(report.unexpected).toEqual([]);
+  });
+
+  it('lists no ratchet entry that no longer happens', () => {
+    expect(report.stale).toEqual([]);
+  });
+});
+
+// A small repository with every kind of owner and no violation. Each case adds what breaks one rule.
+const baseMap = (): OwnerMap => ({
+  generatedTypes: 'apps/server/src/kernel/db/types',
+  owners: {
+    kernel: { kind: 'platform', paths: ['apps/server/src/kernel'], schemas: ['kernel'], roles: ['mezq_app'] },
+    contracts: { kind: 'platform', paths: ['packages/contracts/src'] },
+    identity: { kind: 'core', level: 1, paths: ['apps/server/src/cores/identity'], schemas: ['identity'] },
+    organizations: {
+      kind: 'core',
+      level: 1,
+      paths: ['apps/server/src/cores/organizations'],
+      schemas: ['organizations'],
+    },
+    ai: { kind: 'core', level: 2, paths: ['apps/server/src/cores/ai'], schemas: ['ai'] },
+    http: { kind: 'composition', paths: ['apps/server/src/http'] },
+    web: { kind: 'composition', paths: ['apps/web/src'], imports: ['contracts'] },
+  },
+});
+
+const baseFiles: Record<string, string> = {
+  'package.json': '{ "type": "module" }\n',
+  'tsconfig.json': JSON.stringify({
+    compilerOptions: {
+      module: 'nodenext',
+      moduleResolution: 'nodenext',
+      allowImportingTsExtensions: true,
+      noEmit: true,
+      paths: {
+        '@cores/*': ['./apps/server/src/cores/*'],
+        '@contracts': ['./packages/contracts/src/index.ts'],
+      },
+    },
+  }),
+  'apps/server/src/kernel/db.ts': 'export const kernel = 1;\n',
+  'apps/server/src/kernel/db/types/identity.ts': 'export interface DB { users: { id: string } }\n',
+  'apps/server/src/kernel/db/types/organizations.ts': 'export interface DB { members: { id: string } }\n',
+  'packages/contracts/src/index.ts': "export type Health = { status: 'ok' };\n",
+  'apps/server/src/cores/identity/index.ts':
+    "import { kernel } from '../../kernel/db.ts';\n" +
+    "import type { DB } from '../../kernel/db/types/identity.ts';\n" +
+    "export const identity = kernel;\nexport type User = DB['users'];\n" +
+    "declare const sql: (s: TemplateStringsArray) => unknown;\nexport const q = sql`select id from identity.users`;\n",
+  'apps/server/src/cores/organizations/index.ts':
+    "import { kernel } from '../../kernel/db.ts';\nexport const organizations = kernel;\n",
+  'apps/server/src/cores/ai/index.ts': "import { identity } from '@cores/identity/index.ts';\nexport const ai = identity;\n",
+  'apps/server/src/http/app.ts':
+    "import { ai } from '../cores/ai/index.ts';\nimport { organizations } from '../cores/organizations/index.ts';\n" +
+    'export const app = [ai, organizations];\n',
+  'apps/web/src/main.ts': "import type { Health } from '@contracts';\nexport const health: Health | undefined = undefined;\n",
+  'supabase/migrations/20260101000000_kernel__init.sql': 'create schema kernel;\ncreate role mezq_app login;\n',
+  'supabase/migrations/20260101000100_identity__init.sql':
+    'create schema identity;\ncreate table identity.users (id uuid primary key);\n' +
+    'grant select on identity.users to mezq_app;\n',
+  'supabase/migrations/20260101000200_organizations__init.sql':
+    'create schema organizations;\ncreate table organizations.members (id uuid primary key);\n',
+  'supabase/migrations/20260101000300_ai__init.sql': 'create schema ai;\n',
+};
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture(
+  files: Record<string, string> = {},
+  patch: (map: OwnerMap) => void = () => undefined,
+  ratchet: unknown[] = [],
+  links: Record<string, string> = {},
+): string {
+  const root = mkdtempSync(join(tmpdir(), 'mezq-guardians-'));
+  dirs.push(root);
+  const map = baseMap();
+  patch(map);
+  const all = { ...baseFiles, ...files, 'owners.json': JSON.stringify(map), 'ratchet.json': JSON.stringify({ entries: ratchet }) };
+  for (const [path, text] of Object.entries(all)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  for (const [path, target] of Object.entries(links)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    symlinkSync(target, join(root, path));
+  }
+  return root;
+}
+
+interface Case extends Violation {
+  files?: Record<string, string>;
+  patch?: (map: OwnerMap) => void;
+  /** Symlinks, path → target, as pnpm creates for workspace packages. */
+  links?: Record<string, string>;
+}
+
+const id = 'apps/server/src/cores/identity';
+const mig = 'supabase/migrations';
+const cases: Case[] = [
+  // Imports: each case also uses a different import form, so every form is proven to be read.
+  {
+    rule: 'imports-upper',
+    files: { [`${id}/upper.ts`]: "export { ai } from '../ai/index.ts';\n" },
+    from: `${id}/upper.ts`,
+    to: 'apps/server/src/cores/ai/index.ts',
+  },
+  {
+    rule: 'imports-sibling',
+    files: {
+      [`${id}/sibling.ts`]:
+        "import type { organizations } from '@cores/organizations/index.ts';\nexport type O = typeof organizations;\n",
+    },
+    from: `${id}/sibling.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-composition',
+    files: { 'apps/server/src/cores/ai/composition.ts': "export * from '../../http/app.ts';\n" },
+    from: 'apps/server/src/cores/ai/composition.ts',
+    to: 'apps/server/src/http/app.ts',
+  },
+  {
+    rule: 'platform-imports-above',
+    files: { 'apps/server/src/kernel/above.ts': "export const load = () => import('../cores/identity/index.ts');\n" },
+    from: 'apps/server/src/kernel/above.ts',
+    to: `${id}/index.ts`,
+  },
+  {
+    rule: 'imports-not-allowed',
+    files: { 'apps/web/src/server.ts': "export type K = typeof import('../../server/src/kernel/db.ts').kernel;\n" },
+    from: 'apps/web/src/server.ts',
+    to: 'apps/server/src/kernel/db.ts',
+  },
+  {
+    // A workspace package reached through its node_modules symlink still counts as ours.
+    rule: 'imports-not-allowed',
+    files: {
+      'apps/server/package.json': '{ "name": "@fx/server", "type": "module", "exports": { "./kernel": "./src/kernel/db.ts" } }\n',
+      'apps/web/src/package-import.ts': "import { kernel } from '@fx/server/kernel';\nexport const k = kernel;\n",
+    },
+    links: { 'apps/web/node_modules/@fx/server': '../../../server' },
+    from: 'apps/web/src/package-import.ts',
+    to: 'apps/server/src/kernel/db.ts',
+  },
+  {
+    rule: 'imports-unowned',
+    files: { [`${id}/tool.ts`]: "export { x } from '../../../../../tools/x.ts';\n", 'tools/x.ts': 'export const x = 1;\n' },
+    from: `${id}/tool.ts`,
+    to: 'tools/x.ts',
+  },
+  {
+    rule: 'owner-cycle',
+    files: {
+      'packages/contracts/src/back.ts': "export { kernel } from '../../../apps/server/src/kernel/db.ts';\n",
+      'apps/server/src/kernel/forth.ts': "export type { Health } from '../../../../packages/contracts/src/index.ts';\n",
+    },
+    from: 'contracts',
+    to: 'kernel',
+  },
+  {
+    rule: 'dynamic-import',
+    files: { [`${id}/dynamic.ts`]: "const name = './index.ts';\nexport const load = () => import(name);\n" },
+    from: `${id}/dynamic.ts`,
+    to: '<dynamic>',
+  },
+  // Data access.
+  {
+    rule: 'foreign-schema-sql',
+    files: {
+      [`${id}/query.ts`]:
+        'declare const sql: (s: TemplateStringsArray, ...v: unknown[]) => unknown;\n' +
+        'export const q = sql`select id from "organizations".members where id = ${1}`;\n',
+    },
+    from: `${id}/query.ts`,
+    to: 'organizations',
+  },
+  {
+    rule: 'foreign-schema-sql',
+    files: {
+      [`${id}/raw.ts`]:
+        "declare const client: { query(text: string): unknown };\nexport const r = client.query('delete from ai.calls');\n",
+    },
+    from: `${id}/raw.ts`,
+    to: 'ai',
+  },
+  {
+    rule: 'foreign-schema-types',
+    files: { [`${id}/types.ts`]: "import type { DB } from '../../kernel/db/types/organizations.ts';\nexport type M = DB['members'];\n" },
+    from: `${id}/types.ts`,
+    to: 'organizations',
+  },
+  {
+    rule: 'foreign-schema-client',
+    files: { [`${id}/client.ts`]: "declare const db: { withSchema(s: string): unknown };\nexport const c = db.withSchema('ai');\n" },
+    from: `${id}/client.ts`,
+    to: 'ai',
+  },
+  {
+    rule: 'dynamic-schema',
+    files: {
+      [`${id}/dyn-schema.ts`]:
+        "declare function schemaDb(pool: unknown, schema: string): unknown;\nconst s = 'identity';\nexport const c = schemaDb(null, s);\n",
+    },
+    from: `${id}/dyn-schema.ts`,
+    to: '<dynamic>',
+  },
+  // Migrations.
+  {
+    rule: 'migration-name',
+    files: { [`${mig}/20260102000000_identity_users.sql`]: 'select 1;\n' },
+    from: `${mig}/20260102000000_identity_users.sql`,
+    to: '20260102000000_identity_users.sql',
+  },
+  {
+    rule: 'migration-unknown-owner',
+    files: { [`${mig}/20260102000000_billing__init.sql`]: 'create schema billing;\n' },
+    from: `${mig}/20260102000000_billing__init.sql`,
+    to: 'billing',
+  },
+  {
+    rule: 'migration-foreign-object',
+    files: { [`${mig}/20260102000000_identity__hack.sql`]: '-- adds a column\nalter table only organizations.members add column x int;\n' },
+    from: `${mig}/20260102000000_identity__hack.sql`,
+    to: 'organizations.members',
+  },
+  {
+    rule: 'migration-foreign-object',
+    files: { [`${mig}/20260102000000_identity__trigger.sql`]: 'create trigger t after insert on public.things for each row execute function identity.f();\n' },
+    from: `${mig}/20260102000000_identity__trigger.sql`,
+    to: 'public.things',
+  },
+  {
+    rule: 'migration-unqualified',
+    files: { [`${mig}/20260102000000_identity__loose.sql`]: 'create table if not exists loose (id int);\n' },
+    from: `${mig}/20260102000000_identity__loose.sql`,
+    to: 'loose',
+  },
+  {
+    rule: 'migration-foreign-reference',
+    files: { [`${mig}/20260102000000_identity__view.sql`]: 'create view identity.v as select id from organizations.members;\n' },
+    from: `${mig}/20260102000000_identity__view.sql`,
+    to: 'organizations.members',
+  },
+  {
+    rule: 'migration-client-write-grant',
+    files: { [`${mig}/20260102000000_identity__grant.sql`]: 'grant select, insert on identity.users to authenticated;\n' },
+    from: `${mig}/20260102000000_identity__grant.sql`,
+    to: 'identity.users',
+  },
+  {
+    rule: 'migration-foreign-role',
+    files: { [`${mig}/20260102000000_identity__role.sql`]: 'create role mezq_app;\n' },
+    from: `${mig}/20260102000000_identity__role.sql`,
+    to: 'mezq_app',
+  },
+  // The map itself.
+  {
+    rule: 'unowned-file',
+    files: { 'apps/server/src/stray.ts': 'export {};\n' },
+    from: 'apps/server/src/stray.ts',
+    to: '-',
+  },
+  {
+    rule: 'multiple-owners',
+    patch: (m) => m.owners.identity?.paths.push('apps/server/src/cores'),
+    from: 'apps/server/src/cores/organizations/index.ts',
+    to: 'identity,organizations',
+  },
+  {
+    rule: 'dead-path',
+    patch: (m) => m.owners.organizations?.paths.push('apps/server/src/cores/gone'),
+    from: 'organizations',
+    to: 'apps/server/src/cores/gone',
+  },
+  {
+    rule: 'dead-schema',
+    patch: (m) => m.owners.ai?.schemas?.push('ghost'),
+    from: 'ai',
+    to: 'ghost',
+  },
+  {
+    rule: 'dead-role',
+    patch: (m) => m.owners.kernel?.roles?.push('mezq_ghost'),
+    from: 'kernel',
+    to: 'mezq_ghost',
+  },
+  {
+    rule: 'unknown-owner-ref',
+    patch: (m) => m.owners.web?.imports?.push('nobody'),
+    from: 'web',
+    to: 'nobody',
+  },
+];
+
+describe('guardian rules', () => {
+  it('find nothing in the clean fixture', () => {
+    expect(runGuardians(fixture()).violations).toEqual([]);
+  });
+
+  it.each(cases)('$rule fires on its fixture ($from)', ({ rule, from, to, files, patch, links }) => {
+    const report = runGuardians(fixture(files, patch, [], links));
+    expect(report.unexpected).toContainEqual({ rule, from, to });
+  });
+
+  it('have a fixture for every rule', () => {
+    expect([...new Set(cases.map((c) => c.rule))].sort()).toEqual([...RULES].sort());
+  });
+});
+
+describe('ratchet', () => {
+  // A crossing that causes no other violation, so the entry is the only thing that excuses it.
+  const crossing = cases.find((c) => c.rule === 'foreign-schema-client') as Case;
+  const entry: RatchetEntry = {
+    rule: crossing.rule,
+    from: crossing.from,
+    to: crossing.to,
+    reason: 'test',
+    status: 'retire',
+    task: 'T99',
+  };
+
+  it('accepts a listed crossing', () => {
+    const report = runGuardians(fixture(crossing.files, undefined, [entry]));
+    expect(report.violations).toContainEqual({ rule: entry.rule, from: entry.from, to: entry.to });
+    expect(report.unexpected).toEqual([]);
+  });
+
+  it('reports an entry that no longer happens', () => {
+    expect(runGuardians(fixture({}, undefined, [entry])).stale).toEqual([entry]);
+  });
+
+  it('rejects an entry without reason, or a retire entry without its task', () => {
+    expect(() => runGuardians(fixture({}, undefined, [{ ...entry, reason: '' }]))).toThrow(/invalid entry/);
+    expect(() => runGuardians(fixture({}, undefined, [{ ...entry, task: undefined }]))).toThrow(/invalid entry/);
+  });
+});
+
+describe('owner map validation', () => {
+  it('requires a level on cores', () => {
+    expect(() => runGuardians(fixture({}, (m) => delete m.owners.ai?.level))).toThrow(/level is required/);
+  });
+});

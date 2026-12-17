@@ -1,0 +1,4 @@
+{
+  "$comment": "Known boundary exceptions, checked by tools/guardians. Each entry: rule, from, to, reason, status (permanent, citing the decision that allows it; or retire, with the task that removes it). The suite fails on a new crossing and on an entry that no longer happens, so this list only shrinks.",
+  "entries": []
+}

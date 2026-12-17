@@ -19,14 +19,19 @@ pnpm lint
 pnpm typecheck
 pnpm test            # tests unitarios
 pnpm test:db         # tests contra el Postgres local (necesita pnpm db:start)
+pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
 pnpm build
-pnpm check           # lint + typecheck + test + db:types:check + test:db + build
+pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build
 ```
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
+
+## Propietarios y guardianes
+
+`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0011). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.
 
 ## Base de datos
 

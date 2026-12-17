@@ -12,7 +12,8 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 - `pnpm db:start` (idempotent, keeps data) and `pnpm db:reset` (rebuilds only the local database) manage the local Supabase stack; `pnpm test:db` and `pnpm db:types:check` need it running.
 - `pnpm db:types` regenerates the committed per-schema Kysely types after a migration.
-- `pnpm check`: lint, typecheck, unit tests, type drift, database tests and build. It must pass before a PR is marked Ready.
+- `pnpm guardians`: the boundary checks described below.
+- `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests and build. It must pass before a PR is marked Ready.
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.
 
@@ -21,6 +22,13 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 - Workspace: `apps/server` (Hono on `@hono/node-server`), `apps/web`, `packages/contracts`.
 - The server runs TypeScript through Node type stripping: only erasable syntax, relative imports with the `.ts` extension.
 - Organize by domain (`kernel`, `cores/<core>`, `http` composition). Do not create empty folders.
+
+## Boundaries
+
+- `owners.json` is the only record of who owns what (decision 0011): the platform owners `kernel` and `contracts`, the composition owners `http` and `web`, and each core with its level, paths, schemas and roles. Register a core there when it is born.
+- `pnpm guardians` (`tools/guardians`) fails when code imports an upper core, a sibling or the composition layer, when platform code imports anything above it, on any cycle between owners, when an owner touches another owner's schema (SQL, generated types or schema-bound client), when a migration touches another owner's objects or grants write access to `anon`/`authenticated`, and when a file has no owner or a map entry matches nothing.
+- Migrations are named `<timestamp>_<owner>__<description>.sql` and use schema-qualified names.
+- Exceptions live only in `ratchet.json`, each with a reason and a status. A permanent exception is the owner's decision; ask before adding one.
 
 ## Security
 

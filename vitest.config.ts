@@ -18,6 +18,9 @@ export default defineConfig({
           globalSetup: ['apps/server/src/kernel/testing/db-global-setup.ts'],
         },
       },
+      {
+        test: { name: 'guardians', include: ['tools/guardians/**/*.test.ts'] },
+      },
     ],
   },
 });
