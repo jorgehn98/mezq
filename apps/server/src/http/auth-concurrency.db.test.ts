@@ -318,7 +318,11 @@ describe('the Auth ban', () => {
     expect([right.status, right.body]).toEqual([401, { error: 'invalid_credentials' }]);
     expect([wrong.status, wrong.body]).toEqual([right.status, right.body]);
     expect(await accountFailures(user.email)).toBe(0);
-    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.login.failed', new_values: { stage: 'ban_out_of_sync' } });
+    // The first refusal meets the ban; the second may find the sync_ban it queued holding the
+    // account (any test's worker can run it), and is then recorded as busy.
+    const stages = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed').map((e) => (e.new_values as { stage: string }).stage);
+    expect(stages[0]).toBe('ban_out_of_sync');
+    expect(['ban_out_of_sync', 'busy']).toContain(stages[1]);
     await h.runJobs(async () => {
       while (await banned(user.id)) await new Promise((r) => setTimeout(r, 100));
     });
