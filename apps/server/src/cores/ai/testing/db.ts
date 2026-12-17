@@ -7,8 +7,8 @@ import { fakeOpenRouter } from './fake-openrouter.ts';
 // running in parallel never share a budget.
 
 /** mezq_app and owner pools; the owner reads ai.calls without row level security. */
-export function aiPools() {
-  const app = new pg.Pool({ connectionString: urls.app, max: 16 });
+export function aiPools(max = 4) {
+  const app = new pg.Pool({ connectionString: urls.app, max });
   const owner = new pg.Pool({ connectionString: urls.admin, max: 2 });
   return { app, owner, end: () => Promise.all([app.end(), owner.end()]) };
 }

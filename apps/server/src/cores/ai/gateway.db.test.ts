@@ -9,7 +9,8 @@ import { aiPools, budget, callsOf, fakeAi } from './testing/db.ts';
 
 // The AI gateway against the fake OpenRouter and the local Postgres (decision 0006, AI-D2..D5).
 
-const pools = aiPools();
+// Ten connections: the concurrency test holds ten reservations waiting on one budget row.
+const pools = aiPools(10);
 afterAll(() => pools.end());
 
 const EMBED = 'embedding-titan-v2-1024' as const;
