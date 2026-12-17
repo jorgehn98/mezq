@@ -65,6 +65,9 @@ const cases: (Violation & { setup: string })[] = [
     to: 'kernel.probe_fn(n integer) execute',
   },
   { rule: 'live-missing-grant', setup: 'revoke insert on audit.events from mezq_app', from: 'mezq_app', to: 'audit.events insert' },
+  // Platform schemas are no owner's: what Mezq's roles hold there is listed in the ratchet, nothing more.
+  { rule: 'live-platform-grant', setup: 'grant create on schema extensions to mezq_app', from: 'mezq_app', to: 'schema extensions create' },
+  { rule: 'live-platform-grant', setup: 'grant usage on schema storage to mezq_operator', from: 'mezq_operator', to: 'schema storage usage' },
   {
     rule: 'live-default-privilege',
     setup: 'alter default privileges in schema kernel grant select on tables to mezq_operator',

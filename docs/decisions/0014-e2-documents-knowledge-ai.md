@@ -50,5 +50,5 @@ Elegida la primera: pocas dependencias, todo verificable contra el stack local y
 * Bad: `pnpm test:db` tarda unos 20 s más y usa cerca de 1 GB de memoria mientras ClamAV está en marcha.
 
 ## More information
-- Pendiente del propietario: `mezq_app` no tiene `USAGE` sobre el esquema `extensions`, así que no puede usar el tipo `vector`. Darlo exige una migración que toca un esquema de plataforma, y el guardián de migraciones lo impide salvo excepción permanente en el ratchet. Se decide antes de la primera tabla de `knowledge`.
+- Aprobado por el propietario (2026-12-17): `mezq_app` recibe solo `USAGE` sobre el esquema `extensions`, para usar el tipo y los operadores de `vector` que Supabase instala ahí; sin `CREATE` ni ningún otro privilegio. Es una excepción permanente del ratchet, en dos entradas: la migración `20261220100200_kernel__extensions_usage.sql` toca un esquema de plataforma (`migration-foreign-object`) y el privilegio existe en la base (`live-platform-grant`). Esta segunda regla es nueva: el guardián vivo lista lo que los roles `mezq_*` tienen concedido sobre los esquemas de plataforma y falla ante cualquier cosa que el ratchet no recoja, así que un `CREATE` o un `USAGE` en otro esquema de plataforma no pasan.
 - Actualiza [0005](0005-upload-quarantine-clamav.md) y [0006](0006-ai-openrouter-eu-guardrails.md) en lo que se indica en cada una.

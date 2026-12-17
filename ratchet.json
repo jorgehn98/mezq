@@ -35,6 +35,20 @@
       "to": "organizations.invitations",
       "reason": "Decision 0013 and ORG-D5: an invitation is found by the SHA-256 of its token before any user or organization is in scope. Rows hold the invitee's email, roles, locale, the token hash and dates, never customer content; every other query filters by organization in code, and the HTTP tests prove isolation.",
       "status": "permanent"
+    },
+    {
+      "rule": "migration-foreign-object",
+      "from": "supabase/migrations/20261220100200_kernel__extensions_usage.sql",
+      "to": "extensions",
+      "reason": "Decision 0014, approved by the owner on 2026-12-17: mezq_app needs USAGE on Supabase's extensions schema to use the vector type and operators of pgvector, which Supabase installs there. USAGE only: no CREATE and no other privilege in that schema.",
+      "status": "permanent"
+    },
+    {
+      "rule": "live-platform-grant",
+      "from": "mezq_app",
+      "to": "schema extensions usage",
+      "reason": "Decision 0014, approved by the owner on 2026-12-17: mezq_app needs USAGE on Supabase's extensions schema to use the vector type and operators of pgvector, which Supabase installs there. USAGE only: no CREATE and no other privilege in that schema.",
+      "status": "permanent"
     }
   ]
 }
