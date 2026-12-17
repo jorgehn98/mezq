@@ -80,7 +80,7 @@ describe('login with mandatory TOTP', () => {
     expect(b.cookie).toBeDefined();
     expect(b.cookie).not.toBe(pending);
 
-    expect(await b.call('GET', '/api/auth/session')).toMatchObject({ status: 200, body: { state: 'active', user: { id: user.id, locale: 'es' } } });
+    expect(await b.call('GET', '/api/auth/session')).toMatchObject({ status: 200, body: { state: 'active', user: { id: user.id, locale: 'es' }, isOperator: false } });
     const old = browser(h.app);
     old.cookie = pending;
     expect((await old.call('GET', '/api/auth/session')).status).toBe(401);

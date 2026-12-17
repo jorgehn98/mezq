@@ -72,6 +72,8 @@ describe('the operator console', () => {
 
   it('answers with organization metadata and users’ names, emails and account status only', async () => {
     const op = await operator(h);
+    // The session tells the web to show the console, instead of a probe that answers 403 to others.
+    expect((await op.browser.call('GET', '/api/auth/session')).body).toMatchObject({ state: 'active', isOperator: true });
     const { id } = await organizationWithAdmin(h, op);
     const listed = await op.browser.call('GET', '/api/ops/organizations?limit=200');
     for (const item of listed.body?.items as Record<string, unknown>[]) {
