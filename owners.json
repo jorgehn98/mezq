@@ -244,7 +244,19 @@
           "schema ai": ["usage"],
           "ai.profiles": ["select", "insert"],
           "ai.budgets": ["select", "insert", "update"],
-          "ai.calls": ["select", "insert", "update"]
+          "ai.calls": ["select", "insert"],
+          "ai.calls.status": ["update"],
+          "ai.calls.error_code": ["update"],
+          "ai.calls.cost_micro_usd": ["update"],
+          "ai.calls.generation_id": ["update"],
+          "ai.calls.provider": ["update"],
+          "ai.calls.model": ["update"],
+          "ai.calls.data_region": ["update"],
+          "ai.calls.prompt_tokens": ["update"],
+          "ai.calls.completion_tokens": ["update"],
+          "ai.calls.output_hash": ["update"],
+          "ai.calls.latency_ms": ["update"],
+          "ai.calls.finished_at": ["update"]
         }
       },
       "policies": {

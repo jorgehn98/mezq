@@ -62,6 +62,23 @@ create table ai.calls (
 );
 -- The month's spend of one organization (or of the platform, organization_id null).
 create index calls_budget_idx on ai.calls (organization_id, created_at);
+-- Reservations left dispatched (pnpm ai:stale-calls).
+create index calls_dispatched_idx on ai.calls (created_at) where status = 'dispatched';
+
+-- An attempt is written once when reserved and once when settled (AI-D3): a settled row is never
+-- changed again, by anyone. mezq_app may only update the settlement columns (grants below).
+create function ai.reject_settled_change() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  raise exception 'a settled AI call is not changed' using errcode = 'P0001';
+end
+$$;
+revoke all on function ai.reject_settled_change() from public;
+
+create trigger calls_settled_once before update on ai.calls
+  for each row when (old.status <> 'dispatched') execute function ai.reject_settled_change();
 
 -- An organization's rows inside its withTenant scope; the platform's rows (corpus, operator) only
 -- outside any organization scope (AI-D6).
@@ -90,4 +107,6 @@ create policy profiles_register on ai.profiles for insert to mezq_app with check
 
 grant select, insert on ai.profiles to mezq_app;
 grant select, insert, update on ai.budgets to mezq_app;
-grant select, insert, update on ai.calls to mezq_app;
+grant select, insert on ai.calls to mezq_app;
+grant update (status, error_code, cost_micro_usd, generation_id, provider, model, data_region, prompt_tokens,
+  completion_tokens, output_hash, latency_ms, finished_at) on ai.calls to mezq_app;

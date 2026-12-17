@@ -115,9 +115,13 @@ export interface Settlement {
   finishedAt: Date;
 }
 
-/** Settles a dispatched attempt. A settled row is never rewritten (the `dispatched` filter). */
+/**
+ * Settles a dispatched attempt, which must be exactly one row: a settled row is never rewritten (the
+ * `dispatched` filter here, and a trigger in the database), so finding none means something else
+ * settled it and this outcome must not be taken as recorded.
+ */
 export async function settle(db: AiDb, organizationId: string | null, callId: string, s: Settlement): Promise<void> {
-  await inScope(db, organizationId, (trx) =>
+  const result = await inScope(db, organizationId, (trx) =>
     trx
       .updateTable('calls')
       .set({
@@ -136,8 +140,41 @@ export async function settle(db: AiDb, organizationId: string | null, callId: st
       })
       .where('id', '=', callId)
       .where('status', '=', 'dispatched')
-      .execute(),
+      .executeTakeFirst(),
   );
+  if (result.numUpdatedRows !== 1n) throw new Error('the attempt is not dispatched');
+}
+
+/** An attempt still `dispatched`: in flight, or left behind by a process that ended mid-call. */
+export interface StaleReservation {
+  id: string;
+  scope: string;
+  consumer: string;
+  reservedMicroUsd: number;
+  createdAt: Date;
+}
+
+/**
+ * Attempts `dispatched` since before `olderThan`. No call runs that long (the longest profile
+ * timeout is minutes), so each one is a reservation a stopped process left counting against its
+ * month (AI-D4) until E4's reconciliation settles it. Read it with a role that bypasses row level
+ * security, to see every organization: `pnpm ai:stale-calls`.
+ */
+export async function staleReservations(db: AiDb, olderThan: Date): Promise<StaleReservation[]> {
+  const rows = await db
+    .selectFrom('calls')
+    .select(['id', 'organization_id', 'consumer', 'reserved_micro_usd', 'created_at'])
+    .where('status', '=', 'dispatched')
+    .where('created_at', '<', olderThan)
+    .orderBy('created_at')
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    scope: r.organization_id ?? 'platform',
+    consumer: r.consumer,
+    reservedMicroUsd: Number(r.reserved_micro_usd),
+    createdAt: r.created_at,
+  }));
 }
 
 export interface BudgetChange {
@@ -161,18 +198,27 @@ export async function setMonthlyBudget<DB>(trx: Transaction<DB>, change: BudgetC
   }
   const db = (trx as unknown as AiDb).withoutPlugins().withSchema('ai');
   const scope = change.organizationId ?? 'platform';
-  const previous = await db.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', scope).forUpdate().executeTakeFirst();
-  await db
+  // Creating the row first makes a concurrent creator wait on it and then take the update path,
+  // where it reads the value this one committed: each event's old value is the previous event's new
+  // value, even when two changes race to create the budget.
+  const created = await db
     .insertInto('budgets')
     .values({ organization_id: change.organizationId, monthly_limit_micro_usd: change.monthlyLimitMicroUsd })
-    .onConflict((oc) => oc.column('scope').doUpdateSet({ monthly_limit_micro_usd: change.monthlyLimitMicroUsd, updated_at: now() }))
-    .execute();
+    .onConflict((oc) => oc.column('scope').doNothing())
+    .returning('scope')
+    .executeTakeFirst();
+  let previous: number | null = null;
+  if (created === undefined) {
+    const row = await db.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', scope).forUpdate().executeTakeFirstOrThrow();
+    previous = Number(row.monthly_limit_micro_usd);
+    await db.updateTable('budgets').set({ monthly_limit_micro_usd: change.monthlyLimitMicroUsd, updated_at: now() }).where('scope', '=', scope).execute();
+  }
   await record(trx, {
     organizationId: change.organizationId,
     actor: change.actor,
     action: budgetChanged,
     object: { type: 'ai_budget', id: scope },
-    oldValues: { monthly_limit_micro_usd: previous ? Number(previous.monthly_limit_micro_usd) : null },
+    oldValues: { monthly_limit_micro_usd: previous },
     newValues: { monthly_limit_micro_usd: change.monthlyLimitMicroUsd },
     reason: change.reason ?? null,
     requestId: change.requestId ?? null,
