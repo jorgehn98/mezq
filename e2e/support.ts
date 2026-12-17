@@ -81,7 +81,8 @@ export async function capture(page: Page, name: string): Promise<void> {
       const fromPath = new URL(page.url()).pathname.split('/')[1];
       await expect(page.locator('html')).toHaveAttribute('lang', fromPath === 'es' || fromPath === 'en' ? fromPath : locale);
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?![\s\S]*\bdark\b)/);
-      await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: true });
+      // Transitions (colours after a theme switch, a dialog fading in) are taken to their end state.
+      await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: true, animations: 'disabled' });
     }
   }
   await page.evaluate(([l, t]) => {
