@@ -203,6 +203,25 @@ const cases: Case[] = [
     to: 'apps/server/src/kernel/logo.svg',
   },
   {
+    // A symlink in web does not make another owner's file web's own: the real path decides.
+    rule: 'imports-not-allowed',
+    files: {
+      'apps/server/src/kernel/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+      'apps/web/src/linked-asset.ts': "import logo from './brand.svg?url';\nexport const l = logo;\n",
+    },
+    links: { 'apps/web/src/brand.svg': '../../server/src/kernel/logo.svg' },
+    from: 'apps/web/src/linked-asset.ts',
+    to: 'apps/server/src/kernel/logo.svg',
+  },
+  {
+    // An asset whose real path is outside the repository fails like an unresolved import.
+    rule: 'unresolved-import',
+    files: { 'apps/web/src/outside-asset.ts': "import x from './outside.svg?url';\nexport const o = x;\n" },
+    links: { 'apps/web/src/outside.svg': fileURLToPath(import.meta.url) },
+    from: 'apps/web/src/outside-asset.ts',
+    to: './outside.svg?url',
+  },
+  {
     rule: 'unresolved-import',
     files: { [`${id}/missing-alias.ts`]: "export { y } from '@cores/ghost/index.ts';\n" },
     from: `${id}/missing-alias.ts`,
