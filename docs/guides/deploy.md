@@ -27,8 +27,12 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 | `MEZQ_LOGIN_FLOOR_MS` | Duración mínima, en milisegundos enteros (0 a 10000), de una negativa del login, para que una respuesta sin llamar a Auth no sea más rápida que una con Auth. Por defecto 400; con un valor no válido el servidor no arranca. **Pendiente (E7):** medir el p95 de Auth alojado (`/token` y MFA) y fijarlo por encima ([IDN-D5](../decisions/identity.md)). |
 | `MEZQ_MAIL_FROM` | Remitente de los correos, en un dominio verificado en Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID` | Credenciales de Scaleway Transactional Email (decisión 0009). |
+| `MEZQ_S3_ENDPOINT`, `MEZQ_S3_REGION` | Protocolo S3 de Supabase Storage: `https://<project-ref>.storage.supabase.co/storage/v1/s3` y la región del proyecto (`eu-central-1`). Ver «Documentos». |
+| `MEZQ_S3_ACCESS_KEY_ID`, `MEZQ_S3_SECRET_ACCESS_KEY` | Claves S3 dedicadas del proyecto (*Storage → S3 Connection → New access key*). Solo las usa el servidor; nunca se registran en logs. |
+| `MEZQ_CLAMD_HOST`, `MEZQ_CLAMD_PORT` | `clamav.railway.internal` y `3310`: el servicio `clamav` por la red privada. |
+| `MEZQ_DEFAULT_ORG_AI_BUDGET_USD` | Presupuesto mensual de IA con el que nace cada organización, en USD con hasta dos decimales. Opcional: por defecto 50 ([AI-D4](../decisions/ai.md)). Con un valor no válido el servidor no arranca. |
 
-`NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
+`NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores (salvo las marcadas como opcionales) o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
 
 Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
 
@@ -46,11 +50,23 @@ La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrail
    Sale con 0 si coincide y con 1 si algo difiere (imprime solo los nombres de los campos). Repetirlo tras cualquier cambio del Guardrail o de los perfiles.
 3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests.
 
-Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. El valor por defecto, 50 USD al mes, lo fija la creación de la organización (T12).
+Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. La creación de la organización fija el valor por defecto (`MEZQ_DEFAULT_ORG_AI_BUDGET_USD`, 50 USD si no se define) en la misma transacción, y queda auditado. Después lo cambia el operador desde su consola, con motivo; la administración de la organización ve el consumo del mes en «Uso de IA». Las organizaciones creadas antes de desplegar T12 no tienen fila: el operador les fija el presupuesto desde la consola.
 
 En local, tras cambiar un perfil que la base ya había registrado, `pnpm db:reset` (AI-D1); en un entorno desplegado un perfil cambiado lleva siempre un id nuevo.
 
 Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm ai:stale-calls` (conexión del propietario de las migraciones) lista las reservas que siguen `dispatched` más de una hora y sale con 1 si hay alguna. Cada una cuenta su peor caso en el presupuesto del mes de su organización.
+
+## Documentos
+
+La biblioteca ([decisión 0005](../decisions/0005-upload-quarantine-clamav.md), [DOC-D1 a DOC-D8](../decisions/documents.md)) guarda los ficheros en dos buckets privados de Supabase Storage: `quarantine` (subidas aún sin analizar) y `documents` (versiones limpias). El navegador nunca habla con Storage: subidas y descargas pasan por el servidor con las claves S3 de arriba.
+
+Antes del primer despliegue con documentos:
+
+1. Crear los buckets tal como los declara `supabase/config.jsonc` (`quarantine` y `documents`, privados y con `file_size_limit` de 50 MiB), con el proyecto enlazado: `supabase seed buckets --remote`, o a mano desde *Storage → New bucket* con esos mismos valores. El límite de 50 MiB es además una regla de la aplicación, porque el protocolo S3 no aplica el límite global de tamaño.
+2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
+3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
+
+Una versión en `clean` espera a su extracción, que llega con el pipeline de conocimiento (T13); hasta entonces el job `documents.extract` queda en cola. Cada organización tiene como mucho 20 versiones en curso (DOC-D5).
 
 ## Primer operador
 
