@@ -38,7 +38,7 @@
     },
     {
       "rule": "migration-foreign-object",
-      "from": "supabase/migrations/20261220100200_kernel__extensions_usage.sql",
+      "from": "supabase/migrations/20261221100200_kernel__extensions_usage.sql",
       "to": "extensions",
       "reason": "Decision 0014, approved by the owner on 2026-12-17: mezq_app needs USAGE on Supabase's extensions schema to use the vector type and operators of pgvector, which Supabase installs there. USAGE only: no CREATE and no other privilege in that schema. USAGE also reaches every function there that PUBLIC may execute (the default for extension functions), so the extensions allowed in that schema are listed in owners.json (extensions) and the live guardian fails on any other.",
       "status": "permanent"
