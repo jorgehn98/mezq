@@ -62,4 +62,15 @@ describe('the object store', () => {
     await expect(reader.read()).rejects.toThrow();
     await connectionClosed;
   });
+
+  it('leaves the upload stream unlocked when the key is refused or storage cannot be reached', async () => {
+    const body = () => new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(new Uint8Array(16)) });
+    const away = createObjectStore({ endpoint: 'http://127.0.0.1:1/s3', region: 'local', accessKeyId: 'k', secretAccessKey: 's' });
+    const refused = body();
+    await expect(away.put('quarantine', '../escape', refused)).rejects.toThrow(TypeError);
+    expect(refused.locked).toBe(false);
+    const unreachable = body();
+    await expect(away.put('quarantine', 'org/version', unreachable)).rejects.toBeInstanceOf(StorageError);
+    expect(unreachable.locked).toBe(false);
+  });
 });

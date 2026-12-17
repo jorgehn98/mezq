@@ -72,33 +72,36 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
 
   return {
     async put(bucket, key, body, options = {}) {
+      const target = path(bucket, key);
       const headers: Record<string, string> = { 'content-type': 'application/octet-stream' };
       if (options.size !== undefined) headers['content-length'] = String(options.size);
       // fetch reports a failing body as its own network error: keep the source's error to pass it on.
       let failed: { error: unknown } | undefined;
-      let watched: ReadableStream<Uint8Array> | Uint8Array = body;
-      if (!(body instanceof Uint8Array)) {
-        const reader = body.getReader();
-        watched = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            let chunk: Awaited<ReturnType<typeof reader.read>>;
-            try {
-              chunk = await reader.read();
-            } catch (error) {
-              failed = { error };
-              throw error;
-            }
-            if (chunk.done) controller.close();
-            else controller.enqueue(chunk.value);
-          },
-          cancel: (reason) => reader.cancel(reason),
-        });
-      }
+      const reader = body instanceof Uint8Array ? undefined : body.getReader();
+      const watched = !reader
+        ? body
+        : new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              let chunk: Awaited<ReturnType<typeof reader.read>>;
+              try {
+                chunk = await reader.read();
+              } catch (error) {
+                failed = { error };
+                throw error;
+              }
+              if (chunk.done) controller.close();
+              else controller.enqueue(chunk.value);
+            },
+            cancel: (reason) => reader.cancel(reason),
+          });
       let res: Response;
       try {
-        res = await send(path(bucket, key), { method: 'PUT', body: watched, headers, signal: options.signal, duplex: 'half' });
+        res = await send(target, { method: 'PUT', body: watched, headers, signal: options.signal, duplex: 'half' });
       } catch (error) {
         throw failed ? failed.error : error;
+      } finally {
+        // The caller's stream is usable again however the upload ended.
+        reader?.releaseLock();
       }
       await drop(res);
       if (!res.ok) throw new StorageError(res.status);
