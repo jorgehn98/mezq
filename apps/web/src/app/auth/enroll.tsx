@@ -10,7 +10,8 @@ import { fill, useMessages } from '~/i18n';
 import { api, ApiError, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { announceSessionChange, useSession, useSessionChanges } from '../session.ts';
+import { announceSessionChange, SIGNAL_KEY, useSession, useSessionChanges } from '../session.ts';
+import { ENROLL_SIGNAL, fromOtherTab, markEnrolling, otherTabEnrolling } from './enroll-tabs.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
 import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
@@ -40,6 +41,9 @@ function EnrollFlow({ token }: { token: string | undefined }) {
   useSessionChanges();
   const [code, setCode] = useState('');
   const [invalidCode, setInvalidCode] = useState(false);
+  // Another tab of this browser already shows a QR code: enroll here only when asked (enroll-tabs.ts).
+  const [manual, setManual] = useState(otherTabEnrolling);
+  const [replaced, setReplaced] = useState(false);
 
   // Proving the mailbox (when the page opens from the link) and enrolling run once: each enrollment
   // replaces the previous unverified factor, so a second call would invalidate the QR on screen.
@@ -51,17 +55,37 @@ function EnrollFlow({ token }: { token: string | undefined }) {
         await api('/api/auth/mfa/proof', { method: 'POST', body: proof.data });
         releaseLink('/app/enroll');
       }
-      return api<MfaEnrollResponse>('/api/auth/mfa/enroll', { method: 'POST' });
+      const enrollment = await api<MfaEnrollResponse>('/api/auth/mfa/enroll', { method: 'POST' });
+      // Only a QR code actually shown makes the other tabs wait.
+      markEnrolling();
+      return enrollment;
     },
   });
   const started = useRef(false);
   const ready = session.data?.state === 'mfa_enroll';
   useEffect(() => {
-    if (ready && !started.current) {
+    if (ready && !manual && !started.current) {
       started.current = true;
       prepare.mutate();
     }
-  }, [ready, prepare]);
+  }, [ready, manual, prepare]);
+
+  // A new code in another tab, or a change of session, makes the QR code and key shown here useless:
+  // they are dropped, and a new one is generated only on request.
+  const shown = prepare.isSuccess;
+  const { reset } = prepare;
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      const elsewhere = event.key === ENROLL_SIGNAL ? fromOtherTab(event.newValue) : event.key === SIGNAL_KEY && shown;
+      if (!elsewhere) return;
+      reset();
+      setCode('');
+      setManual(true);
+      setReplaced(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [shown, reset]);
 
   const link = useMutation({ mutationFn: () => api('/api/auth/mfa/link', { method: 'POST' }) });
   const verify = useMutation({
@@ -155,6 +179,13 @@ function EnrollFlow({ token }: { token: string | undefined }) {
               {t.submit}
             </Button>
           </>
+        ) : manual && prepare.isIdle ? (
+          <div className="grid gap-4">
+            <FormMessage tone="info">{replaced ? t.replaced : t.otherTab}</FormMessage>
+            <Button type="button" variant="outline" className="justify-self-start" onClick={() => prepare.mutate()}>
+              {t.newCode}
+            </Button>
+          </div>
         ) : (
           !prepare.error && (
             <div role="status" className="grid gap-3">

@@ -437,6 +437,43 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await expect(page.getByText(t.ops.mfaWasReset)).toBeVisible();
   });
 
+  await test.step('two tabs enrolling: the second waits, and a new code there drops the first tab’s', async () => {
+    const context = await browser.newContext();
+    const [first, second] = [await context.newPage(), await context.newPage()];
+    const errors = [first, second].map(watchConsole);
+    // After the reset, the administrator's sign-in asks again for the mailed link (IDN-D14).
+    await first.goto('/app/login');
+    await first.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.admin.email);
+    await first.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
+    await first.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(first.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
+    await first.goto(await mailedLink(people.admin.email, '/app/enroll'));
+    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+
+    let enrollments = 0;
+    second.on('request', (r) => {
+      if (r.url().endsWith('/api/auth/mfa/enroll')) enrollments += 1;
+    });
+    await second.goto('/app/enroll');
+    await expect(second.getByText(t.auth.enroll.otherTab)).toBeVisible();
+    expect(enrollments).toBe(0);
+    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+
+    await second.getByRole('button', { name: t.auth.enroll.newCode }).click();
+    await expect(second.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+    // The first tab drops the QR code and key it showed: they no longer work.
+    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toHaveCount(0);
+    await expect(first.locator('code')).toHaveCount(0);
+    await expect(first.getByText(t.auth.enroll.replaced)).toBeVisible();
+    await capture(first, 'enroll-replaced');
+
+    await enrollTotp(second, people.admin.email);
+    await expect(second).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    await expect(first).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    expect(errors.flat()).toEqual([]);
+    await context.close();
+  });
+
   for (const { page, errors } of [operator, admin, reviewer]) {
     await page.close();
     expect(errors).toEqual([]);

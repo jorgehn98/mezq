@@ -38,7 +38,7 @@ export function useSession(poll = false) {
  * Tabs share the session cookie: a sign-in or sign-out in one changes whose session the others
  * hold. The tab that changed it says so through storage, and the others read their session again.
  */
-const SIGNAL_KEY = 'mezq.session';
+export const SIGNAL_KEY = 'mezq.session';
 
 export function announceSessionChange(): void {
   try {
