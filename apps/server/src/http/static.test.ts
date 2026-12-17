@@ -61,6 +61,20 @@ describe('web pages', () => {
     expect(res.headers.get('location')).toBe('/es');
   });
 
+  it('keeps the query string when it drops a trailing slash', async () => {
+    expect((await get('/es/?ref=mail&x=1')).headers.get('location')).toBe('/es?ref=mail&x=1');
+  });
+
+  it.each(['//evil.com/', '///evil.com/', '/\\evil.com/', '//evil.com//'])(
+    'never redirects %s to another host',
+    async (path) => {
+      const res = await get(path);
+      const location = res.headers.get('location') ?? '';
+      expect(location).not.toMatch(/^[/\\]{2}/);
+      expect(new URL(location || '/', 'https://mezq.test').host).toBe('mezq.test');
+    },
+  );
+
   it('does not serve dot folders of the build', async () => {
     expect((await get('/.vite/manifest.json')).status).toBe(404);
   });

@@ -82,7 +82,12 @@ export function webRoutes(build: WebBuild): Hono {
 
   web.get('*', (c) => {
     const { path } = c.req;
-    if (path.length > 1 && path.endsWith('/')) return c.redirect(path.slice(0, -1), 308);
+    if (path.length > 1 && path.endsWith('/')) {
+      // Leading slashes collapse to one: `//evil.com/` must not become the protocol-relative
+      // `//evil.com`, which a browser follows to another host.
+      const target = `/${path.replace(/^[/\\]+/, '').replace(/\/+$/, '')}`;
+      return c.redirect(target + new URL(c.req.url).search, 308);
+    }
     const file = build.files.get(path);
     if (file) return c.body(file.body, 200, file.headers);
     // The authenticated app is a SPA: any path under /app hydrates from the fallback.
