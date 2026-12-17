@@ -6,7 +6,7 @@ Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y e
 
 - `hash = SHA-256(JCS(evento) ‖ prev_hash)`: el evento son todas las columnas de `audit.events` salvo `prev_hash` y `hash`; `prev_hash` va en hexadecimal en minúsculas y el primer evento de cada stream usa 64 ceros.
 - JCS es la serialización de RFC 8785 restringida a strings, enteros seguros, booleanos, null, arrays y objetos (`kernel/hash.ts`). Cualquier otro valor se rechaza antes de escribir, así que `old_values` y `new_values` no admiten decimales.
-- `occurred_at` sale del reloj del servidor (`kernel/clock.ts`) con milisegundos y la columna es `timestamptz(3)`, así que no puede guardar un cambio por debajo del milisegundo que el hash no cubra. Los UUID se guardan en minúsculas: son los valores tal como Postgres los devuelve, de modo que la fila almacenada vuelve a dar el mismo hash.
+- `occurred_at` sale del reloj del servidor (`kernel/clock.ts`) con milisegundos; un evento que su core registra después desde una fila pendiente (IDN-D10) lleva el instante en que ocurrió, también del reloj del servidor y la columna es `timestamptz(3)`, así que no puede guardar un cambio por debajo del milisegundo que el hash no cubra. Los UUID se guardan en minúsculas: son los valores tal como Postgres los devuelve, de modo que la fila almacenada vuelve a dar el mismo hash.
 - `schema_version = 1` identifica este conjunto de campos. Cambiarlo exige una versión nueva.
 - Una sola función (`chainHash` en `cores/audit/chain.ts`) calcula el enlace para `record`, la exportación y la verificación.
 
