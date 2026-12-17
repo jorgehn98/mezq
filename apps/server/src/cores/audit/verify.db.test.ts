@@ -212,7 +212,7 @@ describe('pnpm audit:verify', () => {
     expect(stdout.length).toBeGreaterThan(64 * 1024);
     // platform sorts after every organization id: the last line.
     expect(stdout).toMatch(/\nplatform ok events=\d+ head=[0-9a-f]{64}\n$/);
-  });
+  }, 60_000); // on a fresh database it first writes the 1000 streams
 
   it('exits 1 with the first broken event', async () => {
     const org = await stream(3);
