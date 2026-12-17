@@ -43,6 +43,22 @@ describe('enqueue', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('refuses a repeated key that describes a different job', async () => {
+    const kind = newKind();
+    const key = `${kind}:shared`;
+    const org = randomUUID();
+    const first = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: key, organizationId: org }));
+    expect(first.created).toBe(true);
+    for (const other of [
+      { kind, organizationId: randomUUID() },
+      { kind: newKind(), organizationId: org },
+      { kind, organizationId: org, subjectId: randomUUID() },
+    ]) {
+      const again = kernel.transaction().execute((trx) => enqueue(trx, { idempotencyKey: key, ...other }));
+      await expect(again).rejects.toThrow(/different job/);
+    }
+  });
+
   it('commits or rolls back with the domain transaction of another schema', async () => {
     const kind = newKind();
     const org = randomUUID();
@@ -96,6 +112,17 @@ describe('claim', () => {
     expect(await complete(kernel, first)).toBe(false);
     expect(await complete(otherKernel, second)).toBe(true);
     expect(await jobRow(id)).toMatchObject({ state: 'succeeded', attempts: 2 });
+  });
+
+  it('refuses heartbeat, complete and fail once the lease expired, even before another claim', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const job = (await claim(kernel, kind, 100)) as ClaimedJob;
+    await sleep(200);
+    expect(await heartbeat(kernel, job, 60_000)).toBe(false);
+    expect(await complete(kernel, job)).toBe(false);
+    expect(await fail(kernel, job, { code: 'too_late', retryable: false })).toBe(false);
+    expect(await jobRow(id)).toMatchObject({ state: 'running', attempts: 1, last_error_code: null });
   });
 
   it('marks a job dead when its lease expires on the last attempt', async () => {

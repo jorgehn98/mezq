@@ -25,7 +25,9 @@ export interface ClaimedJob {
 
 /**
  * Enqueues inside the caller's domain transaction, so the job exists only if the domain change
- * commits. A repeated key returns the existing job instead of creating another.
+ * commits. A repeated key returns the existing job instead of creating another; if that job has a
+ * different kind, organization or subject the key was reused by mistake, and this throws rather than
+ * hand back another organization's job.
  */
 export async function enqueue<DB>(
   trx: Transaction<DB>,
@@ -51,9 +53,16 @@ export async function enqueue<DB>(
   // A new statement takes a new snapshot, so it also sees a concurrent insert that won the conflict.
   const existing = await kernel
     .selectFrom('jobs')
-    .select('id')
+    .select(['id', 'kind', 'organization_id', 'subject_id'])
     .where('idempotency_key', '=', job.idempotencyKey)
     .executeTakeFirstOrThrow();
+  if (
+    existing.kind !== job.kind ||
+    existing.organization_id !== (job.organizationId ?? null) ||
+    existing.subject_id !== (job.subjectId ?? null)
+  ) {
+    throw new Error('idempotency key already used by a different job');
+  }
   return { id: existing.id, created: false };
 }
 
@@ -116,6 +125,9 @@ export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<Clai
   });
 }
 
+// heartbeat, complete and fail act only for the claim that holds a live lease: an expired lease is
+// up for grabs even before another worker takes it, so its old holder may no longer write.
+
 /** Extends the lease. Returns false when this claim no longer owns the job. */
 export async function heartbeat(db: KernelDb, job: ClaimedJob, leaseMs: number): Promise<boolean> {
   const res = await db
@@ -124,6 +136,7 @@ export async function heartbeat(db: KernelDb, job: ClaimedJob, leaseMs: number):
     .where('id', '=', job.id)
     .where('state', '=', 'running')
     .where('attempts', '=', job.attempt)
+    .where('lease_until', '>', sql<Date>`now()`)
     .executeTakeFirst();
   return res.numUpdatedRows === 1n;
 }
@@ -136,6 +149,7 @@ export async function complete(db: KernelDb, job: ClaimedJob): Promise<boolean> 
     .where('id', '=', job.id)
     .where('state', '=', 'running')
     .where('attempts', '=', job.attempt)
+    .where('lease_until', '>', sql<Date>`now()`)
     .executeTakeFirst();
   return res.numUpdatedRows === 1n;
 }
@@ -169,6 +183,7 @@ export async function fail(db: KernelDb, job: ClaimedJob, failure: Failure): Pro
     .where('id', '=', job.id)
     .where('state', '=', 'running')
     .where('attempts', '=', job.attempt)
+    .where('lease_until', '>', sql<Date>`now()`)
     .executeTakeFirst();
   return res.numUpdatedRows === 1n;
 }
