@@ -21,7 +21,7 @@ const linkClass = 'justify-self-start text-sm text-link underline underline-offs
  * the account has TOTP, IDN-D8), sets the new password.
  */
 export default function Recover() {
-  const link = useLinkFragment();
+  const link = useLinkFragment().params;
   const token = link?.get('token');
   // "Ask for a new link" leaves this one behind until another arrives.
   const [dropped, setDropped] = useState<string>();

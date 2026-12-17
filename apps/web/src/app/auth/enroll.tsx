@@ -13,37 +13,9 @@ import { validate } from '../forms.ts';
 import { announceSessionChange, SIGNAL_KEY, useSession, useSessionChanges } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
+import { takeEnrollLock } from './enroll-lock.ts';
 import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
 import { TotpField } from './totp-field.tsx';
-
-/*
- * Tabs of one browser share the pending session, and each enrollment replaces the unverified factor
- * (IDN-D12). The page that enrolls holds this lock (the origin's, through the Web Locks API) while
- * its QR code is on screen. Another tab asks for it without waiting and, refused, offers to generate
- * a new code; that request steals the lock, and the tab it is taken from drops the code it showed.
- */
-const ENROLL_LOCK = 'mezq.totp-enrollment';
-
-/**
- * Takes the enrollment lock, by stealing it or only if it is free. Resolves to its release, or to
- * undefined when another tab holds it; `onLost` runs if another tab steals it later.
- */
-function takeEnrollLock(steal: boolean, onLost: () => void): Promise<(() => void) | undefined> {
-  if (!('locks' in navigator)) return Promise.resolve(() => undefined);
-  return new Promise((granted) => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    navigator.locks
-      .request(ENROLL_LOCK, steal ? { steal: true } : { ifAvailable: true }, (lock) => {
-        if (!lock) return granted(undefined);
-        granted(release);
-        return held;
-      })
-      .catch(onLost);
-  });
-}
 
 /**
  * TOTP enrollment (IDN-D14). The session must first prove it reads the account's mailbox: the
@@ -51,12 +23,12 @@ function takeEnrollLock(steal: boolean, onLost: () => void): Promise<(() => void
  * Without the proof the page offers a new link, at most one every ten minutes.
  */
 export default function Enroll() {
-  const token = useLinkFragment()?.get('token') ?? undefined;
-  // A new link starts over: its proof, then a new enrollment.
-  return <EnrollFlow key={token ?? ''} token={token} />;
+  const link = useLinkFragment();
+  // A new link starts over: its proof, then a new enrollment. A spent token leaves without a remount.
+  return <EnrollFlow key={link.version} token={link.params?.get('token') ?? undefined} onProved={link.forget} />;
 }
 
-function EnrollFlow({ token }: { token: string | undefined }) {
+function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: () => void }) {
   const m = useMessages();
   const t = m.auth.enroll;
   const location = useLocation();
@@ -69,17 +41,31 @@ function EnrollFlow({ token }: { token: string | undefined }) {
   useSessionChanges();
   const [code, setCode] = useState('');
   const [invalidCode, setInvalidCode] = useState(false);
-  // Set when another tab holds the enrollment lock, or took it from this one: enroll only when asked.
-  const [manual, setManual] = useState(false);
+  // Without the Web Locks API tabs cannot coordinate, so the code is generated only on request; with
+  // it, also when another tab holds the enrollment lock or took it from this one.
+  const coordinated = 'locks' in navigator;
+  const [manual, setManual] = useState(() => !coordinated);
   const [replaced, setReplaced] = useState(false);
   const releaseLock = useRef<() => void>(undefined);
-  useEffect(() => () => releaseLock.current?.(), []);
+  // The current request for the lock: a newer one, a stolen lock or leaving the page makes it stale.
+  const operation = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      operation.current += 1;
+      releaseLock.current?.();
+      releaseLock.current = undefined;
+    };
+  }, []);
   // The link's token proves the mailbox once; a new code in this tab must not send it again.
   const proofToken = useRef(token);
 
   // Proving the mailbox (when the page opens from the link) and enrolling: each enrollment replaces
   // the previous unverified factor, so it runs once, and again only on request.
-  const prepare = useMutation({
+  // Its variable is the lock request it runs for (`operation`).
+  const prepare = useMutation<MfaEnrollResponse, Error, number>({
     mutationFn: async () => {
       const pending = proofToken.current;
       if (pending !== undefined) {
@@ -88,19 +74,23 @@ function EnrollFlow({ token }: { token: string | undefined }) {
         await api('/api/auth/mfa/proof', { method: 'POST', body: proof.data });
         proofToken.current = undefined;
         releaseLink('/app/enroll');
+        onProved();
       }
       return api<MfaEnrollResponse>('/api/auth/mfa/enroll', { method: 'POST' });
     },
     // Without a QR code on screen there is nothing for the lock to guard.
-    onError: () => {
+    onError: (_error, id) => {
+      if (id !== operation.current) return;
       releaseLock.current?.();
       releaseLock.current = undefined;
     },
   });
   const { reset, mutate } = prepare;
   // The code shown here no longer works (another tab took the lock for a new one, or the session
-  // changed): drop it, and generate a new one only on request.
+  // changed): drop it, and generate a new one only on request. reset() detaches this page from an
+  // enrollment still in flight, so its answer is ignored.
   const drop = () => {
+    operation.current += 1;
     reset();
     setCode('');
     setManual(true);
@@ -108,35 +98,36 @@ function EnrollFlow({ token }: { token: string | undefined }) {
     releaseLock.current?.();
     releaseLock.current = undefined;
   };
-  // The lock and storage callbacks fire later: they call the latest `drop`.
-  const lost = useRef(drop);
+  /** Takes the lock (stealing it, or only if free) and enrolls, unless the request went stale meanwhile. */
+  const start = (steal: boolean) => {
+    const id = ++operation.current;
+    if (!coordinated) return mutate(id);
+    const current = () => mounted.current && operation.current === id;
+    void takeEnrollLock(navigator.locks, steal, current, () => latest.current.drop()).then((release) => {
+      if (!current()) return release?.();
+      if (!release) return setManual(true);
+      releaseLock.current = release;
+      mutate(id);
+    });
+  };
+  // The lock, storage and effect callbacks call the latest functions.
+  const latest = useRef({ drop, start });
   useEffect(() => {
-    lost.current = drop;
+    latest.current = { drop, start };
   });
-  const onLost = () => lost.current();
 
   const started = useRef(false);
   const ready = session.data?.state === 'mfa_enroll';
   useEffect(() => {
-    if (!ready || started.current) return;
+    if (!ready || manual || started.current) return;
     started.current = true;
-    void takeEnrollLock(false, () => lost.current()).then((release) => {
-      if (!release) return setManual(true);
-      releaseLock.current = release;
-      mutate();
-    });
-  }, [ready, mutate]);
-
-  const generate = () =>
-    void takeEnrollLock(true, onLost).then((release) => {
-      releaseLock.current = release;
-      mutate();
-    });
+    latest.current.start(false);
+  }, [ready, manual]);
 
   const shown = prepare.isSuccess;
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === SIGNAL_KEY && shown) lost.current();
+      if (event.key === SIGNAL_KEY && shown) latest.current.drop();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
@@ -236,9 +227,9 @@ function EnrollFlow({ token }: { token: string | undefined }) {
           </>
         ) : manual && prepare.isIdle ? (
           <div className="grid gap-4">
-            <FormMessage tone="info">{replaced ? t.replaced : t.otherTab}</FormMessage>
-            <Button type="button" variant="outline" className="justify-self-start" onClick={generate}>
-              {t.newCode}
+            <FormMessage tone="info">{replaced ? t.replaced : coordinated ? t.otherTab : t.noLocks}</FormMessage>
+            <Button type="button" variant="outline" className="justify-self-start" onClick={() => start(true)}>
+              {replaced || coordinated ? t.newCode : t.generate}
             </Button>
           </div>
         ) : (

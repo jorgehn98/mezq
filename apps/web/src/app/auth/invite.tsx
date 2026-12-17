@@ -22,7 +22,7 @@ import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
  * enrollment; an existing one signs in and accepts.
  */
 export default function Invite() {
-  const token = useLinkFragment()?.get('token') ?? '';
+  const token = useLinkFragment().params?.get('token') ?? '';
   return <InviteFlow key={token} token={token} />;
 }
 

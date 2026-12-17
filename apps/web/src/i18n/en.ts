@@ -420,6 +420,8 @@ export const en: Messages = {
       otherTab: 'A code is already open in another tab. Generating a new one here stops the other tab’s code from working.',
       replaced: 'A code was generated in another tab or the session changed: the one shown here no longer works.',
       newCode: 'Generate a new code',
+      generate: 'Generate a code',
+      noLocks: 'Generate the code when you are ready to scan it with your app. Generating one in another tab stops this one from working.',
       linkSent: 'We have sent you a new link. The previous one no longer works.',
       linkWait: 'A link was sent recently. You can ask for another in {minutes} min.',
       expired: 'Too much time has passed. Sign in again with your email and password.',

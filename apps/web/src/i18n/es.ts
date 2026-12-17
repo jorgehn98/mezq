@@ -419,6 +419,8 @@ export const es = {
       otherTab: 'Ya hay un código de activación abierto en otra pestaña. Si generas uno nuevo aquí, el de la otra pestaña dejará de funcionar.',
       replaced: 'Se ha generado un código en otra pestaña o ha cambiado la sesión: el que se mostraba aquí ya no sirve.',
       newCode: 'Generar un código nuevo',
+      generate: 'Generar un código',
+      noLocks: 'Genera el código cuando vayas a escanearlo con tu aplicación. Si lo generas en otra pestaña, el de esta dejará de funcionar.',
       linkSent: 'Te hemos enviado un enlace nuevo. El anterior ya no funciona.',
       linkWait: 'Ya se envió un enlace hace poco. Podrás pedir otro en {minutes} min.',
       expired: 'Ha pasado demasiado tiempo. Vuelve a entrar con tu correo y tu contraseña.',
