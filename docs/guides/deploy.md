@@ -66,7 +66,7 @@ Antes del primer despliegue con documentos:
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
-Una versión en `clean` espera a su extracción, que llega con el pipeline de conocimiento (T13); hasta entonces el job `documents.extract` queda en cola. Cada organización tiene como mucho 20 versiones en curso (DOC-D5).
+Una versión en `clean` espera a su extracción, que llega con el pipeline de conocimiento (T13); hasta entonces el job `documents.extract` queda en cola y esas versiones no cuentan para el límite de 20 versiones en curso por organización (DOC-D5).
 
 ## Primer operador
 
