@@ -302,7 +302,7 @@ describe('the enrollment link (IDN-D14)', () => {
     const link = await linkIn(user.email);
     // A second job for the user, as a sign-in in a later window would queue.
     const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
-    const job = { id: crypto.randomUUID(), kind: ENROLL_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, token: crypto.randomUUID() };
+    const job = { id: crypto.randomUUID(), kind: ENROLL_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 5, token: crypto.randomUUID() };
     await handlers[ENROLL_MAIL_JOB]?.(job, new AbortController().signal);
     expect((await mailsTo(user.email)).filter((m) => m.subject === 'Activa la verificación en dos pasos de Mezq')).toHaveLength(1);
     expect((await b.call('POST', '/api/auth/mfa/proof', { token: link.token })).status).toBe(204);

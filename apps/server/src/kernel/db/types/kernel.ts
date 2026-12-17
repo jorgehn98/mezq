@@ -15,6 +15,7 @@ export interface Jobs {
   attempts: Generated<number>;
   claim_token: string | null;
   created_at: Generated<Timestamp>;
+  failure_handled_at: Timestamp | null;
   id: Generated<string>;
   idempotency_key: string;
   kind: string;

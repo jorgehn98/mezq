@@ -212,7 +212,7 @@ describe('an id in capitals', () => {
     }
     expect(answer).toMatchObject({ status: 200, body: { status: 'unlocked' } });
     const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
-    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: operator.id, attempt: 1, token: crypto.randomUUID() }, new AbortController().signal);
+    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: operator.id, attempt: 1, maxAttempts: 5, token: crypto.randomUUID() }, new AbortController().signal);
     expect((await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked')).toMatchObject({ object_id: user.id });
   }, 30_000);
 });

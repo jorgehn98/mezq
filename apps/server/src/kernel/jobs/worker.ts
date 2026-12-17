@@ -7,9 +7,11 @@ import {
   complete,
   fail,
   heartbeat,
+  reconcileFailures,
   release,
   type ClaimedJob,
   type Failure,
+  type FailedJob,
   type KernelDb,
 } from './queue.ts';
 
@@ -36,6 +38,17 @@ export class JobError extends Error {
  * cannot count on its own result being recorded.
  */
 export type JobHandler = (job: ClaimedJob, signal: AbortSignal) => Promise<void>;
+
+/**
+ * A kind whose core must learn when a job ends without succeeding: `onFailure` runs once the job
+ * is `failed` or `dead`, including a last lease that expired and so never reached `run` again.
+ * It records the failure on the core's own records (a state its users see) and must be idempotent:
+ * it runs at least once per job (queue.ts, reconcileFailures).
+ */
+export interface JobKind {
+  run: JobHandler;
+  onFailure: (job: FailedJob) => Promise<void>;
+}
 
 export interface WorkerOptions {
   leaseMs?: number;
@@ -88,10 +101,13 @@ const logError = (error: unknown) => {
   console.error(`job worker error code=${code}`);
 };
 
-/** Polls each kind in `handlers` and runs one job at a time until `stop()`. */
+/**
+ * Polls each kind in `handlers` and runs one job at a time until `stop()`; for a JobKind, each pass
+ * also hands its unhandled failures to `onFailure`.
+ */
 export function runWorker(
   db: KernelDb,
-  handlers: Record<string, JobHandler>,
+  handlers: Record<string, JobHandler | JobKind>,
   options: WorkerOptions = {},
 ): Worker {
   const leaseMs = options.leaseMs ?? 60_000;
@@ -168,18 +184,21 @@ export function runWorker(
     while (!stopping.signal.aborted) {
       let worked = false;
       try {
-        for (const [kind, handler] of Object.entries(handlers)) {
+        for (const [kind, entry] of Object.entries(handlers)) {
           if (stopping.signal.aborted) break;
+          // claim() also ends jobs whose last lease expired, which the reconciliation below hands on.
           const job = await claim(db, kind, leaseMs);
-          if (!job) continue;
-          worked = true;
-          const run: Run = { job, phase: 'starting', stopHeartbeats: () => undefined };
-          current = run;
-          try {
-            await execute(run, handler);
-          } finally {
-            current = undefined;
+          if (job) {
+            worked = true;
+            const run: Run = { job, phase: 'starting', stopHeartbeats: () => undefined };
+            current = run;
+            try {
+              await execute(run, typeof entry === 'function' ? entry : entry.run);
+            } finally {
+              current = undefined;
+            }
           }
+          if (typeof entry !== 'function' && !stopping.signal.aborted && (await reconcileFailures(db, kind, entry.onFailure)) > 0) worked = true;
         }
       } catch (error) {
         onError(error);
@@ -222,7 +241,7 @@ export function runWorker(
 /** Starts the worker on the process-wide pool; callers outside the kernel never name its schema. */
 export function startJobWorker(
   pool: pg.Pool,
-  handlers: Record<string, JobHandler>,
+  handlers: Record<string, JobHandler | JobKind>,
   options?: WorkerOptions,
 ): Worker {
   return runWorker(schemaDb<KernelDB>(pool, 'kernel'), handlers, options);

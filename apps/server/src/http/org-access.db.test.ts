@@ -46,7 +46,7 @@ describe('access events in organization streams', () => {
     // identity's platform event of the unlock is recorded by its job (IDN-D10): run it now, so the
     // copies below would include it if it followed X or Y to other organizations.
     const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
-    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: x.id, attempt: 1, token: crypto.randomUUID() }, new AbortController().signal);
+    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: x.id, attempt: 1, maxAttempts: 5, token: crypto.randomUUID() }, new AbortController().signal);
     expect((await platformEventsAbout(y.id)).map((e) => e.action)).toContain('identity.account.unlocked');
     // Later events of both, whose copies show that every earlier one was handled.
     await signIn(y, browser(h.app));

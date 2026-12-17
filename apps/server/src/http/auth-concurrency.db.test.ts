@@ -259,7 +259,7 @@ describe('locking under concurrency', () => {
 describe('the Auth ban', () => {
   const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
   const syncBan = (userId: string) =>
-    handlers[SYNC_BAN_JOB]?.({ id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: userId, attempt: 1, token: randomUUID() }, new AbortController().signal);
+    handlers[SYNC_BAN_JOB]?.({ id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: userId, attempt: 1, maxAttempts: 5, token: randomUUID() }, new AbortController().signal);
 
   it('follows the Mezq status whatever order its jobs run in', async () => {
     const user = await enrolledUser(h);
@@ -288,7 +288,7 @@ describe('the Auth ban', () => {
       });
       const slowHandlers = slow.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
       const late = slowHandlers[SYNC_BAN_JOB]?.(
-        { id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: user.id, attempt: 1, token: randomUUID() },
+        { id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 5, token: randomUUID() },
         new AbortController().signal,
       );
       await slow.reached;

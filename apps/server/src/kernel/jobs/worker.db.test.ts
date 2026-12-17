@@ -6,7 +6,7 @@ import { schemaDb } from '../db.ts';
 import { urls } from '../testing/db.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ColumnNode, type KyselyPlugin, type RootOperationNode } from 'kysely';
-import { claim, enqueue, heartbeat, type ClaimedJob } from './queue.ts';
+import { claim, enqueue, heartbeat, type ClaimedJob, type FailedJob } from './queue.ts';
 import { JobError, runWorker, type StopOutcome } from './worker.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -103,7 +103,7 @@ describe('runWorker', () => {
     const worker = runWorker(kernel, { [kind]: (job) => Promise.resolve(void seen.push(job)) }, { idleMs: 10, onError: failOnError });
     await settles(id, { state: 'succeeded', last_error_code: null });
     await worker.stop();
-    expect(seen).toEqual([{ id, kind, organizationId: null, subjectId, attempt: 1, token: seen[0]?.token }]);
+    expect(seen).toEqual([{ id, kind, organizationId: null, subjectId, attempt: 1, maxAttempts: 5, token: seen[0]?.token }]);
     expect(seen[0]?.token).toMatch(/^[0-9a-f-]{36}$/);
   });
 
@@ -590,4 +590,84 @@ describe('runWorker', () => {
   });
 });
 
+describe('runWorker with a failure handler', () => {
+  const handledAt = async (id: string) =>
+    (await admin.query<{ handled: boolean }>('select failure_handled_at is not null as handled from kernel.jobs where id = $1', [id])).rows[0]?.handled;
 
+  it('hands a job whose last lease expired to its core, which the handler never saw again', async () => {
+    const kind = newKind();
+    const { id } = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:1`, subjectId, maxAttempts: 1 }));
+    // A worker that claimed the job and died: its lease runs out on the only attempt.
+    expect(await claim(kernel, kind, 50)).toMatchObject({ id, attempt: 1, maxAttempts: 1 });
+    await sleep(100);
+    let ran = false;
+    const failures: FailedJob[] = [];
+    const worker = runWorker(
+      kernel,
+      { [kind]: { run: () => Promise.resolve(void (ran = true)), onFailure: (job) => Promise.resolve(void failures.push(job)) } },
+      { idleMs: 10, onError: failOnError },
+    );
+    try {
+      await vi.waitFor(() => expect(failures).toHaveLength(1), { timeout: 5_000, interval: 20 });
+    } finally {
+      await worker.stop();
+    }
+    expect(ran).toBe(false);
+    expect(failures).toEqual([{ id, kind, organizationId: null, subjectId, state: 'dead', code: 'lease_expired' }]);
+    expect(await handledAt(id)).toBe(true);
+  });
+
+  it('hands on definitive failures and spent retries, once each', async () => {
+    const definitive = newKind();
+    const retried = newKind();
+    const a = await enqueueOne(definitive);
+    const b = await kernel.transaction().execute((trx) => enqueue(trx, { kind: retried, idempotencyKey: `${retried}:1`, subjectId, maxAttempts: 1 }));
+    const failures: FailedJob[] = [];
+    const onFailure = (job: FailedJob) => Promise.resolve(void failures.push(job));
+    const worker = runWorker(
+      kernel,
+      {
+        [definitive]: { run: () => Promise.reject(new JobError('unsupported_format', false)), onFailure },
+        [retried]: { run: () => Promise.reject(new Error('connection reset')), onFailure },
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    try {
+      await vi.waitFor(() => expect(failures).toHaveLength(2), { timeout: 5_000, interval: 20 });
+      await sleep(100); // more passes, which must not hand them on again
+    } finally {
+      await worker.stop();
+    }
+    expect(failures).toEqual(
+      expect.arrayContaining([
+        { id: a.id, kind: definitive, organizationId: null, subjectId, state: 'failed', code: 'unsupported_format' },
+        { id: b.id, kind: retried, organizationId: null, subjectId, state: 'dead', code: 'unexpected' },
+      ]),
+    );
+    expect(failures).toHaveLength(2);
+  });
+
+  it('hands the failure on again while the core’s handler fails', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let calls = 0;
+    const errors: unknown[] = [];
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: {
+          run: () => Promise.reject(new JobError('unsupported_format', false)),
+          onFailure: () => (++calls === 1 ? Promise.reject(new Error('database unavailable')) : Promise.resolve()),
+        },
+      },
+      { idleMs: 10, onError: (error) => void errors.push(error) },
+    );
+    try {
+      await vi.waitFor(async () => expect(await handledAt(id)).toBe(true), { timeout: 5_000, interval: 20 });
+    } finally {
+      await worker.stop();
+    }
+    expect(calls).toBe(2);
+    expect(errors).toHaveLength(1);
+  });
+});
