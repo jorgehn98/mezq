@@ -24,4 +24,5 @@ export default [
       ]),
     ]),
   ]),
+  route('*', 'site/not-found.tsx'),
 ] satisfies RouteConfig;
