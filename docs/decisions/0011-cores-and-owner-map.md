@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 0012
 date: 2026-12-17
 decision-makers: [Propietario]
 revisit-if: aparece un segundo workflow (por ejemplo change control) que reutilice revisión o firma.

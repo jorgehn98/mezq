@@ -1,5 +1,6 @@
 import { checkDataAccess } from './data-access.ts';
 import { checkImports } from './imports.ts';
+import { isLiveRule } from './live.ts';
 import { keyOf, loadOwnerMap, loadRatchet, type RatchetEntry, type Violation } from './map.ts';
 import { checkMeta } from './meta.ts';
 import { checkMigrations } from './migrations.ts';
@@ -67,6 +68,7 @@ export function runGuardians(root: string): Report {
   return {
     violations,
     unexpected: violations.filter((v) => !listed.has(keyOf(v))),
-    stale: ratchet.filter((e) => !unique.has(keyOf(e))),
+    // Live rules run against a database in the DB suite (live.ts), which reports their stale entries.
+    stale: ratchet.filter((e) => !isLiveRule(e.rule) && !unique.has(keyOf(e))),
   };
 }

@@ -1,14 +1,75 @@
 {
-  "$comment": "Who owns what (docs/decisions/0011). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level, paths and schemas.",
+  "$comment": "Who owns what (docs/decisions/0012). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level from 0012 (audit 1, identity 2, organizations 3, ai and knowledge 4, documents and corpus 5, cases 6, evaluations 7, reviews 8, exports 9), paths and schemas.",
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
+  "migrator": "postgres",
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withTenant, jobs and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs, clock, canonical hash, mail and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
-      "roles": ["mezq_app", "mezq_operator"]
+      "roles": ["mezq_app", "mezq_operator"],
+      "grants": {
+        "mezq_app": {
+          "schema kernel": ["usage"],
+          "kernel.jobs": ["select", "insert", "update"],
+          "schema probe": ["usage"],
+          "probe.items": ["select", "insert", "update", "delete"]
+        }
+      },
+      "policies": {
+        "probe.items": {
+          "items_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
+    },
+    "audit": {
+      "kind": "core",
+      "level": 1,
+      "description": "Hash-chained, append-only audit trail: one stream per organization plus platform. Channel: record(tx, event) in the caller's transaction; read model, export and verification.",
+      "paths": ["apps/server/src/cores/audit"],
+      "schemas": ["audit"],
+      "grants": {
+        "mezq_app": {
+          "schema audit": ["usage"],
+          "audit.events": ["select", "insert"],
+          "audit.chain_heads": ["select", "insert", "update"]
+        }
+      },
+      "policies": {
+        "audit.events": {
+          "events_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": null
+          },
+          "events_append": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))"
+          }
+        },
+        "audit.chain_heads": {
+          "chain_heads_scope": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))",
+            "check": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))"
+          }
+        }
+      }
     },
     "contracts": {
       "kind": "platform",

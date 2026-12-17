@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { schemaDb } from './db.ts';
-import { withTenant } from './tenant.ts';
+import { withTenant, withUser } from './tenant.ts';
 import { urls, type ProbeDB } from './testing/db.ts';
 
 const orgA = randomUUID();
 const orgB = randomUUID();
+const user = randomUUID();
 const admin = new pg.Pool({ connectionString: urls.admin });
 
 beforeAll(async () => {
@@ -18,6 +19,17 @@ beforeAll(async () => {
 });
 
 afterAll(() => admin.end());
+
+interface Settings {
+  org: string;
+  user: string;
+}
+
+async function readSettings(db: Kysely<ProbeDB>): Promise<Settings> {
+  const { rows } = await sql<{ org: string | null; user: string | null }>`
+    select current_setting('app.org_id', true) as org, current_setting('app.user_id', true) as user`.execute(db);
+  return { org: rows[0]?.org ?? '', user: rows[0]?.user ?? '' };
+}
 
 describe.each([
   ['direct connection', urls.app],
@@ -36,35 +48,46 @@ describe.each([
   });
 
   it('returns only the rows of the organization in scope', async () => {
-    const a = await withTenant(db, orgA, (trx) => trx.selectFrom('items').select('label').execute());
-    const b = await withTenant(db, orgB, (trx) => trx.selectFrom('items').select('label').execute());
+    const a = await withTenant(db, orgA, user, (trx) => trx.selectFrom('items').select('label').execute());
+    const b = await withTenant(db, orgB, user, (trx) => trx.selectFrom('items').select('label').execute());
     expect(labels(a)).toEqual(['a1', 'a2']);
     expect(labels(b)).toEqual(['b1']);
   });
 
   it('rejects writing a row for another organization', async () => {
-    const write = withTenant(db, orgA, (trx) =>
+    const write = withTenant(db, orgA, user, (trx) =>
       trx.insertInto('items').values({ organization_id: orgB, label: 'forged' }).execute(),
     );
     await expect(write).rejects.toMatchObject({ code: '42501' });
   });
 
   it('clears the organization when the transaction ends', async () => {
-    await withTenant(db, orgA, (trx) => trx.selectFrom('items').select('label').execute());
-    await expect(withTenant(db, orgA, () => Promise.reject(new Error('rollback')))).rejects.toThrow(
+    await withTenant(db, orgA, user, (trx) => trx.selectFrom('items').select('label').execute());
+    await expect(withTenant(db, orgA, user, () => Promise.reject(new Error('rollback')))).rejects.toThrow(
       'rollback',
     );
     const after = await sql<{ org: string | null }>`select current_setting('app.org_id', true) as org`.execute(db);
     expect(after.rows[0]?.org ?? '').toBe('');
     expect(await db.selectFrom('items').select('label').execute()).toEqual([]);
   });
+
+  it('scopes the acting user to the transaction, with or without an organization', async () => {
+    const settings = (trx: Kysely<ProbeDB>) => readSettings(trx);
+    expect(await withUser(db, user, settings)).toEqual({ org: '', user });
+    expect(await withTenant(db, orgA, user, settings)).toEqual({ org: orgA, user });
+    expect(await withTenant(db, orgA, null, settings)).toEqual({ org: orgA, user: '' });
+    expect(await readSettings(db)).toEqual({ org: '', user: '' });
+  });
 });
 
-describe('withTenant input', () => {
-  it('refuses an organization id that is not a UUID', () => {
+describe('withTenant and withUser input', () => {
+  it('refuse an organization or user id that is not a UUID', () => {
     const pool = new pg.Pool({ connectionString: urls.app });
     const db = schemaDb<ProbeDB>(pool, 'probe');
-    expect(() => withTenant(db, "' or true --", () => Promise.resolve())).toThrow(TypeError);
+    const done = () => Promise.resolve();
+    expect(() => withTenant(db, "' or true --", user, done)).toThrow(TypeError);
+    expect(() => withTenant(db, orgA, "' or true --", done)).toThrow(TypeError);
+    expect(() => withUser(db, "' or true --", done)).toThrow(TypeError);
     return pool.end();
   });
 });
@@ -116,7 +139,7 @@ describe('the transaction pooler under concurrency', () => {
     let leave!: () => void;
     const inside = new Promise<void>((r) => (entered = r));
     const released = new Promise<void>((r) => (leave = r));
-    const transaction = withTenant(holder, orgA, async (trx) => {
+    const transaction = withTenant(holder, orgA, user, async (trx) => {
       await trx.selectFrom('items').select('label').execute();
       entered();
       await released;

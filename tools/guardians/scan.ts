@@ -9,6 +9,7 @@ const TENANT_CONTEXT: [form: string, pattern: RegExp][] = [
   // Identifiers may be quoted (`"app"."org_id"`, `"app.org_id"`) and the dot spaced.
   ['set app.', /\bset\s+(?:session\s+|local\s+)?"?app"?\s*\./i],
   ['app.org_id', /(?<![\w$])"?app"?\s*\.\s*"?org_id(?![\w$])/i],
+  ['app.user_id', /(?<![\w$])"?app"?\s*\.\s*"?user_id(?![\w$])/i],
 ];
 
 export interface ImportFact {
@@ -32,7 +33,7 @@ export interface FileFacts {
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
   schemaArgs: (string | null)[];
   /**
-   * Tenant-context forms (`set_config`, `SET [SESSION|LOCAL] app.`, `app.org_id`) named by any string
+   * Tenant-context forms (`set_config`, `SET [SESSION|LOCAL] app.`, `app.org_id`, `app.user_id`) named by any string
    * or template literal: SQL text, `.query()`, `sql`, `fn('set_config')`.
    */
   tenantContext: string[];

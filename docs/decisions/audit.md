@@ -1,0 +1,50 @@
+# Decisiones del core `audit`
+
+Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y el diseño de la etapa E1. El código cita estas entradas por su número.
+
+## AUD-D1. Enlace de la cadena
+
+- `hash = SHA-256(JCS(evento) ‖ prev_hash)`: el evento son todas las columnas de `audit.events` salvo `prev_hash` y `hash`; `prev_hash` va en hexadecimal en minúsculas y el primer evento de cada stream usa 64 ceros.
+- JCS es la serialización de RFC 8785 restringida a strings, enteros seguros, booleanos, null, arrays y objetos (`kernel/hash.ts`). Cualquier otro valor se rechaza antes de escribir, así que `old_values` y `new_values` no admiten decimales.
+- `occurred_at` sale del reloj del servidor (`kernel/clock.ts`) con milisegundos y la columna es `timestamptz(3)`, así que no puede guardar un cambio por debajo del milisegundo que el hash no cubra. Los UUID se guardan en minúsculas: son los valores tal como Postgres los devuelve, de modo que la fila almacenada vuelve a dar el mismo hash.
+- `schema_version = 1` identifica este conjunto de campos. Cambiarlo exige una versión nueva.
+- Una sola función (`chainHash` en `cores/audit/chain.ts`) calcula el enlace para `record`, la exportación y la verificación.
+
+## AUD-D2. Streams y posición
+
+- `stream_id` es una columna generada a partir de `organization_id` (el UUID de la organización o `platform`), así que un evento no puede declarar un stream distinto del de su organización.
+- `record(tx, event)` corre en la transacción del llamante: crea la cabeza si falta (`on conflict do nothing`), la bloquea con `select … for update`, inserta el evento con la posición siguiente y actualiza la cabeza. El bloqueo dura hasta que esa transacción termina, por lo que `record` debe ser el último paso del comando. `unique (stream_id, seq)` es el respaldo.
+- Una transacción registra en un solo stream. Dos transacciones que bloquearan las mismas cabezas en orden distinto se interbloquearían, y una cabeza (sobre todo la de `platform`) quedaría bloqueada mientras se escriben los demás.
+- El llamante usa READ COMMITTED, el nivel por defecto: con REPEATABLE READ o SERIALIZABLE, el `for update` sobre una cabeza que otro acaba de avanzar falla con 40001.
+- La copia de un evento de acceso de `platform` al stream de cada organización (T08) la hace un job, una transacción por organización. `source_event_id` solo puede apuntar a un evento de `platform` (clave foránea compuesta con `source_stream_id`), un evento de `platform` no tiene origen, y `unique (stream_id, source_event_id)` hace que un job repetido falle en lugar de copiar dos veces.
+
+## AUD-D3. Quién lee qué
+
+- `mezq_app` solo inserta y lee eventos. La RLS le deja leer únicamente la organización en ámbito (`withTenant`) y añadir a esa organización o al stream `platform` desde cualquier ámbito.
+- El stream `platform` no lo lee la aplicación: `listEvents` y `exportEvents` solo aceptan el UUID de una organización, y la RLS no deja leer sus eventos. Lo leen las herramientas de verificación con un rol que salta la RLS (el propietario de las migraciones). El operador no tiene acceso al esquema `audit`.
+- La cabeza de `platform` sí es legible y actualizable por `mezq_app`, porque `select … for update` exige poder leer la fila. El servidor es de confianza para ella: solo `record` la toca, y ningún canal la devuelve.
+- Un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE` sobre `audit.events` a cualquier rol, también al propietario. Solo el propietario puede desactivarlo, y eso lo detectan la cadena y, desde E7, el ancla externa de las cabezas.
+
+## AUD-D4. Motivo obligatorio
+
+- Cada core declara sus acciones una vez con `defineAction(name, { reason })`, junto al comando que las ejecuta. `record` solo acepta acciones creadas así y falla si la acción exige motivo y no lo hay (o es solo espacios).
+- Volver a declarar un nombre con otra regla de motivo falla.
+
+## AUD-D5. Modelo de lectura
+
+- Por stream, del más reciente al más antiguo (`seq` descendente), con filtros de actor, acción, objeto e intervalo de `occurred_at`, total de coincidencias y cursor.
+- El cursor es el `seq` del último evento devuelto. Si hay página siguiente se decide solo sobre los eventos que cumplen los filtros (se piden `limit + 1`), así que ni el cursor ni `nextCursor` revelan eventos que el llamante no ve. Pedir otro stream devuelve una página vacía, igual que un stream sin eventos.
+
+## AUD-D6. Exportación
+
+- Rango de `seq` inclusivo, recortado a la cabeza leída antes que los eventos, con un máximo de 10.000 eventos por exportación.
+- JSON: lleva el rango, la cabeza y, por evento, todos los campos del hash más `prev_hash` y `hash`. Cualquiera puede recalcular la cadena con el fichero.
+- CSV (RFC 4180): para personas. Las celdas que empiezan por `= + - @`, tabulador o retorno de carro llevan delante `'` para que una hoja de cálculo no las ejecute como fórmula, así que el CSV no verifica byte a byte. El rango y la cabeza viajan en el resultado para que la capa HTTP los ponga en las cabeceras.
+
+## AUD-D7. Verificación
+
+- `pnpm audit:verify --stream <id>|--all` recorre cada stream desde el primer evento en una transacción `repeatable read` de solo lectura e informa del primer evento roto: `seq_mismatch` (hueco o posición repetida), `non_canonical` (un valor que el hash no puede cubrir con exactitud: un número fraccionario, fuera de 2^53−1 o escrito con más dígitos de los que JavaScript lee, como `1.0` o `1.00000000000000001`), `hash_mismatch` (contenido alterado), `prev_hash_mismatch` (enlace roto) o `head_mismatch` (la cabeza no coincide con el último evento). Lee los `jsonb` como el texto que imprime Postgres, sin pasar por la conversión de números de JavaScript.
+- `--stream` acepta el UUID en cualquier capitalización y lo normaliza a minúsculas. Un stream que no existe sale con código 2 y `unknown_stream`.
+- Usa `MEZQ_AUDIT_VERIFY_DATABASE_URL` o, si no está, la base local. Se niega a correr con un rol que no salte la RLS, porque con `mezq_app` vería las cabezas sin sus eventos.
+- Solo imprime identificadores y hashes. Sale con 0 si todo está íntegro, 1 si algo está roto y 2 ante un error de uso o de conexión.
+- El ancla diaria de las cabezas en el bucket con Object Lock se programa en E7.

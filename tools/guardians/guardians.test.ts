@@ -4,7 +4,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RULES, runGuardians } from './check.ts';
-import type { OwnerMap, RatchetEntry, Violation } from './map.ts';
+import type { Owner, OwnerMap, RatchetEntry, Violation } from './map.ts';
+
+const policy = (patch: Record<string, unknown> = {}) => ({
+  command: 'select',
+  roles: ['mezq_app'],
+  permissive: true,
+  using: "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+  check: null,
+  ...patch,
+});
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -23,6 +32,7 @@ describe('the repository', () => {
 // A small repository with every kind of owner and no violation. Each case adds what breaks one rule.
 const baseMap = (): OwnerMap => ({
   generatedTypes: 'apps/server/src/kernel/db/types',
+  migrator: 'postgres',
   tenantScope: 'apps/server/src/kernel/tenant.ts',
   owners: {
     kernel: { kind: 'platform', paths: ['apps/server/src/kernel'], schemas: ['kernel'], roles: ['mezq_app'] },
@@ -501,6 +511,14 @@ const cases: Case[] = [
     from: `${id}/spaced-read.ts`,
     to: "app.org_id",
   },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      [`${id}/user-policy.ts`]: "export const policy = \"using (user_id = nullif(current_setting('app.user_id', true), '')::uuid)\";\n",
+    },
+    from: `${id}/user-policy.ts`,
+    to: 'app.user_id',
+  },
   // Migrations.
   {
     rule: 'migration-foreign-object',
@@ -761,5 +779,38 @@ describe('ratchet', () => {
 describe('owner map validation', () => {
   it('requires a level on cores', () => {
     expect(() => runGuardians(fixture({}, (m) => delete m.owners.ai?.level))).toThrow(/level is required/);
+  });
+
+  it('accepts grants to a declared role on the owner schemas', () => {
+    const grant = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.grants = { mezq_app: { 'schema identity': ['usage'], 'identity.users.email': ['select'] } };
+    };
+    expect(runGuardians(fixture({}, grant)).violations).toEqual([]);
+  });
+
+  it.each<[string, Record<string, Record<string, string[]>>, RegExp]>([
+    ['another owner schema', { mezq_app: { 'organizations.members': ['select'] } }, /outside its schemas/],
+    ['a role no owner declares', { anon: { 'identity.users': ['select'] } }, /which no owner declares/],
+    ['truncate', { mezq_app: { 'identity.users': ['truncate'] } }, /not grantable/],
+  ])('refuses grants on %s', (_name, grants, message) => {
+    const patch = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.grants = grants;
+    };
+    expect(() => runGuardians(fixture({}, patch))).toThrow(message);
+  });
+
+  it.each<[string, Record<string, Record<string, unknown>>, RegExp]>([
+    ['on another owner schema', { 'organizations.members': { p: policy() } }, /outside its schemas/],
+    ['for a role no owner declares', { 'identity.users': { p: policy({ roles: ['public'] }) } }, /invalid/],
+    ['with an unknown command', { 'identity.users': { p: policy({ command: 'merge' }) } }, /invalid/],
+  ])('refuses a policy %s', (_name, policies, message) => {
+    const patch = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.policies = policies as Owner['policies'];
+    };
+    expect(() => runGuardians(fixture({}, patch))).toThrow(message);
+  });
+
+  it('requires the migrator role', () => {
+    expect(() => runGuardians(fixture({}, (m) => delete (m as Partial<OwnerMap>).migrator))).toThrow(/migrator is required/);
   });
 });

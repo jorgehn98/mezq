@@ -16,6 +16,26 @@ export interface Owner {
   roles?: string[];
   /** When present, the only owners this one may import, on top of the level rules. */
   imports?: string[];
+  /**
+   * Every privilege a declared role holds on this owner's schemas: role → object → privileges.
+   * Objects are `schema <name>`, `<schema>.<table>`, `<schema>.<table>.<column>` or
+   * `<schema>.<function>(<argument types>)`. The live guardian compares them exactly with the database.
+   */
+  grants?: Record<string, Record<string, string[]>>;
+  /**
+   * Every row level security policy on this owner's tables: `<schema>.<table>` → policy name →
+   * definition. `using` and `check` are the predicates exactly as `pg_get_expr` prints them (copy
+   * them from the database, never reformat), or null. The live guardian compares them exactly.
+   */
+  policies?: Record<string, Record<string, PolicyDeclaration>>;
+}
+
+export interface PolicyDeclaration {
+  command: 'select' | 'insert' | 'update' | 'delete' | 'all';
+  roles: string[];
+  permissive: boolean;
+  using: string | null;
+  check: string | null;
 }
 
 export interface OwnerMap {
@@ -23,10 +43,12 @@ export interface OwnerMap {
   generatedTypes: string;
   /**
    * The only module (with its own tests) allowed to name the tenant context (`set_config`,
-   * `SET [SESSION|LOCAL] app.`, `app.org_id`): through the transaction pooler a session-level value
+   * `SET [SESSION|LOCAL] app.`, `app.org_id`, `app.user_id`): through the transaction pooler a session-level value
    * reaches other clients, so tenant scope is set in one place.
    */
   tenantScope: string;
+  /** The role that runs the migrations and owns every object of the declared schemas. */
+  migrator: string;
   owners: Record<string, Owner>;
 }
 
@@ -44,6 +66,27 @@ export interface RatchetEntry extends Violation {
   task?: string;
 }
 
+/** What a role may be granted on a declared schema; TRUNCATE skips row triggers, and the rest is DDL. */
+const GRANTABLE = new Set(['select', 'insert', 'update', 'delete', 'usage', 'execute']);
+const COMMANDS = new Set(['select', 'insert', 'update', 'delete', 'all']);
+
+function validPolicy(p: PolicyDeclaration, roles: Set<string>): boolean {
+  const predicate = (q: unknown) => q === null || (typeof q === 'string' && q !== '');
+  return (
+    COMMANDS.has(p.command) &&
+    Array.isArray(p.roles) &&
+    p.roles.length > 0 &&
+    p.roles.every((r) => roles.has(r)) &&
+    typeof p.permissive === 'boolean' &&
+    predicate(p.using) &&
+    predicate(p.check)
+  );
+}
+
+/** The schema a grants key names: `schema x`, `x.table`, `x.table.column` or `x.fn(...)`. */
+export const schemaOfObject = (object: string) =>
+  object.startsWith('schema ') ? object.slice('schema '.length) : (object.split('.')[0] as string);
+
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
@@ -52,6 +95,8 @@ export function loadOwnerMap(root: string): OwnerMap {
   const map = readJson(join(root, 'owners.json')) as OwnerMap;
   if (typeof map.generatedTypes !== 'string') throw new Error('owners.json: generatedTypes is required');
   if (typeof map.tenantScope !== 'string') throw new Error('owners.json: tenantScope is required');
+  if (typeof map.migrator !== 'string') throw new Error('owners.json: migrator is required');
+  const roles = new Set(Object.values(map.owners).flatMap((o) => o.roles ?? []));
   for (const [name, owner] of Object.entries(map.owners)) {
     const where = `owners.json: ${name}`;
     if (!['platform', 'core', 'composition'].includes(owner.kind)) throw new Error(`${where}: unknown kind`);
@@ -59,6 +104,23 @@ export function loadOwnerMap(root: string): OwnerMap {
     if (isCore !== Number.isInteger(owner.level)) throw new Error(`${where}: level is required for cores only`);
     if (isCore && (owner.level ?? 0) < 1) throw new Error(`${where}: core levels start at 1`);
     if (!Array.isArray(owner.paths) || owner.paths.length === 0) throw new Error(`${where}: paths is required`);
+    for (const [role, objects] of Object.entries(owner.grants ?? {})) {
+      if (!roles.has(role)) throw new Error(`${where}: grants to ${role}, which no owner declares`);
+      for (const [object, privileges] of Object.entries(objects)) {
+        if (!(owner.schemas ?? []).includes(schemaOfObject(object))) {
+          throw new Error(`${where}: grants on ${object} outside its schemas`);
+        }
+        for (const p of privileges) if (!GRANTABLE.has(p)) throw new Error(`${where}: ${p} on ${object} is not grantable`);
+      }
+    }
+    for (const [table, policies] of Object.entries(owner.policies ?? {})) {
+      if (!(owner.schemas ?? []).includes(schemaOfObject(table))) {
+        throw new Error(`${where}: policies on ${table} outside its schemas`);
+      }
+      for (const [name, policy] of Object.entries(policies)) {
+        if (!validPolicy(policy, roles)) throw new Error(`${where}: policy ${name} on ${table} is invalid`);
+      }
+    }
   }
   return map;
 }

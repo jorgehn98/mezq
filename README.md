@@ -23,6 +23,7 @@ pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
+pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
@@ -37,12 +38,12 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La con
 
 ## Propietarios y guardianes
 
-`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0011). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.
+`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0012). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json` y la lista solo puede encoger. `pnpm test:db` ejecuta además el guardián sobre la base viva (`tools/guardians/live.ts`): compara exactamente los privilegios y las políticas de RLS con los `grants` y `policies` que cada propietario declara en `owners.json` (predicados tal como los imprime `pg_get_expr`), y vigila permisos delegables, privilegios por defecto, tablas sin RLS, objetos cuyo propietario no es el rol migrador, esquemas, objetos y roles sin dueño, triggers entre esquemas y funciones `SECURITY DEFINER`.
 
 ## Base de datos
 
 - Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
-- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` solo para esa transacción; sin él, las políticas no devuelven filas. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
+- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
 - `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
 - El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
 - La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
