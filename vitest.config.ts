@@ -14,12 +14,13 @@ export default defineConfig({
         // Needs the local Supabase stack: `pnpm db:start`.
         test: {
           name: 'db',
-          include: ['apps/*/src/**/*.db.test.ts'],
+          include: ['apps/*/src/**/*.db.test.ts', 'tools/guardians/**/*.db.test.ts'],
           globalSetup: ['apps/server/src/kernel/testing/db-global-setup.ts'],
         },
       },
       {
-        test: { name: 'guardians', include: ['tools/guardians/**/*.test.ts'] },
+        // The live-database guardian (tools/guardians/live.db.test.ts) runs with the db project.
+        test: { name: 'guardians', include: ['tools/guardians/**/*.test.ts'], exclude: ['**/*.db.test.ts', '**/node_modules/**'] },
       },
       {
         // What the web delivers: the build in apps/web/dist (run after `pnpm build`) and the contrast of
