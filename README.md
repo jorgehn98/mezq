@@ -24,6 +24,7 @@ pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
 pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
+pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
@@ -43,10 +44,10 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La con
 ## Base de datos
 
 - Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
-- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
+- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador lee con `mezq_operator`, que solo tiene grants por columna sobre los metadatos de las organizaciones y el nombre y el correo de los usuarios, sin permisos sobre datos de clientes; sus comandos corren con `mezq_app` en el ámbito de la organización que cambian ([ORG-D8](docs/decisions/organizations.md)).
 - `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
 - El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
-- La sesión es opaca y de Mezq (cookie `__Host-mezq_sid`); Supabase Auth solo verifica la contraseña, el TOTP y los enlaces de recuperación (decisión 0013, [decisiones de `identity`](docs/decisions/identity.md)). Los tests de `identity` usan el Auth y el Mailpit del stack local.
+- La sesión es opaca y de Mezq (cookie `__Host-mezq_sid`); Supabase Auth solo verifica la contraseña, el TOTP y los enlaces de recuperación (decisión 0013, [decisiones de `identity`](docs/decisions/identity.md)). Los tests de `identity` y `organizations` usan el Auth y el Mailpit del stack local.
 - La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
 
 ## Estructura

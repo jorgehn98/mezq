@@ -18,6 +18,7 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 | Variable | Valor |
 | --- | --- |
 | `MEZQ_APP_DATABASE_URL` | Conexión del rol `mezq_app` (la usan las rutas y el worker de jobs) a través del pooler de Supabase en modo transacción (puerto 6543, usuario `mezq_app.<project-ref>`). Es el mismo modo con el que los tests de aislamiento pasan por el pooler local (54329). Obligatoria: sin ella el contenedor no arranca. |
+| `MEZQ_OPERATOR_DATABASE_URL` | Conexión del rol `mezq_operator` por el mismo pooler (usuario `mezq_operator.<project-ref>`). La usan solo las lecturas de la consola del operador, con grants por columna ([ORG-D8](../decisions/organizations.md)). Obligatoria: sin ella el contenedor no arranca. |
 | `PORT` | La inyecta Railway. No se fija a mano. |
 | `MEZQ_PUBLIC_ORIGIN` | Origen público de Mezq (`https://…`), o varios separados por comas. Las peticiones que cambian estado deben venir de uno de ellos (CSRF, IDN-D9), y los enlaces de recuperación apuntan al primero. |
 | `MEZQ_CLIENT_IP_HEADER` | `x-real-ip`: la cabecera con la IP del cliente que el borde de Railway sobrescribe. La usan las guardas de login y el reenvío a Auth (IDN-D1, IDN-D5). |
@@ -29,7 +30,18 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 
 `NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
 
-La contraseña de `mezq_app` en el proyecto alojado se fija con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
+Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
+
+## Primer operador
+
+Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app):
+
+```sh
+MEZQ_GRANT_OPERATOR_DATABASE_URL=… SUPABASE_URL=… SUPABASE_SECRET_KEY=… \
+  pnpm ops:grant-operator --email <correo> --name "<nombre>" --locale es
+```
+
+Si el correo no tiene cuenta, se crea y el servidor desplegado envía el correo de recuperación para elegir la contraseña; en el primer login llega el enlace para enrolar TOTP ([IDN-D16](../decisions/identity.md)). El alta queda en la auditoría (`identity.operator.granted`).
 
 ## Ajustes de Supabase Auth en el proyecto alojado
 
