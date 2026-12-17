@@ -81,16 +81,20 @@ curl -i localhost:3000/api/health/ready   # 200 con la base arriba
 docker stop mezq-app                       # el log termina en "stopped" y el código de salida es 0
 ```
 
-ClamAV:
+ClamAV, con el mismo protocolo TCP que usará la app: `INSTREAM` recibe el contenido en trozos precedidos de su longitud (4 bytes, big-endian) y termina con un trozo de longitud cero. El fichero de prueba EICAR mide 68 bytes (`\x44`):
 
 ```sh
 docker build -f infra/clamav/Dockerfile -t mezq-clamav .
-docker run --rm -p 127.0.0.1:3310:3310 mezq-clamav
-# cuando el log diga "socket found, clamd started":
-printf 'zPING\0' | nc 127.0.0.1 3310       # PONG
+docker run -d --rm --name mezq-clamav -p 127.0.0.1:3310:3310 mezq-clamav
+# cuando `docker logs mezq-clamav` diga "socket found, clamd started":
+printf 'zPING\0' | nc 127.0.0.1 3310                     # PONG
+EICAR='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+printf 'zINSTREAM\0\0\0\0\x44%s\0\0\0\0' "$EICAR" | nc 127.0.0.1 3310   # stream: Eicar-Test-Signature FOUND
+printf 'zINSTREAM\0\0\0\0\x05hello\0\0\0\0' | nc 127.0.0.1 3310       # stream: OK
+docker stop mezq-clamav
 ```
 
-La prueba de EICAR por `INSTREAM` llega con la integración del antimalware (E2).
+Verificado el 17-12-2026 con la imagen fijada (`clamav/clamav:1.5.5`), bash y ncat 7.92: `PONG`, EICAR detectado y el contenido limpio, `OK`. Esto solo prueba que el servicio arranca y escanea; la integración con las subidas llega con el antimalware (E2).
 
 ## CI
 
