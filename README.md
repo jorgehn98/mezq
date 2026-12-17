@@ -25,6 +25,8 @@ pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
 pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
 pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
+pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/guardrail.json (manual, clave de gestión; AI-D7)
+pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000

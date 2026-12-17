@@ -32,6 +32,22 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 
 Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
 
+## IA (OpenRouter UE)
+
+La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrails.md), [AI-D1 a AI-D8](../decisions/ai.md)) llama solo a `https://eu.openrouter.ai/api/v1` con la clave `OPENROUTER_API_KEY` del plan Business. Ningún proceso del servidor la lee todavía: la conectan los jobs de documentos y conocimiento de E2, y esta sección se completa entonces con la variable del servicio `app`. Antes del primer uso real:
+
+1. Crear en OpenRouter el Guardrail de `apps/server/src/cores/ai/guardrail.json`, con el límite mensual en USD que decida el propietario, y asignarle la clave del despliegue.
+2. Comprobarlo desde el equipo del propietario, con una clave de gestión que nunca va al servidor:
+
+   ```sh
+   OPENROUTER_MANAGEMENT_KEY=… MEZQ_OPENROUTER_GUARDRAIL_ID=… MEZQ_OPENROUTER_KEY_NAME=… pnpm ai:guardrail:verify
+   ```
+
+   Sale con 0 si coincide y con 1 si algo difiere (imprime solo los nombres de los campos). Repetirlo tras cualquier cambio del Guardrail o de los perfiles.
+3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests.
+
+Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada.
+
 ## Primer operador
 
 Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app). Las tres variables van juntas y del mismo proyecto; con una mezcla, o con una cuenta que ya es miembro de una organización, el comando se niega:
