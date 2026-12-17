@@ -34,7 +34,7 @@ Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan
 
 ## Primer operador
 
-Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app):
+Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app). Las tres variables van juntas y del mismo proyecto; con una mezcla, o con una cuenta que ya es miembro de una organización, el comando se niega:
 
 ```sh
 MEZQ_GRANT_OPERATOR_DATABASE_URL=… SUPABASE_URL=… SUPABASE_SECRET_KEY=… \
@@ -52,6 +52,7 @@ Si el correo no tiene cuenta, se crea y el servidor desplegado envía el correo 
 - Protección de contraseñas filtradas activada (plan Pro). Hay que verificar si `admin.createUser` la aplica (IDN-D6, pendiente).
 - **Reenvío de IP** (*Authentication → Rate Limits → Enable IP address forwarding*, o `security_sb_forwarded_for_enabled: true`). Sin él, todos los usuarios comparten los límites por IP de Auth, porque todas las llamadas salen de Railway; los retos de MFA, por ejemplo, tienen un límite fijo de 15 por minuto (IDN-D1).
 - Una clave secreta (`sb_secret_…`) para `SUPABASE_SECRET_KEY`. El reenvío de IP no funciona con las claves `anon` ni `service_role` antiguas.
+- **La clave publicable (y la `anon`) no se publica ni se configura en ningún cliente.** Mezq da por hecho que nadie habla directamente con Supabase Auth: con esa clave y una contraseña se podría enrolar un factor TOTP saltándose la prueba del buzón ([IDN-D14](../decisions/identity.md)) y el resto de controles del servidor.
 
 ## Migraciones
 
