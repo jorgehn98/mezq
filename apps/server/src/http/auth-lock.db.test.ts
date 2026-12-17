@@ -1,0 +1,167 @@
+import { createClient } from '@supabase/supabase-js';
+import { afterAll, describe, expect, it } from 'vitest';
+import { platformEventsAbout } from '../cores/audit/testing.ts';
+import { accountFailures, elapseDelay, makeOperator, openSessions, userStatus } from '../cores/identity/testing.ts';
+import { sha256Hex } from '../kernel/hash.ts';
+import { auth } from '../kernel/testing/db.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, randomIp, type Browser } from './auth-testing.ts';
+
+const h = harness();
+afterAll(() => h.end());
+
+const login = (b: Browser, email: string, password: string) => b.call('POST', '/api/auth/login', { email, password });
+const banned = async (userId: string) => {
+  const admin = createClient(auth.url, auth.secretKey, { auth: { persistSession: false, autoRefreshToken: false } }).auth.admin;
+  const { data } = await admin.getUserById(userId);
+  return data.user?.banned_until != null && Date.parse(data.user.banned_until) > Date.now();
+};
+
+describe('account lock', () => {
+  it('locks the account on the fifth consecutive failure, bans it in Auth, revokes its sessions and mails the user', async () => {
+    const user = await enrolledUser(h);
+    const attacker = browser(h.app, randomIp());
+    expect(await login(attacker, user.email, 'wrong password 1')).toMatchObject({ status: 401 });
+    expect(await login(attacker, user.email, 'wrong password 2')).toMatchObject({ status: 401 });
+    // From the second failure on, attempts wait (1, 2, 4 s) and do not reach Auth meanwhile.
+    const calls = h.authCalls();
+    const early = await login(attacker, user.email, user.password);
+    expect(early).toMatchObject({ status: 429, body: { error: 'too_many_attempts' } });
+    expect(early.headers.get('retry-after')).toBe('1');
+    expect(h.authCalls()).toBe(calls);
+    expect(await accountFailures(user.email)).toBe(2);
+    for (const attempt of [3, 4]) {
+      await elapseDelay(user.email);
+      expect(await login(attacker, user.email, `wrong password ${attempt}`)).toMatchObject({ status: 401 });
+      expect(await userStatus(user.id)).toBe('active');
+    }
+    await elapseDelay(user.email);
+    expect(await login(attacker, user.email, 'wrong password 5')).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+
+    expect(await userStatus(user.id)).toBe('locked');
+    expect(await banned(user.id)).toBe(true);
+    // Revoked at once, not only when the session is next used.
+    expect(await openSessions(user.id)).toEqual([]);
+    expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
+    // The right password now gets the same answer, without reaching Auth.
+    await elapseDelay(user.email);
+    const before = h.authCalls();
+    expect(await login(browser(h.app), user.email, user.password)).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    expect(h.authCalls()).toBe(before);
+
+    const events = await platformEventsAbout(user.id);
+    expect(events.filter((e) => e.action === 'identity.login.failed')).toHaveLength(5);
+    expect(events.at(-1)).toMatchObject({ action: 'identity.account.locked', actor_role: 'system', new_values: { failures: 5 } });
+    const mail = await h.runJobs(async () => {
+      for (;;) {
+        const [found] = await mailsTo(user.email);
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    });
+    expect(mail.subject).toBe('Tu cuenta de Mezq está bloqueada');
+    expect(mail.text).toContain('cinco intentos de acceso fallidos');
+  }, 20_000);
+
+  it('counts wrong passwords and wrong TOTP codes as one run of failures', async () => {
+    const user = await enrolledUser(h);
+    const b = browser(h.app);
+    for (const attempt of [1, 2, 3]) {
+      if (attempt > 1) await elapseDelay(user.email);
+      expect((await login(b, user.email, `wrong password ${attempt}`)).status).toBe(401);
+    }
+    await elapseDelay(user.email);
+    expect((await login(b, user.email, user.password)).body?.state).toBe('mfa_verify');
+    for (const code of ['000001', '000002']) {
+      await elapseDelay(user.email);
+      expect((await b.call('POST', '/api/auth/mfa/verify', { code })).status).toBe(401);
+    }
+    expect(await userStatus(user.id)).toBe('locked');
+    expect((await b.call('GET', '/api/auth/session')).status).toBe(401);
+  });
+
+  it('answers an unknown email exactly like a known one, also once it has five failures', async () => {
+    const email = `nobody-${crypto.randomUUID()}@example.test`;
+    const b = browser(h.app);
+    const before = h.authCalls();
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      if (attempt > 1) await elapseDelay(email);
+      expect(await login(b, email, 'any password at all')).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    }
+    expect(await accountFailures(email)).toBe(5);
+    expect(await login(b, email, 'any password at all')).toMatchObject({ status: 401 });
+    // Unknown emails never reach Auth.
+    expect(h.authCalls()).toBe(before);
+  });
+
+  it('records a failed login with its actor, or with the hash of an unknown email and no actor', async () => {
+    const user = await newUser(h);
+    const ip = '192.0.2.77';
+    await login(browser(h.app, ip), user.email, 'wrong password');
+    const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
+    expect(failed).toMatchObject({ actor_user_id: user.id, actor_role: 'user', new_values: { stage: 'password' }, ip });
+
+    const unknown = `Nobody-${crypto.randomUUID()}@Example.test`;
+    await login(browser(h.app, ip), ` ${unknown} `, 'wrong password');
+    const hash = sha256Hex(unknown.toLowerCase());
+    const [anonymous] = await platformEventsAbout(hash);
+    expect(anonymous).toMatchObject({ actor_user_id: null, actor_role: 'anonymous', object_id: null, new_values: { stage: 'password', email_hash: hash } });
+  });
+});
+
+describe('the operator', () => {
+  it('unlocks an account with a mandatory reason; nobody else can', async () => {
+    const user = await enrolledUser(h);
+    const b = browser(h.app);
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      if (attempt > 1) await elapseDelay(user.email);
+      await login(b, user.email, `wrong password ${attempt}`);
+    }
+    expect(await userStatus(user.id)).toBe('locked');
+
+    const someone = await enrolledUser(h);
+    const path = `/api/ops/identity/users/${user.id}/unlock`;
+    expect(await someone.browser.call('POST', path, { reason: 'please' })).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+    const operator = await enrolledUser(h);
+    await makeOperator(operator.id);
+    expect((await operator.browser.call('POST', path, {})).status).toBe(400);
+    expect((await operator.browser.call('POST', path, { reason: '   ' })).status).toBe(400);
+    expect((await operator.browser.call('POST', `/api/ops/identity/users/${crypto.randomUUID()}/unlock`, { reason: 'x' })).status).toBe(404);
+    expect(await operator.browser.call('POST', path, { reason: 'Llamada verificada del usuario' })).toMatchObject({ status: 200, body: { status: 'unlocked' } });
+    expect(await operator.browser.call('POST', path, { reason: 'otra vez' })).toMatchObject({ status: 200, body: { status: 'not_locked' } });
+
+    expect(await userStatus(user.id)).toBe('active');
+    expect(await banned(user.id)).toBe(false);
+    expect(await accountFailures(user.email)).toBe(0);
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({
+      action: 'identity.account.unlocked',
+      actor_user_id: operator.id,
+      actor_role: 'operator',
+      reason: 'Llamada verificada del usuario',
+    });
+    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_verify');
+  }, 20_000);
+
+  it('removes a lost TOTP factor with a reason: every session ends and the next login enrolls again', async () => {
+    const user = await enrolledUser(h);
+    const operator = await enrolledUser(h);
+    await makeOperator(operator.id);
+    const path = `/api/ops/identity/users/${user.id}/mfa/reset`;
+    expect(await operator.browser.call('POST', path, { reason: 'Móvil perdido, petición del administrador' })).toMatchObject({ status: 200, body: { status: 'reset' } });
+    expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
+    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_enroll');
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.mfa.reset', new_values: { factors: 1 }, actor_role: 'operator' });
+  });
+});
+
+describe('answer timing', () => {
+  it('makes every refusal take at least the configured floor', async () => {
+    const slow = harness({ failureFloorMs: 300 });
+    try {
+      const started = performance.now();
+      expect((await login(browser(slow.app), `nobody-${crypto.randomUUID()}@example.test`, 'any password at all')).status).toBe(401);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(300);
+    } finally {
+      await slow.end();
+    }
+  });
+});

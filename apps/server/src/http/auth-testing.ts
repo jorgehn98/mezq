@@ -1,0 +1,154 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Hono } from 'hono';
+import pg from 'pg';
+import { createIdentity, type Identity } from '../cores/identity/index.ts';
+import { totpCodes } from '../cores/identity/testing.ts';
+import { startJobWorker } from '../kernel/jobs/worker.ts';
+import { mailpitMailer } from '../kernel/mail/mailpit.ts';
+import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
+import { createApp } from './app.ts';
+import { SESSION_COOKIE } from './session.ts';
+
+// Helpers for the HTTP tests of the identity routes: the app on the local stack (real Supabase Auth,
+// Postgres and Mailpit), browsers that keep their cookie, and users at each step of the login.
+
+export const ORIGIN = 'https://mezq.test';
+export const PASSWORD = 'una frase de paso larga 1';
+
+export interface Harness {
+  app: Hono;
+  identity: Identity;
+  /** Requests sent to Supabase Auth so far. */
+  authCalls: () => number;
+  /** Runs the identity job worker until `until` resolves. */
+  runJobs: <T>(until: () => Promise<T>) => Promise<T>;
+  end: () => Promise<void>;
+}
+
+export function harness(options: { failureFloorMs?: number } = {}): Harness {
+  const pool = new pg.Pool({ connectionString: urls.app, max: 8 });
+  let calls = 0;
+  const counting: typeof fetch = (input, init) => {
+    calls += 1;
+    return fetch(input, init);
+  };
+  const identity = createIdentity({
+    pool,
+    auth: { ...auth, fetch: counting },
+    publicOrigin: ORIGIN,
+    failureFloorMs: options.failureFloorMs ?? 0,
+  });
+  const app = createApp({ pool, identity, origins: [ORIGIN], clientIpHeader: 'x-real-ip' });
+  const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
+  return {
+    app,
+    identity,
+    authCalls: () => calls,
+    async runJobs(until) {
+      const worker = startJobWorker(pool, identity.jobHandlers(mailer), { idleMs: 50 });
+      try {
+        return await until();
+      } finally {
+        await worker.stop();
+      }
+    },
+    end: () => pool.end(),
+  };
+}
+
+/** A documentation-range IPv6 address of its own, so tests never share an IP guard. */
+export const randomIp = () => `2001:db8::${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}`;
+
+export interface Answer {
+  status: number;
+  body: Record<string, unknown> | null;
+  headers: Headers;
+}
+
+/** A browser on Mezq's origin: same-origin JSON requests that carry and update the session cookie. */
+export function browser(app: Hono, ip = randomIp()) {
+  let cookie: string | undefined;
+  return {
+    get cookie() {
+      return cookie;
+    },
+    set cookie(value: string | undefined) {
+      cookie = value;
+    },
+    async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+      const res = await app.request(path, {
+        method,
+        headers: {
+          origin: ORIGIN,
+          'sec-fetch-site': 'same-origin',
+          'x-real-ip': ip,
+          ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
+          ...(cookie ? { cookie: `${SESSION_COOKIE}=${cookie}` } : {}),
+          ...headers,
+        },
+        body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+      });
+      const set = res.headers.get('set-cookie');
+      if (set?.startsWith(`${SESSION_COOKIE}=`)) {
+        const value = set.slice(SESSION_COOKIE.length + 1).split(';')[0] ?? '';
+        cookie = /max-age=0/i.test(set) || value === '' ? undefined : value;
+      }
+      const text = await res.text();
+      return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : null, headers: res.headers };
+    },
+  };
+}
+
+export type Browser = ReturnType<typeof browser>;
+
+export interface TestUser {
+  id: string;
+  email: string;
+  password: string;
+}
+
+/** An account created as an accepted invitation would (Supabase user and identity row), with no factor yet. */
+export async function newUser(h: Harness, locale: 'es' | 'en' = 'es'): Promise<TestUser> {
+  const email = `t-${randomUUID()}@example.test`;
+  const created = await h.identity.provisionUser({ email, password: PASSWORD, displayName: 'Ana Prueba', locale }, { ip: null, requestId: null });
+  if (!created.ok) throw new Error(`provisioning failed: ${created.error}`);
+  return { id: created.userId, email, password: PASSWORD };
+}
+
+/** A user who enrolled TOTP and holds an active session in `b`; `code()` yields fresh codes. */
+export async function enrolledUser(h: Harness, b: Browser = browser(h.app)) {
+  const user = await newUser(h);
+  const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+  if (login.body?.state !== 'mfa_enroll') throw new Error(`unexpected login answer ${login.status}`);
+  const enroll = await b.call('POST', '/api/auth/mfa/enroll');
+  const code = totpCodes(enroll.body?.secret as string);
+  const verify = await b.call('POST', '/api/auth/mfa/verify', { code: await code() });
+  if (verify.body?.state !== 'active') throw new Error(`unexpected verify answer ${verify.status}`);
+  return { ...user, code, browser: b };
+}
+
+/** Signs an enrolled user in again in `b`, through mfa_verify. */
+export async function signIn(user: Awaited<ReturnType<typeof enrolledUser>>, b: Browser): Promise<void> {
+  const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+  if (login.body?.state !== 'mfa_verify') throw new Error(`unexpected login answer ${login.status}`);
+  const verify = await b.call('POST', '/api/auth/mfa/verify', { code: await user.code() });
+  if (verify.body?.state !== 'active') throw new Error(`unexpected verify answer ${verify.status}`);
+}
+
+interface MailpitMessage {
+  ID: string;
+  Subject: string;
+}
+
+/** The messages Mailpit holds for `email`, newest first. */
+export async function mailsTo(email: string): Promise<{ id: string; subject: string; text: string }[]> {
+  const search = (await (await fetch(new URL(`/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, mailpitUrl))).json()) as {
+    messages: MailpitMessage[];
+  };
+  return Promise.all(
+    search.messages.map(async (m) => {
+      const full = (await (await fetch(new URL(`/api/v1/message/${m.ID}`, mailpitUrl))).json()) as { Text: string };
+      return { id: m.ID, subject: m.Subject, text: full.Text };
+    }),
+  );
+}

@@ -2,11 +2,15 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { createApp } from './http/app.ts';
+import { authConfigFromEnv, createIdentity } from './cores/identity/index.ts';
+import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { createPool } from './kernel/db.ts';
 import { startJobWorker, type JobHandler } from './kernel/jobs/worker.ts';
+import type { Mailer } from './kernel/mail/mailer.ts';
+import { mailpitMailer } from './kernel/mail/mailpit.ts';
+import { scalewayMailer } from './kernel/mail/scaleway.ts';
 
 const production = process.env.NODE_ENV === 'production';
 
@@ -39,12 +43,39 @@ pool?.on('error', (error) => {
   console.error(`database pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
 });
 
-// Job kinds and their handlers. Each core adds its own as it is born; until then the worker idles
-// without querying the database.
-const jobHandlers: Record<string, JobHandler> = {};
+// The origins Mezq is served on (comma-separated); state-changing requests must come from one of
+// them, and recovery links point at the first.
+const origins = process.env.MEZQ_PUBLIC_ORIGIN?.split(',').map((o) => o.trim()).filter(Boolean) ?? (production ? [] : DEV_ORIGINS);
+if (origins.length === 0) throw new Error('MEZQ_PUBLIC_ORIGIN is required in production');
+// Behind Railway's edge the socket address is the proxy's: X-Real-IP carries the client's.
+const clientIpHeader = process.env.MEZQ_CLIENT_IP_HEADER || undefined;
+if (production && !clientIpHeader) throw new Error('MEZQ_CLIENT_IP_HEADER is required in production');
+
+// Supabase Auth (SUPABASE_URL, SUPABASE_SECRET_KEY): only the identity core ever holds the key.
+const authConfig = authConfigFromEnv();
+if (production && !authConfig) throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY are required in production');
+if (!authConfig) console.warn('SUPABASE_URL or SUPABASE_SECRET_KEY not set: no login, and every route behind a session is off');
+const identity = pool && authConfig ? createIdentity({ pool, auth: authConfig, publicOrigin: origins[0] as string }) : undefined;
+
+const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
+function createMailer(): Mailer | undefined {
+  const { SCW_SECRET_KEY, SCW_PROJECT_ID, MEZQ_MAILPIT_URL } = process.env;
+  if (production) {
+    if (!SCW_SECRET_KEY || !SCW_PROJECT_ID || !process.env.MEZQ_MAIL_FROM) {
+      throw new Error('SCW_SECRET_KEY, SCW_PROJECT_ID and MEZQ_MAIL_FROM are required in production');
+    }
+    return scalewayMailer({ secretKey: SCW_SECRET_KEY, projectId: SCW_PROJECT_ID, from: mailFrom });
+  }
+  return MEZQ_MAILPIT_URL ? mailpitMailer({ url: MEZQ_MAILPIT_URL, from: mailFrom }) : undefined;
+}
+const mailer = createMailer();
+if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
+
+// Job kinds and their handlers, one set per core. A kind without a handler stays queued.
+const jobHandlers: Record<string, JobHandler> = { ...(identity && mailer ? identity.jobHandlers(mailer) : {}) };
 const worker = pool ? startJobWorker(pool, jobHandlers) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, origins, clientIpHeader }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 
