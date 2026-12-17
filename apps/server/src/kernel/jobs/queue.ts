@@ -110,6 +110,9 @@ export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<Clai
           .selectFrom('jobs')
           .select('id')
           .where('kind', '=', kind)
+          // The clock moves between the two statements, so a last attempt whose lease ends after the
+          // first one would otherwise be claimed again past max_attempts; the next claim ends it.
+          .whereRef('attempts', '<', 'max_attempts')
           .where((w) =>
             w.or([
               w.and([w('state', '=', 'queued'), w('run_after', '<=', sql<Date>`now()`)]),

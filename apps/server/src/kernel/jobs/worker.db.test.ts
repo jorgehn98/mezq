@@ -32,6 +32,29 @@ const attemptsRow = async (id: string) =>
       [id],
     )
   ).rows[0];
+/** Delays the answer of every heartbeat (an update of lease_until without a state) by `ms`. */
+function slowHeartbeats(ms: number, onSend: () => void = () => undefined): KyselyPlugin {
+  const heartbeats = new Set<unknown>();
+  return {
+    transformQuery: (args) => {
+      const node: RootOperationNode = args.node;
+      const set =
+        node.kind === 'UpdateQueryNode'
+          ? (node.updates ?? []).map((u) => (ColumnNode.is(u.column) ? u.column.column.name : ''))
+          : [];
+      if (set.includes('lease_until') && !set.includes('state')) {
+        heartbeats.add(args.queryId);
+        onSend();
+      }
+      return args.node;
+    },
+    transformResult: async (args) => {
+      if (heartbeats.has(args.queryId)) await sleep(ms);
+      return args.result;
+    },
+  };
+}
+
 /**
  * Inserts a job of `kind` on its last attempt with an expired lease and locks it: claim() first ends
  * such jobs, so it waits on this row until `unblock()`.
@@ -320,5 +343,65 @@ describe('runWorker', () => {
     expect(events.filter((e) => e === 'beat').length).toBeGreaterThanOrEqual(2);
     expect(final).toBeGreaterThan(0);
     expect(events.slice(final)).not.toContain('beat');
+  });
+
+  it('hands the job back without running it when stop() arrives during the first heartbeat', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let handled = false;
+    let stopped: Promise<void> | undefined;
+    const worker = runWorker(
+      kernel.withPlugin(slowHeartbeats(100, () => {
+        stopped ??= worker.stop();
+      })),
+      { [kind]: () => Promise.resolve(void (handled = true)) },
+      { idleMs: 10, onError: failOnError },
+    );
+    await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: 5_000, interval: 10 });
+    await stopped;
+    expect(handled).toBe(false);
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
+  });
+
+  it('does not start the handler when the first heartbeat confirms the lease too late', async () => {
+    const kind = newKind();
+    const { id } = await kernel
+      .transaction()
+      .execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:1`, maxAttempts: 2 }));
+    let handled = false;
+    // The database accepts each heartbeat, but the answer arrives after the 100 ms lease.
+    const worker = runWorker(
+      kernel.withPlugin(slowHeartbeats(150)),
+      { [kind]: () => Promise.resolve(void (handled = true)) },
+      { idleMs: 10, leaseMs: 100, onError: failOnError },
+    );
+    try {
+      await settles(id, { state: 'dead', last_error_code: 'lease_expired' });
+    } finally {
+      await worker.stop();
+    }
+    expect(handled).toBe(false);
+  });
+
+  it('records a definitive failure even when stop() arrives while a heartbeat is in flight', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let stopped: Promise<void> | undefined;
+    const worker = runWorker(
+      kernel.withPlugin(slowHeartbeats(150)),
+      {
+        [kind]: async () => {
+          await sleep(60); // a heartbeat sent meanwhile answers 150 ms later
+          setTimeout(() => {
+            stopped = worker.stop();
+          }, 20);
+          throw new JobError('unsupported_format', false);
+        },
+      },
+      { idleMs: 10, leaseMs: 60_000, heartbeatMs: 20, onError: failOnError },
+    );
+    await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: 5_000, interval: 10 });
+    await stopped;
+    expect(await jobRow(id)).toEqual({ state: 'failed', last_error_code: 'unsupported_format' });
   });
 });

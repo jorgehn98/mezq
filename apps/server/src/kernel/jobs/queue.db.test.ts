@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { KyselyPlugin } from 'kysely';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
@@ -139,6 +140,32 @@ describe('claim', () => {
     expect(await complete(kernel, job)).toBe(false);
     expect(await fail(kernel, job, { code: 'too_late', retryable: false })).toBe(false);
     expect(await jobRow(id)).toMatchObject({ state: 'running', attempts: 1, last_error_code: null });
+  });
+
+  it('never claims past max_attempts when the last lease ends between the two statements of claim()', async () => {
+    const kind = newKind();
+    const { rows } = await admin.query<{ id: string }>(
+      `insert into kernel.jobs (kind, idempotency_key, state, attempts, max_attempts, lease_until, claim_token)
+       values ($1, $2, 'running', 1, 1, clock_timestamp() + interval '200 milliseconds', gen_random_uuid())
+       returning id`,
+      [kind, `${kind}:1`],
+    );
+    // claim() first ends expired last attempts; this lease is still live then and ends before the
+    // selection runs, because the first statement answers 400 ms late.
+    let first = true;
+    const slowCleanup: KyselyPlugin = {
+      transformQuery: (args) => args.node,
+      transformResult: async (args) => {
+        if (first) {
+          first = false;
+          await sleep(400);
+        }
+        return args.result;
+      },
+    };
+    expect(await claim(kernel.withPlugin(slowCleanup), kind, 60_000)).toBeUndefined();
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    expect(await jobRow(rows[0]?.id as string)).toEqual({ state: 'dead', attempts: 1, last_error_code: 'lease_expired' });
   });
 
   it('marks a job dead when its lease expires on the last attempt', async () => {

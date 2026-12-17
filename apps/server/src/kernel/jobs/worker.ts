@@ -64,33 +64,43 @@ export function runWorker(
   const onError = options.onError ?? logError;
   const stopping = new AbortController();
 
-  async function execute(job: ClaimedJob, handler: JobHandler, confirmedAt: number): Promise<void> {
+  async function execute(job: ClaimedJob, handler: JobHandler): Promise<void> {
+    // The lease is known to be ours until this local, monotonic deadline: `leaseMs` after sending the
+    // last heartbeat the database accepted. Past it, another worker may hold the job.
+    let deadline = 0;
+    const renew = async () => {
+      const sentAt = performance.now();
+      const owned = await heartbeat(db, job, leaseMs);
+      if (owned) deadline = sentAt + leaseMs;
+      return owned;
+    };
+    // The lease from claim() may have ended before the worker saw it (a lock wait, a pause): a first
+    // heartbeat confirms it. stop() may have arrived meanwhile: then the job goes straight back.
+    await renew();
+    if (stopping.signal.aborted) {
+      await release(db, job, 'shutdown');
+      return;
+    }
+    // Lost, or confirmed too late: the handler never starts and the job is left for the next claim.
+    if (performance.now() >= deadline) return;
+
     const jobAbort = new AbortController();
     const abortJob = () => jobAbort.abort();
     stopping.signal.addEventListener('abort', abortJob, { once: true });
-    // The lease is only known to be ours until `leaseMs` after the last heartbeat the database
-    // accepted (measured from when it was sent). Past that, another worker may hold the job.
     // One heartbeat at a time, so the one in flight can be awaited before the final write.
-    let inFlight: Promise<void> | undefined;
+    let inFlight: Promise<unknown> | undefined;
     const beat = setInterval(() => {
-      if (performance.now() - confirmedAt > leaseMs) {
-        abortJob();
-        return;
-      }
-      if (inFlight) return;
-      const sentAt = performance.now();
-      inFlight = heartbeat(db, job, leaseMs)
-        .then((owned) => {
-          if (owned) confirmedAt = sentAt;
-          else abortJob();
-        }, onError)
-        .finally(() => (inFlight = undefined));
+      if (performance.now() >= deadline) abortJob();
+      else inFlight ??= renew().then((owned) => owned || abortJob(), onError).finally(() => (inFlight = undefined));
     }, heartbeatMs);
 
     let failure: Failure | undefined;
+    let shutdown = false;
     try {
       await handler(job, jobAbort.signal);
     } catch (error) {
+      // Decided now: a stop() that arrives while the last heartbeat settles keeps this failure.
+      shutdown = stopping.signal.aborted;
       failure =
         error instanceof JobError
           ? { code: error.code, retryable: error.retryable }
@@ -102,7 +112,7 @@ export function runWorker(
     // No heartbeat of this claim may reach the database after its final write.
     await inFlight;
     // A false result means another claim owns the job now; its outcome is the one that counts.
-    if (failure && stopping.signal.aborted) await release(db, job, 'shutdown');
+    if (shutdown) await release(db, job, 'shutdown');
     else if (failure) await fail(db, job, failure);
     else await complete(db, job);
   }
@@ -116,17 +126,7 @@ export function runWorker(
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
-          // stop() may have arrived while claim() was in flight: hand the job straight back.
-          if (stopping.signal.aborted) {
-            await release(db, job, 'shutdown');
-            break;
-          }
-          // The lease may have ended before the worker saw it (a pause between the database granting
-          // it and this line). A heartbeat proves it is still live; if not, the job is left for
-          // the next claim and the handler never starts.
-          const confirmedAt = performance.now();
-          if (!(await heartbeat(db, job, leaseMs))) continue;
-          await execute(job, handler, confirmedAt);
+          await execute(job, handler);
         }
       } catch (error) {
         onError(error);
