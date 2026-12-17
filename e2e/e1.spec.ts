@@ -287,6 +287,8 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await page.getByLabel(t.app.audit.toSeq, { exact: true }).fill('20000');
     await page.getByRole('button', { name: t.app.audit.download }).click();
     await expect(page.getByText(t.app.audit.tooLarge)).toBeVisible();
+    // The failed submit moves focus to the first invalid field in the next frame; wait for it.
+    await expect(page.getByLabel(t.app.audit.fromSeq, { exact: true })).toBeFocused();
     // A refused export stays on the page.
     await page.getByLabel(t.app.audit.toSeq, { exact: true }).fill('');
     await page.route('**/audit/export**', (route) => route.fulfill(json(503, 'internal')));
