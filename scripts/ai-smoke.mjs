@@ -7,12 +7,14 @@
 // Manual, never in CI, and only with the owner's authorization: it spends real credit (well under
 // one cent) and sends nothing but the synthetic texts below. It runs on the local stack
 // (pnpm db:start) as mezq_app, in the platform scope, after setting the local platform budget to
-// 0.10 USD. With --record it rewrites the fake's fixture with the live answers (vectors emptied).
+// 0.10 USD. With --record, and only when every profile passes, it rewrites the fake's fixture with
+// each profile's live answer and generation record, reduced to the fields of fixture.ts (vectors emptied).
 // Prints identifiers, routes and costs only. Exit codes: 0 every profile passed, 1 one failed, 2 usage.
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { AiError, createAi, PROFILES, setMonthlyBudget } from '../apps/server/src/cores/ai/index.ts';
 import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
+import { fixtureEntry } from '../apps/server/src/cores/ai/testing/fixture.ts';
 import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 const FIXTURE = new URL('../apps/server/src/cores/ai/testing/openrouter-fixture.json', import.meta.url);
@@ -32,12 +34,17 @@ try {
 const apiKey = process.env.OPENROUTER_API_KEY;
 if (!apiKey) fail('set OPENROUTER_API_KEY (live call: only with the owner\'s authorization)');
 
-// The answers, kept for --record. Bodies of synthetic requests only.
-const answers = {};
+// The answers of the profile being checked, kept for --record: its inference answer and the last
+// generation record found for it. Bodies of synthetic requests only.
+let current = {};
+const recorded = {};
 async function recordingFetch(input, init) {
   const response = await fetch(input, init);
-  const path = new URL(input).pathname;
-  if (response.status === 200) answers[path] ??= await response.clone().json().catch(() => undefined);
+  if (response.status === 200) {
+    const body = await response.clone().json().catch(() => undefined);
+    if (new URL(input).pathname === '/api/v1/generation') current.generation = body;
+    else current.answer = body;
+  }
   return response;
 }
 
@@ -55,8 +62,10 @@ async function row(callId) {
 }
 
 async function check(profileId, run) {
+  current = {};
   try {
     const { callId, detail } = await run();
+    recorded[profileId] = fixtureEntry(current.answer, current.generation);
     console.log(`${profileId} ok call=${callId} ${detail} ${JSON.stringify(await row(callId))}`);
   } catch (error) {
     failed = true;
@@ -101,26 +110,16 @@ try {
       });
     }
   }
-  if (options.record) {
-    const embeddings = answers['/api/v1/embeddings'];
-    const chatCompletion = answers['/api/v1/chat/completions'];
-    const generation = answers['/api/v1/generation'];
-    if (!embeddings || !chatCompletion || !generation) {
-      console.log('not recorded: some endpoint gave no answer');
-      failed = true;
-    } else {
-      for (const item of embeddings.data ?? []) item.embedding = [];
-      const fixture = {
-        $comment:
-          'Answers of OpenRouter that the fake (fake-openrouter.ts) copies and fills in. `pnpm ai:smoke --record` replaces this file with the live answers to its synthetic requests (vectors emptied, nothing else changed); until it runs, `source` says where the shapes come from.',
-        source: `recorded live by pnpm ai:smoke on ${new Date().toISOString().slice(0, 10)}`,
-        embeddings,
-        chatCompletion,
-        generation,
-      };
-      writeFileSync(FIXTURE, `${JSON.stringify(fixture, null, 2)}\n`);
-      console.log('fixture recorded');
-    }
+  if (options.record && failed) console.log('not recorded: a profile failed');
+  if (options.record && !failed) {
+    const fixture = {
+      $comment:
+        "OpenRouter's answers per profile, which the fake (fake-openrouter.ts) copies and fills in. `pnpm ai:smoke --record` replaces this file with the live answers to its synthetic requests, keeping only the fields of fixture.ts and emptying the vectors, and only when every profile passes.",
+      source: `recorded live by pnpm ai:smoke on ${new Date().toISOString().slice(0, 10)}`,
+      profiles: recorded,
+    };
+    writeFileSync(FIXTURE, `${JSON.stringify(fixture, null, 2)}\n`);
+    console.log('fixture recorded');
   }
 } catch (error) {
   failed = true;

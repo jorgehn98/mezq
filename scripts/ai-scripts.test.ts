@@ -16,11 +16,16 @@ describe('the manual AI scripts refuse to start without their keys, before any c
   });
 
   it.each([
-    ['without variables', {}, 'set OPENROUTER_MANAGEMENT_KEY, MEZQ_OPENROUTER_GUARDRAIL_ID and MEZQ_OPENROUTER_KEY_NAME'],
+    ['without variables', {}, 'set OPENROUTER_MANAGEMENT_KEY, MEZQ_OPENROUTER_GUARDRAIL_ID and MEZQ_OPENROUTER_KEY_HASH'],
     [
       'with a Guardrail id that is not a UUID',
-      { OPENROUTER_MANAGEMENT_KEY: 'k', MEZQ_OPENROUTER_GUARDRAIL_ID: 'mezq', MEZQ_OPENROUTER_KEY_NAME: 'n' },
+      { OPENROUTER_MANAGEMENT_KEY: 'k', MEZQ_OPENROUTER_GUARDRAIL_ID: 'mezq', MEZQ_OPENROUTER_KEY_HASH: 'a'.repeat(64) },
       'MEZQ_OPENROUTER_GUARDRAIL_ID must be the Guardrail UUID',
+    ],
+    [
+      'with a key name instead of its hash',
+      { OPENROUTER_MANAGEMENT_KEY: 'k', MEZQ_OPENROUTER_GUARDRAIL_ID: '550e8400-e29b-41d4-a716-446655440000', MEZQ_OPENROUTER_KEY_HASH: 'Production Key' },
+      'MEZQ_OPENROUTER_KEY_HASH must be the key hash (64 hex characters)',
     ],
   ])('pnpm ai:guardrail:verify %s', (_case, env, message) => {
     const result = run('scripts/ai-guardrail-verify.mjs', env);

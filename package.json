@@ -24,6 +24,7 @@
     "ops:grant-operator": "node scripts/ops-grant-operator.mjs",
     "ai:guardrail:verify": "node scripts/ai-guardrail-verify.mjs",
     "ai:smoke": "node scripts/ai-smoke.mjs",
+    "ai:stale-calls": "node scripts/ai-stale-calls.mjs",
     "build": "pnpm -r --if-present build",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm guardians && pnpm db:types:check && pnpm test:db && pnpm build && pnpm test:dist"
   },
