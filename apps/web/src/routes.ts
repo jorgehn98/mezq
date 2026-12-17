@@ -1,9 +1,29 @@
-import { index, route, type RouteConfig } from '@react-router/dev/routes';
+import { index, layout, route, type RouteConfig } from '@react-router/dev/routes';
 
 export default [
   // The server answers `/` with a redirect by Accept-Language; this route covers `pnpm dev`.
   index('site/language-redirect.tsx'),
   route('es', 'site/landing.tsx', { id: 'landing-es' }),
   route('en', 'site/landing.tsx', { id: 'landing-en' }),
-  route('app', 'app/layout.tsx', [index('app/my-work.tsx')]),
+  // The app (SPA). The sign-in screens stand alone; everything else needs an active session (layout).
+  route('app', 'app/app.tsx', [
+    route('login', 'app/auth/login.tsx'),
+    route('verify', 'app/auth/verify.tsx'),
+    route('enroll', 'app/auth/enroll.tsx'),
+    route('recover', 'app/auth/recover.tsx'),
+    route('invite', 'app/auth/invite.tsx'),
+    layout('app/layout.tsx', [
+      index('app/home.tsx'),
+      route('ops', 'app/ops/organizations.tsx'),
+      route('ops/:id', 'app/ops/organization.tsx'),
+      route('account/password', 'app/account/password.tsx'),
+      route('o/:slug', 'app/org/organization.tsx', [
+        index('app/my-work.tsx'),
+        route('members', 'app/org/members.tsx'),
+        route('invitations', 'app/org/invitations.tsx'),
+        route('audit', 'app/org/audit.tsx'),
+      ]),
+    ]),
+  ]),
+  route('*', 'site/not-found.tsx'),
 ] satisfies RouteConfig;

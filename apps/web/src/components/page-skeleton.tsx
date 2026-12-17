@@ -25,3 +25,18 @@ export function PageSkeleton() {
     </div>
   );
 }
+
+/** Loading state of one page inside the app shell: its header and a block of content. */
+export function ContentSkeleton() {
+  const m = useMessages().common;
+  return (
+    <div role="status" aria-live="polite">
+      <span className="sr-only">{m.loading}</span>
+      <div aria-hidden>
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="mt-3 h-4 w-80 max-w-full" />
+        <Skeleton className="mt-10 h-56 w-full" />
+      </div>
+    </div>
+  );
+}

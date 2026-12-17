@@ -63,11 +63,29 @@ export function setPreferredLocale(locale: Locale): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * The language the HTML being hydrated was rendered in, which hydration must reproduce: each
+ * prerendered page carries its own in <html lang>, and the SPA fallback (which also paints the
+ * 404 of a missing /en/… path) the default one. At build time, the path's.
+ */
+function renderedLocale(fromPath: Locale | undefined): Locale {
+  if (typeof document === 'undefined') return fromPath ?? DEFAULT_LOCALE;
+  return LOCALES.find((l) => l === document.documentElement.lang) ?? DEFAULT_LOCALE;
+}
+
 /** The URL language on public pages; the stored preference everywhere else. */
 export function useLocale(): Locale {
   const fromPath = localeFromPath(useLocation().pathname);
-  const preferred = useSyncExternalStore(subscribe, readPreferredLocale, () => DEFAULT_LOCALE);
-  return fromPath ?? preferred;
+  return useSyncExternalStore(
+    subscribe,
+    () => fromPath ?? readPreferredLocale(),
+    () => renderedLocale(fromPath),
+  );
+}
+
+/** Replaces each {name} in a catalog text with its value. */
+export function fill(text: string, values: Record<string, string | number>): string {
+  return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
 }
 
 export function useMessages(): Messages {

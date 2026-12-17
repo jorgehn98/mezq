@@ -21,7 +21,7 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 
 - `identity.sessions` y `identity.login_guards` quedan fuera de RLS, como prevé la decisión 0013: se buscan por hash antes de conocer al usuario. `login_guards` solo guarda hashes, contadores y fechas.
 - `sessions` guarda además la IP del cliente en claro y, mientras la sesión está pendiente, el token de acceso de Supabase sellado (IDN-D4).
-- `identity.users` también queda fuera. El login, el bloqueo, la recuperación y el operador buscan usuarios por correo o por el id de otro usuario antes de que exista un ámbito de usuario. Además, `organizations` (nivel 3) tendrá que listar miembros por id. Una política sobre `app.user_id` solo dejaría ver la fila propia. La tabla guarda metadatos de perfil (correo, nombre, idioma, estado, el contador de bloqueo, la generación de credenciales y el lease de cuenta, IDN-D5 e IDN-D12), nunca contenido de clientes, y solo la toca este core. **Confirmada por el propietario el 2026-12-17** como excepción permanente; 0013 la incluye en su lista. `mezq_operator` solo lee el id, el nombre y el correo (IDN-D15).
+- `identity.users` también queda fuera. El login, el bloqueo, la recuperación y el operador buscan usuarios por correo o por el id de otro usuario antes de que exista un ámbito de usuario. Además, `organizations` (nivel 3) tendrá que listar miembros por id. Una política sobre `app.user_id` solo dejaría ver la fila propia. La tabla guarda metadatos de perfil (correo, nombre, idioma, estado, el contador de bloqueo, la generación de credenciales y el lease de cuenta, IDN-D5 e IDN-D12), nunca contenido de clientes, y solo la toca este core. **Confirmada por el propietario el 2026-12-17** como excepción permanente; 0013 la incluye en su lista. `mezq_operator` solo lee el id, el nombre, el correo y el estado (IDN-D15).
 - `identity.totp_uses` e `identity.platform_operators` sí tienen RLS (`user_id = app.user_id`), porque siempre se consultan para un usuario conocido dentro de `withUser`.
 
 ## IDN-D4. Sesión
@@ -82,12 +82,12 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 
 ## IDN-D11. Canales
 
-- Para `http`: `login`, `enrollTotp`, `verifyTotp`, `resolveSession`, `logout`, `requestRecovery`, `confirmRecovery`, `changePassword`, `unlockAccount`, `resetMfa`, `isOperator` y `jobHandlers`.
+- Para `http`: `login`, `enrollTotp`, `verifyTotp`, `resolveSession`, `logout`, `requestRecovery`, `confirmRecovery`, `changePassword`, `setLocale` (IDN-D17), `unlockAccount`, `resetMfa`, `isOperator` y `jobHandlers`.
 - Para `http` también: `proveMailbox` (IDN-D14) y, solo con el rol propietario de las migraciones, `grantOperator` (IDN-D16).
-- Para `organizations` y la composición: `provisionUser`, `login` con `mailboxProven` (solo tras aceptar una invitación), `unlockAccountIn` y `liftBan`, `lockOperatorRole`, y las lecturas `userNames`, `userProfiles` y `userIdByEmail` (IDN-D15).
+- Para `organizations` y la composición: `provisionUser`, `login` con `mailboxProven` (solo tras aceptar una invitación), `unlockAccountIn` y `liftBan`, `lockOperatorRole`, y las lecturas `userAccounts`, `userProfiles` y `userIdByEmail` (IDN-D15).
 - **Aviso de eventos de acceso.** Cada evento de acceso sobre un usuario conocido (el objeto es su cuenta o, si no, él es el actor) encola en su misma transacción `identity.access_event`, con el usuario como sujeto. `identity` no registra handler para ese tipo: es el aviso al que reaccionan los cores superiores, y la composición registra el de `organizations` (ORG-D7).
 - Para E5: `verifyCredentials(userId, password, code, ctx)`. Comprueba contraseña y TOTP en una sesión de Supabase que se cierra antes de volver, con el lease de la cuenta y el mismo bloqueo que el login, y registra `identity.reauth.failed` en cada fallo.
-- Eventos de acceso (stream `platform`): `identity.user.created`, `identity.login.succeeded`, `identity.login.failed` (con `stage` y, si el correo no tiene cuenta, `email_hash` sin actor), `identity.mfa.enrolled`, `identity.mfa.reset`, `identity.session.logged_out`, `identity.session.expired`, `identity.account.locked`, `identity.account.unlocked`, `identity.password.recovery_requested`, `identity.password.reset`, `identity.password.changed`, `identity.password.change_failed`, `identity.mfa.mailbox_verified`, `identity.operator.granted` e `identity.reauth.failed`.
+- Eventos de acceso (stream `platform`): `identity.user.created`, `identity.login.succeeded`, `identity.login.failed` (con `stage` y, si el correo no tiene cuenta, `email_hash` sin actor), `identity.mfa.enrolled`, `identity.mfa.reset`, `identity.session.logged_out`, `identity.session.expired`, `identity.account.locked`, `identity.account.unlocked`, `identity.password.recovery_requested`, `identity.password.reset`, `identity.password.changed`, `identity.password.change_failed`, `identity.mfa.mailbox_verified`, `identity.operator.granted`, `identity.reauth.failed` e `identity.user.locale_changed`.
 ## IDN-D12. Lease de cuenta con fencing y generación de credenciales
 
 - Toda operación que comprueba un secreto o cambia credenciales, MFA o el estado de una cuenta toma antes el lease de la cuenta: login con contraseña, verificación TOTP, reautenticación, confirmación de recuperación, enrolamiento, reset de MFA, cambio de contraseña, desbloqueo y `sync_ban`.
@@ -116,8 +116,9 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 
 ## IDN-D15. Lecturas para `organizations` y el operador
 
-- `userNames`, `userProfiles` y `userIdByEmail` leen `identity.users` dentro de la transacción del llamante, vista por el esquema `identity` (como `record` de `audit` o `enqueue` del kernel). Como la tabla está fuera de RLS (IDN-D3), leen cualquier id que reciben; `organizations` solo pasa miembros e invitados de la organización en ámbito (ORG-D4).
-- `mezq_operator` tiene `usage` sobre el esquema y `select` solo sobre `id`, `email` y `display_name`. `userNames` pide solo esas columnas, así que funciona con los dos pools; el guardián vivo compara los grants con `owners.json`.
+- `userAccounts`, `userProfiles` y `userIdByEmail` leen `identity.users` dentro de la transacción del llamante, vista por el esquema `identity` (como `record` de `audit` o `enqueue` del kernel). Como la tabla está fuera de RLS (IDN-D3), leen cualquier id que reciben; `organizations` solo pasa miembros e invitados de la organización en ámbito (ORG-D4).
+- `mezq_operator` tiene `usage` sobre el esquema y `select` solo sobre `id`, `email`, `display_name` y `status`. `userAccounts` pide solo esas columnas (sustituye a `userNames`, que pedía las tres primeras), así que funciona con los dos pools; el guardián vivo compara los grants con `owners.json`.
+- El estado (`status`) se añadió en la revisión de T09, a petición del propietario: la consola del operador ofrece «Desbloquear cuenta» solo para un administrador bloqueado. No incluye el contador de fallos, el lease ni ningún otro dato de la cuenta.
 
 ## IDN-D16. Alta de operadores
 
@@ -125,3 +126,8 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 - Necesita un rol que pueda escribir `identity.platform_operators` (el propietario de las migraciones) y el Auth del mismo proyecto: `MEZQ_GRANT_OPERATOR_DATABASE_URL`, `SUPABASE_URL` y `SUPABASE_SECRET_KEY` juntas, o ninguna para el stack local. Una mezcla se rechaza antes de conectar, para no crear la cuenta en un proyecto y darle el rol en otro. `mezq_app` solo puede leer la tabla, así que la aplicación nunca puede dar el rol (verificado con un test: `42501`).
 - Rechaza una cuenta que ya es miembro activo de una organización: un operador no tiene membresías (ORG-D8). La comprobación corre dentro de la transacción de la concesión, con la fila de la cuenta bloqueada, la misma que bloquea la aceptación de una invitación.
 - Se generaliza a cualquier operador, no solo el primero: quien tiene la conexión del propietario ya puede hacer cualquier cosa, así que limitarlo al primero no añadía protección y no se podía probar sin vaciar una tabla compartida.
+
+## IDN-D17. Idioma de la cuenta
+
+- `PATCH /api/auth/me` con `{ locale }` (`profileUpdateRequest`: `es` o `en`, nada más) fija el idioma de la cuenta desde una sesión activa. La web lo usa al entrar y lo guarda al cambiar de idioma dentro de `/app`; los correos ya lo seguían.
+- `setLocale` bloquea la fila de la cuenta antes de la cabeza de `platform` (IDN-D13) y registra `identity.user.locale_changed` con el idioma anterior y el nuevo. No toma el lease: no comprueba ningún secreto ni cambia credenciales. El mismo idioma otra vez responde 204 sin cambio ni evento.

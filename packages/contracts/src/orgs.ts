@@ -10,6 +10,15 @@ export const ROLES = ['org_admin', 'auditor', 'qa_reviewer', 'qa_approver'] as c
 export type Role = (typeof ROLES)[number];
 
 /**
+ * Who may do what inside an organization (ORG-D2): the API enforces it with these lists and the web
+ * shows only what they allow. Administrators and auditors read the members, the users and roles
+ * report and the audit trail; administrators run every command.
+ */
+export const ORG_READERS: readonly Role[] = ['org_admin', 'auditor'];
+export const ORG_ADMINS: readonly Role[] = ['org_admin'];
+export const holdsAny = (roles: readonly Role[], allowed: readonly Role[]) => roles.some((r) => allowed.includes(r));
+
+/**
  * The roles of one membership or invitation, sorted and without repeats: org_admin alone, auditor
  * alone (read only), or qa_reviewer and qa_approver alone or together. The single home of the rule;
  * the database checks the same sets.
@@ -176,8 +185,30 @@ export type OperatorOrganization = {
 };
 
 export type OperatorOrganizationDetail = OperatorOrganization & {
-  admins: { userId: string; displayName: string; email: string }[];
+  /** `accountStatus` tells the operator whether the unlock command applies (IDN-D15). */
+  admins: { userId: string; displayName: string; email: string; accountStatus: MemberView['accountStatus'] }[];
   invitations: { id: string; email: string; roles: Role[]; status: InvitationStatus; expiresAt: string | null; createdAt: string }[];
+};
+
+/** A JSON value as the audit trail stores it: no fractional numbers (AUD-D1). */
+export type AuditJson = string | number | boolean | null | AuditJson[] | { [key: string]: AuditJson };
+
+/** One event of an organization's audit trail (AUD-D5), as `GET /api/orgs/:slug/audit` lists it. */
+export type AuditEventView = {
+  id: string;
+  seq: number;
+  occurredAt: string;
+  actor: { userId: string | null; name: string | null; email: string | null; role: string };
+  action: string;
+  object: { type: string; id: string | null };
+  oldValues: { [key: string]: AuditJson } | null;
+  newValues: { [key: string]: AuditJson } | null;
+  reason: string | null;
+  sessionRef: string | null;
+  requestId: string | null;
+  ip: string | null;
+  sourceEventId: string | null;
+  hash: string;
 };
 
 /** Body of a member or organization command. */

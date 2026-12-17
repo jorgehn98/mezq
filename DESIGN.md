@@ -29,7 +29,7 @@ El logo es el wordmark en minúsculas `mezq`:
 
 ## 3. Color
 
-Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` (claro) y `.dark`, y expuestos a Tailwind con el mismo nombre (`bg-background`, `text-muted-foreground`, `bg-warning-surface`...). Ningún componente ni página usa valores de color literales.
+Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` (claro) y `.dark`, y expuestos a Tailwind con el mismo nombre (`bg-background`, `text-muted-foreground`, `bg-warning-surface`...). Ningún componente ni página usa valores de color literales; la única excepción es el fondo blanco del QR de TOTP, porque los lectores necesitan módulos oscuros sobre fondo claro también en el tema oscuro.
 
 | Token | Claro | Oscuro | Uso |
 |---|---|---|---|
@@ -45,7 +45,8 @@ Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` 
 | `ring` / `link` | `#2c6a61` | `#8fc7ba` | Foco y enlaces |
 | `brand` | `#b4864b` latón | `#c79a5b` | La `z` y marcas editoriales |
 | `brand-foreground` | `#7d5a26` | `#d4a868` | Texto en latón (etiquetas), AA |
-| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón) |
+| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón). El botón `destructive` (texto sobre su tinte al 10 % en claro y 20 % en oscuro) supera 4.5:1 sobre lienzo, papel y menú; lo mide el test de contraste. |
+| `scrim` | tinta al 45 % | negro al 60 % | Fondo tras un diálogo modal: oscurece en los dos temas |
 
 Estados: cada uno tiene texto, superficie y borde (`success`, `warning`, `danger`, `info`, `neutral` + `-surface` y `-border`). Tonos apagados, sin saturación de alarma. Todos los pares de texto superan 4.5:1 en ambos temas (medido: el más bajo es `muted-foreground` sobre `muted`, 5.7:1 en claro).
 
@@ -108,13 +109,17 @@ Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/we
 |---|---|---|
 | `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. El borde de `outline` usa `input` sin transparencia (≥3:1 con el lienzo). |
 | `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
+| `Input` / `NativeSelect` | `ui/input.tsx` | Controles nativos de texto y selección: borde `input`, anillo de foco de 2 px, `aria-invalid` pinta el borde en `destructive`. Siempre dentro de un `Field` o con `<label>`. |
+| `Dialog` | `ui/dialog.tsx` | Diálogo modal de Base UI: foco atrapado y devuelto, Escape cierra, título y descripción le dan nombre. Confirmaciones con motivo auditado y aviso de inactividad. Lleva `shadow-overlay`. |
 | `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. La opción con foco de teclado lleva un contorno sólido `ring` de 2 px por dentro, además del fondo `accent`, que por sí solo no llega a 3:1. |
 | `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
 | `Wordmark` | `components/wordmark.tsx` | El logo; ver §2. |
 | `ThemeToggle` | `components/theme-toggle.tsx` | Ver §4. |
 | `SkipLink` | `components/skip-link.tsx` | Primer elemento enfocable de cada página; apunta a `#main`. |
 | `EmptyState` | `components/empty-state.tsx` | Ver §9. |
-| `PageSkeleton` | `components/page-skeleton.tsx` | Carga inicial de la app (`HydrateFallback`). |
+| `PageSkeleton` / `ContentSkeleton` | `components/page-skeleton.tsx` | Carga inicial de la app (`HydrateFallback`) y carga de una página dentro del shell. |
+| `PageHeader` | `components/page-header.tsx` | El `h1` y la línea descriptiva de cada página de la app, con sus acciones a la derecha. |
+| `Field` / `FormMessage` | `components/field.tsx` | Etiqueta, pista y error en línea de un control (con `aria-describedby`); mensaje de formulario en `danger` (`role="alert"`), `info` o `success` (`role="status"`). |
 | `StatusPage` | `components/status-page.tsx` | 404 y errores de página. |
 
 Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/web`, comprobar que importa `cn` de `~/lib/utils` (la CLI puede reescribirlo mal e instalar un paquete `cn` que no es el nuestro), quitar `"use client"`, adaptar colores, radios y foco a estos tokens y registrarlo en esta tabla. Sin uso real, no se añade.
@@ -146,9 +151,10 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 ## 12. Idioma y tono
 
 - Español por defecto (España, tuteo sobrio) e inglés británico (la audiencia es la UE: `organisation`, `judgement`). Los textos viven en `apps/web/src/i18n/es.ts` y `en.ts`; `en` debe tener exactamente la forma de `es` y el compilador lo comprueba. Ningún texto visible va escrito en un componente.
-- En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es una preferencia del usuario (`mezq.locale` hasta que existan cuentas).
+- En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es el idioma de la cuenta (IDN-D17): la app lo adopta al entrar y el menú de cuenta lo guarda; antes de entrar, las pantallas de acceso usan la preferencia del navegador (`mezq.locale`).
 - Frases cortas, verbos concretos, sin exclamaciones ni superlativos. Se describe lo que hace el producto, no lo que promete.
 - Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".
+- Roles y funciones con sustantivos de función, neutros y con la misma forma en ES y EN: Administración / Administration, Auditoría (solo lectura) / Audit (read-only), Revisión QA / QA review, Aprobación QA / QA approval; la sección se llama «Registro de auditoría» / «Audit trail» para no confundirse con el rol. El operador de plataforma es «Operación de plataforma» / «Platform operations».
 - Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así).
 - La portada actual es provisional (E0): su texto y las afirmaciones sobre datos en la UE están pendientes de revisión del propietario, y las páginas legales llegan en E6.
 

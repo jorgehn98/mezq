@@ -16,16 +16,21 @@ export interface UserName {
   displayName: string;
 }
 
+/** What the operator console sees of an account (IDN-D15): its name, email and status. */
+export interface UserAccount extends UserName {
+  status: 'active' | 'locked' | 'deactivated';
+}
+
 export interface UserProfile extends UserName {
   locale: Locale;
   status: 'active' | 'locked' | 'deactivated';
 }
 
-/** Name and email of each id: the only columns mezq_operator may read (IDN-D15), so it works on both pools. */
-export async function userNames<DB>(trx: Transaction<DB> | Kysely<DB>, ids: readonly string[]): Promise<Map<string, UserName>> {
+/** Name, email and account status of each id: every column mezq_operator may read (IDN-D15), so it works on both pools. */
+export async function userAccounts<DB>(trx: Transaction<DB> | Kysely<DB>, ids: readonly string[]): Promise<Map<string, UserAccount>> {
   if (ids.length === 0) return new Map();
-  const rows = await view(trx).selectFrom('users').select(['id', 'email', 'display_name']).where('id', 'in', [...ids]).execute();
-  return new Map(rows.map((r) => [r.id, { id: r.id, email: r.email, displayName: r.display_name }]));
+  const rows = await view(trx).selectFrom('users').select(['id', 'email', 'display_name', 'status']).where('id', 'in', [...ids]).execute();
+  return new Map(rows.map((r) => [r.id, { id: r.id, email: r.email, displayName: r.display_name, status: r.status as UserAccount['status'] }]));
 }
 
 /** Name, email, locale and account status of each id (mezq_app). */

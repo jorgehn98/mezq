@@ -6,6 +6,8 @@ dist/
 work/
 worktrees/
 coverage/
+e2e/.results/
+playwright-report/
 *.log
 .DS_Store
 supabase/.temp/

@@ -125,6 +125,7 @@ describe('access events in organization streams', () => {
     const [period] = await periodsOf(id, member.id);
     const copies = (await streamEvents(id)).filter((e) => e.source_event_id !== null && (e.actor_user_id === member.id || e.object_id === member.id));
     expect(copies.length).toBeGreaterThan(0);
-    expect(copies.filter((e) => e.occurred_at > (period?.ended_at as Date))).toEqual([]);
+    // The period's end is exclusive: a copy at the very instant of ended_at would fall outside it.
+    expect(copies.filter((e) => e.occurred_at >= (period?.ended_at as Date))).toEqual([]);
   }, 60_000);
 });

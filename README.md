@@ -29,7 +29,10 @@ pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en a
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
 pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build + test:dist
+pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnpm build y pnpm db:start)
 ```
+
+`pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
 
@@ -44,7 +47,7 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La con
 ## Base de datos
 
 - Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
-- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador lee con `mezq_operator`, que solo tiene grants por columna sobre los metadatos de las organizaciones y el nombre y el correo de los usuarios, sin permisos sobre datos de clientes; sus comandos corren con `mezq_app` en el ámbito de la organización que cambian ([ORG-D8](docs/decisions/organizations.md)).
+- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador lee con `mezq_operator`, que solo tiene grants por columna sobre los metadatos de las organizaciones y el nombre, el correo y el estado de cuenta de los usuarios, sin permisos sobre datos de clientes; sus comandos corren con `mezq_app` en el ámbito de la organización que cambian ([ORG-D8](docs/decisions/organizations.md)).
 - `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
 - El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
 - La sesión es opaca y de Mezq (cookie `__Host-mezq_sid`); Supabase Auth solo verifica la contraseña, el TOTP y los enlaces de recuperación (decisión 0013, [decisiones de `identity`](docs/decisions/identity.md)). Los tests de `identity` y `organizations` usan el Auth y el Mailpit del stack local.

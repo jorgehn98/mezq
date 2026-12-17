@@ -1,19 +1,17 @@
 import { Inbox } from 'lucide-react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
+import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { useLocale, useMessages } from '~/i18n';
 
+/** `/app/o/:slug`: the records assigned to the user in this organization; none exist before E3. */
 export default function MyWork() {
   const m = useMessages().app.myWork;
   const locale = useLocale();
   return (
     <>
-      <title>{`${m.title} · Mezq`}</title>
-      <header className="border-b pb-6">
-        <h1 className="text-2xl font-medium tracking-tight">{m.title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{m.description}</p>
-      </header>
+      <PageHeader title={m.title} description={m.description} />
       <div className="mt-8">
         <EmptyState
           icon={Inbox}
