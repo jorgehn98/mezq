@@ -113,19 +113,17 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     return commandAnswer(c, await organizations.deactivateMember(actorOf(c), scope(c).orgId, target, body.reason, c.get('ctx')));
   });
 
-  // An administrator unlocks the account of an active member of their organization (IDN-D10),
-  // through identity's channel; the event lands on the platform stream and is copied here (ORG-D7).
+  // An administrator unlocks the account of an active member of their organization (IDN-D10): the
+  // organization authorizes and records it on its stream, identity's unlockAccount does it (ORG-D6).
   org.post('/:slug/members/:userId/unlock', allow(ADMIN), async (c) => {
     const body = await readBody(c, reasonRequest);
     const target = userParam(c);
     if (!body) return failOrg(c, 'invalid_request', 400);
-    const { orgId, userId } = scope(c);
-    if (!target || !(await organizations.isActiveMember(orgId, userId, target))) return failOrg(c, 'not_found', 404);
-    const status = await identity.unlockAccount(actorOf(c), target, body.reason, c.get('ctx'));
-    if (status === 'invalid_reason') return failOrg(c, 'invalid_request', 400);
-    if (status === 'busy') return failOrg(c, 'conflict', 409);
-    if (status === 'not_found') return failOrg(c, 'not_found', 404);
-    return commandAnswer(c, status === 'unlocked' ? 'done' : 'unchanged');
+    if (!target) return failOrg(c, 'not_found', 404);
+    const actor = actorOf(c);
+    const ctx = c.get('ctx');
+    const outcome = await organizations.unlockMember(actor, scope(c).orgId, target, body.reason, ctx, () => identity.unlockAccount(actor, target, body.reason, ctx));
+    return commandAnswer(c, outcome);
   });
 
   // ----- Invitations -----

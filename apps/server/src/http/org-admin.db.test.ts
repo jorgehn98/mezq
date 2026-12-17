@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
-import { organizationState } from '../cores/organizations/testing.ts';
+import { addPlaceholderMembers, holdOrganization, organizationState } from '../cores/organizations/testing.ts';
+import { lockWaiters } from '../cores/identity/testing.ts';
 import { browser, enrolledUser, harness, mailsTo } from './auth-testing.ts';
-import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithAdmin, waitForMail, type Member } from './org-testing.ts';
+import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithAdmin, unlockMember, waitForMail, type Member } from './org-testing.ts';
 
 // An organization's administration over HTTP, on the local stack (SC-05): members, roles, reports,
 // the audit trail, isolation between organizations and the last administrator under concurrency.
@@ -164,40 +165,82 @@ describe('the last administrator', () => {
     expect(await admin.browser.call('POST', path(admin.id, '/deactivate'), { reason: 'x' })).toMatchObject({ status: 409, body: { error: 'last_admin' } });
 
     const second: Member = await inviteMember(h, admin, slug, ['org_admin'], 'Segundo Admin');
-    // Over HTTP the loser gets 409, or 404 when the winner's change already removed its membership.
+    // Each removes the other: the loser is no administrator any more when its command gets the
+    // organization (403), or when its request is checked (404).
     const [one, two] = await Promise.all([
       admin.browser.call('POST', path(second.id, '/deactivate'), { reason: 'cruzado' }),
       second.browser.call('POST', path(admin.id, '/roles'), { roles: ['auditor'], reason: 'cruzado' }),
     ]);
     expect([one.status, two.status].filter((s) => s === 200)).toHaveLength(1);
-    expect([one.status, two.status].filter((s) => s === 409 || s === 404)).toHaveLength(1);
+    expect([one.status, two.status].filter((s) => s === 403 || s === 404)).toHaveLength(1);
     const state = await organizationState(id);
     expect(state).toMatchObject({ status: 'active' });
     expect(state.activeAdmins).toHaveLength(1);
   }, 60_000);
 
-  it('survives concurrent commands that each would leave the other as the only administrator', async () => {
+  it('keeps one when two administrators step down at the same time', async () => {
     const { id, slug, admin } = await organizationWithAdmin(h, await op);
     const ctx = { ip: null, requestId: null };
     const actor = (m: Member) => ({ userId: m.id, name: 'Admin', email: m.email, role: 'org_admin' });
+    let current: Member = admin;
     for (let round = 0; round < 5; round++) {
-      const other = await inviteMember(h, admin, slug, ['org_admin'], `Admin ${round}`);
+      const other = await inviteMember(h, current, slug, ['org_admin'], `Admin ${round}`);
       const outcomes = await Promise.all([
-        h.organizations.deactivateMember(actor(admin), id, other.id, 'cruzado', ctx),
-        h.organizations.changeRoles(actor(other), id, admin.id, { roles: ['auditor'], reason: 'cruzado' }, ctx),
+        h.organizations.changeRoles(actor(current), id, current.id, { roles: ['auditor'], reason: 'me retiro' }, ctx),
+        h.organizations.deactivateMember(actor(other), id, other.id, 'me retiro', ctx),
       ]);
       expect([...outcomes].sort()).toEqual(['done', 'last_admin']);
       const state = await organizationState(id);
+      expect(state).toMatchObject({ status: 'active' });
       expect(state.activeAdmins).toHaveLength(1);
-      // Keep the original administrator for the next round.
-      if (state.activeAdmins[0] !== admin.id) {
-        await h.organizations.changeRoles(actor(other), id, admin.id, { roles: ['org_admin'], reason: 'restituir' }, ctx);
-        await h.organizations.deactivateMember(actor(admin), id, other.id, 'restituir', ctx);
-      }
+      current = state.activeAdmins[0] === other.id ? other : current;
     }
   }, 120_000);
 });
 
+describe('authorization under the organization lock (ORG-D3)', () => {
+  it('refuses a command whose administrator was demoted, or whose organization was suspended, while it waited', async () => {
+    const { id, slug, admin } = await organizationWithAdmin(h, await op);
+    const second = await inviteMember(h, admin, slug, ['org_admin'], 'Segunda Admin');
+    const pendingInvitation = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
+    const commands: [string, object][] = [
+      ['/invitations', { email: newEmail(), roles: ['qa_reviewer'] }],
+      [`/invitations/${pendingInvitation}/resend`, {}],
+      [`/invitations/${pendingInvitation}/revoke`, {}],
+      [`/members/${admin.id}/roles`, { roles: ['auditor'], reason: 'x' }],
+      [`/members/${admin.id}/deactivate`, { reason: 'x' }],
+      [`/members/${admin.id}/unlock`, { reason: 'x' }],
+    ];
+    for (const [path, body] of commands) {
+      // The membership check of the request passes; the command then waits for the organization.
+      const held = await holdOrganization(id, { userId: second.id, roles: ['qa_reviewer'] });
+      const pending = second.browser.call('POST', `/api/orgs/${slug}${path}`, body);
+      await lockWaiters(1);
+      await held.end();
+      expect(await pending, path).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+      await (await holdOrganization(id, { userId: second.id, roles: ['org_admin'] })).end();
+    }
+    const held = await holdOrganization(id, { status: 'suspended' });
+    const pending = second.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] });
+    await lockWaiters(1);
+    await held.end();
+    expect(await pending).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
+    expect(await organizationState(id)).toMatchObject({ activeAdmins: expect.arrayContaining([admin.id, second.id]) as string[] });
+  }, 90_000);
+});
+
+describe('the users and roles report', () => {
+  it('lists every member, however many, and neutralizes values a spreadsheet would run', async () => {
+    const { id, slug, admin } = await organizationWithAdmin(h, await op);
+    const member = await inviteMember(h, admin, slug, ['qa_reviewer'], '=HYPERLINK("http://x.test")');
+    // Members whose ids sort first: more than any single read would take.
+    await addPlaceholderMembers(id, 5_001);
+    const raw = await h.app.request(`/api/orgs/${slug}/members/report.csv`, { headers: { cookie: `__Host-mezq_sid=${admin.browser.cookie}` } });
+    const lines = (await raw.text()).trimEnd().split('\r\n');
+    expect(lines.find((l) => l.includes(member.email))).toMatch(`"'=HYPERLINK(""http://x.test"")",${member.email},qa_reviewer,active,active,`);
+    expect(lines.some((l) => l.includes(admin.email))).toBe(true);
+  }, 60_000);
+});
 describe('access events and locked accounts', () => {
   it('copies a member’s access events to the organization, tells the administrators of a lock, and lets them unlock', async () => {
     const { id, slug, admin } = await organizationWithAdmin(h, await op);
@@ -229,20 +272,14 @@ describe('access events and locked accounts', () => {
     const unlock = `/api/orgs/${slug}/members/${member.id}/unlock`;
     expect((await admin.browser.call('POST', unlock, {})).status).toBe(400);
     expect((await admin.browser.call('POST', `/api/orgs/${slug}/members/${outsider.id}/unlock`, { reason: 'x' })).status).toBe(404);
-    expect(await admin.browser.call('POST', unlock, { reason: 'Confirmado por teléfono' })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect(await unlockMember(admin, slug, member.id, 'Confirmado por teléfono')).toMatchObject({ status: 200, body: { status: 'done' } });
     expect(await userStatus(member.id)).toBe('active');
-    await h.runJobs(async () => {
-      for (let tries = 0; tries < 100; tries++) {
-        if ((await streamEvents(id)).some((e) => e.action === 'identity.account.unlocked')) return;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    });
-    expect((await streamEvents(id)).find((e) => e.action === 'identity.account.unlocked')).toMatchObject({
+    // Recorded on the organization's stream, where it was done (ORG-D6).
+    expect((await streamEvents(id)).find((e) => e.action === 'organizations.membership.account_unlocked')).toMatchObject({
       actor_user_id: admin.id,
       actor_role: 'org_admin',
-      object_id: member.id,
-      old_values: { status: 'locked' },
-      new_values: { status: 'active' },
+      old_values: { user_id: member.id, account_status: 'locked' },
+      new_values: { user_id: member.id, account_status: 'active' },
       reason: 'Confirmado por teléfono',
     });
   }, 90_000);

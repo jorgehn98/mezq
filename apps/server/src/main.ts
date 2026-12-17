@@ -88,7 +88,8 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
 const jobHandlers: Record<string, JobHandler> = {
   ...(identity && mailer ? identity.jobHandlers(mailer) : {}),
-  ...(organizations && mailer ? organizations.jobHandlers(mailer) : {}),
+  // Without a mailer the organizations' mail jobs wait, but access events are still copied.
+  ...(organizations ? organizations.jobHandlers(mailer) : {}),
 };
 const worker = pool ? startJobWorker(pool, jobHandlers) : undefined;
 

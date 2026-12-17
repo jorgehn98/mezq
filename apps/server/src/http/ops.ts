@@ -39,12 +39,18 @@ export function commandAnswer(c: Context, outcome: string) {
       return failOrg(c, 'not_found', 404);
     case 'invalid_roles':
       return failOrg(c, 'invalid_request', 400);
+    case 'invalid_reason':
+      return failOrg(c, 'invalid_request', 400);
+    case 'busy':
+      return failOrg(c, 'conflict', 409);
     case 'last_admin':
     case 'already_member':
     case 'already_invited':
     case 'slug_taken':
+    case 'organization_active':
       return failOrg(c, outcome, 409);
     case 'organization_suspended':
+    case 'forbidden':
       return failOrg(c, outcome, 403);
     default:
       throw new Error(`unknown command outcome ${outcome}`);
@@ -106,7 +112,7 @@ export function operatorRoutes(identity: Identity, organizations: Organizations)
     });
   }
 
-  // The operator invites administrators only; the administrators invite everyone else.
+  // The operator invites administrators only, while the organization waits for its first one (ORG-D8).
   ops.post('/:id/invitations', async (c) => {
     const body = await readBody(c, adminInvitationRequest);
     if (!body) return failOrg(c, 'invalid_request', 400);

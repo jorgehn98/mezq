@@ -196,5 +196,9 @@ export type OrgErrorCode =
   | 'invalid_invitation'
   | 'wrong_account'
   | 'account_exists'
-  | 'organization_suspended';
+  | 'organization_suspended'
+  /** The operator invites administrators only while the organization waits for its first one. */
+  | 'organization_active'
+  /** A platform operator's account cannot be a member of an organization. */
+  | 'operator_account';
 export type OrgErrorResponse = { error: OrgErrorCode };

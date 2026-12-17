@@ -42,6 +42,7 @@ export function invitationRoutes(identity: Identity, organizations: Organization
       if (result === 'invalid_invitation') return failOrg(c, 'invalid_invitation', 404);
       if (result === 'wrong_account') return failOrg(c, 'wrong_account', 403);
       if (result === 'already_member') return failOrg(c, 'already_member', 409);
+      if (result === 'operator_account') return failOrg(c, 'operator_account', 403);
       return c.json<AcceptInvitationResponse>({ organization: result, ...(state ? { state } : {}) });
     };
 
@@ -53,8 +54,21 @@ export function invitationRoutes(identity: Identity, organizations: Organization
     if (!body.password || !body.displayName) return failOrg(c, 'invalid_request', 400);
     const created = await identity.provisionUser({ email: preview.email, password: body.password, displayName: body.displayName, locale: preview.locale }, ctx);
     if (!created.ok) return created.error === 'weak_password' ? failOrg(c, 'weak_password', 422) : failOrg(c, 'account_exists', 409);
-    const accepted = await organizations.acceptInvitation(body.token, { id: created.userId, email: preview.email, displayName: body.displayName }, ctx);
-    if (typeof accepted !== 'object') return answer(accepted);
+    // From here the account exists: an acceptance that fails leaves it without a membership (ORG-D9),
+    // so the outcome is logged with identifiers only.
+    const failedAfterAccount = (result: string) =>
+      console.warn(`invitation acceptance failed after the account was created request=${ctx.requestId ?? '-'} user=${created.userId} invitation_result=${result}`);
+    let accepted: Awaited<ReturnType<Organizations['acceptInvitation']>>;
+    try {
+      accepted = await organizations.acceptInvitation(body.token, { id: created.userId, email: preview.email, displayName: body.displayName }, ctx);
+    } catch (error) {
+      failedAfterAccount('error');
+      throw error;
+    }
+    if (typeof accepted !== 'object') {
+      failedAfterAccount(accepted);
+      return answer(accepted);
+    }
     const login = await identity.login(preview.email, body.password, ctx, { mailboxProven: true });
     if (!login.ok) return answer(accepted);
     await identity.logout(sessionToken(c), ctx);

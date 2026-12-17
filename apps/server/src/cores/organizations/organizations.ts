@@ -33,8 +33,10 @@ import {
   type AuditExport,
   type EventFilters,
   type EventPage,
+  type Period,
 } from '../audit/index.ts';
-import { ACCESS_EVENT_JOB, userIdByEmail, userNames, userProfiles, type RequestContext } from '../identity/index.ts';
+import { reasonText } from '@mezq/contracts/auth';
+import { ACCESS_EVENT_JOB, lockOperatorRole, userIdByEmail, userNames, userProfiles, type RequestContext } from '../identity/index.ts';
 import { actions } from './actions.ts';
 import { invitationMail, lockNoticeMail } from './mail.ts';
 
@@ -46,8 +48,10 @@ export const INVITATION_MAIL_JOB = 'organizations.invitation_mail';
 export const LOCK_NOTICE_JOB = 'organizations.lock_notice';
 
 const MAX_PAGE = 200;
-/** Members and invitations are read whole and paged in memory; an organization holds far fewer. */
+/** Invitations are read whole and paged in memory; an organization holds far fewer. */
 const MAX_LISTED = 5_000;
+/** Members are read in batches of this many, all of them (the users and roles report has no cap). */
+const MEMBER_BATCH = 1_000;
 
 export interface OrganizationsOptions {
   /** The `mezq_app` pool: members' reads and every command. */
@@ -114,6 +118,16 @@ function invalidQuery(error: unknown): 'invalid' {
   throw error;
 }
 
+/**
+ * Whether the user is an active member of any organization, inside the caller's transaction (seen
+ * through this schema). For pnpm ops:grant-operator, which runs it as the migration owner with the
+ * account row locked: an operator cannot be a member (ORG-D8).
+ */
+export async function hasActiveMemberships<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
+  const view = (trx as unknown as Kysely<OrganizationsDB>).withoutPlugins().withSchema('organizations');
+  return (await view.selectFrom('memberships').select('id').where('user_id', '=', userId).where('status', '=', 'active').executeTakeFirst()) !== undefined;
+}
+
 export type Organizations = ReturnType<typeof createOrganizations>;
 
 /*
@@ -133,6 +147,37 @@ export function createOrganizations(options: OrganizationsOptions) {
   /** The organization row, locked until the transaction ends; undefined outside the scope or missing. */
   const lockOrganization = (trx: Trx, id: string) =>
     trx.selectFrom('organizations').select(ORG_COLUMNS).where('id', '=', id).forUpdate().executeTakeFirst();
+
+  /**
+   * Locks the organization and checks again, under that lock, that the actor may still change it
+   * (ORG-D3): an administrator needs the organization active and their own active org_admin
+   * membership, whatever the request saw before waiting for the lock. The operator is authorized by
+   * its route and acts on any status.
+   */
+  async function authorize(trx: Trx, organizationId: string, actor: Actor): Promise<OrgRow | 'not_found' | 'organization_suspended' | 'forbidden'> {
+    const org = await lockOrganization(trx, organizationId);
+    if (!org) return 'not_found';
+    if (actor.role === 'operator') return org;
+    if (org.status !== 'active') return 'organization_suspended';
+    const own = await trx
+      .selectFrom('memberships')
+      .select('roles')
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', actor.userId)
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    return own && isAdmin(own.roles) ? org : 'forbidden';
+  }
+
+  /** An active member's membership in the organization in scope. */
+  const activeMember = (trx: Trx, organizationId: string, userId: string) =>
+    trx
+      .selectFrom('memberships')
+      .select(['id', 'roles'])
+      .where('organization_id', '=', organizationId)
+      .where('user_id', '=', userId)
+      .where('status', '=', 'active')
+      .executeTakeFirst();
 
   /** Active administrators of the organization in scope, leaving out `except` when given. */
   async function activeAdmins(trx: Trx, organizationId: string, except: string | null): Promise<number> {
@@ -161,20 +206,23 @@ export function createOrganizations(options: OrganizationsOptions) {
   }
 
   /**
-   * Copies the user's access events to the stream of each organization where they are an active
-   * member, one transaction per organization (AUD-D2, ORG-D7), and queues the lock notice for a
-   * copied lock. Idempotent: what is already copied is skipped.
+   * Copies the user's access events to the stream of each organization whose membership was active
+   * when each event occurred (its membership periods), one transaction per organization (AUD-D2,
+   * ORG-D7), and queues the lock notice for a copied lock. Idempotent and independent of when it
+   * runs: what is already copied is skipped, and a later deactivation or reactivation changes nothing.
    */
   async function copyAccessEventsOf(userId: string): Promise<void> {
-    const memberships = await withUser(db, userId, (trx) =>
-      trx.selectFrom('memberships').select(['organization_id', 'active_since']).where('user_id', '=', userId).where('status', '=', 'active').execute(),
+    const rows = await withUser(db, userId, (trx) =>
+      trx.selectFrom('membership_periods').select(['organization_id', 'started_at', 'ended_at']).where('user_id', '=', userId).execute(),
     );
-    for (const m of memberships) {
+    const periods = new Map<string, Period[]>();
+    for (const r of rows) periods.set(r.organization_id, [...(periods.get(r.organization_id) ?? []), { from: r.started_at, to: r.ended_at }]);
+    for (const [organizationId, ranges] of periods) {
       for (;;) {
-        const copied = await withTenant(db, m.organization_id, userId, async (trx) => {
-          const events = await copyAccessEvents(trx, m.organization_id, userId, m.active_since);
+        const copied = await withTenant(db, organizationId, userId, async (trx) => {
+          const events = await copyAccessEvents(trx, organizationId, userId, ranges);
           for (const event of events.filter((e) => e.action === 'identity.account.locked')) {
-            await enqueue(trx, { kind: LOCK_NOTICE_JOB, idempotencyKey: `${LOCK_NOTICE_JOB}:${event.id}`, organizationId: m.organization_id, subjectId: userId });
+            await enqueue(trx, { kind: LOCK_NOTICE_JOB, idempotencyKey: `${LOCK_NOTICE_JOB}:${event.id}`, organizationId, subjectId: userId });
           }
           return events.length;
         });
@@ -200,33 +248,42 @@ export function createOrganizations(options: OrganizationsOptions) {
       .executeTakeFirst();
   }
 
+  /** Every member of the organization in scope, read in batches by user id, with no cap. */
   async function memberRows(trx: Trx, organizationId: string): Promise<MemberView[]> {
-    const rows = await trx
-      .selectFrom('memberships')
-      .select(['user_id', 'roles', 'status', 'active_since', 'updated_at'])
-      .where('organization_id', '=', organizationId)
-      .limit(MAX_LISTED)
-      .execute();
-    // Only this organization's members are looked up: identity.users is outside RLS (IDN-D3).
-    const profiles = await userProfiles(trx, rows.map((r) => r.user_id));
-    const collator = new Intl.Collator('es', { sensitivity: 'base' });
-    return rows
-      .flatMap((r) => {
+    const members: MemberView[] = [];
+    let after: string | undefined;
+    for (;;) {
+      let batch = trx
+        .selectFrom('memberships as m')
+        .leftJoin('membership_periods as p', (join) => join.onRef('p.organization_id', '=', 'm.organization_id').onRef('p.user_id', '=', 'm.user_id'))
+        .select(['m.user_id', 'm.roles', 'm.status', 'm.updated_at', (eb) => eb.fn.max('p.started_at').as('active_since')])
+        .where('m.organization_id', '=', organizationId)
+        .groupBy(['m.user_id', 'm.roles', 'm.status', 'm.updated_at'])
+        .orderBy('m.user_id')
+        .limit(MEMBER_BATCH);
+      if (after !== undefined) batch = batch.where('m.user_id', '>', after);
+      const rows = await batch.execute();
+      // Only this organization's members are looked up: identity.users is outside RLS (IDN-D3).
+      const profiles = await userProfiles(trx, rows.map((r) => r.user_id));
+      for (const r of rows) {
         const p = profiles.get(r.user_id);
-        if (!p) return [];
-        const member: MemberView = {
+        if (!p) continue;
+        members.push({
           userId: r.user_id,
           displayName: p.displayName,
           email: p.email,
           roles: asRoles(r.roles),
           status: r.status as MemberView['status'],
           accountStatus: p.status,
-          activeSince: iso(r.active_since),
+          activeSince: iso(r.active_since ?? r.updated_at),
           updatedAt: iso(r.updated_at),
-        };
-        return [member];
-      })
-      .sort((a, b) => collator.compare(a.displayName, b.displayName) || (a.email < b.email ? -1 : a.email > b.email ? 1 : 0));
+        });
+      }
+      if (rows.length < MEMBER_BATCH) break;
+      after = rows.at(-1)?.user_id;
+    }
+    const collator = new Intl.Collator('es', { sensitivity: 'base' });
+    return members.sort((a, b) => collator.compare(a.displayName, b.displayName) || (a.email < b.email ? -1 : a.email > b.email ? 1 : 0));
   }
 
   return {
@@ -392,22 +449,26 @@ export function createOrganizations(options: OrganizationsOptions) {
 
     /**
      * Invites `email` with `roles`; the mail goes from a job, which mints the token. A suspended
-     * organization invites nobody, and one waiting for its first administrator only administrators.
+     * organization invites nobody. The operator invites administrators only, and only while the
+     * organization waits for its first one (ORG-D8); administrators invite the rest.
      */
     async invite(
       actor: Actor,
       organizationId: string,
       input: { email: string; roles: Role[]; locale?: Locale },
       ctx: RequestContext,
-    ): Promise<{ id: string } | 'not_found' | 'organization_suspended' | 'already_member' | 'already_invited' | 'invalid_roles'> {
+    ): Promise<{ id: string } | 'not_found' | 'organization_suspended' | 'organization_active' | 'forbidden' | 'already_member' | 'already_invited' | 'invalid_roles'> {
       const roles = roleSet.safeParse(input.roles);
       if (!roles.success) return 'invalid_roles';
       const email = input.email.trim().toLowerCase();
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        const org = await lockOrganization(trx, organizationId);
-        if (!org) return 'not_found' as const;
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
         if (org.status === 'suspended') return 'organization_suspended' as const;
-        if (org.status === 'pending_admin' && !isAdmin(roles.data)) return 'invalid_roles' as const;
+        if (actor.role === 'operator') {
+          if (!isAdmin(roles.data)) return 'invalid_roles' as const;
+          if (org.status !== 'pending_admin') return 'organization_active' as const;
+        }
         const existing = await userIdByEmail(trx, email);
         if (existing) {
           const member = await trx
@@ -440,10 +501,10 @@ export function createOrganizations(options: OrganizationsOptions) {
     },
 
     /** Sends a pending invitation again with a new token and 72 hours more; the old link stops working. */
-    async resendInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended'>> {
+    async resendInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'forbidden'>> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        const org = await lockOrganization(trx, organizationId);
-        if (!org) return 'not_found';
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
         if (org.status === 'suspended') return 'organization_suspended';
         const resent = await trx
           .updateTable('invitations')
@@ -461,9 +522,10 @@ export function createOrganizations(options: OrganizationsOptions) {
     },
 
     /** Revokes a pending invitation: its link stops working at once. */
-    async revokeInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found'>> {
+    async revokeInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'forbidden'>> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        if (!(await lockOrganization(trx, organizationId))) return 'not_found';
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
         const revoked = await trx
           .updateTable('invitations')
           .set({ status: 'revoked', token_hash: null, expires_at: null, updated_at: new Date() })
@@ -536,10 +598,11 @@ export function createOrganizations(options: OrganizationsOptions) {
     /**
      * Accepts an invitation for `user`, whose account must have the invited email: the invitation is
      * spent (once, even with concurrent acceptances), the membership created or reactivated with its
-     * roles, and an organization waiting for its first administrator becomes active.
+     * roles, and an organization waiting for its first administrator becomes active, which voids its
+     * other pending administrator invitations. A platform operator's account cannot accept (ORG-D8).
      */
     async acceptInvitation(token: string, user: { id: string; email: string; displayName: string }, ctx: RequestContext) {
-      type Result = { slug: string } | 'invalid_invitation' | 'wrong_account' | 'already_member';
+      type Result = { slug: string } | 'invalid_invitation' | 'wrong_account' | 'already_member' | 'operator_account';
       const invitation = await liveInvitation(token);
       if (!invitation) return 'invalid_invitation' as Result;
       if (invitation.email !== user.email) return 'wrong_account' as Result;
@@ -558,6 +621,8 @@ export function createOrganizations(options: OrganizationsOptions) {
           .forUpdate()
           .executeTakeFirst();
         if (!live) return 'invalid_invitation';
+        // The account row stays locked to the end: a concurrent operator grant waits or is seen.
+        if (await lockOperatorRole(trx, user.id)) return 'operator_account';
         const roles = asRoles(live.roles);
         const existing = await trx
           .selectFrom('memberships')
@@ -569,17 +634,31 @@ export function createOrganizations(options: OrganizationsOptions) {
         const at = new Date();
         const membershipId = existing?.id ?? randomUUID();
         if (existing) {
-          await trx.updateTable('memberships').set({ roles, status: 'active', active_since: at, updated_at: at }).where('id', '=', existing.id).execute();
+          await trx.updateTable('memberships').set({ roles, status: 'active', updated_at: at }).where('id', '=', existing.id).execute();
         } else {
-          await trx.insertInto('memberships').values({ id: membershipId, organization_id: org.id, user_id: user.id, roles, active_since: at }).execute();
+          await trx.insertInto('memberships').values({ id: membershipId, organization_id: org.id, user_id: user.id, roles }).execute();
         }
+        await trx.insertInto('membership_periods').values({ organization_id: org.id, user_id: user.id, started_at: at }).execute();
         await trx
           .updateTable('invitations')
           .set({ status: 'accepted', accepted_by: user.id, token_hash: null, expires_at: null, updated_at: at })
           .where('id', '=', live.id)
           .execute();
         const activating = org.status === 'pending_admin' && isAdmin(roles);
-        if (activating) await trx.updateTable('organizations').set({ status: 'active', updated_at: at }).where('id', '=', org.id).execute();
+        let voided: string[] = [];
+        if (activating) {
+          await trx.updateTable('organizations').set({ status: 'active', updated_at: at }).where('id', '=', org.id).execute();
+          // The operator's administrator invitations end with the first acceptance (ORG-D8).
+          voided = (
+            await trx
+              .updateTable('invitations')
+              .set({ status: 'revoked', token_hash: null, expires_at: null, updated_at: at })
+              .where('organization_id', '=', org.id)
+              .where('status', '=', 'pending')
+              .returning('id')
+              .execute()
+          ).map((r) => r.id);
+        }
         await audit(trx, org.id, ctx, {
           actor,
           action: existing ? actions.membershipReactivated : actions.membershipCreated,
@@ -593,7 +672,7 @@ export function createOrganizations(options: OrganizationsOptions) {
             action: actions.organizationActivated,
             object: { type: 'organization', id: org.id },
             oldValues: { status: 'pending_admin' },
-            newValues: { status: 'active' },
+            newValues: { status: 'active', revoked_invitations: voided },
           });
         }
         return { slug: org.slug };
@@ -631,20 +710,6 @@ export function createOrganizations(options: OrganizationsOptions) {
       ]);
     },
 
-    /** Whether `userId` is an active member of the organization (for commands composed with identity). */
-    async isActiveMember(organizationId: string, actorUserId: string, userId: string): Promise<boolean> {
-      const row = await withTenant(db, organizationId, actorUserId, (trx) =>
-        trx
-          .selectFrom('memberships')
-          .select('id')
-          .where('organization_id', '=', organizationId)
-          .where('user_id', '=', userId)
-          .where('status', '=', 'active')
-          .executeTakeFirst(),
-      );
-      return row !== undefined;
-    },
-
     /**
      * Changes an active member's roles, with a reason; the event keeps the old and new roles. The
      * last active administrator cannot lose the role (ORG-D3).
@@ -652,15 +717,10 @@ export function createOrganizations(options: OrganizationsOptions) {
     async changeRoles(actor: Actor, organizationId: string, userId: string, input: { roles: Role[]; reason: string }, ctx: RequestContext) {
       const roles = roleSet.safeParse(input.roles);
       if (!roles.success) return 'invalid_roles' as const;
-      return withTenant(db, organizationId, actor.userId, async (trx): Promise<Outcome<'not_found' | 'unchanged' | 'last_admin'>> => {
-        if (!(await lockOrganization(trx, organizationId))) return 'not_found';
-        const member = await trx
-          .selectFrom('memberships')
-          .select(['id', 'roles'])
-          .where('organization_id', '=', organizationId)
-          .where('user_id', '=', userId)
-          .where('status', '=', 'active')
-          .executeTakeFirst();
+      return withTenant(db, organizationId, actor.userId, async (trx): Promise<Outcome<'not_found' | 'unchanged' | 'last_admin' | 'organization_suspended' | 'forbidden'>> => {
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
+        const member = await activeMember(trx, organizationId, userId);
         if (!member) return 'not_found';
         if (member.roles.join(',') === roles.data.join(',')) return 'unchanged';
         if (isAdmin(member.roles) && !isAdmin(roles.data) && (await activeAdmins(trx, organizationId, userId)) === 0) return 'last_admin';
@@ -678,19 +738,22 @@ export function createOrganizations(options: OrganizationsOptions) {
     },
 
     /** Deactivates an active member, with a reason. The last active administrator cannot be deactivated (ORG-D3). */
-    async deactivateMember(actor: Actor, organizationId: string, userId: string, reason: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'last_admin'>> {
+    async deactivateMember(actor: Actor, organizationId: string, userId: string, reason: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'last_admin' | 'organization_suspended' | 'forbidden'>> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        if (!(await lockOrganization(trx, organizationId))) return 'not_found';
-        const member = await trx
-          .selectFrom('memberships')
-          .select(['id', 'roles'])
-          .where('organization_id', '=', organizationId)
-          .where('user_id', '=', userId)
-          .where('status', '=', 'active')
-          .executeTakeFirst();
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
+        const member = await activeMember(trx, organizationId, userId);
         if (!member) return 'not_found';
         if (isAdmin(member.roles) && (await activeAdmins(trx, organizationId, userId)) === 0) return 'last_admin';
-        await trx.updateTable('memberships').set({ status: 'deactivated', updated_at: new Date() }).where('id', '=', member.id).execute();
+        const at = new Date();
+        await trx.updateTable('memberships').set({ status: 'deactivated', updated_at: at }).where('id', '=', member.id).execute();
+        await trx
+          .updateTable('membership_periods')
+          .set({ ended_at: at })
+          .where('organization_id', '=', organizationId)
+          .where('user_id', '=', userId)
+          .where('ended_at', 'is', null)
+          .execute();
         await audit(trx, organizationId, ctx, {
           actor,
           action: actions.membershipDeactivated,
@@ -698,6 +761,43 @@ export function createOrganizations(options: OrganizationsOptions) {
           oldValues: { user_id: userId, status: 'active', roles: member.roles },
           newValues: { user_id: userId, status: 'deactivated' },
           reason,
+        });
+        return 'done';
+      });
+    },
+
+    /**
+     * An administrator unlocks the account of an active member, with a reason: authorized under the
+     * organization lock like every command (ORG-D3), `unlock` (identity's unlockAccount) runs while
+     * the lock is held, and the unlock is recorded on this organization's stream, the one where it
+     * was done (ORG-D6). identity's own event stays on the platform stream and is never copied to
+     * other organizations (AUD-D3).
+     */
+    async unlockMember(
+      actor: Actor,
+      organizationId: string,
+      userId: string,
+      reason: string,
+      ctx: RequestContext,
+      unlock: () => Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'>,
+    ): Promise<Outcome<'unchanged' | 'not_found' | 'invalid_reason' | 'busy' | 'organization_suspended' | 'forbidden'>> {
+      const valid = reasonText.safeParse(reason);
+      if (!valid.success) return 'invalid_reason';
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const org = await authorize(trx, organizationId, actor);
+        if (typeof org === 'string') return org;
+        const member = await activeMember(trx, organizationId, userId);
+        if (!member) return 'not_found';
+        const status = await unlock();
+        if (status === 'not_locked') return 'unchanged';
+        if (status !== 'unlocked') return status;
+        await audit(trx, organizationId, ctx, {
+          actor,
+          action: actions.accountUnlocked,
+          object: { type: 'membership', id: member.id },
+          oldValues: { user_id: userId, account_status: 'locked' },
+          newValues: { user_id: userId, account_status: 'active' },
+          reason: valid.data,
         });
         return 'done';
       });
@@ -719,9 +819,19 @@ export function createOrganizations(options: OrganizationsOptions) {
 
     copyAccessEventsOf,
 
-    /** The job handlers of this core, to register in the worker; ACCESS_EVENT_JOB is identity's notice. */
-    jobHandlers(mailer: Mailer): Record<string, JobHandler> {
+    /**
+     * The job handlers of this core, to register in the worker; ACCESS_EVENT_JOB is identity's
+     * notice. Without a mailer the mail jobs stay queued, but access events are still copied.
+     */
+    jobHandlers(mailer: Mailer | undefined): Record<string, JobHandler> {
+      const copy: Record<string, JobHandler> = {
+        async [ACCESS_EVENT_JOB](job) {
+          if (job.subjectId) await copyAccessEventsOf(job.subjectId);
+        },
+      };
+      if (!mailer) return copy;
       return {
+        ...copy,
         async [INVITATION_MAIL_JOB](job) {
           const { organizationId, subjectId } = job;
           if (!organizationId || !subjectId) return;
@@ -770,9 +880,6 @@ export function createOrganizations(options: OrganizationsOptions) {
             return lockNoticeMail(to, org.default_locale as Locale, org.name, { name: member.displayName, email: member.email });
           });
           if (mail) await sendFromJob(mailer, mail);
-        },
-        async [ACCESS_EVENT_JOB](job) {
-          if (job.subjectId) await copyAccessEventsOf(job.subjectId);
         },
       };
     },

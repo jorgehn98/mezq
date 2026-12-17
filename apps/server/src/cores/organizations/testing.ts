@@ -24,6 +24,33 @@ export const ageInvitation = (invitationId: string, hours: number) =>
 export const invitationRow = (invitationId: string) =>
   asOwner((db) => db.selectFrom('invitations').select(['status', 'token_hash', 'expires_at', 'accepted_by']).where('id', '=', invitationId).executeTakeFirstOrThrow());
 
+/**
+ * Locks the organization row as a concurrent command would and, in the same transaction, sets the
+ * roles of a member or the organization's status; the transaction stays open until `end()` commits it.
+ */
+export async function holdOrganization(organizationId: string, change: { userId: string; roles: string[] } | { status: string }) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  await client.query('begin');
+  await client.query('select id from organizations.organizations where id = $1 for update', [organizationId]);
+  if ('status' in change) await client.query('update organizations.organizations set status = $2 where id = $1', [organizationId, change.status]);
+  else await client.query('update organizations.memberships set roles = $2 where organization_id = $1 and user_id = $3', [organizationId, change.roles, change.userId]);
+  return {
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
+}
+
+/** Adds `count` memberships of users without an account, whose ids sort before any random one. */
+export const addPlaceholderMembers = (organizationId: string, count: number) =>
+  asOwner((db) =>
+    sql`insert into organizations.memberships (id, organization_id, user_id, roles)
+         select gen_random_uuid(), ${organizationId}::uuid, ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, '{qa_reviewer}'
+           from generate_series(1, ${count}) n`.execute(db),
+  );
+
 /** The organization's status and its active administrators, as stored. */
 export const organizationState = (organizationId: string) =>
   asOwner(async (db) => ({

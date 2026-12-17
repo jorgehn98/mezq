@@ -1,8 +1,12 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
+import { createIdentity } from '../cores/identity/index.ts';
+import { hasActiveMemberships } from '../cores/organizations/index.ts';
 import { ageInvitation, invitationRow, organizationState } from '../cores/organizations/testing.ts';
-import { browser, enrolledUser, harness, mailsTo, PASSWORD } from './auth-testing.ts';
-import { acceptAsNewUser, invitationTokenFor, newEmail, newSlug, operator, organizationWithAdmin } from './org-testing.ts';
+import { auth, urls } from '../kernel/testing/db.ts';
+import { browser, enrolledUser, harness, mailsTo, ORIGIN, PASSWORD } from './auth-testing.ts';
+import { acceptAsNewUser, invitationTokenFor, newEmail, newSlug, operator, organizationWithAdmin, pendingOrganization } from './org-testing.ts';
 
 // The operator console and the invitation flow over HTTP, on the local stack (SC-05).
 
@@ -96,10 +100,44 @@ describe('the operator console', () => {
   }, 30_000);
 });
 
+describe('the operator and memberships', () => {
+  it('invites administrators only while the organization waits for its first one, and never becomes a member itself (ORG-D8)', async () => {
+    const op = await operator(h);
+    const { id } = await pendingOrganization(op);
+    const invite = (email: string) => op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email });
+    // The operator may address an invitation to itself, but an operator account cannot accept it.
+    expect((await invite(op.email)).status).toBe(201);
+    const own = await invitationTokenFor(h, op.email);
+    expect(await op.browser.call('POST', '/api/invitations/accept', { token: own })).toMatchObject({ status: 403, body: { error: 'operator_account' } });
+    expect(await organizationState(id)).toEqual({ status: 'pending_admin', activeAdmins: [] });
+
+    const [first, second] = [newEmail(), newEmail()];
+    expect((await invite(first)).status).toBe(201);
+    const secondId = (await invite(second)).body?.id as string;
+    const secondToken = await invitationTokenFor(h, second);
+    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, first), 'Primera Admin');
+    // Once active, the other administrator invitations are void, the operator's own included.
+    for (const token of [own, secondToken]) expect((await browser(h.app).call('POST', '/api/invitations/inspect', { token })).status).toBe(404);
+    expect(await invitationRow(secondId)).toMatchObject({ status: 'revoked', token_hash: null });
+    expect(await invite(newEmail())).toMatchObject({ status: 409, body: { error: 'organization_active' } });
+
+    // pnpm ops:grant-operator refuses an account that is an active member of an organization.
+    const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 2 });
+    try {
+      const asOwner = createIdentity({ pool: ownerPool, auth, publicOrigin: ORIGIN });
+      const refused = await asOwner.grantOperator({ email: admin.email, displayName: 'X', locale: 'es' }, { ip: null, requestId: null }, { refuseIf: hasActiveMemberships });
+      expect(refused).toEqual({ status: 'refused', userId: admin.id });
+      expect(await h.identity.isOperator(admin.id)).toBe(false);
+    } finally {
+      await ownerPool.end();
+    }
+  }, 60_000);
+});
+
 describe('invitations', () => {
   it('let an existing account join only from an active session of that same account', async () => {
     const op = await operator(h);
-    const { id, slug } = await organizationWithAdmin(h, op);
+    const { id, slug } = await pendingOrganization(op);
     const existing = await enrolledUser(h);
     const other = await enrolledUser(h);
     expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: existing.email })).status).toBe(201);
@@ -113,12 +151,12 @@ describe('invitations', () => {
     expect(await other.browser.call('POST', '/api/invitations/accept', { token })).toMatchObject({ status: 403, body: { error: 'wrong_account' } });
     expect(await existing.browser.call('POST', '/api/invitations/accept', { token })).toMatchObject({ status: 200, body: { organization: { slug } } });
     expect(await existing.browser.call('GET', `/api/orgs/${slug}`)).toMatchObject({ status: 200, body: { roles: ['org_admin'] } });
-    expect((await organizationState(id)).activeAdmins).toContain(existing.id);
+    expect(await organizationState(id)).toEqual({ status: 'active', activeAdmins: [existing.id] });
   }, 60_000);
 
   it('expire 72 hours after the mail, and stop working when revoked or sent again', async () => {
     const op = await operator(h);
-    const { id } = await organizationWithAdmin(h, op);
+    const { id } = await pendingOrganization(op);
     const invite = async () => {
       const email = newEmail();
       const created = await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email });
@@ -150,4 +188,74 @@ describe('invitations', () => {
     expect((await inspect(fresh)).status).toBe(200);
     expect((await inspect('x'.repeat(43))).status).toBe(404);
   }, 60_000);
+
+  describe('under concurrency', () => {
+    /** A pending organization and an invitation for an existing account with an active session. */
+    async function invited() {
+      const op = await operator(h);
+      const { id } = await pendingOrganization(op);
+      const user = await enrolledUser(h);
+      const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: user.email })).body?.id as string;
+      return { op, id, user, invitationId, token: await invitationTokenFor(h, user.email) };
+    }
+    const accepted = (answers: { status: number }[]) => answers.filter((a) => a.status === 200).length;
+
+    it('spends an invitation once when it is accepted twice at the same time', async () => {
+      const { id, user, token } = await invited();
+      const answers = await Promise.all([0, 1, 2].map(() => user.browser.call('POST', '/api/invitations/accept', { token })));
+      expect(accepted(answers)).toBe(1);
+      expect(answers.filter((a) => a.status === 404)).toHaveLength(2);
+      expect(await organizationState(id)).toEqual({ status: 'active', activeAdmins: [user.id] });
+    }, 30_000);
+
+    for (const command of ['revoke', 'resend'] as const) {
+      it(`lets either the acceptance or a concurrent ${command} win, never both`, async () => {
+        const { op, id, user, invitationId, token } = await invited();
+        const [acceptance, other] = await Promise.all([
+          user.browser.call('POST', '/api/invitations/accept', { token }),
+          op.browser.call('POST', `/api/ops/organizations/${id}/invitations/${invitationId}/${command}`, {}),
+        ]);
+        expect(accepted([acceptance, other])).toBe(1);
+        const state = await organizationState(id);
+        expect(state.activeAdmins).toEqual(acceptance.status === 200 ? [user.id] : []);
+      }, 30_000);
+    }
+  });
+
+  it('logs, with identifiers only, an acceptance that fails after the account was created (ORG-D9)', async () => {
+    const op = await operator(h);
+    const { id } = await pendingOrganization(op);
+    const email = newEmail();
+    const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email })).body?.id as string;
+    const token = await invitationTokenFor(h, email);
+    let open!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const waiting = new Promise<void>((resolve) => (reached = resolve));
+    const slow = harness({
+      fault: async (path) => {
+        if (path.endsWith('/admin/users')) {
+          reached();
+          await gate;
+        }
+        return undefined;
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const pending = browser(slow.app).call('POST', '/api/invitations/accept', { token, password: PASSWORD, displayName: 'Tarde' });
+      await waiting;
+      // The invitation is revoked while the account is being created.
+      expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations/${invitationId}/revoke`, {})).status).toBe(200);
+      open();
+      const answer = await pending;
+      expect(answer).toMatchObject({ status: 404, body: { error: 'invalid_invitation' } });
+      const logged = warn.mock.calls.map((c) => String(c[0])).find((line) => line.startsWith('invitation acceptance failed after the account was created'));
+      expect(logged).toMatch(new RegExp(`request=${answer.headers.get('x-request-id')} user=[0-9a-f-]{36} invitation_result=invalid_invitation$`));
+      expect(logged).not.toContain(email);
+    } finally {
+      warn.mockRestore();
+      await slow.end();
+    }
+  }, 30_000);
 });

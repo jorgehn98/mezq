@@ -14,4 +14,5 @@ export const actions = {
   membershipReactivated: defineAction('organizations.membership.reactivated', { reason: 'optional' }),
   rolesChanged: defineAction('organizations.membership.roles_changed', { reason: 'required' }),
   membershipDeactivated: defineAction('organizations.membership.deactivated', { reason: 'required' }),
+  accountUnlocked: defineAction('organizations.membership.account_unlocked', { reason: 'required' }),
 };

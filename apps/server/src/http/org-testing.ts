@@ -65,6 +65,14 @@ export async function acceptAsNewUser(h: Harness, token: string, displayName = '
 export const newEmail = () => `t-${randomUUID()}@example.test`;
 export const newSlug = () => `org-${randomUUID().slice(0, 13)}`;
 
+/** An organization created by `op`, waiting for its first administrator. */
+export async function pendingOrganization(op: Member | Awaited<ReturnType<typeof operator>>, name = 'Laboratorio Pendiente') {
+  const slug = newSlug();
+  const created = await op.browser.call('POST', '/api/ops/organizations', { slug, name, defaultLocale: 'es' });
+  if (created.status !== 201) throw new Error(`unexpected creation ${created.status}`);
+  return { id: created.body?.id as string, slug };
+}
+
 /** An active organization created by `op`, with a first administrator who joined as a new account. */
 export async function organizationWithAdmin(h: Harness, op: Member | Awaited<ReturnType<typeof operator>>, name = 'Laboratorio Prueba') {
   const slug = newSlug();
@@ -76,6 +84,28 @@ export async function organizationWithAdmin(h: Harness, op: Member | Awaited<Ret
   if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
   const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email), 'Admin Prueba');
   return { id, slug, admin };
+}
+
+/**
+ * Unlocks a member through the organization's route. The lock queued identity.sync_ban, which holds
+ * the account lease while it runs (in any test's worker): meanwhile the unlock answers 409 (IDN-D12),
+ * so it is tried again.
+ */
+export async function unlockMember(admin: Member, slug: string, userId: string, reason: string) {
+  for (let tries = 0; ; tries++) {
+    const answer = await admin.browser.call('POST', `/api/orgs/${slug}/members/${userId}/unlock`, { reason });
+    if (answer.status !== 409 || tries === 50) return answer;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+/** Invites an existing account with `roles` from `admin`; it accepts from its active session. */
+export async function inviteExisting(h: Harness, admin: Member, slug: string, member: Member, roles: string[]) {
+  const earlier = (await mailsTo(member.email)).map((m) => m.id);
+  const invited = await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: member.email, roles });
+  if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
+  const accepted = await member.browser.call('POST', '/api/invitations/accept', { token: await invitationTokenFor(h, member.email, earlier) });
+  if (accepted.status !== 200) throw new Error(`unexpected acceptance ${accepted.status}`);
 }
 
 /** Invites `roles` from `admin` and has a new account accept: an active member. */
