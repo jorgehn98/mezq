@@ -1,0 +1,58 @@
+import pg from 'pg';
+import { urls } from '../../../kernel/testing/db.ts';
+import { createAi, type AiOptions } from '../gateway.ts';
+import { fakeOpenRouter } from './fake-openrouter.ts';
+
+// Shared by the AI database tests. Each test uses organizations of its own (random ids), so tests
+// running in parallel never share a budget.
+
+/** mezq_app and owner pools; the owner reads ai.calls without row level security. */
+export function aiPools() {
+  const app = new pg.Pool({ connectionString: urls.app, max: 16 });
+  const owner = new pg.Pool({ connectionString: urls.admin, max: 2 });
+  return { app, owner, end: () => Promise.all([app.end(), owner.end()]) };
+}
+
+/** A gateway on the fake, with no waits between attempts. */
+export function fakeAi(pool: pg.Pool, options: Partial<AiOptions> = {}) {
+  const fake = fakeOpenRouter();
+  const ai = createAi({ pool, apiKey: 'sk-or-test', fetch: fake.fetch, retryDelayMs: 0, lookupAttempts: 2, lookupDelayMs: 0, ...options });
+  return { fake, ai };
+}
+
+/** Sets a monthly limit straight in the table, as the owner (setMonthlyBudget has its own test). */
+export async function budget(owner: pg.Pool, organizationId: string | null, microUsd: number): Promise<void> {
+  await owner.query(
+    `insert into ai.budgets (organization_id, monthly_limit_micro_usd) values ($1, $2)
+     on conflict (scope) do update set monthly_limit_micro_usd = excluded.monthly_limit_micro_usd`,
+    [organizationId, microUsd],
+  );
+}
+
+export interface CallRow {
+  id: string;
+  request_id: string;
+  attempt: number;
+  status: string;
+  error_code: string | null;
+  reserved_micro_usd: string;
+  cost_micro_usd: string | null;
+  provider: string | null;
+  model: string | null;
+  data_region: string | null;
+  input_hash: string;
+  input_items: number;
+  input_bytes: number;
+  output_hash: string | null;
+  prompt_version: string | null;
+  consumer: string;
+}
+
+/** Every ai.calls row of an organization (null: the platform), oldest attempt first. */
+export async function callsOf(owner: pg.Pool, organizationId: string | null): Promise<CallRow[]> {
+  const { rows } = await owner.query<CallRow>(
+    'select * from ai.calls where organization_id is not distinct from $1 order by created_at, attempt',
+    [organizationId],
+  );
+  return rows;
+}
