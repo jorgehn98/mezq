@@ -258,6 +258,8 @@ export const en: Messages = {
       anyAction: 'All actions',
       actor: 'Who',
       anyone: 'Anyone',
+      actorRole: 'Acting as',
+      anyActorRole: 'Any role',
       person: 'Person',
       personSearch: 'Search for a person by name or email',
       morePeople: 'More people',

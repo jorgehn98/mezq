@@ -19,8 +19,8 @@ import { PageError } from './page-error.tsx';
 import { exportRange, MAX_EXPORT } from './export-range.ts';
 
 
-type Draft = { action: string; actor: string; objectType: string; objectId: string; from: string; to: string };
-const EMPTY: Draft = { action: '', actor: '', objectType: '', objectId: '', from: '', to: '' };
+type Draft = { action: string; actor: string; actorRole: string; objectType: string; objectId: string; from: string; to: string };
+const EMPTY: Draft = { action: '', actor: '', actorRole: '', objectType: '', objectId: '', from: '', to: '' };
 
 /** A datetime-local value (the browser's zone) as the ISO instant the API filters by; undefined when empty. */
 function toInstant(local: string): string | undefined {
@@ -71,6 +71,7 @@ export default function Audit() {
     const candidate = {
       action: draft.action || undefined,
       actor: draft.actor || undefined,
+      actorRole: draft.actorRole || undefined,
       objectType: draft.objectType || undefined,
       objectId: draft.objectId.trim() || undefined,
       from: toInstant(draft.from),
@@ -130,6 +131,18 @@ export default function Audit() {
             )}
           </Field>
           <PersonFilter slug={org.slug} value={draft.actor} onChange={(actor) => setDraft({ ...draft, actor })} />
+          <Field label={t.actorRole}>
+            {(c) => (
+              <NativeSelect {...c} {...text('actorRole')}>
+                <option value="">{t.anyActorRole}</option>
+                {Object.entries(t.actorRoles).map(([role, label]) => (
+                  <option key={role} value={role}>
+                    {label}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
           <Field label={t.objectType}>
             {(c) => (
               <NativeSelect {...c} {...text('objectType')}>
@@ -312,8 +325,8 @@ function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<
 /**
  * "Who": the organization's members, found by name or email a page at a time (the members API's
  * search and cursor), so a large organization is not cut at a fixed number. The chosen person stays
- * listed while another search runs. Platform operations and the system cannot be chosen: the audit
- * API filters by a person's id only.
+ * listed while another search runs. Platform operations and the system have no person to choose:
+ * the role filter next to it finds their events.
  */
 function PersonFilter({ slug, value, onChange }: { slug: string; value: string; onChange: (actor: string) => void }) {
   const m = useMessages();

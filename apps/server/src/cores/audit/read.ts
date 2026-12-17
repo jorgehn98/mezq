@@ -6,6 +6,7 @@ import { AuditError } from './errors.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POSITIVE = /^[1-9][0-9]{0,15}$/;
+const ROLE = /^[a-z][a-z_]{0,39}$/;
 
 /**
  * Only organization streams are readable here (AUD-D3). The platform stream holds every user's
@@ -18,6 +19,8 @@ function assertOrganization(stream: string): void {
 
 export interface EventFilters {
   actorUserId?: string;
+  /** The role the actor acted in: `system`, `operator`, `user` or a member's role. */
+  actorRole?: string;
   action?: string;
   objectType?: string;
   objectId?: string;
@@ -98,9 +101,13 @@ export async function listEvents<DB>(
   if (filters.actorUserId !== undefined && !UUID.test(filters.actorUserId)) {
     throw new AuditError('audit_invalid_query', 'actorUserId must be a lowercase UUID');
   }
+  if (filters.actorRole !== undefined && !ROLE.test(filters.actorRole)) {
+    throw new AuditError('audit_invalid_query', 'actorRole is a role name');
+  }
   const db = auditView(trx);
   let matching = db.selectFrom('events').where('stream_id', '=', stream);
   if (filters.actorUserId !== undefined) matching = matching.where('actor_user_id', '=', filters.actorUserId);
+  if (filters.actorRole !== undefined) matching = matching.where('actor_role', '=', filters.actorRole);
   if (filters.action !== undefined) matching = matching.where('action', '=', filters.action);
   if (filters.objectType !== undefined) matching = matching.where('object_type', '=', filters.objectType);
   if (filters.objectId !== undefined) matching = matching.where('object_id', '=', filters.objectId);

@@ -257,6 +257,8 @@ export const es = {
       anyAction: 'Todas las acciones',
       actor: 'Quién',
       anyone: 'Cualquier persona',
+      actorRole: 'En calidad de',
+      anyActorRole: 'Cualquier rol',
       person: 'Persona',
       personSearch: 'Buscar persona por nombre o correo',
       morePeople: 'Más personas',

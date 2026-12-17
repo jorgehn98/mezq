@@ -11,7 +11,7 @@ afterAll(end);
 
 const orgA = randomUUID();
 const orgB = randomUUID();
-const otherActor = { ...actor, userId: randomUUID(), name: 'Luis Prueba' };
+const otherActor = { ...actor, userId: randomUUID(), name: 'Luis Prueba', role: 'org_admin' };
 
 // Stream A: seq 1 removed (by otherActor), 2..4 changed on thing-1/thing-2. Stream B: two events.
 beforeAll(async () => {
@@ -41,6 +41,9 @@ describe('listEvents', () => {
 
   it.each<[string, EventFilters, number[]]>([
     ['actor', { actorUserId: otherActor.userId }, [1]],
+    ['actor role', { actorRole: 'org_admin' }, [1]],
+    ['another actor role', { actorRole: actor.role }, [4, 3, 2]],
+    ['a role nobody acted in', { actorRole: 'system' }, []],
     ['action', { action: changed.name }, [4, 3, 2]],
     ['object', { objectType: 'thing', objectId: 'thing-1' }, [4, 2]],
     ['an interval that ends before now', { to: new Date(Date.now() - 60_000) }, []],

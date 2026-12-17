@@ -103,12 +103,17 @@ export const invitationsQuery = z.strictObject({
   limit: limit.optional(),
 });
 
+/** The roles an actor of an organization's audit trail acts in: a member's, platform operations, the system, or the user of an access event. */
+export const AUDIT_ACTOR_ROLES = [...ROLES, 'operator', 'system', 'user'] as const;
+export type AuditActorRole = (typeof AUDIT_ACTOR_ROLES)[number];
+
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const name = z.string().regex(/^[a-z][a-z0-9_.]{0,99}$/);
 
 /** The audit viewer's filters (AUD-D5): times are ISO 8601, `from` inclusive and `to` exclusive. */
 export const auditQuery = z.strictObject({
   actor: uuid.optional(),
+  actorRole: z.enum(AUDIT_ACTOR_ROLES).optional(),
   action: name.optional(),
   objectType: name.optional(),
   objectId: z.string().min(1).max(200).optional(),
