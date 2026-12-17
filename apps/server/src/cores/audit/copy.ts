@@ -14,32 +14,51 @@ export interface CopiedEvent {
   action: string;
 }
 
+/** Roles whose access events about a user follow the user to their organizations (AUD-D3). */
+const SUBJECT_ACTORS = ['user', 'system', 'operator'];
+
+/** A time range, `to` exclusive; null while it is open. */
+export interface Period {
+  from: Date;
+  to: Date | null;
+}
+
 /**
- * Copies to an organization's stream the platform events about one user (the user acted, or the
- * event's object is their account) that occurred from `since` on and that the stream does not hold
- * yet, oldest first: the organization's access log (AUD-D2). Each copy keeps the source's fields
- * and time and points back with source_event_id, so a repeated copy is refused by
- * `unique (stream_id, source_event_id)` and is skipped here.
+ * Copies to an organization's stream the platform events whose subject is one user and that
+ * occurred within `periods` (when the user's membership was active), oldest first, skipping those
+ * the stream already holds: the organization's access log (AUD-D2). The subject is the user when the
+ * event's object is their account, or when they acted on anything else; only events done by the
+ * user, the system or the platform operator count. What an organization administrator did is that
+ * organization's, recorded on its own stream, and never follows the user elsewhere (AUD-D3). Each
+ * copy keeps the source's fields and time and points back with source_event_id, so a repeated copy
+ * is refused by `unique (stream_id, source_event_id)` and is skipped here.
  *
  * Runs inside the caller's `withTenant(organizationId, userId)`: row level security lets that scope
- * append to the organization and read only that user's platform events (AUD-D3). The head is locked
+ * append to the organization and read only those platform events of that user. The head is locked
  * before the events are chosen, so two copies for one organization never pick the same event.
  */
 export async function copyAccessEvents<DB>(
   trx: Transaction<DB>,
   organizationId: string,
   userId: string,
-  since: Date,
+  periods: readonly Period[],
 ): Promise<CopiedEvent[]> {
   if (!UUID.test(organizationId) || !UUID.test(userId)) throw new AuditError('audit_invalid_query', 'ids are lowercase UUIDs');
+  if (periods.length === 0) return [];
   await lockHead(trx, organizationId);
   const db = auditView(trx);
   const sources = await db
     .selectFrom('events as e')
     .selectAll('e')
     .where('e.stream_id', '=', PLATFORM_STREAM)
-    .where((w) => w.or([w('e.actor_user_id', '=', userId), w.and([w('e.object_type', '=', 'user'), w('e.object_id', '=', userId)])]))
-    .where('e.occurred_at', '>=', since)
+    .where('e.actor_role', 'in', SUBJECT_ACTORS)
+    .where((w) =>
+      w.or([
+        w.and([w('e.object_type', '=', 'user'), w('e.object_id', '=', userId)]),
+        w.and([w('e.actor_user_id', '=', userId), w('e.object_type', '<>', 'user')]),
+      ]),
+    )
+    .where((w) => w.or(periods.map((p) => (p.to ? w.and([w('e.occurred_at', '>=', p.from), w('e.occurred_at', '<', p.to)]) : w('e.occurred_at', '>=', p.from)))))
     .where((eb) =>
       eb.not(eb.exists(eb.selectFrom('events as c').select('c.id').where('c.stream_id', '=', organizationId).whereRef('c.source_event_id', '=', 'e.id'))),
     )
