@@ -15,7 +15,7 @@ import { SESSION_COOKIE, type SessionEnv } from './session.ts';
 export const ORIGIN = 'https://mezq.test';
 export const PASSWORD = 'una frase de paso larga 1';
 
-export interface Harness {
+interface Harness {
   app: Hono<SessionEnv>;
   identity: Identity;
   /** Requests sent to Supabase Auth so far. */
@@ -25,19 +25,19 @@ export interface Harness {
   end: () => Promise<void>;
 }
 
-export interface HarnessOptions {
+interface HarnessOptions {
   failureFloorMs?: number;
-  /** Answers some calls to Auth instead of Auth (by URL path), to simulate an incident. */
-  fault?: (path: string) => Response | undefined;
+  /** Answers some calls to Auth instead of Auth (by URL path), or delays them, to simulate an incident. */
+  fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
   const pool = new pg.Pool({ connectionString: urls.app, max: 8 });
   let calls = 0;
-  const counting: typeof fetch = (input, init) => {
+  const counting: typeof fetch = async (input, init) => {
     calls += 1;
     const url = new URL(input instanceof Request ? input.url : String(input));
-    return Promise.resolve(options.fault?.(url.pathname) ?? fetch(input, init));
+    return (await options.fault?.(url.pathname)) ?? fetch(input, init);
   };
   const identity = createIdentity({
     pool,
@@ -66,7 +66,7 @@ export function harness(options: HarnessOptions = {}): Harness {
 /** A documentation-range IPv6 address in a /64 of its own (the IP guard counts per /64), so tests never share an IP guard. */
 export const randomIp = () => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`;
 
-export interface Answer {
+interface Answer {
   status: number;
   body: Record<string, unknown> | null;
   headers: Headers;
@@ -108,7 +108,7 @@ export function browser(app: Hono<SessionEnv>, ip = randomIp()) {
 
 export type Browser = ReturnType<typeof browser>;
 
-export interface TestUser {
+interface TestUser {
   id: string;
   email: string;
   password: string;

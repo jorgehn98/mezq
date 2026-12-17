@@ -13,11 +13,17 @@ create table identity.users (
   display_name text not null check (btrim(display_name) <> ''),
   locale text not null check (locale in ('es', 'en')),
   status text not null default 'active' check (status in ('active', 'locked', 'deactivated')),
-  -- A TOTP enrollment, the verification of a new factor or an MFA reset in progress holds this
-  -- lease while it calls Auth, so two of them never interleave on one account (IDN-D12).
-  mfa_lease uuid,
-  mfa_lease_until timestamptz(3),
-  check ((mfa_lease is null) = (mfa_lease_until is null)),
+  -- Consecutive wrong secrets confirmed by Auth; the fifth locks the account (IDN-D5).
+  failed_attempts integer not null default 0 check (failed_attempts >= 0),
+  -- Raised whenever credentials change or sessions are revoked: an operation that started before
+  -- cannot create a session after (IDN-D12).
+  credential_generation integer not null default 0 check (credential_generation >= 0),
+  -- The account lease: one operation that checks a secret or changes credentials or MFA at a time.
+  -- Taken in one statement, never held as a row lock; its result applies only while the token is
+  -- still its own (fencing), and an abandoned lease simply expires (IDN-D12).
+  lease_token uuid,
+  lease_until timestamptz(3),
+  check ((lease_token is null) = (lease_until is null)),
   created_at timestamptz(3) not null default now(),
   updated_at timestamptz(3) not null default now()
 );
@@ -43,8 +49,9 @@ create table identity.sessions (
 );
 create index sessions_open_user_idx on identity.sessions (user_id) where ended_at is null;
 
--- Failed-attempt counters (IDN-D5), keyed by the SHA-256 of the normalized email (whether or not
--- an account has it, so known and unknown emails behave alike) or of the client IP.
+-- Throttle counters (IDN-D5): every refused login answer, keyed by the SHA-256 of the normalized
+-- email (whether or not an account has it, so known and unknown emails behave alike) or of the
+-- client network.
 create table identity.login_guards (
   key text primary key check (key ~ '^(account|ip):[0-9a-f]{64}$'),
   failures integer not null default 0 check (failures >= 0),

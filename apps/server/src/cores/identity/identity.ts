@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { reasonText } from '@mezq/contracts/auth';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type pg from 'pg';
 import { now } from '../../kernel/clock.ts';
 import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
@@ -15,17 +15,7 @@ import { record, type AuditActor, type AuditEvent } from '../audit/index.ts';
 import { actions } from './actions.ts';
 import { authGateway, type AuthConfig, type AuthSession } from './auth-client.ts';
 import { IdentityError } from './errors.ts';
-import {
-  countIpFailure,
-  INVALID,
-  LOCK_AFTER,
-  lockAccount,
-  releaseAttempt,
-  reserveAttempt,
-  resetAccount,
-  type Refusal,
-  type Reservation,
-} from './guards.ts';
+import { clearRefusals, countRefusal, INVALID, LOCK_AFTER, throttleWait, type Refusal } from './guards.ts';
 import { lockedMail, recoveryMail, type Locale } from './mail.ts';
 import { newSessionToken, seal, sessionTokenHash, unseal } from './tokens.ts';
 
@@ -37,12 +27,16 @@ export const PENDING_MS = 10 * 60_000;
 const TOTP_REUSE_MS = 2 * 60_000;
 /** At most one recovery mail per user in each window (IDN-D8). */
 const RECOVERY_WINDOW_MS = 5 * 60_000;
-/** Longer than the Auth calls an MFA change makes (each bounded by the gateway's timeout). */
-const MFA_LEASE_MS = 60_000;
+/** supabase/config.jsonc mfa.max_enrolled_factors: the most factors an enrollment or a reset may delete. */
+const MAX_FACTORS = 10;
+/** Added to the worst case of an operation's calls to Auth (database work, scheduling). */
+const LEASE_MARGIN_MS = 5_000;
+/** With the worker's backoff (capped at 15 minutes) this keeps retrying a ban for about half a day. */
+const SYNC_BAN_ATTEMPTS = 60;
 
 export const RECOVERY_MAIL_JOB = 'identity.recovery_mail';
 export const LOCKED_MAIL_JOB = 'identity.locked_mail';
-/** Brings the Auth ban of a user in line with the Mezq status (IDN-D5). */
+/** Applies the current Mezq status of a user to its Auth ban (IDN-D5). */
 export const SYNC_BAN_JOB = 'identity.sync_ban';
 
 export interface IdentityOptions {
@@ -91,12 +85,23 @@ const ANONYMOUS: AuditActor = { userId: null, name: null, email: null, role: 'an
 type UserRow = { id: string; email: string; display_name: string; locale: string; status: string };
 type Trx = Transaction<IdentityDB>;
 
+/** The account lease an operation holds (IDN-D12), with the credential generation it started from. */
+interface Lease {
+  token: string;
+  user: UserRow;
+  generation: number;
+}
+
+/** The leased account row as the settling transaction sees it, locked until that transaction ends. */
+type LeasedRow = UserRow & { failed_attempts: number; credential_generation: number };
+
 /** Supabase Auth stores emails trimmed and in lowercase; Mezq compares them the same way (IDN-D2). */
-export const normalizeEmail = (email: string) => email.trim().toLowerCase();
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 /** Mezq's password policy (IDN-D6): 12 characters at least, 72 bytes at most (bcrypt). Auth checks it too. */
-export const passwordAllowed = (password: string) => [...password].length >= 12 && Buffer.byteLength(password, 'utf8') <= 72;
+const passwordAllowed = (password: string) => [...password].length >= 12 && Buffer.byteLength(password, 'utf8') <= 72;
 
+const USER_COLUMNS = ['id', 'email', 'display_name', 'locale', 'status'] as const;
 const userView = (u: UserRow): UserView => ({ id: u.id, email: u.email, displayName: u.display_name, locale: u.locale as Locale });
 const actorOf = (u: UserRow | undefined): AuditActor =>
   u ? { userId: u.id, name: u.display_name, email: u.email, role: 'user' } : ANONYMOUS;
@@ -107,13 +112,16 @@ function warn(event: string, ctx: RequestContext, userId: string | null, error?:
   console.warn(`identity ${event} request=${ctx.requestId ?? '-'} user=${userId ?? '-'}${code ? ` code=${code}` : ''}`);
 }
 
+const busy = () => new IdentityError('state_conflict', 'another operation holds the account');
+
 export type Identity = ReturnType<typeof createIdentity>;
 
 /*
- * Ordering rule of every command (IDN-D13): validate everything the local writes need (reason, event
- * data); commit the local effects that must stand (revoking sessions, counting a failure, a lock);
- * only then call Auth, with no row lock and no audit head held; and record the outcome in its own
- * transaction. A failure in Auth never undoes what is already committed, and closing a Supabase
+ * How every command that checks a secret or changes credentials or MFA runs (IDN-D12, IDN-D13):
+ * validate what its local writes will need; take the account lease (one statement, no row lock);
+ * call Auth; then settle in one transaction that applies the outcome only while the lease token
+ * and the credential generation are still the ones it started with. Effects that must stand
+ * (revoking sessions) are settled before Auth is asked to change anything, and closing a Supabase
  * session is best effort.
  */
 export function createIdentity(options: IdentityOptions) {
@@ -144,11 +152,73 @@ export function createIdentity(options: IdentityOptions) {
   const findUser = (trx: Trx | Kysely<IdentityDB>, where: { id: string } | { email: string }) =>
     trx
       .selectFrom('users')
-      .select(['id', 'email', 'display_name', 'locale', 'status'])
+      .select(USER_COLUMNS)
       .where('id' in where ? 'id' : 'email', '=', 'id' in where ? where.id : where.email)
       .executeTakeFirst();
 
-  async function endOpenSessions(trx: Trx, userId: string, at: Date): Promise<void> {
+  /** Answers a refused login step: counts it on the throttle, waits the floor. */
+  async function refused(started: number, email: string, ctx: RequestContext): Promise<Refusal> {
+    await countRefusal(db, email, ctx.ip, now());
+    return padded(started, INVALID);
+  }
+
+  /** The throttle's answer when the email or the network must still wait, uncounted. */
+  async function throttled(started: number, email: string, ctx: RequestContext): Promise<Refusal | undefined> {
+    const wait = await throttleWait(db, email, ctx.ip, now());
+    return wait > 0 ? padded<Refusal>(started, { ok: false, error: 'too_many_attempts', retryAfter: wait }) : undefined;
+  }
+
+  /**
+   * Takes the account lease for an operation that makes up to `calls` calls to Auth, if no other
+   * operation holds an unexpired one, and runs `operation` with it. Returns `busy` otherwise. The
+   * lease lasts for the worst case of those calls (each bounded by the gateway's timeout) and is
+   * released at the end; an abandoned one just expires. Times come from the database clock.
+   */
+  async function leased<T>(userId: string, calls: number, operation: (lease: Lease) => Promise<T>): Promise<T | 'busy'> {
+    const token = randomUUID();
+    const ttlMs = calls * auth.timeoutMs + LEASE_MARGIN_MS;
+    const taken = await db
+      .updateTable('users')
+      .set({ lease_token: token, lease_until: sql<Date>`clock_timestamp() + ${ttlMs}::int * interval '1 millisecond'` })
+      .where('id', '=', userId)
+      .where((w) => w.or([w('lease_until', 'is', null), w('lease_until', '<', sql<Date>`clock_timestamp()`)]))
+      .returning([...USER_COLUMNS, 'credential_generation'])
+      .executeTakeFirst();
+    if (!taken) return 'busy';
+    try {
+      return await operation({ token, user: taken, generation: taken.credential_generation });
+    } finally {
+      await db.updateTable('users').set({ lease_token: null, lease_until: null }).where('id', '=', userId).where('lease_token', '=', token).execute();
+    }
+  }
+
+  /**
+   * Applies an operation's outcome in one transaction, fenced: only while the account still carries
+   * this lease's token and the credential generation it started from. Otherwise nothing is applied
+   * and `fenced` is returned. Every transaction that changes one account locks its user row first,
+   * then sessions, then the audit head, so they cannot deadlock.
+   */
+  function settle<T>(lease: Lease, apply: (trx: Trx, user: LeasedRow) => Promise<T>, fenced: T): Promise<T> {
+    return db.transaction().execute(async (trx) => {
+      const user = await trx
+        .selectFrom('users')
+        .select([...USER_COLUMNS, 'failed_attempts', 'credential_generation'])
+        .where('id', '=', lease.user.id)
+        .where('lease_token', '=', lease.token)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!user || user.credential_generation !== lease.generation) return fenced;
+      return apply(trx, user);
+    });
+  }
+
+  /** Revokes every session of the user and starts a new credential generation, in `trx`. */
+  async function revokeAll(trx: Trx, userId: string, at: Date): Promise<void> {
+    await trx
+      .updateTable('users')
+      .set((eb) => ({ credential_generation: eb('credential_generation', '+', 1), updated_at: at }))
+      .where('id', '=', userId)
+      .execute();
     await trx
       .updateTable('sessions')
       .set({ ended_at: at, end_reason: 'revoked', pending_auth: null })
@@ -157,49 +227,45 @@ export function createIdentity(options: IdentityOptions) {
       .execute();
   }
 
-  /** Brings the Auth ban in line with the Mezq status: banned unless active. Idempotent. */
+  /** Applies the current Mezq status to the Auth ban: banned unless active. Idempotent, so order does not matter. */
   async function syncBan(userId: string): Promise<void> {
     const user = await findUser(db, { id: userId });
     if (user) await auth.setBanned(user.id, user.status !== 'active');
   }
 
-  const scheduleBanSync = (trx: Trx, userId: string, at: Date) =>
-    enqueue(trx, { kind: SYNC_BAN_JOB, idempotencyKey: `${SYNC_BAN_JOB}:${userId}:${at.getTime()}`, subjectId: userId });
-
-  /** Hands an admitted attempt back, in its own short transaction. */
-  const release = (r: Reservation) => db.transaction().execute((trx) => releaseAttempt(trx, r));
+  /** Queues syncBan. `key` dedupes: a state change gets its own, a reconciliation one per user and minute. */
+  const scheduleBanSync = (trx: Trx | Kysely<IdentityDB>, userId: string, key: string) =>
+    enqueue(trx as Trx, { kind: SYNC_BAN_JOB, idempotencyKey: `${SYNC_BAN_JOB}:${userId}:${key}`, subjectId: userId, maxAttempts: SYNC_BAN_ATTEMPTS });
 
   /**
-   * Records a refused secret whose account attempt is already counted: counts the network, and the
-   * attempt that reached the lock threshold locks the account (once: only an active account
-   * changes). The lock revokes every session in the same transaction and leaves the Auth ban and
-   * the mail to jobs (outbox); the ban is also tried at once.
+   * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
+   * a new credential generation that revokes every session, mail and ban jobs), once, because only
+   * the lease holder can settle. The ban is also tried at once. Not applied when fenced.
    */
-  async function fail(user: UserRow | undefined, email: string, r: Reservation, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<Refusal> {
-    const at = now();
-    const locked = await db.transaction().execute(async (trx) => {
-      await lockAccount(trx, email);
-      const locking =
-        user !== undefined &&
-        r.failures >= LOCK_AFTER &&
-        (await trx.updateTable('users').set({ status: 'locked', updated_at: at }).where('id', '=', user.id).where('status', '=', 'active').returning('id').executeTakeFirst()) !== undefined;
-      if (locking) {
-        await endOpenSessions(trx, user.id, at);
-        await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id });
-        await scheduleBanSync(trx, user.id, at);
-      }
-      await countIpFailure(trx, ctx.ip, at);
-      await audit(trx, ctx, {
-        actor: actorOf(user),
-        action: failed,
-        object: { type: 'user', id: user?.id ?? null },
-        newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
-      });
-      if (locking) await audit(trx, ctx, { actor: SYSTEM, action: actions.accountLocked, object: { type: 'user', id: user.id }, newValues: { failures: r.failures } });
-      return locking;
-    });
-    if (locked && user) await bestEffort('ban_failed', ctx, user.id, () => syncBan(user.id));
-    return INVALID;
+  async function confirmWrongSecret(lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<void> {
+    const locked = await settle(
+      lease,
+      async (trx, user) => {
+        const at = now();
+        const failures = user.failed_attempts + 1;
+        const locking = failures >= LOCK_AFTER && user.status === 'active';
+        await trx
+          .updateTable('users')
+          .set({ failed_attempts: failures, ...(locking ? { status: 'locked', updated_at: at } : {}) })
+          .where('id', '=', user.id)
+          .execute();
+        if (locking) {
+          await revokeAll(trx, user.id, at);
+          await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id });
+          await scheduleBanSync(trx, user.id, String(at.getTime()));
+        }
+        await audit(trx, ctx, { actor: actorOf(user), action: failed, object: { type: 'user', id: user.id }, newValues: { stage } });
+        if (locking) await audit(trx, ctx, { actor: SYSTEM, action: actions.accountLocked, object: { type: 'user', id: user.id }, newValues: { failures } });
+        return locking;
+      },
+      false,
+    );
+    if (locked) await bestEffort('ban_failed', ctx, lease.user.id, () => syncBan(lease.user.id));
   }
 
   /** Records a TOTP code as spent; false when the user already spent it in the last two minutes (IDN-D7). */
@@ -221,82 +287,30 @@ export function createIdentity(options: IdentityOptions) {
     });
 
   /**
-   * An MFA change in progress on one account (IDN-D12): enrolling, verifying a new factor or a
-   * reset. Taken in one statement, held across the Auth calls without any row lock, released at the
-   * end; a second change meanwhile is refused (409) instead of interleaving with it.
+   * Password and TOTP of a signed-in user under `lease` (E5 re-authentication, password change):
+   * 4 calls to Auth. Returns the open aal2 Supabase session, which the caller closes, or `refused`.
    */
-  async function takeMfaLease(userId: string): Promise<string | undefined> {
-    const lease = randomUUID();
-    const at = now();
-    const taken = await db
-      .updateTable('users')
-      .set({ mfa_lease: lease, mfa_lease_until: new Date(at.getTime() + MFA_LEASE_MS) })
-      .where('id', '=', userId)
-      .where((w) => w.or([w('mfa_lease', 'is', null), w('mfa_lease_until', '<', at)]))
-      .returning('id')
-      .executeTakeFirst();
-    return taken && lease;
-  }
-
-  const holdsMfaLease = async (trx: Trx, userId: string, lease: string) =>
-    (await trx.selectFrom('users').select('id').where('id', '=', userId).where('mfa_lease', '=', lease).where('mfa_lease_until', '>', now()).executeTakeFirst()) !== undefined;
-
-  const releaseMfaLease = (userId: string, lease: string, ctx: RequestContext) =>
-    bestEffort('mfa_lease_release_failed', ctx, userId, () =>
-      db.updateTable('users').set({ mfa_lease: null, mfa_lease_until: null }).where('id', '=', userId).where('mfa_lease', '=', lease).execute(),
-    );
-
-  /**
-   * Password and TOTP of a signed-in user, counted by the guards (E5 re-authentication, password
-   * change). Returns the open aal2 Supabase session, which the caller closes.
-   */
-  async function reauthenticate(user: UserRow, password: string, code: string, ctx: RequestContext): Promise<{ ok: true; session: AuthSession } | Refusal> {
-    const admitted = await reserveAttempt(db, user.email, ctx.ip, now());
-    if (!admitted.ok) return admitted;
-    const r = admitted.reservation;
-    let opened: AuthSession | null | 'banned';
-    try {
-      opened = user.status === 'active' ? await auth.signInWithPassword(user.email, password, ctx.ip) : null;
-    } catch (error) {
-      await release(r);
-      throw error;
-    }
+  async function checkSecrets(lease: Lease, password: string, code: string, ctx: RequestContext): Promise<AuthSession | 'refused'> {
+    const { user } = lease;
+    const opened = user.status === 'active' ? await auth.signInWithPassword(user.email, password, ctx.ip) : null;
     if (opened === 'banned') {
-      // Mezq says active but the Auth ban is not lifted yet: an incident, not a wrong secret.
-      await release(r);
-      warn('auth_ban_out_of_sync', ctx, user.id);
-      return INVALID;
+      await scheduleBanSync(db, user.id, String(Math.floor(now().getTime() / 60_000)));
+      throw new IdentityError('auth_unavailable', 'auth ban out of sync with the account');
     }
-    if (!opened || opened.userId !== user.id) return fail(user, user.email, r, ctx, actions.reauthFailed, 'password');
-    const session = opened;
-    const factor = session.totpFactorId;
-    let upgraded: boolean;
-    try {
-      upgraded = factor !== null && (await spendCode(user.id, code)) && (await session.upgrade(factor, code));
-    } catch (error) {
-      await release(r);
-      await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
-      throw error;
+    if (!opened || opened.userId !== user.id) {
+      if (opened) await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
+      await confirmWrongSecret(lease, ctx, actions.reauthFailed, 'password');
+      return 'refused';
     }
+    const factor = opened.totpFactorId;
+    const upgraded = factor !== null && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code));
     if (!upgraded) {
-      const refusal = await fail(user, user.email, r, ctx, actions.reauthFailed, 'totp');
-      await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
-      return refusal;
+      await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
+      await confirmWrongSecret(lease, ctx, actions.reauthFailed, 'totp');
+      return 'refused';
     }
-    await db.transaction().execute(async (trx) => {
-      await lockAccount(trx, user.email);
-      await resetAccount(trx, user.email);
-    });
-    return { ok: true, session };
+    return opened;
   }
-
-  /** Revokes every Mezq session of the user, committed before Auth is asked to change anything. */
-  const revokeSessions = (user: { id: string; email: string }, alsoReset: boolean) =>
-    db.transaction().execute(async (trx) => {
-      await lockAccount(trx, user.email);
-      if (alsoReset) await resetAccount(trx, user.email);
-      await endOpenSessions(trx, user.id, now());
-    });
 
   const openSession = (trx: Trx | Kysely<IdentityDB>, hash: string) =>
     trx
@@ -365,86 +379,93 @@ export function createIdentity(options: IdentityOptions) {
     /**
      * Step 1 of the login: email and password. A known, active account that Auth accepts gets a
      * pending session: `mfa_verify` when it has a TOTP factor, `mfa_enroll` when it must create one.
-     * An account at the lock threshold, a locked or unknown one never reaches Auth. When Auth fails
-     * or limits, the answer is the generic refusal, uncounted (IDN-D5), so an incident reveals nothing.
+     * Every other outcome is the same generic refusal, counted by the throttle and padded to the
+     * floor: a wrong password, an unknown, locked or busy account, and any trouble with Auth (an
+     * outage, a rate limit, an unexpected ban or answer), which also leaves the lock count alone.
      */
     async login(rawEmail: string, password: string, ctx: RequestContext): Promise<StepResult> {
       const started = performance.now();
       const email = normalizeEmail(rawEmail);
+      const wait = await throttled(started, email, ctx);
+      if (wait) return wait;
       const user = await findUser(db, { email });
-      const admitted = await reserveAttempt(db, email, ctx.ip, now());
-      if (!admitted.ok) return padded(started, admitted);
-      const r = admitted.reservation;
-      if (user?.status !== 'active') return padded(started, await fail(user, email, r, ctx, actions.loginFailed, 'password'));
-      let opened: AuthSession | null | 'banned';
-      try {
-        opened = await auth.signInWithPassword(email, password, ctx.ip);
-      } catch (error) {
-        if (!(error instanceof IdentityError)) throw error;
-        await release(r);
-        warn('login_auth_unavailable', ctx, user.id, error);
-        return padded(started, INVALID);
+      if (user?.status !== 'active') {
+        await db.transaction().execute((trx) =>
+          audit(trx, ctx, {
+            actor: actorOf(user),
+            action: actions.loginFailed,
+            object: { type: 'user', id: user?.id ?? null },
+            newValues: user ? { stage: 'password' } : { stage: 'password', email_hash: sha256Hex(email) },
+          }),
+        );
+        return refused(started, email, ctx);
       }
-      if (opened === 'banned') {
-        await release(r);
-        warn('auth_ban_out_of_sync', ctx, user.id);
-        return padded(started, INVALID);
-      }
-      if (!opened) return padded(started, await fail(user, email, r, ctx, actions.loginFailed, 'password'));
-      const session = opened;
-      if (session.userId !== user.id) {
-        await release(r);
-        await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
-        throw new IdentityError('state_conflict', 'auth and identity disagree on the user');
-      }
-      const state = session.totpFactorId ? 'mfa_verify' : 'mfa_enroll';
-      const created = await db.transaction().execute(async (trx) => {
-        await lockAccount(trx, email);
-        await releaseAttempt(trx, r);
-        if ((await findUser(trx, { id: user.id }))?.status !== 'active') return undefined;
-        return createSession(trx, user.id, state, now(), ctx, { factorId: session.totpFactorId, accessToken: session.accessToken });
+      const outcome = await leased(user.id, 1, async (lease) => {
+        let opened: AuthSession | null | 'banned';
+        try {
+          opened = await auth.signInWithPassword(email, password, ctx.ip);
+        } catch (error) {
+          warn('login_auth_failed', ctx, user.id, error);
+          return undefined;
+        }
+        if (opened === 'banned') {
+          // Mezq says active, Auth says banned: bring the ban in line (token.go answers the ban before the password).
+          warn('auth_ban_out_of_sync', ctx, user.id);
+          await scheduleBanSync(db, user.id, String(Math.floor(now().getTime() / 60_000)));
+          return undefined;
+        }
+        if (!opened) {
+          await confirmWrongSecret(lease, ctx, actions.loginFailed, 'password');
+          return undefined;
+        }
+        const session = opened;
+        const state = session.totpFactorId ? ('mfa_verify' as const) : ('mfa_enroll' as const);
+        const created =
+          session.userId === user.id
+            ? await settle(
+                lease,
+                (trx) => createSession(trx, user.id, state, now(), ctx, { factorId: session.totpFactorId, accessToken: session.accessToken }),
+                undefined,
+              )
+            : undefined;
+        if (!created) {
+          warn(session.userId === user.id ? 'login_fenced' : 'login_state_conflict', ctx, user.id);
+          await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
+          return undefined;
+        }
+        return { ok: true as const, token: created.token, state };
       });
-      if (!created) {
-        await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
-        return padded(started, INVALID);
-      }
-      return { ok: true, token: created.token, state };
+      return outcome && outcome !== 'busy' ? outcome : refused(started, email, ctx);
     },
 
-    /**
-     * Starts the TOTP enrollment of an `mfa_enroll` session; undefined when the session cannot
-     * enroll. Holds the account's MFA lease, so no factor is removed under a verification in flight.
-     */
+    /** Starts the TOTP enrollment of an `mfa_enroll` session; undefined when the session cannot enroll. 409 while the account is busy. */
     async enrollTotp(token: string, ctx: RequestContext) {
       const session = await pendingSession(token);
       if (session?.state !== 'mfa_enroll') return undefined;
-      const lease = await takeMfaLease(session.user_id);
-      if (!lease) throw new IdentityError('state_conflict', 'another MFA change is in progress');
-      try {
+      const outcome = await leased(session.user_id, MAX_FACTORS + 2, async (lease) => {
         const enrollment = await auth.enrollTotp(session.user_id, unseal(token, session.pending_auth), ctx.ip);
-        // Checked again after Auth: the session may have ended, or the lease run out, meanwhile.
-        const stored = await db.transaction().execute(async (trx) => {
-          await lockAccount(trx, session.email);
-          if (!(await holdsMfaLease(trx, session.user_id, lease))) return false;
-          const updated = await trx
-            .updateTable('sessions')
-            .set({ factor_id: enrollment.factorId })
-            .where('id', '=', session.id)
-            .where('ended_at', 'is', null)
-            .returning('id')
-            .executeTakeFirst();
-          return updated !== undefined;
-        });
+        const stored = await settle(
+          lease,
+          async (trx) =>
+            (await trx
+              .updateTable('sessions')
+              .set({ factor_id: enrollment.factorId })
+              .where('id', '=', session.id)
+              .where('ended_at', 'is', null)
+              .returning('id')
+              .executeTakeFirst()) !== undefined,
+          false,
+        );
         return stored ? { qrCode: enrollment.qrCode, secret: enrollment.secret, uri: enrollment.uri } : undefined;
-      } finally {
-        await releaseMfaLease(session.user_id, lease, ctx);
-      }
+      });
+      if (outcome === 'busy') throw busy();
+      return outcome;
     },
 
     /**
      * Step 2: the TOTP code of a pending session (the first code of an enrollment, or the code of
      * an enrolled factor). On success the pending session ends and a new `active` one, with a new
-     * token, replaces it. Undefined when there is no usable pending session.
+     * token, replaces it. Undefined when there is no usable pending session; 409 while the account is busy.
      */
     async verifyTotp(token: string, code: string, ctx: RequestContext): Promise<StepResult | undefined> {
       const started = performance.now();
@@ -452,46 +473,39 @@ export function createIdentity(options: IdentityOptions) {
       if (!session?.factor_id) return undefined;
       const factorId = session.factor_id;
       const user = userOf(session);
-      const lease = session.state === 'mfa_enroll' ? await takeMfaLease(user.id) : null;
-      if (lease === undefined) throw new IdentityError('state_conflict', 'another MFA change is in progress');
-      try {
-        const admitted = await reserveAttempt(db, user.email, ctx.ip, now());
-        if (!admitted.ok) return padded(started, admitted);
-        const r = admitted.reservation;
-        const supabase = auth.resume(user.id, unseal(token, session.pending_auth), factorId, ctx.ip);
-        let upgraded: boolean;
-        try {
-          upgraded = (await spendCode(user.id, code)) && (await supabase.upgrade(factorId, code));
-        } catch (error) {
-          await release(r);
-          throw error;
+      const wait = await throttled(started, user.email, ctx);
+      if (wait) return wait;
+      const supabase = auth.resume(user.id, unseal(token, session.pending_auth), factorId, ctx.ip);
+      const outcome = await leased(user.id, 3, async (lease) => {
+        const upgraded = (await spendCode(user.id, code)) && (await supabase.upgrade(factorId, code));
+        if (!upgraded) {
+          await confirmWrongSecret(lease, ctx, actions.loginFailed, 'totp');
+          return 'refused' as const;
         }
-        if (!upgraded) return padded(started, await fail(user, user.email, r, ctx, actions.loginFailed, 'totp'));
-        // Activated under the account mutex, after checking again what Auth's answer may have outlived.
-        const active = await db.transaction().execute(async (trx) => {
-          await lockAccount(trx, user.email);
-          const open = await trx.selectFrom('sessions').select('id').where('id', '=', session.id).where('ended_at', 'is', null).forUpdate().executeTakeFirst();
-          const current = await findUser(trx, { id: user.id });
-          if (!open || current?.status !== 'active' || (lease && !(await holdsMfaLease(trx, user.id, lease)))) {
-            await releaseAttempt(trx, r);
-            return undefined;
-          }
-          const at = now();
-          await resetAccount(trx, user.email);
-          await trx.updateTable('sessions').set({ ended_at: at, end_reason: 'rotated', pending_auth: null }).where('id', '=', session.id).execute();
-          const created = await createSession(trx, user.id, 'active', at, ctx);
-          const actor = actorOf(user);
-          if (session.state === 'mfa_enroll') {
-            await audit(trx, ctx, { actor, action: actions.mfaEnrolled, object: { type: 'user', id: user.id }, sessionRef: created.id });
-          }
-          await audit(trx, ctx, { actor, action: actions.loginSucceeded, object: { type: 'session', id: created.id }, sessionRef: created.id });
-          return created;
-        });
-        await bestEffort('auth_sign_out_failed', ctx, user.id, () => supabase.signOut('local'));
-        return active && { ok: true, token: active.token, state: 'active' };
-      } finally {
-        if (lease) await releaseMfaLease(user.id, lease, ctx);
-      }
+        return settle(
+          lease,
+          async (trx, current) => {
+            const open = await trx.selectFrom('sessions').select('id').where('id', '=', session.id).where('ended_at', 'is', null).forUpdate().executeTakeFirst();
+            if (!open || current.status !== 'active') return undefined;
+            const at = now();
+            await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
+            await clearRefusals(trx, user.email);
+            await trx.updateTable('sessions').set({ ended_at: at, end_reason: 'rotated', pending_auth: null }).where('id', '=', session.id).execute();
+            const created = await createSession(trx, user.id, 'active', at, ctx);
+            const actor = actorOf(user);
+            if (session.state === 'mfa_enroll') {
+              await audit(trx, ctx, { actor, action: actions.mfaEnrolled, object: { type: 'user', id: user.id }, sessionRef: created.id });
+            }
+            await audit(trx, ctx, { actor, action: actions.loginSucceeded, object: { type: 'session', id: created.id }, sessionRef: created.id });
+            return created;
+          },
+          undefined,
+        );
+      });
+      if (outcome === 'busy') throw busy();
+      if (outcome !== 'refused') await bestEffort('auth_sign_out_failed', ctx, user.id, () => supabase.signOut('local'));
+      if (outcome === 'refused') return refused(started, user.email, ctx);
+      return outcome && { ok: true, token: outcome.token, state: 'active' };
     },
 
     /**
@@ -602,64 +616,53 @@ export function createIdentity(options: IdentityOptions) {
 
     /**
      * Completes a recovery: the single-use token of the mail, the TOTP code when the account has a
-     * factor (counted by the guards), then the new password. Every Mezq session is revoked before
-     * the password changes; Auth itself signs the user's other Supabase sessions out with the
-     * change, and the recovery session is closed best effort. The token is spent even when a later
-     * step fails.
+     * factor (a wrong one counts towards the lock), then the new password. Every Mezq session is
+     * revoked before the password changes; Auth itself signs the user's other Supabase sessions out
+     * with the change, and the recovery session is closed best effort. The token is spent even when
+     * a later step fails; 409 while the account is busy.
      */
     async confirmRecovery(tokenHash: string, password: string, code: string | undefined, ctx: RequestContext) {
       const started = performance.now();
-      type Outcome =
-        | { ok: true }
-        | { ok: false; error: 'invalid_recovery' | 'weak_password' | 'same_password' }
-        | { ok: false; error: 'too_many_attempts'; retryAfter: number };
+      type Outcome = { ok: true } | { ok: false; error: 'invalid_recovery' | 'weak_password' | 'same_password' };
       if (!passwordAllowed(password)) return { ok: false, error: 'weak_password' } as Outcome;
       const opened = await auth.verifyRecovery(tokenHash, ctx.ip);
       if (!opened) return padded<Outcome>(started, { ok: false, error: 'invalid_recovery' });
-      const close = () => bestEffort('auth_sign_out_failed', ctx, opened.userId, () => opened.signOut('local'));
       const invalid = { ok: false, error: 'invalid_recovery' } as const;
-      const user = await findUser(db, { id: opened.userId });
-      if (user?.status !== 'active') {
-        await close();
-        return padded<Outcome>(started, invalid);
-      }
-      if (opened.totpFactorId) {
-        const admitted = await reserveAttempt(db, user.email, ctx.ip, now());
-        if (!admitted.ok) {
-          await close();
-          return padded<Outcome>(started, admitted.error === 'too_many_attempts' ? admitted : invalid);
-        }
-        const r = admitted.reservation;
-        let upgraded: boolean;
-        try {
-          upgraded = code !== undefined && (await spendCode(user.id, code)) && (await opened.upgrade(opened.totpFactorId, code));
-        } catch (error) {
-          await release(r);
-          await close();
-          throw error;
-        }
-        if (!upgraded) {
-          await fail(user, user.email, r, ctx, actions.loginFailed, 'recovery_totp');
-          await close();
-          return padded<Outcome>(started, invalid);
-        }
-      }
-      let changed: Awaited<ReturnType<AuthSession['setPassword']>>;
       try {
-        await revokeSessions(user, true);
-        changed = await opened.setPassword(password);
+        const user = await findUser(db, { id: opened.userId });
+        if (user?.status !== 'active') return await padded<Outcome>(started, invalid);
+        const outcome = await leased(user.id, 4, async (lease): Promise<Outcome> => {
+          const factor = opened.totpFactorId;
+          if (factor && !(code !== undefined && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code)))) {
+            await confirmWrongSecret(lease, ctx, actions.loginFailed, 'recovery_totp');
+            return invalid;
+          }
+          const revoked = await settle(
+            lease,
+            async (trx) => {
+              await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
+              await revokeAll(trx, user.id, now());
+              return true;
+            },
+            false,
+          );
+          if (!revoked) return invalid;
+          const changed = await opened.setPassword(password);
+          if (changed !== 'ok') return { ok: false, error: changed };
+          await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordReset, object: { type: 'user', id: user.id } }));
+          return { ok: true };
+        });
+        if (outcome === 'busy') throw busy();
+        return await padded(started, outcome);
       } finally {
-        await close();
+        await bestEffort('auth_sign_out_failed', ctx, opened.userId, () => opened.signOut('local'));
       }
-      if (changed !== 'ok') return padded<Outcome>(started, { ok: false, error: changed });
-      await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordReset, object: { type: 'user', id: user.id } }));
-      return { ok: true } as Outcome;
     },
 
     /**
-     * Changes the password of a signed-in user: current password and TOTP (counted by the guards),
-     * then the new password. Every Mezq session of the user, this one included, is revoked before
-     * the password changes.
+     * Changes the password of a signed-in user: current password and TOTP (a wrong one counts towards
+     * the lock), then the new password. Every Mezq session, this one included, is revoked before the
+     * password changes. 409 while the account is busy.
      */
     async changePassword(userId: string, currentPassword: string, newPassword: string, code: string, ctx: RequestContext) {
       const started = performance.now();
@@ -667,33 +670,61 @@ export function createIdentity(options: IdentityOptions) {
       if (!passwordAllowed(newPassword)) return { ok: false, error: 'weak_password' } as Outcome;
       const user = await findUser(db, { id: userId });
       if (!user) return padded<Outcome>(started, INVALID);
-      const checked = await reauthenticate(user, currentPassword, code, ctx);
-      if (!checked.ok) return padded<Outcome>(started, checked);
-      const close = () => bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.session.signOut('local'));
-      let changed: Awaited<ReturnType<AuthSession['setPassword']>>;
-      try {
-        await revokeSessions(user, false);
-        changed = await checked.session.setPassword(newPassword);
-      } finally {
-        await close();
-      }
-      if (changed !== 'ok') return padded<Outcome>(started, { ok: false, error: changed });
-      await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordChanged, object: { type: 'user', id: user.id } }));
-      return { ok: true } as Outcome;
+      const wait = await throttled(started, user.email, ctx);
+      if (wait) return wait as Outcome;
+      const outcome = await leased(user.id, 5, async (lease): Promise<Outcome> => {
+        const checked = await checkSecrets(lease, currentPassword, code, ctx);
+        if (checked === 'refused') return INVALID;
+        try {
+          const revoked = await settle(
+            lease,
+            async (trx) => {
+              await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
+              await revokeAll(trx, user.id, now());
+              return true;
+            },
+            false,
+          );
+          if (!revoked) return INVALID;
+          const changed = await checked.setPassword(newPassword);
+          if (changed !== 'ok') return { ok: false, error: changed };
+        } finally {
+          await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
+        }
+        await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordChanged, object: { type: 'user', id: user.id } }));
+        return { ok: true };
+      });
+      if (outcome === 'busy') throw busy();
+      if (!outcome.ok && outcome.error === 'invalid_credentials') return refused(started, user.email, ctx);
+      return outcome;
     },
 
     /**
      * Re-authentication for an electronic signature (E5, decision 0008): password and TOTP on a
-     * Supabase session that is closed before returning. Failures count towards the lock like a login.
+     * Supabase session that is closed before returning. Failures count towards the lock like a
+     * login; 409 while the account is busy.
      */
     async verifyCredentials(userId: string, password: string, code: string, ctx: RequestContext): Promise<{ ok: true } | Refusal> {
       const started = performance.now();
       const user = await findUser(db, { id: userId });
       if (!user) return padded(started, INVALID);
-      const checked = await reauthenticate(user, password, code, ctx);
-      if (!checked.ok) return padded(started, checked);
-      await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.session.signOut('local'));
-      return { ok: true };
+      const wait = await throttled(started, user.email, ctx);
+      if (wait) return wait;
+      const outcome = await leased(user.id, 4, async (lease) => {
+        const checked = await checkSecrets(lease, password, code, ctx);
+        if (checked === 'refused') return false;
+        await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
+        return settle(
+          lease,
+          async (trx) => {
+            await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
+            return true;
+          },
+          false,
+        );
+      });
+      if (outcome === 'busy') throw busy();
+      return outcome ? { ok: true } : refused(started, user.email, ctx);
     },
 
     /**
@@ -713,7 +744,7 @@ export function createIdentity(options: IdentityOptions) {
       try {
         await db.transaction().execute(async (trx) => {
           await trx.insertInto('users').values(user).execute();
-          await resetAccount(trx, email);
+          await clearRefusals(trx, email);
           await audit(trx, ctx, { actor: actorOf(user), action: actions.userCreated, object: { type: 'user', id: user.id } });
         });
       } catch (error) {
@@ -731,20 +762,18 @@ export function createIdentity(options: IdentityOptions) {
     async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason'> {
       const valid = reasonText.safeParse(reason);
       if (!valid.success) return 'invalid_reason';
-      const user = await findUser(db, { id: userId });
-      if (!user) return 'not_found';
       const outcome = await db.transaction().execute(async (trx) => {
-        await lockAccount(trx, user.email);
-        const current = await trx.selectFrom('users').select('status').where('id', '=', user.id).forUpdate().executeTakeFirstOrThrow();
-        if (current.status !== 'locked') return 'not_locked' as const;
+        const user = await trx.selectFrom('users').select(['id', 'email', 'status']).where('id', '=', userId).forUpdate().executeTakeFirst();
+        if (!user) return 'not_found' as const;
+        if (user.status !== 'locked') return 'not_locked' as const;
         const at = now();
-        await trx.updateTable('users').set({ status: 'active', updated_at: at }).where('id', '=', user.id).execute();
-        await resetAccount(trx, user.email);
-        await scheduleBanSync(trx, user.id, at);
+        await trx.updateTable('users').set({ status: 'active', failed_attempts: 0, updated_at: at }).where('id', '=', user.id).execute();
+        await clearRefusals(trx, user.email);
+        await scheduleBanSync(trx, user.id, String(at.getTime()));
         await audit(trx, ctx, { actor, action: actions.accountUnlocked, object: { type: 'user', id: user.id }, reason: valid.data });
         return 'unlocked' as const;
       });
-      if (outcome === 'unlocked') await bestEffort('unban_failed', ctx, user.id, () => syncBan(user.id));
+      if (outcome === 'unlocked') await bestEffort('unban_failed', ctx, userId, () => syncBan(userId));
       return outcome;
     },
 
@@ -758,18 +787,14 @@ export function createIdentity(options: IdentityOptions) {
       if (!valid.success) return 'invalid_reason';
       const user = await findUser(db, { id: userId });
       if (!user) return 'not_found';
-      const lease = await takeMfaLease(user.id);
-      if (!lease) return 'busy';
-      try {
-        await revokeSessions(user, false);
+      return leased(user.id, MAX_FACTORS + 1, async (lease) => {
+        if (!(await settle(lease, async (trx) => (await revokeAll(trx, user.id, now()), true), false))) return 'busy';
         const factors = await auth.deleteFactors(user.id);
         await db.transaction().execute((trx) =>
           audit(trx, ctx, { actor, action: actions.mfaReset, object: { type: 'user', id: user.id }, newValues: { factors }, reason: valid.data }),
         );
-        return 'reset';
-      } finally {
-        await releaseMfaLease(user.id, lease, ctx);
-      }
+        return 'reset' as const;
+      });
     },
 
     /** Whether the user is a platform operator. */

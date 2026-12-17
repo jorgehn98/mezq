@@ -2,7 +2,7 @@ import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
-import { accountFailures, elapseDelay, makeOperator, openSessions, userStatus } from '../cores/identity/testing.ts';
+import { accountFailures, elapseDelay, makeOperator, openSessions, refusals, userStatus } from '../cores/identity/testing.ts';
 import { sha256Hex } from '../kernel/hash.ts';
 import { auth } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, randomIp, type Browser } from './auth-testing.ts';
@@ -44,12 +44,6 @@ describe('account lock', () => {
     // Revoked at once, not only when the session is next used.
     expect(await openSessions(user.id)).toEqual([]);
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
-    // The right password now gets the same answer, without reaching Auth.
-    await elapseDelay(user.email);
-    const before = h.authCalls();
-    expect(await login(browser(h.app), user.email, user.password)).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
-    expect(h.authCalls()).toBe(before);
-
     const events = await platformEventsAbout(user.id);
     expect(events.filter((e) => e.action === 'identity.login.failed')).toHaveLength(5);
     expect(events.at(-1)).toMatchObject({ action: 'identity.account.locked', actor_role: 'system', new_values: { failures: 5 } });
@@ -57,6 +51,12 @@ describe('account lock', () => {
     const requestId = fifth.headers.get(REQUEST_ID_HEADER);
     expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
     expect(events.slice(-2).map((e) => e.request_id)).toEqual([requestId, requestId]);
+    // The right password now gets the same answer, without reaching Auth.
+    await elapseDelay(user.email);
+    const before = h.authCalls();
+    expect(await login(browser(h.app), user.email, user.password)).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    expect(h.authCalls()).toBe(before);
+
     const mail = await h.runJobs(async () => {
       for (;;) {
         const [found] = await mailsTo(user.email);
@@ -93,8 +93,7 @@ describe('account lock', () => {
       if (attempt > 1) await elapseDelay(email);
       expect(await login(b, email, 'any password at all')).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
     }
-    expect(await accountFailures(email)).toBe(5);
-    expect(await login(b, email, 'any password at all')).toMatchObject({ status: 401 });
+    expect(await refusals(email)).toBe(6);
     // Unknown emails never reach Auth.
     expect(h.authCalls()).toBe(before);
   });

@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
-import { accountFailures, openSessions, supabaseSessions } from '../cores/identity/testing.ts';
+import { accountFailures, openSessions, refusals, supabaseSessions } from '../cores/identity/testing.ts';
 import { auth } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, newUser } from './auth-testing.ts';
 
@@ -28,7 +28,7 @@ describe('when Auth fails or limits the login', () => {
     ['fails', () => authError(500, 'unexpected_failure')],
     ['limits', () => authError(429, 'over_request_rate_limit')],
   ] as const) {
-    it(`answers like a wrong password, uncounted, when Auth ${name}`, async () => {
+    it(`answers like a wrong password, without counting towards the lock, when Auth ${name}`, async () => {
       const h = harness({ failureFloorMs: 200, fault: (path) => (path.endsWith('/token') ? answer() : undefined) });
       try {
         const user = await newUser(healthy);
@@ -45,6 +45,37 @@ describe('when Auth fails or limits the login', () => {
       }
     });
   }
+});
+
+describe('the throttle', () => {
+  it('answers a known account while Auth is down exactly like an unknown email, attempt after attempt', async () => {
+    const h = harness({ fault: (path) => (path.endsWith('/token') ? authError(500, 'unexpected_failure') : undefined) });
+    try {
+      const user = await newUser(healthy);
+      const run = async (email: string) => {
+        const b = browser(h.app);
+        const answers = [];
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const a = await b.call('POST', '/api/auth/login', { email, password: user.password });
+          answers.push([a.status, a.body, a.headers.get('retry-after')]);
+        }
+        return answers;
+      };
+      const known = await run(user.email);
+      const unknown = await run(`nobody-${user.email}`);
+      expect(known).toEqual([
+        [401, { error: 'invalid_credentials' }, null],
+        [401, { error: 'invalid_credentials' }, null],
+        [429, { error: 'too_many_attempts' }, '1'],
+        [429, { error: 'too_many_attempts' }, '1'],
+      ]);
+      expect(unknown).toEqual(known);
+      expect(await refusals(user.email)).toBe(await refusals(`nobody-${user.email}`));
+      expect(await accountFailures(user.email)).toBe(0);
+    } finally {
+      await h.end();
+    }
+  });
 });
 
 describe('when closing the Supabase session fails', () => {

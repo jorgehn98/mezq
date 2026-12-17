@@ -45,12 +45,14 @@ export interface TotpUses {
 
 export interface Users {
   created_at: Generated<Timestamp>;
+  credential_generation: Generated<number>;
   display_name: string;
   email: string;
+  failed_attempts: Generated<number>;
   id: string;
+  lease_token: string | null;
+  lease_until: Timestamp | null;
   locale: string;
-  mfa_lease: string | null;
-  mfa_lease_until: Timestamp | null;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
 }

@@ -50,7 +50,7 @@ export interface AuthSession {
   signOut(scope: 'local' | 'global'): Promise<void>;
 }
 
-export interface TotpEnrollment {
+interface TotpEnrollment {
   factorId: string;
   /** SVG data URI. */
   qrCode: string;
@@ -77,8 +77,6 @@ function unavailable(error: unknown): never {
 }
 
 const verifiedTotp = (user: User) => user.factors?.find((f: Factor) => f.factor_type === 'totp' && f.status === 'verified')?.id ?? null;
-
-export type AuthGateway = ReturnType<typeof authGateway>;
 
 export function authGateway(config: AuthConfig) {
   const authUrl = new URL('/auth/v1', config.url).href;
@@ -144,6 +142,9 @@ export function authGateway(config: AuthConfig) {
   }
 
   return {
+    /** The bound on each call to Auth; operations size their account lease from it. */
+    timeoutMs,
+
     /**
      * Opens an aal1 session; null when Auth refuses the email and password; `banned` when Auth bars
      * the user, which it answers before checking the password, so it says nothing about the secret.

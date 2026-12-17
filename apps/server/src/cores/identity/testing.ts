@@ -17,7 +17,7 @@ function base32(text: string): Buffer {
 }
 
 /** RFC 6238: SHA-1, 6 digits, 30-second steps (what Supabase enrolls). */
-export function totpAt(secret: string, step: number): string {
+function totpAt(secret: string, step: number): string {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(step));
   const mac = createHmac('sha1', base32(secret)).update(counter).digest();
@@ -65,15 +65,20 @@ export const makeOperator = (userId: string) =>
 export const userStatus = (userId: string) =>
   asOwner(async (db) => (await db.selectFrom('users').select('status').where('id', '=', userId).executeTakeFirstOrThrow()).status);
 
+/** Consecutive wrong secrets confirmed by Auth: the count that locks the account. */
 export const accountFailures = (email: string) =>
+  asOwner(async (db) => (await db.selectFrom('users').select('failed_attempts').where('email', '=', email).executeTakeFirstOrThrow()).failed_attempts);
+
+/** Refused login answers counted on the email by the throttle. */
+export const refusals = (email: string) =>
   asOwner(async (db) => (await db.selectFrom('login_guards').select('failures').where('key', '=', accountKey(email)).executeTakeFirst())?.failures ?? 0);
 
-/** Moves the account's last failure one hour back, so its progressive delay has passed. */
+/** Moves the email's last refusal one hour back, so its progressive delay has passed (the count stays). */
 export const elapseDelay = (email: string) =>
   asOwner((db) =>
     db
       .updateTable('login_guards')
-      .set({ last_failure_at: sql`last_failure_at - interval '1 hour'` })
+      .set({ last_failure_at: sql`last_failure_at - interval '14 minutes 59 seconds'` })
       .where('key', '=', accountKey(email))
       .execute(),
   );
@@ -117,15 +122,9 @@ export const endReasons = (userId: string) =>
       (r) => r.end_reason,
     ),
   );
-/** Sets the account's consecutive failures, with the last one an hour ago (no delay pending). */
+/** Sets the account's count of confirmed wrong secrets. */
 export const setFailures = (email: string, failures: number) =>
-  asOwner((db) =>
-    db
-      .insertInto('login_guards')
-      .values({ key: accountKey(email), failures, last_failure_at: sql<Date>`now() - interval '1 hour'` })
-      .onConflict((oc) => oc.column('key').doUpdateSet({ failures, last_failure_at: sql<Date>`now() - interval '1 hour'` }))
-      .execute(),
-  );
+  asOwner((db) => db.updateTable('users').set({ failed_attempts: failures }).where('email', '=', email).execute());
 
 /** Failures counted for the client network of `ip`. */
 export const ipFailures = (ip: string | null) =>
@@ -145,12 +144,6 @@ async function holding(statements: [string, unknown[]][]) {
   };
 }
 
-/** Locks the account's guard row, as a concurrent login would, until `end()`. */
-export const holdAccountLock = async (email: string) => {
-  await asOwner((db) => db.insertInto('login_guards').values({ key: accountKey(email) }).onConflict((oc) => oc.column('key').doNothing()).execute());
-  return holding([['select 1 from identity.login_guards where key = $1 for update', [accountKey(email)]]]);
-};
-
 /** Ends the user's open sessions (a logout, or a revocation with `locking`) in a transaction left open until `end()`. */
 export const holdSessionEnd = (userId: string, locking = false) =>
   holding([
@@ -158,15 +151,24 @@ export const holdSessionEnd = (userId: string, locking = false) =>
     ["update identity.sessions set ended_at = now(), end_reason = 'logout' where user_id = $1 and ended_at is null", [userId]],
   ]);
 
-/** Marks an MFA change in progress on the account, as a concurrent request holding the lease would. */
-export const holdMfaLease = (userId: string) =>
-  asOwner((db) =>
-    db
+/**
+ * Gives the account lease to another operation, as a concurrent request would: `expired` leaves it
+ * abandoned in the past instead. Returns the token it set.
+ */
+export const takeLease = (userId: string, expired = false) =>
+  asOwner(async (db) => {
+    const token = crypto.randomUUID();
+    await db
       .updateTable('users')
-      .set({ mfa_lease: sql<string>`gen_random_uuid()`, mfa_lease_until: sql<Date>`now() + interval '1 minute'` })
+      .set({ lease_token: token, lease_until: expired ? sql<Date>`now() - interval '1 second'` : sql<Date>`now() + interval '1 minute'` })
       .where('id', '=', userId)
-      .execute(),
-  );
+      .execute();
+    return token;
+  });
+
+/** Starts a new credential generation, as a password change elsewhere would. */
+export const bumpGeneration = (userId: string) =>
+  asOwner((db) => db.updateTable('users').set((eb) => ({ credential_generation: eb('credential_generation', '+', 1) })).where('id', '=', userId).execute());
 
 /** Waits until at least `count` mezq_app statements wait on a row lock. */
 export async function lockWaiters(count: number): Promise<void> {
