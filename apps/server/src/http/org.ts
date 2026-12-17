@@ -54,7 +54,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     c.set('membership', membership);
     await next();
   };
-  org.use('/:slug', member);
+  // Hono's trailing wildcard also matches /:slug itself.
   org.use('/:slug/*', member);
 
   /** Lets through members holding one of `roles`; 403 for the other members. */

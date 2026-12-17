@@ -3,7 +3,7 @@ import { streamEvents } from '../cores/audit/testing.ts';
 import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
 import { organizationState } from '../cores/organizations/testing.ts';
 import { browser, enrolledUser, harness, mailsTo } from './auth-testing.ts';
-import { inviteMember, newEmail, operator, organizationWithAdmin, waitForMail, type Member } from './org-testing.ts';
+import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithAdmin, waitForMail, type Member } from './org-testing.ts';
 
 // An organization's administration over HTTP, on the local stack (SC-05): members, roles, reports,
 // the audit trail, isolation between organizations and the last administrator under concurrency.
@@ -58,7 +58,25 @@ describe('an administrator', () => {
       ['Rita Revisora', reviewer.email, 'qa_reviewer', 'deactivated', 'active'],
     ]);
 
-    const events = (await streamEvents(id)).filter((e) => e.object_type === 'membership' && e.action !== 'organizations.membership.created');
+    // Invited again, the same account comes back with the new invitation's roles.
+    const earlier = (await mailsTo(reviewer.email)).map((m) => m.id);
+    expect((await admin.browser.call('POST', path('/invitations'), { email: reviewer.email, roles: ['auditor'] })).status).toBe(201);
+    const again = await invitationTokenFor(h, reviewer.email, earlier);
+    expect(await reviewer.browser.call('POST', '/api/invitations/accept', { token: again })).toMatchObject({ status: 200 });
+    expect(await reviewer.browser.call('GET', `/api/orgs/${slug}`)).toMatchObject({ status: 200, body: { roles: ['auditor'] } });
+
+    // Pending invitations can be sent again or revoked.
+    const pendingEmail = newEmail();
+    const pending = (await admin.browser.call('POST', path('/invitations'), { email: pendingEmail, roles: ['qa_approver'] })).body?.id as string;
+    expect((await admin.browser.call('GET', path('/invitations?status=pending'))).body).toMatchObject({ total: 1, items: [{ id: pending, email: pendingEmail }] });
+    expect((await admin.browser.call('POST', path(`/invitations/${pending}/resend`), {})).body).toEqual({ status: 'done' });
+    expect((await admin.browser.call('POST', path(`/invitations/${pending}/revoke`), {})).body).toEqual({ status: 'done' });
+    expect((await admin.browser.call('POST', path(`/invitations/${pending}/revoke`), {})).status).toBe(404);
+    expect((await admin.browser.call('GET', path('/invitations?status=revoked'))).body).toMatchObject({ total: 1, items: [{ id: pending }] });
+
+    const events = (await streamEvents(id)).filter(
+      (e) => e.object_type === 'membership' && e.action !== 'organizations.membership.created' && e.action !== 'organizations.membership.reactivated',
+    );
     expect(events.map((e) => [e.action, e.actor_role, e.old_values, e.new_values, e.reason])).toEqual([
       ['organizations.membership.roles_changed', 'org_admin', { user_id: reviewer.id, roles: ['qa_approver', 'qa_reviewer'] }, { user_id: reviewer.id, roles: ['qa_reviewer'] }, 'Solo revisa'],
       [
