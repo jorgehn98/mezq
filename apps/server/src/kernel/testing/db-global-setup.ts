@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { TENANT_PREDICATE } from '../tenant.ts';
+import { startClamd } from './clamd.ts';
 import { urls } from './db.ts';
 
 // `probe` is a minimal tenant table with the standard policy. It exists only while the database
@@ -32,6 +33,9 @@ async function run(sql: string): Promise<void> {
 }
 
 export default async function setup(): Promise<() => Promise<void>> {
-  await run(PROBE);
-  return () => run('drop schema if exists probe cascade');
+  const [stopClamd] = await Promise.all([startClamd(), run(PROBE)]);
+  return async () => {
+    stopClamd();
+    await run('drop schema if exists probe cascade');
+  };
 }

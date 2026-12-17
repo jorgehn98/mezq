@@ -57,6 +57,24 @@ export function localAuth(env: Env = process.env): { url: string; secretKey: str
   return { url, secretKey: env.MEZQ_LOCAL_SUPABASE_SECRET_KEY ?? 'sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz' };
 }
 
+/**
+ * The S3 endpoint of the local stack's Storage and the CLI's fixed development S3 keys
+ * (`supabase status`), which every fresh local stack shares and which open nothing else.
+ */
+export function localStorageConfig(env: Env = process.env) {
+  const endpoint = env.MEZQ_LOCAL_S3_URL ?? 'http://127.0.0.1:54321/storage/v1/s3';
+  const parsed = new URL(endpoint);
+  if (parsed.protocol !== 'http:' || !LOOPBACK.has(parsed.hostname) || parsed.port !== '54321') {
+    throw new Error('refusing an S3 endpoint outside the local stack (loopback host, port 54321)');
+  }
+  return {
+    endpoint,
+    region: 'local',
+    accessKeyId: env.MEZQ_LOCAL_S3_ACCESS_KEY_ID ?? '625729a08b95bf1b7ff351a663f3a23c',
+    secretAccessKey: env.MEZQ_LOCAL_S3_SECRET_ACCESS_KEY ?? '850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907',
+  };
+}
+
 /** Connection strings of the local stack, each checked with assertLocalDatabaseUrl. */
 export function localUrls(env: Env = process.env) {
   const passwords = localPasswords(env);
