@@ -6,14 +6,15 @@ import { createApp } from './http/app.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { createPool } from './kernel/db.ts';
+import { startJobWorker, type JobHandler } from './kernel/jobs/worker.ts';
 
 const production = process.env.NODE_ENV === 'production';
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port <= 0) throw new Error('PORT must be a positive integer');
 
-// Railway sends SIGKILL `drainingSeconds` (railway.json: 30) after SIGTERM. Requests get this long
-// to finish; the hard exit below fires before Railway's kill.
+// Railway sends SIGKILL `drainingSeconds` (railway.json: 30) after SIGTERM. Requests and the job in
+// flight get this long to finish; the hard exit below fires before Railway's kill.
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 const HARD_EXIT_MS = 25_000;
 
@@ -29,7 +30,7 @@ const web = existsSync(webRoot) ? loadWebBuild(webRoot) : undefined;
 const databaseUrl = process.env.MEZQ_APP_DATABASE_URL;
 if (!databaseUrl) {
   if (production) throw new Error('MEZQ_APP_DATABASE_URL is required in production');
-  console.warn('MEZQ_APP_DATABASE_URL not set: readiness reports the database as unavailable');
+  console.warn('MEZQ_APP_DATABASE_URL not set: no job worker, and readiness reports the database as unavailable');
 }
 const pool = databaseUrl ? createPool(databaseUrl) : undefined;
 // An idle client that loses its connection emits 'error' on the pool; unhandled, it would end the
@@ -37,6 +38,11 @@ const pool = databaseUrl ? createPool(databaseUrl) : undefined;
 pool?.on('error', (error) => {
   console.error(`database pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
 });
+
+// Job kinds and their handlers. Each core adds its own as it is born; until then the worker idles
+// without querying the database.
+const jobHandlers: Record<string, JobHandler> = {};
+const worker = pool ? startJobWorker(pool, jobHandlers) : undefined;
 
 const server = serve({ fetch: createApp({ web, pool }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
@@ -51,9 +57,15 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     console.error('shutdown deadline passed: exiting');
     process.exit(1);
   }, HARD_EXIT_MS).unref();
-  const drained = await drainHttp(server, SHUTDOWN_TIMEOUT_MS);
+  // A job still running at the deadline is released, so another instance can take it at once.
+  const [drained, workerStopped] = await Promise.all([
+    drainHttp(server, SHUTDOWN_TIMEOUT_MS),
+    worker?.stop(SHUTDOWN_TIMEOUT_MS) ?? true,
+  ]);
+  if (!drained) console.log('requests still running at the deadline were cut');
+  if (!workerStopped) console.log('the job still running at the deadline was released');
   await pool?.end();
-  console.log(drained ? 'stopped' : 'stopped: requests still running at the deadline were cut');
+  console.log('stopped');
   process.exit(0);
 }
 
