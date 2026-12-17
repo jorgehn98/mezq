@@ -123,11 +123,14 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
 
   const started = useRef(false);
   const ready = session.data?.state === 'mfa_enroll';
+  // The session says whether the mailbox is proven: without the proof and without a link to prove it,
+  // the page asks for the link at once instead of trying an enrollment it knows will be refused.
+  const awaitingProof = session.data?.state === 'mfa_enroll' && !session.data.mailboxProven && token === undefined;
   useEffect(() => {
-    if (!ready || manual || started.current) return;
+    if (!ready || awaitingProof || manual || started.current) return;
     started.current = true;
     latest.current.start(false);
-  }, [ready, manual]);
+  }, [ready, awaitingProof, manual]);
 
   const shown = prepare.isSuccess;
   useEffect(() => {
@@ -171,7 +174,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
     );
   }
 
-  const needsProof = isApiError(prepare.error) && (prepare.error.code === 'mailbox_proof_required' || prepare.error.code === 'invalid_proof');
+  const needsProof = awaitingProof || (isApiError(prepare.error) && (prepare.error.code === 'mailbox_proof_required' || prepare.error.code === 'invalid_proof'));
   if (needsProof) {
     const linkMessage =
       link.isSuccess ? (

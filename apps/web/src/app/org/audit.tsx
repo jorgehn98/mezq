@@ -103,13 +103,14 @@ export default function Audit() {
   }
 
   const items = events.data?.pages.flatMap((p) => p.items) ?? [];
-  // What the loaded events themselves say: the name of each actor, and the email each invitation was
-  // created for (its event's new values), to name accounts and invitations instead of showing ids.
+  // What the loaded events themselves say: the name of each actor, the email each invitation was
+  // created for and the file name of each uploaded version (their events' new values), to name
+  // accounts, invitations and versions instead of showing ids.
   const names = new Map<string, string>();
   for (const e of items) {
     if (e.actor.userId && e.actor.name) names.set(e.actor.userId, e.actor.name);
-    const email = e.action === 'organizations.invitation.created' ? e.newValues?.email : undefined;
-    if (e.object.id && typeof email === 'string') names.set(e.object.id, email);
+    const label = e.action === 'organizations.invitation.created' ? e.newValues?.email : e.action === 'documents.version.uploaded' ? e.newValues?.file_name : undefined;
+    if (e.object.id && typeof label === 'string') names.set(e.object.id, label);
   }
   const text = (key: keyof Draft) => ({ value: draft[key], onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [key]: e.target.value }) });
   return (
@@ -271,7 +272,8 @@ function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
         <dt className="text-xs text-muted-foreground">{t.who}</dt>
         <dd>
-          {fill(t.actorLine, { name: event.actor.name ?? role, role })}
+          {/* The system and other actors without a name read as their role alone, not «system · system». */}
+          {event.actor.name ? fill(t.actorLine, { name: event.actor.name, role }) : role.charAt(0).toLocaleUpperCase(locale) + role.slice(1)}
           {event.actor.email && <span className="block text-xs break-all text-muted-foreground">{event.actor.email}</span>}
         </dd>
         <dt className="text-xs text-muted-foreground">{t.object}</dt>
@@ -300,14 +302,23 @@ function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<
               <dd className="font-mono break-all">{event.sourceEventId}</dd>
             </>
           )}
-          <dt className="text-muted-foreground">{t.before}</dt>
-          <dd>
-            <pre className="overflow-x-auto rounded-md bg-muted p-2 font-mono">{JSON.stringify(event.oldValues, null, 2)}</pre>
-          </dd>
-          <dt className="text-muted-foreground">{t.after}</dt>
-          <dd>
-            <pre className="overflow-x-auto rounded-md bg-muted p-2 font-mono">{JSON.stringify(event.newValues, null, 2)}</pre>
-          </dd>
+          {/* An event without old or new values (a creation has no «before») leaves that row out. */}
+          {event.oldValues !== null && (
+            <>
+              <dt className="text-muted-foreground">{t.before}</dt>
+              <dd>
+                <pre className="overflow-x-auto rounded-md bg-muted p-2 font-mono">{JSON.stringify(event.oldValues, null, 2)}</pre>
+              </dd>
+            </>
+          )}
+          {event.newValues !== null && (
+            <>
+              <dt className="text-muted-foreground">{t.after}</dt>
+              <dd>
+                <pre className="overflow-x-auto rounded-md bg-muted p-2 font-mono">{JSON.stringify(event.newValues, null, 2)}</pre>
+              </dd>
+            </>
+          )}
           {event.requestId && (
             <>
               <dt className="text-muted-foreground">{t.request}</dt>

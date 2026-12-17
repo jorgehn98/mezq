@@ -1,4 +1,4 @@
-import { acceptInvitationRequest, invitationTokenRequest, type AcceptInvitationRequest, type AcceptInvitationResponse, type InvitationPreview } from '@mezq/contracts/orgs';
+import { acceptInvitationRequest, invitationTokenRequest, ROLES, type AcceptInvitationRequest, type AcceptInvitationResponse, type InvitationPreview } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -57,7 +57,9 @@ function InviteFlow({ token }: { token: string }) {
         announceSessionChange();
         void navigate('/app/enroll', { replace: true, state: { next: target } });
       } else {
-        void queryClient.invalidateQueries();
+        // The token is spent: its preview is dropped, never asked for again (it would answer 404).
+        queryClient.removeQueries({ queryKey: ['invitation'] });
+        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'invitation' });
         void navigate(target, { replace: true });
       }
     },
@@ -123,7 +125,7 @@ function InviteFlow({ token }: { token: string }) {
           <div className="grid gap-1">
             <dt className="text-xs text-muted-foreground">{t.roles}</dt>
             <dd className="flex flex-wrap gap-1.5">
-              {invitation.roles.map((role) => (
+              {ROLES.filter((role) => invitation.roles.includes(role)).map((role) => (
                 <Badge key={role} variant="outline">
                   {m.app.roles[role]}
                 </Badge>
