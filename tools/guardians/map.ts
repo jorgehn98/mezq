@@ -23,7 +23,7 @@ export interface OwnerMap {
   generatedTypes: string;
   /**
    * The only module (with its own tests) allowed to name the tenant context (`set_config`,
-   * `SET [SESSION|LOCAL] app.`, `app.org_id`): through the transaction pooler a session-level value
+   * `SET [SESSION|LOCAL] app.`, `app.org_id`, `app.user_id`): through the transaction pooler a session-level value
    * reaches other clients, so tenant scope is set in one place.
    */
   tenantScope: string;

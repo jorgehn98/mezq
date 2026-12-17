@@ -8,20 +8,42 @@ export const TENANT_PREDICATE = "organization_id = nullif(current_setting('app.o
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function assertUuid(value: string, name: string): void {
+  if (!UUID.test(value)) throw new TypeError(`${name} must be a UUID`);
+}
+
 /**
- * Runs `fn` in a transaction scoped to one organization. RLS policies compare `organization_id`
- * with `app.org_id`; `set_config(..., true)` makes the value transaction-local, so it is cleared on
- * commit or rollback and never reaches the next user of a pooled connection (verified through the
- * transaction-mode pooler). Without this wrapper the setting is empty and policies return no rows.
+ * Runs `fn` in a transaction scoped to one user, before any organization is chosen: policies that
+ * compare a row's user with `app.user_id` (the user's own memberships and profile) see it, and
+ * tenant policies, with no `app.org_id`, return no rows.
+ */
+export function withUser<DB, T>(db: Kysely<DB>, userId: string, fn: (trx: Transaction<DB>) => Promise<T>): Promise<T> {
+  assertUuid(userId, 'userId');
+  return db.transaction().execute(async (trx) => {
+    await sql`select set_config('app.user_id', ${userId}, true)`.execute(trx);
+    return fn(trx);
+  });
+}
+
+/**
+ * Runs `fn` in a transaction scoped to one organization and the user acting in it; `null` is the
+ * system acting on its own (a job). RLS policies compare `organization_id` with `app.org_id`;
+ * `set_config(..., true)` makes both values transaction-local, so they are cleared on commit or
+ * rollback and never reach the next user of a pooled connection (verified through the
+ * transaction-mode pooler). Without this wrapper the settings are empty and policies return no rows.
  */
 export function withTenant<DB, T>(
   db: Kysely<DB>,
   organizationId: string,
+  userId: string | null,
   fn: (trx: Transaction<DB>) => Promise<T>,
 ): Promise<T> {
-  if (!UUID.test(organizationId)) throw new TypeError('organizationId must be a UUID');
+  assertUuid(organizationId, 'organizationId');
+  if (userId !== null) assertUuid(userId, 'userId');
   return db.transaction().execute(async (trx) => {
-    await sql`select set_config('app.org_id', ${organizationId}, true)`.execute(trx);
+    await sql`select set_config('app.org_id', ${organizationId}, true), set_config('app.user_id', ${userId ?? ''}, true)`.execute(
+      trx,
+    );
     return fn(trx);
   });
 }

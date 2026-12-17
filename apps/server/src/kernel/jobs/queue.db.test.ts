@@ -63,11 +63,11 @@ describe('enqueue', () => {
   it('commits or rolls back with the domain transaction of another schema', async () => {
     const kind = newKind();
     const org = randomUUID();
-    const committed = await withTenant(probe, org, async (trx) => {
+    const committed = await withTenant(probe, org, null, async (trx) => {
       await trx.insertInto('items').values({ organization_id: org, label: 'x' }).execute();
       return enqueue(trx, { kind, idempotencyKey: `${kind}:kept`, organizationId: org });
     });
-    const rolledBack = withTenant(probe, org, async (trx) => {
+    const rolledBack = withTenant(probe, org, null, async (trx) => {
       await enqueue(trx, { kind, idempotencyKey: `${kind}:dropped`, organizationId: org });
       throw new Error('domain rule failed');
     });

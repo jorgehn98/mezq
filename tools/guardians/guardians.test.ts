@@ -501,6 +501,14 @@ const cases: Case[] = [
     from: `${id}/spaced-read.ts`,
     to: "app.org_id",
   },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      [`${id}/user-policy.ts`]: "export const policy = \"using (user_id = nullif(current_setting('app.user_id', true), '')::uuid)\";\n",
+    },
+    from: `${id}/user-policy.ts`,
+    to: 'app.user_id',
+  },
   // Migrations.
   {
     rule: 'migration-foreign-object',
