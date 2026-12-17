@@ -37,6 +37,8 @@ pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnp
 
 `pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
 
+Tras cambiar un perfil de IA (`apps/server/src/cores/ai/profiles.ts`), una base local que ya lo tenía registrado rechaza sus llamadas con `profile_mismatch`: hace falta `pnpm db:reset` (AI-D1).
+
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
 
 ## Despliegue

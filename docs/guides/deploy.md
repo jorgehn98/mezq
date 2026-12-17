@@ -48,6 +48,8 @@ La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrail
 
 Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. El valor por defecto, 50 USD al mes, lo fija la creación de la organización (T12).
 
+En local, tras cambiar un perfil que la base ya había registrado, `pnpm db:reset` (AI-D1); en un entorno desplegado un perfil cambiado lleva siempre un id nuevo.
+
 Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm ai:stale-calls` (conexión del propietario de las migraciones) lista las reservas que siguen `dispatched` más de una hora y sale con 1 si hay alguna. Cada una cuenta su peor caso en el presupuesto del mes de su organización.
 
 ## Primer operador
