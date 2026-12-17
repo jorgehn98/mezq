@@ -23,6 +23,7 @@ describe('the repository', () => {
 // A small repository with every kind of owner and no violation. Each case adds what breaks one rule.
 const baseMap = (): OwnerMap => ({
   generatedTypes: 'apps/server/src/kernel/db/types',
+  migrator: 'postgres',
   tenantScope: 'apps/server/src/kernel/tenant.ts',
   owners: {
     kernel: { kind: 'platform', paths: ['apps/server/src/kernel'], schemas: ['kernel'], roles: ['mezq_app'] },
@@ -769,5 +770,27 @@ describe('ratchet', () => {
 describe('owner map validation', () => {
   it('requires a level on cores', () => {
     expect(() => runGuardians(fixture({}, (m) => delete m.owners.ai?.level))).toThrow(/level is required/);
+  });
+
+  it('accepts grants to a declared role on the owner schemas', () => {
+    const grant = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.grants = { mezq_app: { 'schema identity': ['usage'], 'identity.users.email': ['select'] } };
+    };
+    expect(runGuardians(fixture({}, grant)).violations).toEqual([]);
+  });
+
+  it.each<[string, Record<string, Record<string, string[]>>, RegExp]>([
+    ['another owner schema', { mezq_app: { 'organizations.members': ['select'] } }, /outside its schemas/],
+    ['a role no owner declares', { anon: { 'identity.users': ['select'] } }, /which no owner declares/],
+    ['truncate', { mezq_app: { 'identity.users': ['truncate'] } }, /not grantable/],
+  ])('refuses grants on %s', (_name, grants, message) => {
+    const patch = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.grants = grants;
+    };
+    expect(() => runGuardians(fixture({}, patch))).toThrow(message);
+  });
+
+  it('requires the migrator role', () => {
+    expect(() => runGuardians(fixture({}, (m) => delete (m as Partial<OwnerMap>).migrator))).toThrow(/migrator is required/);
   });
 });

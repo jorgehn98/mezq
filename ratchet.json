@@ -1,5 +1,5 @@
 {
-  "$comment": "Known boundary exceptions, checked by tools/guardians (static rules in pnpm guardians, live-* rules in the database suite). Each entry: rule, from, to, reason, status (permanent, citing the decision that allows it; or retire, with the task that removes it). The suite fails on a new crossing and on an entry that no longer happens, so this list only shrinks.",
+  "$comment": "Known boundary exceptions, checked by tools/guardians (static rules in pnpm guardians, live-* rules in the database suite). Each entry: rule, from, to (for live grant rules, \"<object> <privilege>\"), reason, status (permanent, citing the decision that allows it; or retire, with the task that removes it). The suite fails on a new crossing and on an entry that no longer happens, so this list only shrinks.",
   "entries": [
     {
       "rule": "live-table-without-rls",

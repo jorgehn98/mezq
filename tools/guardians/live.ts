@@ -3,14 +3,16 @@ import { keyOf, schemaOwners, type OwnerMap, type RatchetEntry, type Violation }
 /**
  * Rules checked against a live database, where SQL built at runtime (`execute format`) and anything
  * applied outside the migrations show up too. The database test suite runs them on the local stack
- * after every migration. Their exceptions share ratchet.json with the static rules.
+ * after every migration, connected as the migrator. Their exceptions share ratchet.json with the
+ * static rules; privilege rules key them by object and privilege.
  */
 export const LIVE_RULES = [
-  'live-client-privilege',
-  'live-operator-privilege',
-  'live-app-privilege',
+  'live-undeclared-grant',
+  'live-missing-grant',
   'live-default-privilege',
   'live-table-without-rls',
+  'live-policy',
+  'live-foreign-owner',
   'live-unowned-schema',
   'live-unowned-object',
   'live-unowned-role',
@@ -20,10 +22,10 @@ export const LIVE_RULES = [
 
 export const isLiveRule = (rule: string) => (LIVE_RULES as readonly string[]).includes(rule);
 
-/** The roles clients use directly through Supabase's Data API, plus PUBLIC (every role). */
-const CLIENT_ROLES = new Set(['public', 'anon', 'authenticated', 'service_role']);
-/** What mezq_app never needs: TRUNCATE skips row triggers (and so the audit's append-only rule). */
-const APP_FORBIDDEN = new Set(['TRUNCATE', 'REFERENCES', 'TRIGGER', 'CREATE']);
+/** Roles policies may name: the application's. PUBLIC would include the Data API roles. */
+const POLICY_ROLES = new Set(['mezq_app', 'mezq_operator']);
+/** A predicate that depends on the scope withUser/withTenant set. */
+const SCOPED = /current_setting\('app\.(?:org_id|user_id)'/;
 /**
  * Schemas the Supabase platform creates and manages. Mezq creates nothing in them: the
  * live-unowned-object rule fails on any object the migrator owns there, except the CLI's own
@@ -49,39 +51,43 @@ export interface Queryable {
   query<R>(text: string, values?: unknown[]): Promise<{ rows: R[] }>;
 }
 
-// Every ACL entry on the declared schemas and their tables, sequences, views, columns and
-// functions. A null ACL means the built-in default, which for functions is EXECUTE to PUBLIC.
+const roleName = (column: string) => `case when ${column} = 0 then 'public' else ${column}::regrole::text end`;
+
+// Every privilege granted on the declared schemas and their tables, sequences, views, columns and
+// functions to anyone but the object's owner. A null ACL is the built-in default, which for
+// functions is EXECUTE to PUBLIC.
 const ACL = `
   with declared as (select unnest($1::text[]) as nspname),
   acl as (
-    select n.nspname as schema, 'schema ' || n.nspname as object, a.grantee, a.privilege_type
+    select 'schema ' || n.nspname as object, n.nspowner as owner, a.grantee, a.privilege_type
       from pg_namespace n join declared d using (nspname),
            aclexplode(coalesce(n.nspacl, acldefault('n'::"char", n.nspowner))) a
     union all
-    select n.nspname, n.nspname || '.' || c.relname, a.grantee, a.privilege_type
+    select n.nspname || '.' || c.relname, c.relowner, a.grantee, a.privilege_type
       from pg_class c join pg_namespace n on n.oid = c.relnamespace join declared d using (nspname),
            aclexplode(coalesce(c.relacl, acldefault((case c.relkind when 'S' then 's' else 'r' end)::"char", c.relowner))) a
      where c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
     union all
-    select n.nspname, n.nspname || '.' || c.relname || '.' || t.attname, a.grantee, a.privilege_type
+    select n.nspname || '.' || c.relname || '.' || t.attname, c.relowner, a.grantee, a.privilege_type
       from pg_attribute t join pg_class c on c.oid = t.attrelid
       join pg_namespace n on n.oid = c.relnamespace join declared d using (nspname),
            aclexplode(t.attacl) a
      where t.attacl is not null and not t.attisdropped
     union all
-    select n.nspname, n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
-           a.grantee, a.privilege_type
+    select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+           p.proowner, a.grantee, a.privilege_type
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace join declared d using (nspname),
            aclexplode(coalesce(p.proacl, acldefault('f'::"char", p.proowner))) a
   )
-  select schema, object, case when grantee = 0 then 'public' else grantee::regrole::text end as role, privilege_type
-    from acl
-   where grantee <> (select nspowner from pg_namespace where nspname = acl.schema)`;
+  select object, ${roleName('grantee')} as role, lower(privilege_type) as privilege
+    from acl where grantee <> owner`;
 
 // Default privileges that would reach new objects of a declared schema: per schema or global.
 const DEFAULT_ACL = `
-  select coalesce(n.nspname, '<every schema>') as schema,
-         case when a.grantee = 0 then 'public' else a.grantee::regrole::text end as role
+  select coalesce(n.nspname, '<every schema>') as schema, ${roleName('a.grantee')} as role,
+         case d.defaclobjtype when 'r' then 'tables' when 'S' then 'sequences' when 'f' then 'functions'
+           when 'T' then 'types' else 'schemas' end as kind,
+         lower(a.privilege_type) as privilege
     from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace, aclexplode(d.defaclacl) a
    where (d.defaclnamespace = 0 or n.nspname = any($1)) and a.grantee <> d.defaclrole`;
 
@@ -93,25 +99,46 @@ const TABLES_WITHOUT_RLS = `
           or exists (select from pg_attribute t
                       where t.attrelid = c.oid and t.attname = 'organization_id' and not t.attisdropped))`;
 
+const POLICIES = `
+  select n.nspname as schema, n.nspname || '.' || c.relname || ' ' || p.polname as name, p.polcmd as cmd,
+         array(select ${roleName('r')} from unnest(p.polroles) r) as roles,
+         pg_get_expr(p.polqual, p.polrelid) as using, pg_get_expr(p.polwithcheck, p.polrelid) as check
+    from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = any($1)`;
+
+// Objects of the declared schemas, the schemas included, owned by anyone but the migrator.
+const FOREIGN_OWNERS = `
+  select nspname as name, nspowner::regrole::text as owner from pg_namespace
+   where nspname = any($1) and nspowner <> $2::regrole
+  union all
+  select n.nspname || '.' || c.relname, c.relowner::regrole::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = any($1) and c.relowner <> $2::regrole
+  union all
+  select n.nspname || '.' || p.proname, p.proowner::regrole::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = any($1) and p.proowner <> $2::regrole
+  union all
+  select n.nspname || '.' || t.typname, t.typowner::regrole::text from pg_type t join pg_namespace n on n.oid = t.typnamespace
+   where n.nspname = any($1) and t.typowner <> $2::regrole`;
+
 const SCHEMAS = `
   select nspname as name from pg_namespace
    where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_(toast_)?temp_'`;
 
-// Objects the connected role (the migrator) owns outside the declared schemas.
+// Objects the migrator owns outside the declared schemas.
 const MIGRATOR_OBJECTS = `
   select n.nspname || '.' || c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
-   where c.relowner = current_user::regrole and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c')
+   where c.relowner = $2::regrole and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c')
      and not (n.nspname = any($1)) and n.nspname <> 'supabase_migrations'
   union all
   select n.nspname || '.' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-   where p.proowner = current_user::regrole and not (n.nspname = any($1))
+   where p.proowner = $2::regrole and not (n.nspname = any($1))
   union all
   select n.nspname || '.' || t.typname from pg_type t join pg_namespace n on n.oid = t.typnamespace
-   where t.typowner = current_user::regrole and t.typtype in ('e', 'd', 'r', 'm') and not (n.nspname = any($1))`;
+   where t.typowner = $2::regrole and t.typtype in ('e', 'd', 'r', 'm') and not (n.nspname = any($1))`;
 
 const TRIGGERS = `
   select tn.nspname as table_schema, tn.nspname || '.' || c.relname as table_name,
-         fn.nspname as function_schema, fn.nspname || '.' || p.proname as function_name
+         fn.nspname || '.' || p.proname as function_name
     from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace tn on tn.oid = c.relnamespace
     join pg_proc p on p.oid = t.tgfoid join pg_namespace fn on fn.oid = p.pronamespace
    where not t.tgisinternal and tn.nspname <> fn.nspname and (tn.nspname = any($1) or fn.nspname = any($1))`;
@@ -121,10 +148,47 @@ const SECURITY_DEFINER = `
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where p.prosecdef and n.nspname = any($1)`;
 
+/** `role|object privilege` for every grant the owners declare. */
+function declaredGrants(map: OwnerMap): Set<string> {
+  const out = new Set<string>();
+  for (const owner of Object.values(map.owners)) {
+    for (const [role, objects] of Object.entries(owner.grants ?? {})) {
+      for (const [object, privileges] of Object.entries(objects)) {
+        for (const p of privileges) out.add(`${role}|${object} ${p}`);
+      }
+    }
+  }
+  return out;
+}
+
+interface Policy {
+  schema: string;
+  name: string;
+  cmd: string;
+  roles: string[];
+  using: string | null;
+  check: string | null;
+}
+
 /**
- * Checks the database `db` is connected to, as the migrator role, against the owner map: who may
- * reach the declared schemas, that tenant tables have row level security, and that every schema,
- * object and `mezq_*` role belongs to an owner.
+ * Whether a policy only lets the application roles through, and only within a scope: every
+ * predicate it applies must read app.org_id or app.user_id. USING applies to reads, updates and
+ * deletes; WITH CHECK to inserts and updates, and falls back to USING when absent.
+ */
+function scopedPolicy(p: Policy): boolean {
+  if (p.roles.length === 0 || !p.roles.every((r) => POLICY_ROLES.has(r))) return false;
+  const predicates = [
+    ...('rwd*'.includes(p.cmd) ? [p.using] : []),
+    ...('aw*'.includes(p.cmd) ? [p.check ?? p.using] : []),
+  ];
+  return predicates.every((q) => q !== null && SCOPED.test(q));
+}
+
+/**
+ * Checks the database `db` is connected to, as the migrator, against the owner map: grants match
+ * the declared ones exactly, no default privilege reaches anyone, tenant tables have row level
+ * security with scoped policies for the application roles only, the migrator owns every object of
+ * the declared schemas, and every schema, object and `mezq_*` role belongs to an owner.
  */
 export async function checkLiveDatabase(db: Queryable, map: OwnerMap): Promise<Violation[]> {
   const owners = schemaOwners(map);
@@ -132,25 +196,35 @@ export async function checkLiveDatabase(db: Queryable, map: OwnerMap): Promise<V
   const ownerOf = (schema: string) => owners.get(schema) ?? '-';
   const out: Violation[] = [];
 
-  for (const r of (await db.query<{ schema: string; object: string; role: string; privilege_type: string }>(ACL, [declared])).rows) {
-    if (CLIENT_ROLES.has(r.role)) out.push({ rule: 'live-client-privilege', from: r.role, to: r.object });
-    else if (r.role === 'mezq_operator') out.push({ rule: 'live-operator-privilege', from: r.role, to: r.object });
-    else if (r.role === 'mezq_app' && APP_FORBIDDEN.has(r.privilege_type)) {
-      out.push({ rule: 'live-app-privilege', from: r.privilege_type.toLowerCase(), to: r.object });
-    }
+  const expected = declaredGrants(map);
+  const actual = new Set<string>();
+  for (const r of (await db.query<{ object: string; role: string; privilege: string }>(ACL, [declared])).rows) {
+    const key = `${r.role}|${r.object} ${r.privilege}`;
+    actual.add(key);
+    if (!expected.has(key)) out.push({ rule: 'live-undeclared-grant', from: r.role, to: `${r.object} ${r.privilege}` });
   }
-  for (const r of (await db.query<{ schema: string; role: string }>(DEFAULT_ACL, [declared])).rows) {
-    if (CLIENT_ROLES.has(r.role) || r.role === 'mezq_operator') {
-      out.push({ rule: 'live-default-privilege', from: r.role, to: r.schema });
-    }
+  for (const key of expected) {
+    if (actual.has(key)) continue;
+    const [role, grant] = key.split('|') as [string, string];
+    out.push({ rule: 'live-missing-grant', from: role, to: grant });
+  }
+  const defaults = await db.query<{ schema: string; role: string; kind: string; privilege: string }>(DEFAULT_ACL, [declared]);
+  for (const r of defaults.rows) {
+    out.push({ rule: 'live-default-privilege', from: r.role, to: `${r.schema} ${r.kind} ${r.privilege}` });
   }
   for (const r of (await db.query<{ schema: string; name: string }>(TABLES_WITHOUT_RLS, [declared])).rows) {
     out.push({ rule: 'live-table-without-rls', from: ownerOf(r.schema), to: r.name });
   }
+  for (const p of (await db.query<Policy>(POLICIES, [declared])).rows) {
+    if (!scopedPolicy(p)) out.push({ rule: 'live-policy', from: ownerOf(p.schema), to: p.name });
+  }
+  for (const r of (await db.query<{ name: string; owner: string }>(FOREIGN_OWNERS, [declared, map.migrator])).rows) {
+    out.push({ rule: 'live-foreign-owner', from: r.owner, to: r.name });
+  }
   for (const { name } of (await db.query<{ name: string }>(SCHEMAS)).rows) {
     if (!owners.has(name) && !PLATFORM_SCHEMAS.has(name)) out.push({ rule: 'live-unowned-schema', from: '-', to: name });
   }
-  for (const { name } of (await db.query<{ name: string }>(MIGRATOR_OBJECTS, [declared])).rows) {
+  for (const { name } of (await db.query<{ name: string }>(MIGRATOR_OBJECTS, [declared, map.migrator])).rows) {
     out.push({ rule: 'live-unowned-object', from: '-', to: name });
   }
   const roles = new Set(Object.values(map.owners).flatMap((o) => o.roles ?? []));

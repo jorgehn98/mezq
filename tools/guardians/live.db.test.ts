@@ -6,11 +6,16 @@ import { loadOwnerMap, loadRatchet, type RatchetEntry, type Violation } from './
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const map = loadOwnerMap(repoRoot);
-// The local admin role is also the migrator, so what it owns is what the migrations created.
+// The local admin role is the migrator owners.json names, so what it owns is what the migrations created.
 const admin = openPool(urls.admin);
 afterAll(() => admin.end());
 
 describe('the local database', () => {
+  it('is checked as the migrator owners.json names', async () => {
+    const { rows } = await admin.query<{ user: string }>('select current_user as user');
+    expect(rows[0]?.user).toBe(map.migrator);
+  });
+
   it('crosses no boundary outside the ratchet, and the ratchet lists nothing that no longer happens', async () => {
     const { unexpected, stale } = compareLive(await checkLiveDatabase(admin, map), loadRatchet(repoRoot));
     expect(unexpected).toEqual([]);
@@ -32,33 +37,45 @@ async function violationsAfter(setup: string): Promise<Violation[]> {
 }
 
 const cases: (Violation & { setup: string })[] = [
-  { rule: 'live-client-privilege', setup: 'grant select on audit.events to anon', from: 'anon', to: 'audit.events' },
-  { rule: 'live-client-privilege', setup: 'grant usage on schema audit to authenticated', from: 'authenticated', to: 'schema audit' },
+  // Grants are compared with owners.json both ways; the key carries the privilege.
   {
-    // A function keeps the built-in EXECUTE for PUBLIC until a migration revokes it.
-    rule: 'live-client-privilege',
-    setup: "create function kernel.probe_fn(n int) returns int language sql as 'select n'",
-    from: 'public',
-    to: 'kernel.probe_fn(n integer)',
+    rule: 'live-undeclared-grant',
+    setup: 'grant update, delete on audit.events to mezq_app',
+    from: 'mezq_app',
+    to: 'audit.events update',
+  },
+  { rule: 'live-undeclared-grant', setup: 'grant select on audit.events to anon', from: 'anon', to: 'audit.events select' },
+  {
+    rule: 'live-undeclared-grant',
+    setup: 'grant usage on schema audit to authenticated',
+    from: 'authenticated',
+    to: 'schema audit usage',
   },
   {
-    rule: 'live-operator-privilege',
+    rule: 'live-undeclared-grant',
     setup: 'grant select (id) on kernel.jobs to mezq_operator',
     from: 'mezq_operator',
-    to: 'kernel.jobs.id',
+    to: 'kernel.jobs.id select',
   },
-  { rule: 'live-app-privilege', setup: 'grant truncate on audit.events to mezq_app', from: 'truncate', to: 'audit.events' },
+  {
+    // A function keeps the built-in EXECUTE for PUBLIC until a migration revokes it.
+    rule: 'live-undeclared-grant',
+    setup: "create function kernel.probe_fn(n int) returns int language sql as 'select n'",
+    from: 'public',
+    to: 'kernel.probe_fn(n integer) execute',
+  },
+  { rule: 'live-missing-grant', setup: 'revoke insert on audit.events from mezq_app', from: 'mezq_app', to: 'audit.events insert' },
   {
     rule: 'live-default-privilege',
     setup: 'alter default privileges in schema kernel grant select on tables to mezq_operator',
     from: 'mezq_operator',
-    to: 'kernel',
+    to: 'kernel tables select',
   },
   {
     rule: 'live-default-privilege',
     setup: 'alter default privileges grant execute on functions to anon',
     from: 'anon',
-    to: '<every schema>',
+    to: '<every schema> functions execute',
   },
   {
     rule: 'live-table-without-rls',
@@ -71,6 +88,31 @@ const cases: (Violation & { setup: string })[] = [
     setup: 'create table audit.loose (organization_id uuid)',
     from: 'audit',
     to: 'audit.loose',
+  },
+  {
+    // An extra permissive policy widens every other one on its table.
+    rule: 'live-policy',
+    setup:
+      'create table audit.probe_p (organization_id uuid); alter table audit.probe_p enable row level security;' +
+      ' create policy probe_open on audit.probe_p for select to mezq_app using (true)',
+    from: 'audit',
+    to: 'audit.probe_p probe_open',
+  },
+  {
+    rule: 'live-policy',
+    setup:
+      'create table audit.probe_p (organization_id uuid); alter table audit.probe_p enable row level security;' +
+      " create policy probe_public on audit.probe_p for insert with check (organization_id = nullif(current_setting('app.org_id', true), '')::uuid)",
+    from: 'audit',
+    to: 'audit.probe_p probe_public',
+  },
+  {
+    rule: 'live-foreign-owner',
+    setup:
+      'create role probe_owner; grant probe_owner to current_user; grant create on schema audit to probe_owner;' +
+      ' create table audit.probe_o (id int); alter table audit.probe_o owner to probe_owner',
+    from: 'probe_owner',
+    to: 'audit.probe_o',
   },
   { rule: 'live-unowned-schema', setup: 'create schema stray', from: '-', to: 'stray' },
   { rule: 'live-unowned-object', setup: 'create table public.stray (id int)', from: '-', to: 'public.stray' },
