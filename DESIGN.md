@@ -29,7 +29,7 @@ El logo es el wordmark en minúsculas `mezq`:
 
 ## 3. Color
 
-Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` (claro) y `.dark`, y expuestos a Tailwind con el mismo nombre (`bg-background`, `text-muted-foreground`, `bg-warning-surface`...). Ningún componente ni página usa valores de color literales.
+Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` (claro) y `.dark`, y expuestos a Tailwind con el mismo nombre (`bg-background`, `text-muted-foreground`, `bg-warning-surface`...). Ningún componente ni página usa valores de color literales; la única excepción es el fondo blanco del QR de TOTP, porque los lectores necesitan módulos oscuros sobre fondo claro también en el tema oscuro.
 
 | Token | Claro | Oscuro | Uso |
 |---|---|---|---|
@@ -108,13 +108,17 @@ Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/we
 |---|---|---|
 | `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. El borde de `outline` usa `input` sin transparencia (≥3:1 con el lienzo). |
 | `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
+| `Input` / `NativeSelect` | `ui/input.tsx` | Controles nativos de texto y selección: borde `input`, anillo de foco de 2 px, `aria-invalid` pinta el borde en `destructive`. Siempre dentro de un `Field` o con `<label>`. |
+| `Dialog` | `ui/dialog.tsx` | Diálogo modal de Base UI: foco atrapado y devuelto, Escape cierra, título y descripción le dan nombre. Confirmaciones con motivo auditado y aviso de inactividad. Lleva `shadow-overlay`. |
 | `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. La opción con foco de teclado lleva un contorno sólido `ring` de 2 px por dentro, además del fondo `accent`, que por sí solo no llega a 3:1. |
 | `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
 | `Wordmark` | `components/wordmark.tsx` | El logo; ver §2. |
 | `ThemeToggle` | `components/theme-toggle.tsx` | Ver §4. |
 | `SkipLink` | `components/skip-link.tsx` | Primer elemento enfocable de cada página; apunta a `#main`. |
 | `EmptyState` | `components/empty-state.tsx` | Ver §9. |
-| `PageSkeleton` | `components/page-skeleton.tsx` | Carga inicial de la app (`HydrateFallback`). |
+| `PageSkeleton` / `ContentSkeleton` | `components/page-skeleton.tsx` | Carga inicial de la app (`HydrateFallback`) y carga de una página dentro del shell. |
+| `PageHeader` | `components/page-header.tsx` | El `h1` y la línea descriptiva de cada página de la app, con sus acciones a la derecha. |
+| `Field` / `FormMessage` | `components/field.tsx` | Etiqueta, pista y error en línea de un control (con `aria-describedby`); mensaje de formulario en `danger` (`role="alert"`), `info` o `success` (`role="status"`). |
 | `StatusPage` | `components/status-page.tsx` | 404 y errores de página. |
 
 Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/web`, comprobar que importa `cn` de `~/lib/utils` (la CLI puede reescribirlo mal e instalar un paquete `cn` que no es el nuestro), quitar `"use client"`, adaptar colores, radios y foco a estos tokens y registrarlo en esta tabla. Sin uso real, no se añade.

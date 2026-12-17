@@ -1,0 +1,188 @@
+import { acceptInvitationRequest, invitationTokenRequest, type AcceptInvitationRequest, type AcceptInvitationResponse, type InvitationPreview } from '@mezq/contracts/orgs';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router';
+import { Field, FormMessage } from '~/components/field';
+import { Badge } from '~/components/ui/badge';
+import { Button, buttonVariants } from '~/components/ui/button';
+import { Input } from '~/components/ui/input';
+import { Skeleton } from '~/components/ui/skeleton';
+import { fill, useLocale, useMessages } from '~/i18n';
+import { api, isApiError } from '../api.ts';
+import { errorText } from '../errors.ts';
+import { validate } from '../forms.ts';
+import { formatDateTime } from '../format.ts';
+import { useSession, useSignOut } from '../session.ts';
+import { AuthPage } from './auth-page.tsx';
+import { useLinkFragment } from './link-fragment.ts';
+
+/**
+ * `/app/invite#token=…` (ORG-D5). Opening it consumes nothing (mail scanners open links): it only
+ * shows what the invitation offers. A new account is created with a password and goes on to TOTP
+ * enrollment; an existing one signs in and accepts.
+ */
+export default function Invite() {
+  const token = useLinkFragment()?.get('token') ?? '';
+  return <InviteFlow key={token} token={token} />;
+}
+
+function InviteFlow({ token }: { token: string }) {
+  const m = useMessages();
+  const t = m.auth.invite;
+  const locale = useLocale();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const valid = validate(invitationTokenRequest, { token }).ok;
+  const preview = useQuery({
+    queryKey: ['invitation', token],
+    queryFn: () => api<InvitationPreview>('/api/invitations/inspect', { method: 'POST', body: { token } }),
+    enabled: valid,
+  });
+  const session = useSession();
+  const signedIn = session.data?.state === 'active';
+  const signOut = useSignOut();
+
+  const [values, setValues] = useState({ displayName: '', password: '', repeat: '' });
+  const [invalid, setInvalid] = useState(new Set<string>());
+  const accept = useMutation({
+    mutationFn: (body: AcceptInvitationRequest) => api<AcceptInvitationResponse>('/api/invitations/accept', { method: 'POST', body }),
+    onSuccess: (result) => {
+      const target = `/app/o/${result.organization.slug}`;
+      if (result.state === 'mfa_enroll') {
+        queryClient.clear();
+        void navigate('/app/enroll', { replace: true, state: { next: target } });
+      } else {
+        void queryClient.invalidateQueries();
+        void navigate(target, { replace: true });
+      }
+    },
+  });
+
+  if (!valid || isApiError(preview.error, 404)) {
+    return (
+      <AuthPage title={t.title}>
+        <FormMessage tone="error">{t.invalid}</FormMessage>
+      </AuthPage>
+    );
+  }
+  if (preview.isPending || session.isPending) {
+    return (
+      <AuthPage title={t.title}>
+        <div role="status" className="grid gap-3">
+          <span className="sr-only">{t.checking}</span>
+          <Skeleton aria-hidden className="h-5 w-64" />
+          <Skeleton aria-hidden className="h-24 w-full" />
+        </div>
+      </AuthPage>
+    );
+  }
+  if (preview.error) {
+    return (
+      <AuthPage title={t.title}>
+        <FormMessage tone="error">{errorText(m, preview.error)}</FormMessage>
+      </AuthPage>
+    );
+  }
+
+  const invitation = preview.data;
+  const code = isApiError(accept.error) ? accept.error.code : undefined;
+  const outcome =
+    code === 'invalid_invitation' ? t.invalid
+    : code === 'wrong_account' ? t.wrongAccount
+    : code === 'already_member' ? t.alreadyMember
+    : code === 'operator_account' ? t.operatorAccount
+    : code === 'account_exists' || code === 'unauthenticated' ? t.existing
+    : accept.error ? errorText(m, accept.error)
+    : undefined;
+
+  function create(event: FormEvent) {
+    event.preventDefault();
+    const checked = validate(acceptInvitationRequest, { token, displayName: values.displayName, password: values.password });
+    const fields = checked.ok ? new Set<string>() : checked.fields;
+    if (values.repeat !== values.password) fields.add('repeat');
+    setInvalid(fields);
+    if (checked.ok && fields.size === 0) accept.mutate(checked.data);
+  }
+
+  return (
+    <AuthPage title={t.title} text={fill(t.text, { organization: invitation.organization.name })}>
+      <div className="grid gap-6">
+        <dl className="grid gap-3 rounded-lg border bg-background p-4 text-sm">
+          <div className="grid gap-0.5">
+            <dt className="text-xs text-muted-foreground">{t.email}</dt>
+            <dd className="break-all">{invitation.email}</dd>
+          </div>
+          <div className="grid gap-1">
+            <dt className="text-xs text-muted-foreground">{t.roles}</dt>
+            <dd className="flex flex-wrap gap-1.5">
+              {invitation.roles.map((role) => (
+                <Badge key={role} variant="outline">
+                  {m.app.roles[role]}
+                </Badge>
+              ))}
+            </dd>
+          </div>
+          <div className="grid gap-0.5">
+            <dt className="text-xs text-muted-foreground">{t.expires}</dt>
+            <dd>{formatDateTime(locale, invitation.expiresAt)}</dd>
+          </div>
+        </dl>
+
+        {outcome && <FormMessage tone="error">{outcome}</FormMessage>}
+
+        {signedIn ? (
+          <div className="flex flex-wrap gap-3">
+            {code === 'already_member' ? (
+              <Link to="/app" className={buttonVariants({ size: 'lg' })}>
+                {t.goToOrganization}
+              </Link>
+            ) : (
+              <Button size="lg" disabled={accept.isPending || code === 'invalid_invitation'} onClick={() => accept.mutate({ token })}>
+                {t.accept}
+              </Button>
+            )}
+            {code === 'wrong_account' && (
+              <Button variant="outline" size="lg" onClick={() => signOut.mutate()}>
+                {t.signOut}
+              </Button>
+            )}
+          </div>
+        ) : invitation.account === 'existing' ? (
+          <div className="grid gap-4">
+            <p className="text-sm">{t.existing}</p>
+            <Link
+              to="/app/login"
+              state={{ next: `/app/invite#token=${token}`, notice: 'invite' }}
+              className={buttonVariants({ size: 'lg', className: 'justify-self-start' })}
+            >
+              {t.signIn}
+            </Link>
+          </div>
+        ) : (
+          <form noValidate onSubmit={create} className="grid gap-5">
+            <p className="text-sm">{t.newAccount}</p>
+            <Field label={t.displayName} error={invalid.has('displayName') ? m.auth.fields.displayName : undefined}>
+              {(control) => (
+                <Input {...control} autoComplete="name" value={values.displayName} onChange={(e) => setValues({ ...values, displayName: e.target.value })} />
+              )}
+            </Field>
+            <Field label={t.password} hint={t.passwordHint} error={invalid.has('password') ? m.auth.fields.newPassword : undefined}>
+              {(control) => (
+                <Input {...control} type="password" autoComplete="new-password" value={values.password} onChange={(e) => setValues({ ...values, password: e.target.value })} />
+              )}
+            </Field>
+            <Field label={t.repeat} error={invalid.has('repeat') ? t.mismatch : undefined}>
+              {(control) => (
+                <Input {...control} type="password" autoComplete="new-password" value={values.repeat} onChange={(e) => setValues({ ...values, repeat: e.target.value })} />
+              )}
+            </Field>
+            <Button type="submit" size="lg" disabled={accept.isPending}>
+              {t.create}
+            </Button>
+          </form>
+        )}
+      </div>
+    </AuthPage>
+  );
+}

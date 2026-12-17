@@ -1,0 +1,27 @@
+import type { SessionState } from '@mezq/contracts/auth';
+import { safeNext } from '../forms.ts';
+
+/**
+ * What travels between the sign-in steps in the history state (never in the URL): where to go once
+ * signed in (an enrollment or invitation link keeps its fragment here) and a notice for the login page.
+ */
+export interface AuthFlow {
+  next?: string;
+  notice?: 'ended' | 'signedOut' | 'invite';
+}
+
+export function readFlow(state: unknown): AuthFlow {
+  const raw = (state ?? {}) as Record<string, unknown>;
+  const notice = raw.notice === 'ended' || raw.notice === 'signedOut' || raw.notice === 'invite' ? raw.notice : undefined;
+  return { next: safeNext(raw.next), notice };
+}
+
+/** The page for a session's state: the pending TOTP step, or where the user was going. */
+export function afterStep(state: SessionState, next: string | undefined): string {
+  if (state === 'mfa_verify') return '/app/verify';
+  if (state === 'mfa_enroll') return next?.startsWith('/app/enroll') ? next : '/app/enroll';
+  return next && !/^\/app\/(login|verify|enroll)(\/|#|\?|$)/.test(next) ? next : '/app';
+}
+
+/** The parameters of a link's fragment (`#token=…&totp=1`), which never reaches a server log. */
+export const fragment = (hash: string) => new URLSearchParams(hash.replace(/^#/, ''));

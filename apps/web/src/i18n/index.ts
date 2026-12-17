@@ -66,8 +66,16 @@ export function setPreferredLocale(locale: Locale): void {
 /** The URL language on public pages; the stored preference everywhere else. */
 export function useLocale(): Locale {
   const fromPath = localeFromPath(useLocation().pathname);
-  const preferred = useSyncExternalStore(subscribe, readPreferredLocale, () => DEFAULT_LOCALE);
-  return fromPath ?? preferred;
+  return useSyncExternalStore(
+    subscribe,
+    () => fromPath ?? readPreferredLocale(),
+    () => fromPath ?? DEFAULT_LOCALE,
+  );
+}
+
+/** Replaces each {name} in a catalog text with its value. */
+export function fill(text: string, values: Record<string, string | number>): string {
+  return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
 }
 
 export function useMessages(): Messages {
