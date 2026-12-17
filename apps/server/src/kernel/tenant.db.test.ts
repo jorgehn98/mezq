@@ -112,23 +112,27 @@ describe('the transaction pooler under concurrency', () => {
               ?.org ?? '',
         ),
       );
+    let entered!: () => void;
+    let leave!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const released = new Promise<void>((r) => (leave = r));
+    const transaction = withTenant(holder, orgA, async (trx) => {
+      await trx.selectFrom('items').select('label').execute();
+      entered();
+      await released;
+    });
     try {
-      let entered!: () => void;
-      let leave!: () => void;
-      const inside = new Promise<void>((r) => (entered = r));
-      const released = new Promise<void>((r) => (leave = r));
-      const transaction = withTenant(holder, orgA, async (trx) => {
-        await trx.selectFrom('items').select('label').execute();
-        entered();
-        await released;
-      });
-      await inside;
+      await Promise.race([inside, transaction]);
       const during = await read();
       leave();
       await transaction;
       const after = await read();
       expect([...during, ...after].filter((org) => org !== '')).toEqual([]);
     } finally {
+      // Open the barrier even when a read failed: the holder's pool cannot end while its
+      // transaction waits on it.
+      leave();
+      await transaction.catch(() => undefined);
       await Promise.all([holderPool.end(), readers.end()]);
     }
   });
