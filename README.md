@@ -46,6 +46,7 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La con
 - El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` y `app.user_id` solo para esa transacción; sin él, las políticas no devuelven filas. Las lecturas del propio usuario antes de elegir organización pasan por `withUser`, que fija solo `app.user_id`. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
 - `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
 - El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
+- La sesión es opaca y de Mezq (cookie `__Host-mezq_sid`); Supabase Auth solo verifica la contraseña, el TOTP y los enlaces de recuperación (decisión 0013, [decisiones de `identity`](docs/decisions/identity.md)). Los tests de `identity` usan el Auth y el Mailpit del stack local.
 - La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
 
 ## Estructura

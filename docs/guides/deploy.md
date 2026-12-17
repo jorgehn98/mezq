@@ -19,10 +19,26 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 | --- | --- |
 | `MEZQ_APP_DATABASE_URL` | Conexión del rol `mezq_app` (la usan las rutas y el worker de jobs) a través del pooler de Supabase en modo transacción (puerto 6543, usuario `mezq_app.<project-ref>`). Es el mismo modo con el que los tests de aislamiento pasan por el pooler local (54329). Obligatoria: sin ella el contenedor no arranca. |
 | `PORT` | La inyecta Railway. No se fija a mano. |
+| `MEZQ_PUBLIC_ORIGIN` | Origen público de Mezq (`https://…`), o varios separados por comas. Las peticiones que cambian estado deben venir de uno de ellos (CSRF, IDN-D9), y los enlaces de recuperación apuntan al primero. |
+| `MEZQ_CLIENT_IP_HEADER` | `x-real-ip`: la cabecera con la IP del cliente que el borde de Railway sobrescribe. La usan las guardas de login y el reenvío a Auth (IDN-D1, IDN-D5). |
+| `SUPABASE_URL` | URL del proyecto (`https://<project-ref>.supabase.co`). |
+| `SUPABASE_SECRET_KEY` | Una clave secreta (`sb_secret_…`) del proyecto. Solo la usa el core `identity` y nunca se registra en logs. |
+| `MEZQ_MAIL_FROM` | Remitente de los correos, en un dominio verificado en Scaleway Transactional Email. |
+| `SCW_SECRET_KEY`, `SCW_PROJECT_ID` | Credenciales de Scaleway Transactional Email (decisión 0009). |
 
-`NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL` o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
+`NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
 
 La contraseña de `mezq_app` en el proyecto alojado se fija con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
+
+## Ajustes de Supabase Auth en el proyecto alojado
+
+`supabase/config.jsonc` solo configura el stack local. En el proyecto alojado hay que fijar a mano (Dashboard o Management API) lo que el core `identity` da por supuesto ([decisiones](../decisions/identity.md)):
+
+- Registro abierto desactivado y TOTP activado para enrolar y verificar.
+- Longitud mínima de contraseña: 12 (IDN-D6).
+- Protección de contraseñas filtradas activada (plan Pro). Hay que verificar si `admin.createUser` la aplica (IDN-D6, pendiente).
+- **Reenvío de IP** (*Authentication → Rate Limits → Enable IP address forwarding*, o `security_sb_forwarded_for_enabled: true`). Sin él, todos los usuarios comparten los límites por IP de Auth, porque todas las llamadas salen de Railway; los retos de MFA, por ejemplo, tienen un límite fijo de 15 por minuto (IDN-D1).
+- Una clave secreta (`sb_secret_…`) para `SUPABASE_SECRET_KEY`. El reenvío de IP no funciona con las claves `anon` ni `service_role` antiguas.
 
 ## Migraciones
 
