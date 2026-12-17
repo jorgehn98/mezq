@@ -401,13 +401,12 @@ describe('an upload that does not arrive whole', () => {
 
 describe('the intent’s time', () => {
   it('fails an intent whose bytes never arrive, accepts a receipt that crosses the expiry, and cuts one that stalls', async () => {
-    const quick = harness({ jobs: 'organizations', documents: { clamd, uploadTtlMs: 1_500, receiveTimeoutMs: 4_000 } });
+    const quick = harness({ jobs: 'organizations', documents: { clamd, uploadTtlMs: 1_500, receiveTimeoutMs: 8_000 } });
     try {
       const { slug, reviewer } = await lab(quick);
       const file = clean();
       const newIntent = async () =>
         (await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/uploads`, { fileName: file.name, size: file.bytes.length })).body as { documentId: string; versionId: string; uploadUrl: string };
-      const never = await newIntent();
       const crossing = await newIntent();
       const stalled = await newIntent();
       const slow = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
@@ -415,6 +414,10 @@ describe('the intent’s time', () => {
       const stall = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
       const stalledPut = put(reviewer.browser, stalled.uploadUrl, stall.body, { 'content-length': String(file.bytes.length) }, quick);
       const settle = (v: { documentId: string; versionId: string }, done: (x: VersionView) => boolean) => until(reviewer, slug, v.documentId, v.versionId, done, quick);
+      // Both receipts reserved first; the intent that must expire is created after, so its hour (and
+      // theirs) runs out while they are under way.
+      for (const v of [crossing, stalled]) await settle(v, (x) => x.state === 'receiving');
+      const never = await newIntent();
       // The expiry passes while two receipts are under way: it fails only the intent with no bytes.
       expect(await settle(never, (v) => v.state === 'failed')).toMatchObject({ failure: { stage: 'upload', code: 'upload_expired' }, retryable: false });
       expect(await versionOf(reviewer, slug, crossing.documentId, crossing.versionId)).toMatchObject({ state: 'receiving' });
