@@ -19,7 +19,7 @@ export function formatUsd(locale: Locale, microUsd: number): string {
 /** A file size in bytes, KB or MB (powers of 1024, as the 50 MB upload limit counts them). */
 export function formatBytes(locale: Locale, bytes: number): string {
   const [value, unit] = bytes < 1024 ? [bytes, 'byte'] : bytes < 1024 * 1024 ? [bytes / 1024, 'kilobyte'] : [bytes / (1024 * 1024), 'megabyte'];
-  return new Intl.NumberFormat(TAGS[locale], { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: unit === 'byte' ? 0 : 1 }).format(value);
+  return new Intl.NumberFormat(TAGS[locale], { style: 'unit', unit, unitDisplay: unit === 'byte' ? 'long' : 'short', maximumFractionDigits: unit === 'byte' ? 0 : 1 }).format(value);
 }
 
 /**

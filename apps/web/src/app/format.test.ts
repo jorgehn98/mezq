@@ -20,7 +20,8 @@ describe('formatBytes and formatUsd', () => {
   it('write sizes in powers of 1024, as the 50 MB upload limit counts them, and micro-USD as dollars', () => {
     expect(formatBytes('en', 50 * 1024 * 1024)).toBe('50 MB');
     expect(formatBytes('es', 1536)).toBe('1,5 kB');
-    expect(formatBytes('en', 12)).toBe('12 byte');
+    expect(formatBytes('en', 12)).toBe('12 bytes');
+    expect(formatBytes('es', 68)).toBe('68 bytes');
     expect(formatUsd('en', 49_500_000)).toBe('US$49.50');
     expect(formatUsd('es', 1_234_560)).toBe('1,23\u00a0US$');
   });
