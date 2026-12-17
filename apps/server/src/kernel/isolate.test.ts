@@ -52,6 +52,11 @@ describe('runIsolated', () => {
     expect(await failure(runIsolated(tasks, { task: 'big' }, limits))).toEqual({ code: 'isolate_output_too_large', message: 'isolate_output_too_large' });
   });
 
+  it('reports a result it cannot read as a failure of the task', async () => {
+    const garbled = new URL('./testing/isolate-garbled.ts', import.meta.url);
+    expect(await failure(runIsolated(garbled, {}, limits))).toEqual({ code: 'isolate_failed', message: 'isolate_failed' });
+  });
+
   it('passes on a safe error code of the task, never its message', async () => {
     expect(await failure(runIsolated(tasks, { task: 'coded', text: 'Patient John Doe' }, limits))).toEqual({ code: 'pdf_encrypted', message: 'pdf_encrypted' });
     expect(await failure(runIsolated(tasks, { task: 'uncoded', text: 'John Doe' }, limits))).toEqual({ code: 'isolate_failed', message: 'isolate_failed' });

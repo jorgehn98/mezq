@@ -8,8 +8,12 @@ import { parentPort, Worker, workerData } from 'node:worker_threads';
  *
  * The heap limit covers JavaScript objects and strings; Buffer and ArrayBuffer contents live outside
  * the heap and are not capped by it, so a task must bound what it allocates there itself (files.ts
- * does for ZIP entries). Input and result cross as V8-serialized bytes, each with its own cap, and
- * the worker starts with an empty environment: no secret of the server reaches a parser.
+ * does for ZIP entries). Input and result cross as V8-serialized bytes, each with its own cap.
+ *
+ * The worker starts with an empty `process.env`, which keeps secrets out of a parser's ordinary
+ * reach, but a thread shares the process: code running in it can still read them (for instance
+ * from /proc/self/environ). This is not isolation of secrets; if a parser needs it, run it in a
+ * child process with a clean environment instead (an option for T13).
  */
 export interface IsolateLimits {
   /** Old-generation heap of the worker, in MiB. */
@@ -107,7 +111,14 @@ export function runIsolated<T>(task: URL, input: unknown, limits: IsolateLimits,
     const onAbort = () => settle(() => reject(signal?.reason as Error));
     signal?.addEventListener('abort', onAbort, { once: true });
     worker.once('message', (reply: IsolateReply) =>
-      settle(() => (reply.ok ? resolve(deserialize(reply.value) as T) : reject(new IsolateError(reply.code)))),
+      settle(() => {
+        if (!reply.ok) return reject(new IsolateError(reply.code));
+        try {
+          resolve(deserialize(reply.value) as T);
+        } catch {
+          reject(new IsolateError('isolate_failed'));
+        }
+      }),
     );
     worker.once('error', (error: Error & { code?: string }) =>
       settle(() => reject(new IsolateError(error.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'isolate_out_of_memory' : 'isolate_failed'))),
