@@ -28,15 +28,19 @@ export function localeFromPath(pathname: string): Locale | undefined {
 // Inside /app the language is a user preference. Until accounts exist it lives in this browser.
 const PREFERENCE_KEY = 'mezq.locale';
 const listeners = new Set<() => void>();
-/** Used only when storage is blocked, so the choice still applies until reload. */
+/**
+ * The choice made in this page load when storage refused to save it (blocked, full, private mode).
+ * It wins over whatever storage still holds, so the language the user picked is the one shown.
+ */
 let unsaved: Locale | undefined;
 
-function readPreference(): Locale {
+export function readPreferredLocale(): Locale {
+  if (unsaved) return unsaved;
   try {
     const stored = localStorage.getItem(PREFERENCE_KEY);
     return LOCALES.find((l) => l === stored) ?? DEFAULT_LOCALE;
   } catch {
-    return unsaved ?? DEFAULT_LOCALE;
+    return DEFAULT_LOCALE;
   }
 }
 
@@ -50,11 +54,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function setPreferredLocale(locale: Locale): void {
-  unsaved = locale;
   try {
     localStorage.setItem(PREFERENCE_KEY, locale);
+    unsaved = undefined;
   } catch {
-    // Storage blocked: `unsaved` keeps the choice for this page load.
+    unsaved = locale;
   }
   for (const listener of listeners) listener();
 }
@@ -62,7 +66,7 @@ export function setPreferredLocale(locale: Locale): void {
 /** The URL language on public pages; the stored preference everywhere else. */
 export function useLocale(): Locale {
   const fromPath = localeFromPath(useLocation().pathname);
-  const preferred = useSyncExternalStore(subscribe, readPreference, () => DEFAULT_LOCALE);
+  const preferred = useSyncExternalStore(subscribe, readPreferredLocale, () => DEFAULT_LOCALE);
   return fromPath ?? preferred;
 }
 
