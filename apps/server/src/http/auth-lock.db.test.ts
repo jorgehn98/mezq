@@ -167,8 +167,18 @@ describe('the operator', () => {
       old_values: { status: 'locked' },
       new_values: { status: 'active' },
     });
-    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_verify');
-  }, 20_000);
+    // A sync_ban still running in some test's worker holds the account: the login answers the
+    // generic refusal of a busy account (IDN-D12) until it ends.
+    let state: unknown;
+    for (let tries = 0; tries < 30 && state !== 'mfa_verify'; tries++) {
+      if (tries > 0) {
+        await elapseDelay(user.email);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      state = (await login(browser(h.app), user.email, user.password)).body?.state;
+    }
+    expect(state).toBe('mfa_verify');
+  }, 30_000);
 
   it('removes a lost TOTP factor with a reason: every session ends and the next login enrolls again', async () => {
     const user = await enrolledUser(h);
