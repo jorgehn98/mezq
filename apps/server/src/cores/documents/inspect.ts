@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import type { ZipArchive } from '../../kernel/files.ts';
+import { localName, XmlError, xmlEvents, type XmlEvent } from '../../kernel/xml.ts';
 
 /**
  * The structural check of an upload (DOC-D8), after clamd and before promotion: what antimalware
@@ -248,36 +249,88 @@ export function inspectPdf(bytes: Uint8Array): void {
 }
 // ----- DOCX -----
 
-const RELATIONSHIP = /<(?:[A-Za-z_][\w.-]*:)?Relationship\b([^>]*)>/g;
-const attribute = (attrs: string, name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs)?.slice(1).find((v) => v !== undefined);
+/** The events of an XML part; a part the tokenizer cannot read whole refuses the file. */
+function* partEvents(xml: string): Generator<XmlEvent> {
+  try {
+    yield* xmlEvents(xml);
+  } catch (error) {
+    if (error instanceof XmlError) throw new InspectionError('docx_xml_invalid');
+    throw error;
+  }
+}
+
+const DDE = /\bDDE(?:AUTO)?\b/i;
+
+/**
+ * Whether a WordprocessingML part holds a DDE field, which runs a program when Word updates it. Field
+ * codes are read as Word assembles them: the text of every instrText between a field's begin and its
+ * separate (or end), joined, nested fields included, and each fldSimple's instr; and, in case the
+ * field markers are off, the text of all instrText of the part joined too.
+ */
+function hasDdeField(xml: string): boolean {
+  const fields: string[] = [];
+  let all = '';
+  let inInstr = 0;
+  for (const event of partEvents(xml)) {
+    if (event.type === 'open') {
+      const name = localName(event.name);
+      const attr = (local: string) => [...event.attributes].find(([key]) => localName(key) === local)?.[1];
+      if (name === 'fldSimple' && DDE.test(attr('instr') ?? '')) return true;
+      if (name === 'fldChar') {
+        const kind = attr('fldCharType');
+        if (kind === 'begin') fields.push('');
+        else if ((kind === 'separate' || kind === 'end') && fields.length > 0) {
+          if (DDE.test(fields.pop() as string)) return true;
+          // A field's code ends at separate; its end then has nothing left to close.
+          if (kind === 'separate') fields.push('\0');
+        }
+      }
+      if (name === 'instrText' && !event.selfClosing) inInstr++;
+    } else if (event.type === 'close') {
+      if (localName(event.name) === 'instrText' && inInstr > 0) inInstr--;
+    } else if (inInstr > 0) {
+      all += event.text;
+      const top = fields.length - 1;
+      if (top >= 0 && fields[top] !== '\0') fields[top] += event.text;
+    }
+  }
+  return DDE.test(all) || fields.some((code) => DDE.test(code));
+}
 
 /**
  * Refuses a DOCX (already verified whole by openZip) that is not a Word document, or that carries
  * macros, ActiveX controls, DDE fields or relationships to outside targets other than hyperlinks
- * (a remote template or image runs or loads something when the original is opened in Word). Charts
- * and embedded OLE objects stay allowed (decision 0014): clamd scans them whole.
+ * (a remote template or image runs or loads something when the original is opened in Word). Every
+ * XML part is read with the kernel's tokenizer (no DOCTYPE, entities decoded, quoted attributes, any
+ * namespace prefix), and a part it cannot read refuses the file: what is judged is what Word reads.
+ * Charts and embedded OLE objects stay allowed (decision 0014): clamd scans them whole.
  */
 export function inspectDocx(archive: ZipArchive): void {
   const names = archive.entries.map((e) => e.name);
   const lower = names.map((n) => n.toLowerCase());
   if (!lower.includes('[content_types].xml') || !lower.includes('word/document.xml')) throw new InspectionError('docx_not_word');
   if (lower.some((n) => /(?:^|\/)vba(?:project\.bin|data\.xml)$/.test(n))) throw new InspectionError('docx_macros');
-  const types = archive.read(names[lower.indexOf('[content_types].xml')] as string).toString('utf8');
-  if (/macroenabled/i.test(types)) throw new InspectionError('docx_macros');
   if (lower.some((n) => /(?:^|\/)activex\//.test(n))) throw new InspectionError('docx_activex');
   for (const [i, name] of names.entries()) {
     const part = lower[i] as string;
-    if (part.endsWith('.rels')) {
-      for (const [, attrs] of archive.read(name).toString('utf8').matchAll(RELATIONSHIP)) {
-        const external = attribute(attrs as string, 'TargetMode')?.trim() === 'External';
-        if (external && !/\/hyperlink$/.test(attribute(attrs as string, 'Type')?.trim() ?? '')) throw new InspectionError('docx_external_link');
+    if (!part.endsWith('.xml') && !part.endsWith('.rels')) continue;
+    const xml = archive.read(name).toString('utf8');
+    if (part === '[content_types].xml') {
+      for (const event of partEvents(xml)) {
+        const type = event.type === 'open' ? ([...event.attributes].find(([key]) => localName(key) === 'ContentType')?.[1] ?? '') : '';
+        if (/macroenabled|vbaproject/i.test(type)) throw new InspectionError('docx_macros');
       }
-    } else if (part.startsWith('word/') && part.endsWith('.xml')) {
-      // A DDE field runs a program when Word updates it.
-      const xml = archive.read(name).toString('utf8');
-      if (/<(?:\w+:)?instrText\b[^>]*>[^<]*\bDDE(?:AUTO)?\b/i.test(xml) || /\sw?:?instr\s*=\s*["'][^"']*\bDDE(?:AUTO)?\b/i.test(xml)) {
-        throw new InspectionError('docx_dde');
+    } else if (part.endsWith('.rels')) {
+      for (const event of partEvents(xml)) {
+        if (event.type !== 'open' || localName(event.name) !== 'Relationship') continue;
+        const attr = (local: string) => [...event.attributes].find(([key]) => localName(key) === local)?.[1]?.trim();
+        if (attr('TargetMode') === 'External' && !/\/hyperlink$/.test(attr('Type') ?? '')) throw new InspectionError('docx_external_link');
       }
+    } else if (part.startsWith('word/')) {
+      if (hasDdeField(xml)) throw new InspectionError('docx_dde');
+    } else {
+      // Every other XML part (charts, properties, themes) must still be readable.
+      for (const event of partEvents(xml)) void event;
     }
   }
 }

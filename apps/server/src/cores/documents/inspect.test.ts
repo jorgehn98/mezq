@@ -80,6 +80,27 @@ describe('inspectDocx', () => {
     expect(docxCode(docx({ documentBody: '<w:p><w:r><w:instrText> DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe "/k calc" </w:instrText></w:r></w:p>' }))).toBe('docx_dde');
   });
 
+  it('judges relationships and fields after decoding them, as Word reads them', () => {
+    const encoded = rels('<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="https://x.example/t.dotm" TargetMode="Exte&#114;nal"/>');
+    expect(docxCode(docx({ documentRels: encoded }))).toBe('docx_external_link');
+    // A > inside a value does not end the element before TargetMode.
+    const quoted = rels('<Relationship Id="rId1" Target="a>b" TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"/>');
+    expect(docxCode(docx({ documentRels: quoted }))).toBe('docx_external_link');
+    const prefixed = rels('<pr:Relationship xmlns:pr="http://schemas.openxmlformats.org/package/2006/relationships" Id="rId1" Type="http://x/image" Target="https://x.example/p.png" TargetMode="External"/>');
+    expect(docxCode(docx({ documentRels: prefixed }))).toBe('docx_external_link');
+    expect(docxCode(docx({ documentBody: '<w:p><w:r><w:instrText>&#68;DEAUTO c:\\\\x.exe</w:instrText></w:r></w:p>' }))).toBe('docx_dde');
+    // One field code split across runs, as Word writes it after edits.
+    const split = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>D</w:instrText></w:r><w:r><w:instrText xml:space="preserve">DEAUTO c:\\\\x.exe</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    expect(docxCode(docx({ documentBody: split }))).toBe('docx_dde');
+    expect(docxCode(docx({ documentBody: '<w:p><w:fldSimple w:instr=" DDE c:\\\\x.exe "/></w:p>' }))).toBe('docx_dde');
+    // An ordinary field passes.
+    expect(docxCode(docx({ documentBody: '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' }))).toBeUndefined();
+  });
+
+  it('refuses a part it cannot read whole, and a DOCTYPE', () => {
+    expect(docxCode(docx({ documentBody: '<w:p><w:r></w:p>' }))).toBe('docx_xml_invalid');
+    expect(docxCode(docx({ documentRels: '<!DOCTYPE r [<!ENTITY x "External">]><Relationships/>' }))).toBe('docx_xml_invalid');
+  });
   it('refuses an archive that is not a Word document', () => {
     const notWord = docx().toString('latin1').replaceAll('word/document.xml', 'word/documenx.xml');
     expect(docxCode(Buffer.from(notWord, 'latin1'))).toBe('docx_not_word');
