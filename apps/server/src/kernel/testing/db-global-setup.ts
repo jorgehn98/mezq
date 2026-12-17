@@ -1,4 +1,5 @@
 import pg from 'pg';
+import type { TestProject } from 'vitest/node';
 import { TENANT_PREDICATE } from '../tenant.ts';
 import { startClamd } from './clamd.ts';
 import { urls } from './db.ts';
@@ -32,10 +33,20 @@ async function run(sql: string): Promise<void> {
   }
 }
 
-export default async function setup(): Promise<() => Promise<void>> {
-  const [stopClamd] = await Promise.all([startClamd(), run(PROBE)]);
+export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const clamd = await startClamd();
+  try {
+    await run(PROBE);
+  } catch (error) {
+    clamd.stop();
+    throw error;
+  }
+  project.provide('clamdPort', clamd.port);
   return async () => {
-    stopClamd();
-    await run('drop schema if exists probe cascade');
+    try {
+      await run('drop schema if exists probe cascade');
+    } finally {
+      clamd.stop();
+    }
   };
 }
