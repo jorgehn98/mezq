@@ -1,0 +1,132 @@
+import { reasonRequest } from '@mezq/contracts/auth';
+import {
+  adminInvitationRequest,
+  createOrganizationRequest,
+  organizationsQuery,
+  type CommandResponse,
+  type OperatorOrganization,
+  type OperatorOrganizationDetail,
+  type OrgErrorCode,
+  type OrgErrorResponse,
+  type Page,
+} from '@mezq/contracts/orgs';
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { Identity } from '../cores/identity/index.ts';
+import type { Actor, Organizations } from '../cores/organizations/index.ts';
+import { readBody } from './auth.ts';
+import { requireOperator } from './auth-ops.ts';
+import type { SessionEnv } from './session.ts';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export const failOrg = (c: Context, error: OrgErrorCode, status: ContentfulStatusCode) => c.json<OrgErrorResponse>({ error }, status);
+
+/** The query string validated by `schema`, or undefined. */
+export function readQuery<T>(c: Context, schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }): T | undefined {
+  const parsed = schema.safeParse(c.req.query());
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Answers a command's outcome code: done, unchanged or a refusal. */
+export function commandAnswer(c: Context, outcome: string) {
+  switch (outcome) {
+    case 'done':
+    case 'unchanged':
+      return c.json<CommandResponse>({ status: outcome });
+    case 'not_found':
+      return failOrg(c, 'not_found', 404);
+    case 'invalid_roles':
+      return failOrg(c, 'invalid_request', 400);
+    case 'last_admin':
+    case 'already_member':
+    case 'already_invited':
+    case 'slug_taken':
+      return failOrg(c, outcome, 409);
+    case 'organization_suspended':
+      return failOrg(c, outcome, 403);
+    default:
+      throw new Error(`unknown command outcome ${outcome}`);
+  }
+}
+
+/**
+ * /api/ops/organizations: the operator console (ORG-D8). Only an active session of a platform
+ * operator gets through. Reads use the mezq_operator pool, which sees organizations' metadata and
+ * users' names and emails only; commands run as mezq_app scoped to the one organization they
+ * change, and record their event on its stream with role `operator`.
+ */
+export function operatorRoutes(identity: Identity, organizations: Organizations): Hono<SessionEnv> {
+  const ops = new Hono<SessionEnv>();
+  ops.use(requireOperator(identity));
+  ops.use(bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) }));
+  const actorOf = (c: Context<SessionEnv>): Actor => {
+    const { user } = c.get('session');
+    return { userId: user.id, name: user.displayName, email: user.email, role: 'operator' };
+  };
+  const idOf = (c: Context, name: string) => {
+    const id = c.req.param(name) ?? '';
+    return UUID.test(id) ? id : undefined;
+  };
+
+  ops.get('/', async (c) => {
+    const query = readQuery(c, organizationsQuery);
+    if (!query) return failOrg(c, 'invalid_request', 400);
+    const page = await organizations.listOrganizations({ status: query.status, q: query.q }, { cursor: query.cursor, limit: query.limit });
+    if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
+    return c.json<Page<OperatorOrganization>>(page);
+  });
+
+  ops.post('/', async (c) => {
+    const body = await readBody(c, createOrganizationRequest);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    const created = await organizations.createOrganization(actorOf(c), body, c.get('ctx'));
+    if (created === 'slug_taken') return failOrg(c, 'slug_taken', 409);
+    return c.json<{ id: string }>(created, 201);
+  });
+
+  ops.get('/:id', async (c) => {
+    const id = idOf(c, 'id');
+    const detail = id && (await organizations.organizationDetail(id));
+    if (!detail) return failOrg(c, 'not_found', 404);
+    return c.json<OperatorOrganizationDetail>(detail);
+  });
+
+  for (const [path, target] of [
+    ['/:id/suspend', 'suspended'],
+    ['/:id/reactivate', 'active'],
+  ] as const) {
+    ops.post(path, async (c) => {
+      const body = await readBody(c, reasonRequest);
+      if (!body) return failOrg(c, 'invalid_request', 400);
+      const id = idOf(c, 'id');
+      if (!id) return failOrg(c, 'not_found', 404);
+      return commandAnswer(c, await organizations.setOrganizationStatus(actorOf(c), id, target, body.reason, c.get('ctx')));
+    });
+  }
+
+  // The operator invites administrators only; the administrators invite everyone else.
+  ops.post('/:id/invitations', async (c) => {
+    const body = await readBody(c, adminInvitationRequest);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    const id = idOf(c, 'id');
+    if (!id) return failOrg(c, 'not_found', 404);
+    const invited = await organizations.invite(actorOf(c), id, { email: body.email, roles: ['org_admin'], locale: body.locale }, c.get('ctx'));
+    return typeof invited === 'object' ? c.json<{ id: string }>(invited, 201) : commandAnswer(c, invited);
+  });
+
+  ops.post('/:id/invitations/:invitationId/resend', async (c) => {
+    const [id, invitationId] = [idOf(c, 'id'), idOf(c, 'invitationId')];
+    if (!id || !invitationId) return failOrg(c, 'not_found', 404);
+    return commandAnswer(c, await organizations.resendInvitation(actorOf(c), id, invitationId, c.get('ctx')));
+  });
+
+  ops.post('/:id/invitations/:invitationId/revoke', async (c) => {
+    const [id, invitationId] = [idOf(c, 'id'), idOf(c, 'invitationId')];
+    if (!id || !invitationId) return failOrg(c, 'not_found', 404);
+    return commandAnswer(c, await organizations.revokeInvitation(actorOf(c), id, invitationId, c.get('ctx')));
+  });
+
+  return ops;
+}

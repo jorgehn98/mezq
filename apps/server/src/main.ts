@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
+import { createOrganizations } from './cores/organizations/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
@@ -43,6 +44,15 @@ pool?.on('error', (error) => {
   console.error(`database pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
 });
 
+// The operator console's reads use the mezq_operator role, which sees organizations' metadata and
+// users' names and emails only (ORG-D8). Without it the console and the organization routes are off.
+const operatorUrl = process.env.MEZQ_OPERATOR_DATABASE_URL;
+if (production && !operatorUrl) throw new Error('MEZQ_OPERATOR_DATABASE_URL is required in production');
+const operatorPool = operatorUrl ? createPool(operatorUrl) : undefined;
+operatorPool?.on('error', (error) => {
+  console.error(`operator pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
+});
+
 // The origins Mezq is served on (comma-separated); state-changing requests must come from one of
 // them, and recovery links point at the first.
 const origins = process.env.MEZQ_PUBLIC_ORIGIN?.split(',').map((o) => o.trim()).filter(Boolean) ?? (production ? [] : DEV_ORIGINS);
@@ -58,6 +68,8 @@ if (!authConfig) console.warn('SUPABASE_URL or SUPABASE_SECRET_KEY not set: no l
 // Minimum duration of a refused login answer; set it above Auth's p95 in each environment (IDN-D5).
 const failureFloorMs = loginFloorFromEnv();
 const identity = pool && authConfig ? createIdentity({ pool, auth: authConfig, publicOrigin: origins[0] as string, failureFloorMs }) : undefined;
+const organizations = identity && pool && operatorPool ? createOrganizations({ pool, operatorPool, publicOrigin: origins[0] as string }) : undefined;
+if (identity && !organizations) console.warn('MEZQ_OPERATOR_DATABASE_URL not set: the organization routes and the operator console are off');
 
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
 function createMailer(): Mailer | undefined {
@@ -74,10 +86,13 @@ const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const jobHandlers: Record<string, JobHandler> = { ...(identity && mailer ? identity.jobHandlers(mailer) : {}) };
+const jobHandlers: Record<string, JobHandler> = {
+  ...(identity && mailer ? identity.jobHandlers(mailer) : {}),
+  ...(organizations && mailer ? organizations.jobHandlers(mailer) : {}),
+};
 const worker = pool ? startJobWorker(pool, jobHandlers) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, origins, clientIpHeader }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 
@@ -98,7 +113,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (!drained) console.log('requests still running at the deadline were cut');
   // Outcome codes only: `released`, `release_lost` (another claim owned it) or `release_failed`.
   if (workerOutcome !== 'stopped') console.log(`job still running at the deadline: ${workerOutcome}`);
-  await pool?.end();
+  await Promise.all([pool?.end(), operatorPool?.end()]);
   console.log('stopped');
   process.exit(0);
 }

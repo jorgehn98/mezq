@@ -1,0 +1,195 @@
+import { reasonRequest } from '@mezq/contracts/auth';
+import {
+  auditExportQuery,
+  auditQuery,
+  invitationRequest,
+  invitationsQuery,
+  membersQuery,
+  rolesChangeRequest,
+  type InvitationView,
+  type MemberView,
+  type MyOrganizationsResponse,
+  type OrganizationView,
+  type Page,
+  type Role,
+} from '@mezq/contracts/orgs';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import type { EventPage } from '../cores/audit/index.ts';
+import type { Identity } from '../cores/identity/index.ts';
+import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
+import { readBody } from './auth.ts';
+import { commandAnswer, failOrg, readQuery } from './ops.ts';
+import type { SessionEnv } from './session.ts';
+
+type OrgEnv = { Variables: SessionEnv['Variables'] & { membership: Membership } };
+
+const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Who may read the members, the users and roles report and the audit trail; commands are the administrator's. */
+const READERS: readonly Role[] = ['org_admin', 'auditor'];
+const ADMIN: readonly Role[] = ['org_admin'];
+
+/**
+ * /api/orgs: the user's organizations and, under /api/orgs/:slug, everything inside one of them
+ * (decision 0012: the active organization travels in the URL). Each request resolves the membership
+ * again inside withUser; a user who is not an active member of `:slug` gets the same 404 as for an
+ * organization that does not exist. Everything after runs inside withTenant(organization, user).
+ */
+export function orgRoutes(identity: Identity, organizations: Organizations): Hono<SessionEnv> {
+  const org = new Hono<OrgEnv>();
+  org.use(bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) }));
+  org.use(async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store');
+  });
+
+  org.get('/', async (c) => c.json<MyOrganizationsResponse>({ items: await organizations.myOrganizations(c.get('session').user.id) }));
+
+  const member: MiddlewareHandler<OrgEnv> = async (c, next) => {
+    const slug = c.req.param('slug') ?? '';
+    const membership = SLUG.test(slug) ? await organizations.resolveMembership(c.get('session').user.id, slug) : undefined;
+    if (!membership) return failOrg(c, 'not_found', 404);
+    if (membership.organization.status === 'suspended') return failOrg(c, 'organization_suspended', 403);
+    c.set('membership', membership);
+    await next();
+  };
+  org.use('/:slug', member);
+  org.use('/:slug/*', member);
+
+  /** Lets through members holding one of `roles`; 403 for the other members. */
+  const allow =
+    (roles: readonly Role[]): MiddlewareHandler<OrgEnv> =>
+    async (c, next) => {
+      if (!c.get('membership').roles.some((r) => roles.includes(r))) return failOrg(c, 'forbidden', 403);
+      await next();
+    };
+  const scope = (c: Context<OrgEnv>) => ({ orgId: c.get('membership').organization.id, userId: c.get('session').user.id });
+  const actorOf = (c: Context<OrgEnv>): Actor => {
+    const { user } = c.get('session');
+    return { userId: user.id, name: user.displayName, email: user.email, role: 'org_admin' };
+  };
+  const userParam = (c: Context) => {
+    const id = c.req.param('userId') ?? '';
+    return UUID.test(id) ? id : undefined;
+  };
+
+  org.get('/:slug', (c) => {
+    const { organization, roles } = c.get('membership');
+    return c.json<OrganizationView>({ slug: organization.slug, name: organization.name, status: organization.status, defaultLocale: organization.defaultLocale, roles });
+  });
+
+  // ----- Members -----
+
+  org.get('/:slug/members', allow(READERS), async (c) => {
+    const query = readQuery(c, membersQuery);
+    if (!query) return failOrg(c, 'invalid_request', 400);
+    const { orgId, userId } = scope(c);
+    const page = await organizations.listMembers(orgId, userId, { status: query.status, role: query.role, q: query.q }, { cursor: query.cursor, limit: query.limit });
+    if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
+    return c.json<Page<MemberView>>(page);
+  });
+
+  org.get('/:slug/members/report.csv', allow(READERS), async (c) => {
+    const { orgId, userId } = scope(c);
+    const csv = await organizations.membersReport(orgId, userId);
+    c.header('Content-Disposition', `attachment; filename="users-and-roles-${c.get('membership').organization.slug}.csv"`);
+    return c.body(csv, 200, { 'Content-Type': 'text/csv; charset=utf-8' });
+  });
+
+  org.post('/:slug/members/:userId/roles', allow(ADMIN), async (c) => {
+    const body = await readBody(c, rolesChangeRequest);
+    const target = userParam(c);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    if (!target) return failOrg(c, 'not_found', 404);
+    return commandAnswer(c, await organizations.changeRoles(actorOf(c), scope(c).orgId, target, body, c.get('ctx')));
+  });
+
+  org.post('/:slug/members/:userId/deactivate', allow(ADMIN), async (c) => {
+    const body = await readBody(c, reasonRequest);
+    const target = userParam(c);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    if (!target) return failOrg(c, 'not_found', 404);
+    return commandAnswer(c, await organizations.deactivateMember(actorOf(c), scope(c).orgId, target, body.reason, c.get('ctx')));
+  });
+
+  // An administrator unlocks the account of an active member of their organization (IDN-D10),
+  // through identity's channel; the event lands on the platform stream and is copied here (ORG-D7).
+  org.post('/:slug/members/:userId/unlock', allow(ADMIN), async (c) => {
+    const body = await readBody(c, reasonRequest);
+    const target = userParam(c);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    const { orgId, userId } = scope(c);
+    if (!target || !(await organizations.isActiveMember(orgId, userId, target))) return failOrg(c, 'not_found', 404);
+    const status = await identity.unlockAccount(actorOf(c), target, body.reason, c.get('ctx'));
+    if (status === 'invalid_reason') return failOrg(c, 'invalid_request', 400);
+    if (status === 'busy') return failOrg(c, 'conflict', 409);
+    if (status === 'not_found') return failOrg(c, 'not_found', 404);
+    return commandAnswer(c, status === 'unlocked' ? 'done' : 'unchanged');
+  });
+
+  // ----- Invitations -----
+
+  org.get('/:slug/invitations', allow(ADMIN), async (c) => {
+    const query = readQuery(c, invitationsQuery);
+    if (!query) return failOrg(c, 'invalid_request', 400);
+    const { orgId, userId } = scope(c);
+    const page = await organizations.listInvitations(orgId, userId, { status: query.status }, { cursor: query.cursor, limit: query.limit });
+    if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
+    return c.json<Page<InvitationView>>(page);
+  });
+
+  org.post('/:slug/invitations', allow(ADMIN), async (c) => {
+    const body = await readBody(c, invitationRequest);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    const invited = await organizations.invite(actorOf(c), scope(c).orgId, body, c.get('ctx'));
+    return typeof invited === 'object' ? c.json<{ id: string }>(invited, 201) : commandAnswer(c, invited);
+  });
+
+  for (const [path, command] of [
+    ['/:slug/invitations/:invitationId/resend', 'resendInvitation'],
+    ['/:slug/invitations/:invitationId/revoke', 'revokeInvitation'],
+  ] as const) {
+    org.post(path, allow(ADMIN), async (c) => {
+      const id = c.req.param('invitationId') ?? '';
+      if (!UUID.test(id)) return failOrg(c, 'not_found', 404);
+      return commandAnswer(c, await organizations[command](actorOf(c), scope(c).orgId, id, c.get('ctx')));
+    });
+  }
+
+  // ----- The organization's audit trail -----
+
+  org.get('/:slug/audit', allow(READERS), async (c) => {
+    const query = readQuery(c, auditQuery);
+    if (!query) return failOrg(c, 'invalid_request', 400);
+    const { orgId, userId } = scope(c);
+    const filters = {
+      actorUserId: query.actor,
+      action: query.action,
+      objectType: query.objectType,
+      objectId: query.objectId,
+      from: query.from === undefined ? undefined : new Date(query.from),
+      to: query.to === undefined ? undefined : new Date(query.to),
+    };
+    const page = await organizations.auditPage(orgId, userId, filters, { cursor: query.cursor, limit: query.limit });
+    if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
+    return c.json<EventPage>(page);
+  });
+
+  org.get('/:slug/audit/export', allow(READERS), async (c) => {
+    const query = readQuery(c, auditExportQuery);
+    if (!query) return failOrg(c, 'invalid_request', 400);
+    const { orgId, userId } = scope(c);
+    const exported = await organizations.auditExport(orgId, userId, query);
+    if (exported === 'invalid') return failOrg(c, 'invalid_request', 400);
+    const ext = query.format === 'json' ? 'json' : 'csv';
+    c.header('Content-Disposition', `attachment; filename="audit-${c.get('membership').organization.slug}-${exported.fromSeq}-${exported.toSeq}.${ext}"`);
+    c.header('X-Audit-From-Seq', String(exported.fromSeq));
+    c.header('X-Audit-To-Seq', String(exported.toSeq));
+    c.header('X-Audit-Head-Seq', String(exported.head.seq));
+    c.header('X-Audit-Head-Hash', exported.head.hash);
+    return c.body(exported.body, 200, { 'Content-Type': exported.contentType });
+  });
+
+  return org as unknown as Hono<SessionEnv>;
+}
