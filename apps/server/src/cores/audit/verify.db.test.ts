@@ -188,7 +188,7 @@ describe('pnpm audit:verify', () => {
     expect(all.status).toBe(0);
     expect(all.stdout).toContain(`${org} ok events=2`);
     expect(all.stdout).toMatch(/^platform ok /m);
-  });
+  }, 60_000); // --all verifies every stream the local database kept from earlier runs
 
   it('prints every stream when the report outgrows a pipe buffer', async () => {
     // A pipe holds 64 KiB and each line takes about 120 bytes, so 1000 streams overflow it.
