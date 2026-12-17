@@ -1,4 +1,5 @@
 import type { Kysely, Transaction } from 'kysely';
+import { csvField } from '../../kernel/csv.ts';
 import { canonicalJson } from '../../kernel/hash.ts';
 import { auditView, chainedFields, GENESIS_HASH, type ChainedEvent, type EventRow } from './chain.ts';
 import { AuditError } from './errors.ts';
@@ -157,14 +158,6 @@ const COLUMNS = [
   'prev_hash',
   'hash',
 ] as const;
-
-/** RFC 4180 field. A leading = + - @ tab or CR is prefixed with ' so spreadsheets read text, not a formula. */
-function csvField(value: string | number | null): string {
-  if (value === null) return '';
-  let text = String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
 
 /**
  * The events `fromSeq`..`toSeq` of an organization's stream (inclusive) with its head, as JSON or CSV. The

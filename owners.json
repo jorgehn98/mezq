@@ -52,6 +52,13 @@
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": null
           },
+          "events_read_own_access": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND ((actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) OR ((object_type = 'user'::text) AND (object_id = NULLIF(current_setting('app.user_id'::text, true), ''::text)))))",
+            "check": null
+          },
           "events_append": {
             "command": "insert",
             "roles": ["mezq_app"],
