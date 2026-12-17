@@ -97,3 +97,39 @@ describe('roles', () => {
     expect(rows.every((r) => !r.usage)).toBe(true);
   });
 });
+
+describe('the transaction pooler under concurrency', () => {
+  it('never shows an organization to other clients, during or after its transaction', async () => {
+    const holderPool = new pg.Pool({ connectionString: urls.appPooler, max: 1 });
+    const readers = new pg.Pool({ connectionString: urls.appPooler, max: 10 });
+    const holder = schemaDb<ProbeDB>(holderPool, 'probe');
+    const read = () =>
+      Promise.all(
+        Array.from(
+          { length: 40 },
+          async () =>
+            (await readers.query<{ org: string | null }>("select current_setting('app.org_id', true) as org")).rows[0]
+              ?.org ?? '',
+        ),
+      );
+    try {
+      let entered!: () => void;
+      let leave!: () => void;
+      const inside = new Promise<void>((r) => (entered = r));
+      const released = new Promise<void>((r) => (leave = r));
+      const transaction = withTenant(holder, orgA, async (trx) => {
+        await trx.selectFrom('items').select('label').execute();
+        entered();
+        await released;
+      });
+      await inside;
+      const during = await read();
+      leave();
+      await transaction;
+      const after = await read();
+      expect([...during, ...after].filter((org) => org !== '')).toEqual([]);
+    } finally {
+      await Promise.all([holderPool.end(), readers.end()]);
+    }
+  });
+});
