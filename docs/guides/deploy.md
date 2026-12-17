@@ -40,13 +40,15 @@ La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrail
 2. Comprobarlo desde el equipo del propietario, con una clave de gestión que nunca va al servidor:
 
    ```sh
-   OPENROUTER_MANAGEMENT_KEY=… MEZQ_OPENROUTER_GUARDRAIL_ID=… MEZQ_OPENROUTER_KEY_NAME=… pnpm ai:guardrail:verify
+   OPENROUTER_MANAGEMENT_KEY=… MEZQ_OPENROUTER_GUARDRAIL_ID=… MEZQ_OPENROUTER_KEY_HASH=… pnpm ai:guardrail:verify
    ```
 
    Sale con 0 si coincide y con 1 si algo difiere (imprime solo los nombres de los campos). Repetirlo tras cualquier cambio del Guardrail o de los perfiles.
 3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests.
 
-Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada.
+Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. El valor por defecto, 50 USD al mes, lo fija la creación de la organización (T12).
+
+Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm ai:stale-calls` (conexión del propietario de las migraciones) lista las reservas que siguen `dispatched` más de una hora y sale con 1 si hay alguna. Cada una cuenta su peor caso en el presupuesto del mes de su organización.
 
 ## Primer operador
 

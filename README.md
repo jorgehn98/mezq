@@ -27,6 +27,7 @@ pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de au
 pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
 pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/guardrail.json (manual, clave de gestión; AI-D7)
 pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
+pnpm ai:stale-calls        # reservas de IA que siguen en vuelo más de una hora (AI-D4)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
