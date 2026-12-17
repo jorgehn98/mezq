@@ -1,8 +1,8 @@
-import { DOCUMENT_READERS, DOCUMENT_WRITERS, IN_PROGRESS_STATES, type DocumentDetail, type VersionView } from '@mezq/contracts/documents';
+import { DOCUMENT_READERS, DOCUMENT_WRITERS, type VersionView } from '@mezq/contracts/documents';
 import { holdsAny } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Download, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
@@ -14,7 +14,7 @@ import { api, ApiError, download } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes, formatDateTime } from '../format.ts';
 import { useOrganization } from './context.ts';
-import { POLL_MS } from './documents.tsx';
+import { nextPoll, readDocument, type PollMemory } from './library.ts';
 import { PageError } from './page-error.tsx';
 import { UploadButton, UploadList, useUploads } from './uploads.tsx';
 import { versionReason, VersionBadge } from './version-status.tsx';
@@ -32,11 +32,12 @@ export default function DocumentPage() {
   const canRead = holdsAny(org.roles, DOCUMENT_READERS);
   const canWrite = holdsAny(org.roles, DOCUMENT_WRITERS);
   const uploads = useUploads(org.slug);
+  const poll = useRef<PollMemory>({ unchanged: 0 });
   const detail = useQuery({
     queryKey: [...accountKey, 'org', org.slug, 'documents', 'detail', id],
-    queryFn: () => api<DocumentDetail>(base),
+    queryFn: () => readDocument(org.slug, id),
     enabled: canRead,
-    refetchInterval: (current) => (current.state.data?.versions.some((v) => IN_PROGRESS_STATES.includes(v.state)) ? POLL_MS : false),
+    refetchInterval: (current) => nextPoll(poll.current, current.state.data?.versions ?? []),
   });
   // Kept as a choice of text, so it follows a change of language.
   const [notice, setNotice] = useState<'retried'>();
@@ -63,11 +64,11 @@ export default function DocumentPage() {
       <PageHeader
         title={doc.name}
         description={t.detailDescription}
-        actions={canWrite && <UploadButton variant="outline" label={t.uploadVersion} onFiles={(files) => files.slice(0, 1).forEach((file) => void uploads.start(file, doc.id))} />}
+        actions={canWrite && <UploadButton variant="outline" multiple={false} label={t.uploadVersion} onFiles={(files) => files.slice(0, 1).forEach((file) => void uploads.start(file, doc.id))} />}
       />
 
       <div className="mt-6 grid gap-4">
-        <UploadList items={uploads.items} onDismiss={uploads.dismiss} />
+        <UploadList items={uploads.items} versions={new Map(doc.versions.map((v) => [v.id, v]))} onDismiss={uploads.dismiss} />
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
         {retry.error && <FormMessage tone="error">{errorText(m, retry.error)}</FormMessage>}
         {fetchFile.error && <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, fetchFile.error)}`}</FormMessage>}

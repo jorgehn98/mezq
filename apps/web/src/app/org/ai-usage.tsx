@@ -35,8 +35,8 @@ export default function AiUsage() {
     <>
       <PageHeader title={t.title} description={t.description} />
       <div className="mt-6 grid max-w-2xl gap-6">
-        {limitMicroUsd === null ? (
-          <FormMessage tone="info">{t.none}</FormMessage>
+        {limitMicroUsd === null || limitMicroUsd === 0 ? (
+          <FormMessage tone="info">{limitMicroUsd === 0 ? t.disabled : t.none}</FormMessage>
         ) : (
           <section aria-labelledby="budget-title" className="grid gap-4 rounded-lg border bg-card p-5 sm:p-6">
             <h2 id="budget-title" className="text-base font-semibold first-letter:uppercase">

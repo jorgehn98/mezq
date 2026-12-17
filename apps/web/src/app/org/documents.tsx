@@ -1,8 +1,8 @@
-import { DOCUMENT_READERS, DOCUMENT_WRITERS, documentsQuery, IN_PROGRESS_STATES, type DocumentSummary } from '@mezq/contracts/documents';
-import { holdsAny, type Page } from '@mezq/contracts/orgs';
+import { DOCUMENT_READERS, DOCUMENT_WRITERS, documentsQuery, type VersionView } from '@mezq/contracts/documents';
+import { holdsAny } from '@mezq/contracts/orgs';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { FileText } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid } from '~/components/field';
@@ -12,17 +12,15 @@ import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
-import { api, ApiError, query } from '../api.ts';
+import { ApiError } from '../api.ts';
 import { formatBytes, formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
+import { listDocuments, nextPoll, type PollMemory } from './library.ts';
 import { PageError } from './page-error.tsx';
 import { UploadButton, UploadList, useUploads } from './uploads.tsx';
 import { versionReason, VersionBadge } from './version-status.tsx';
-
-/** While a shown version is still moving through the pipeline, the list is read again this often. */
-export const POLL_MS = 3_000;
 
 /** `/app/o/:slug/documents`: the organization's library (DOC-D6); every role reads, the auditor never uploads. */
 export default function Documents() {
@@ -38,13 +36,15 @@ export default function Documents() {
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState<string>();
   const [searchInvalid, setSearchInvalid] = useState(false);
+  // Refreshed only while a shown version moves, less often the longer nothing changes.
+  const poll = useRef<PollMemory>({ unchanged: 0 });
   const documents = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'documents', 'list', q],
-    queryFn: ({ pageParam }) => api<Page<DocumentSummary>>(`/api/orgs/${org.slug}/documents${query({ q, cursor: pageParam, limit: 50 })}`),
+    queryFn: ({ pageParam }) => listDocuments(org.slug, { q, cursor: pageParam, limit: 50 }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: canRead,
-    refetchInterval: (current) => (current.state.data?.pages.some((p) => p.items.some((d) => IN_PROGRESS_STATES.includes(d.latest.state))) ? POLL_MS : false),
+    refetchInterval: (current) => nextPoll(poll.current, current.state.data?.pages.flatMap((p) => p.items.map((d) => d.latest)) ?? []),
   });
 
   if (!canRead) return <PageError error={new ApiError(403, 'forbidden')} />;
@@ -59,6 +59,7 @@ export default function Documents() {
   }
 
   const items = documents.data?.pages.flatMap((p) => p.items) ?? [];
+  const versions = new Map<string, VersionView>(items.map((d) => [d.latest.id, d.latest]));
   const start = (files: File[]) => files.forEach((file) => void uploads.start(file));
   return (
     <>
@@ -66,7 +67,7 @@ export default function Documents() {
       {canUpload && <p className="mt-3 text-xs text-muted-foreground">{t.formats}</p>}
 
       <div className="mt-6 grid gap-4">
-        <UploadList items={uploads.items} onDismiss={uploads.dismiss} />
+        <UploadList items={uploads.items} versions={versions} onDismiss={uploads.dismiss} />
         <form role="search" noValidate onSubmit={apply} className="flex flex-wrap items-start gap-3">
           <Field label={t.search} error={searchInvalid ? m.auth.fields.search : undefined}>
             {(c) => <Input {...c} type="search" className="w-72" value={draft} onChange={(e) => setDraft(e.target.value)} />}

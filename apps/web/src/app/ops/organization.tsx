@@ -204,7 +204,8 @@ export default function OperatorOrganization() {
             onClick={() => {
               setNotice(undefined);
               setAmountInvalid(false);
-              setAmount(budget.data?.limitMicroUsd == null ? '' : String(budget.data.limitMicroUsd / 1_000_000));
+              // In the interface language's own decimal separator; either one is read back.
+              setAmount(budget.data?.limitMicroUsd == null ? '' : new Intl.NumberFormat(locale === 'es' ? 'es-ES' : 'en-GB', { useGrouping: false, maximumFractionDigits: 2 }).format(budget.data.limitMicroUsd / 1_000_000));
               setPending({ kind: 'budget' });
             }}
           >
@@ -220,7 +221,7 @@ export default function OperatorOrganization() {
           <dl className="mt-3 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <dt className="text-xs text-muted-foreground">{t.budgetLimit}</dt>
-              <dd className="tabular-nums">{budget.data.limitMicroUsd === null ? t.budgetNone : formatUsd(locale, budget.data.limitMicroUsd)}</dd>
+              <dd className="tabular-nums">{budget.data.limitMicroUsd === null ? t.budgetNone : budget.data.limitMicroUsd === 0 ? t.budgetDisabled : formatUsd(locale, budget.data.limitMicroUsd)}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t.budgetUsed}</dt>

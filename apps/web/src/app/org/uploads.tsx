@@ -1,7 +1,7 @@
-import { MAX_UPLOAD_BYTES, uploadIntentRequest, type UploadIntentResponse } from '@mezq/contracts/documents';
+import { MAX_UPLOAD_BYTES, uploadIntentRequest, type UploadIntentResponse, type VersionView } from '@mezq/contracts/documents';
 import { useQueryClient } from '@tanstack/react-query';
 import { Upload, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
@@ -9,21 +9,31 @@ import { api, ApiError, upload } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes } from '../format.ts';
 import { validate } from '../forms.ts';
+import { versionReason, VersionBadge } from './version-status.tsx';
 
-/** One upload of this page: its bytes on their way, then done or refused. */
+/** One upload of this page: its bytes on their way, then the version it became, refused or cancelled. */
 export interface UploadItem {
   key: number;
   name: string;
   sent: number;
   total: number;
-  status: 'sending' | 'done' | 'failed';
+  status: 'sending' | 'sent' | 'failed' | 'cancelled';
+  versionId?: string;
   error?: unknown;
+  cancel?: () => void;
+}
+
+/** Why a file is refused before anything is sent, with the contract's own rules. */
+function refusal(file: File, documentId: string | undefined): string | undefined {
+  if (file.name.normalize('NFC').trim().length > 255) return 'file_name_too_long';
+  if (file.size > MAX_UPLOAD_BYTES) return 'file_too_large';
+  return validate(uploadIntentRequest, { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) }).ok ? undefined : 'unsupported_format';
 }
 
 /**
- * The uploads started from a page (DOC-D2): the intent, then the bytes with their progress. The same
- * contract schema the API applies refuses a file here before anything is sent; when one ends, the
- * organization's documents are read again, so its state shows.
+ * The uploads started from a page (DOC-D2): the intent, then the bytes with their progress, which
+ * the user may cancel. While one is on its way, leaving the page asks first. When one ends, the
+ * organization's documents are read again, so its version's state shows.
  */
 export function useUploads(slug: string) {
   const queryClient = useQueryClient();
@@ -32,20 +42,30 @@ export function useUploads(slug: string) {
   const next = useRef(0);
   const update = (key: number, change: Partial<UploadItem>) => setItems((all) => all.map((i) => (i.key === key ? { ...i, ...change } : i)));
 
+  const sending = items.some((i) => i.status === 'sending');
+  useEffect(() => {
+    if (!sending) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [sending]);
+
   async function start(file: File, documentId?: string) {
     const key = next.current++;
-    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending' }, ...all]);
-    const checked = validate(uploadIntentRequest, { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) });
-    if (!checked.ok) {
-      const code = file.size > MAX_UPLOAD_BYTES ? 'file_too_large' : 'unsupported_format';
-      return update(key, { status: 'failed', error: new ApiError(400, code) });
-    }
+    const abort = new AbortController();
+    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending', cancel: () => abort.abort() }, ...all]);
+    const refused = refusal(file, documentId);
+    if (refused) return update(key, { status: 'failed', error: new ApiError(400, refused), cancel: undefined });
     try {
-      const intent = await api<UploadIntentResponse>(`/api/orgs/${slug}/documents/uploads`, { method: 'POST', body: checked.data });
-      await upload(intent.uploadUrl, file, (sent, total) => update(key, { sent, total }));
-      update(key, { status: 'done', sent: file.size });
+      const intent = await api<UploadIntentResponse>(`/api/orgs/${slug}/documents/uploads`, {
+        method: 'POST',
+        body: { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) },
+      });
+      update(key, { versionId: intent.versionId });
+      await upload(intent.uploadUrl, file, (sent, total) => update(key, { sent, total }), abort.signal);
+      update(key, { status: 'sent', sent: file.size, cancel: undefined });
     } catch (error) {
-      update(key, { status: 'failed', error });
+      update(key, abort.signal.aborted ? { status: 'cancelled', cancel: undefined } : { status: 'failed', error, cancel: undefined });
     } finally {
       void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', slug, 'documents'] });
     }
@@ -55,14 +75,14 @@ export function useUploads(slug: string) {
 }
 
 /** The button that opens the file picker; each chosen file starts its own upload. */
-export function UploadButton({ label, onFiles, variant = 'default' }: { label: string; onFiles: (files: File[]) => void; variant?: 'default' | 'outline' }) {
+export function UploadButton({ label, onFiles, variant = 'default', multiple = true }: { label: string; onFiles: (files: File[]) => void; variant?: 'default' | 'outline'; multiple?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
       <input
         ref={input}
         type="file"
-        multiple
+        multiple={multiple}
         hidden
         accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
         onChange={(e) => {
@@ -78,54 +98,63 @@ export function UploadButton({ label, onFiles, variant = 'default' }: { label: s
   );
 }
 
-/** The page's uploads with their progress; finished ones can be dismissed. */
-export function UploadList({ items, onDismiss }: { items: UploadItem[]; onDismiss: (key: number) => void }) {
+/**
+ * The page's uploads: progress while the bytes travel, then the state of the version each became
+ * (`versions`, from the page's own reads, which refresh while it moves), or why it failed.
+ */
+export function UploadList({ items, versions, onDismiss }: { items: UploadItem[]; versions: ReadonlyMap<string, VersionView>; onDismiss: (key: number) => void }) {
   const m = useMessages();
   const t = m.app.documents;
   const locale = useLocale();
   if (items.length === 0) return null;
   return (
-    <ul aria-label={t.upload} className="grid divide-y rounded-lg border bg-card">
-      {items.map((item) => {
-        const percent = item.total > 0 ? Math.round((item.sent / item.total) * 100) : 0;
-        return (
-          <li key={item.key} className="grid gap-2 px-4 py-3 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="min-w-0 break-all font-medium">{item.name}</span>
-              <span className="flex items-center gap-3 text-xs text-muted-foreground">
-                {formatBytes(locale, item.total)}
-                {item.status !== 'sending' && (
-                  <Button variant="ghost" size="icon" aria-label={`${t.dismiss}: ${item.name}`} title={t.dismiss} onClick={() => onDismiss(item.key)}>
-                    <X aria-hidden />
-                  </Button>
-                )}
-              </span>
-            </div>
-            {item.status === 'sending' && (
-              <div
-                role="progressbar"
-                aria-label={fill(t.progress, { name: item.name })}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent}
-                className="h-1.5 overflow-hidden rounded-full bg-muted"
-              >
-                <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+    <section aria-labelledby="uploads-title" className="grid gap-2">
+      <h2 id="uploads-title" className="text-base font-semibold">
+        {t.uploadsTitle}
+      </h2>
+      <ul className="grid divide-y rounded-lg border bg-card">
+        {items.map((item) => {
+          const percent = item.total > 0 ? Math.round((item.sent / item.total) * 100) : 0;
+          const version = item.versionId ? versions.get(item.versionId) : undefined;
+          const reason = version && versionReason(m, version);
+          return (
+            <li key={item.key} className="grid gap-2 px-4 py-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="min-w-0 font-medium break-all">{item.name}</span>
+                <span className="flex items-center gap-3 text-xs text-muted-foreground">
+                  {formatBytes(locale, item.total)}
+                  {item.status === 'sending' ? (
+                    <Button variant="outline" size="sm" aria-label={`${t.cancelUpload}: ${item.name}`} onClick={item.cancel}>
+                      {t.cancelUpload}
+                    </Button>
+                  ) : (
+                    <Button variant="ghost" size="icon" aria-label={`${t.dismiss}: ${item.name}`} title={t.dismiss} onClick={() => onDismiss(item.key)}>
+                      <X aria-hidden />
+                    </Button>
+                  )}
+                </span>
               </div>
-            )}
-            {item.status === 'done' && (
-              <p role="status" className="text-success">
-                {fill(t.sent, { name: item.name })}
-              </p>
-            )}
-            {item.status === 'failed' && (
-              <p role="alert" className="text-danger">
-                {`${fill(t.failed, { name: item.name })} ${errorText(m, item.error)}`}
-              </p>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+              {item.status === 'sending' && (
+                <div role="progressbar" aria-label={fill(t.progress, { name: item.name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+                </div>
+              )}
+              {item.status === 'sent' && (
+                <div role="status" className="flex flex-wrap items-center gap-2">
+                  {version ? <VersionBadge state={version.state} /> : <span>{fill(t.sent, { name: item.name })}</span>}
+                  {reason && <span className="text-danger">{reason}</span>}
+                </div>
+              )}
+              {item.status === 'cancelled' && <p role="status" className="text-muted-foreground">{t.cancelled}</p>}
+              {item.status === 'failed' && (
+                <p role="alert" className="text-danger">
+                  {`${fill(t.failed, { name: item.name })} ${errorText(m, item.error)}`}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
