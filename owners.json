@@ -330,6 +330,9 @@
           "documents.versions.failure_code": ["update"],
           "documents.versions.failed_stage": ["update"],
           "documents.versions.retries": ["update"],
+          "documents.versions.receive_token": ["update"],
+          "documents.versions.receiving_since": ["update"],
+          "documents.versions.active_job_id": ["update"],
           "documents.versions.uploaded_at": ["update"],
           "documents.versions.promoted_at": ["update"],
           "documents.versions.updated_at": ["update"]

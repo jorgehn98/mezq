@@ -31,3 +31,14 @@ export async function queuedJobs(kind: string, subjectId: string): Promise<strin
     await pool.end();
   }
 }
+
+/** Ids of the jobs of `kind` for `subjectId`, oldest first, to hand a job back to its kind in a test. */
+export async function queuedJobIds(kind: string, subjectId: string): Promise<string[]> {
+  const pool = openPool(urls.admin, 1);
+  try {
+    const { rows } = await pool.query<{ id: string }>('select id from kernel.jobs where kind = $1 and subject_id = $2 order by created_at', [kind, subjectId]);
+    return rows.map((r) => r.id);
+  } finally {
+    await pool.end();
+  }
+}

@@ -27,7 +27,10 @@ const STATUS: Record<string, ContentfulStatusCode> = {
   file_too_large: 413,
   unsupported_format: 415,
   size_mismatch: 400,
+  upload_interrupted: 400,
   uploads_busy: 429,
+  storage_unavailable: 503,
+  integrity_mismatch: 500,
 };
 
 /** A file name for Content-Disposition: ASCII for old clients, and the exact name in RFC 5987 form. */
@@ -38,8 +41,8 @@ function disposition(name: string): string {
 
 /**
  * /api/orgs/:slug/documents (DOC-D6, DOC-D7): the organization's library, mounted under the
- * organization routes, which already resolved the membership (decision 0013). Every role reads; the
- * read-only auditor does not upload or retry. A document or version of another organization answers
+ * organization routes, which already resolved the membership (decision 0013). Review, approval and
+ * the read-only audit read; review and approval upload and retry; administration sees none of it. A document or version of another organization answers
  * the same 404 as one that does not exist.
  */
 export function documentRoutes(documents: Documents): Hono<OrgEnv> {
@@ -51,10 +54,10 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
       await next();
     };
   const scope = (c: Context<OrgEnv>) => ({ orgId: c.get('membership').organization.id, userId: c.get('session').user.id });
-  // The audit trail records the role the member acts in: the first of theirs that may write.
-  const actorOf = (c: Context<OrgEnv>): Actor => {
+  // The audit trail records the role the member acts in: the first of theirs that allows the act.
+  const actorOf = (c: Context<OrgEnv>, roles: typeof DOCUMENT_READERS = DOCUMENT_WRITERS): Actor => {
     const { user } = c.get('session');
-    const role = ROLES.find((r) => DOCUMENT_WRITERS.includes(r) && c.get('membership').roles.includes(r)) ?? 'user';
+    const role = ROLES.find((r) => roles.includes(r) && c.get('membership').roles.includes(r)) ?? 'user';
     return { userId: user.id, name: user.displayName, email: user.email, role };
   };
   const ids = (c: Context, ...names: string[]) => {
@@ -105,8 +108,7 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
   routes.get('/:documentId/versions/:versionId/download', allow(DOCUMENT_READERS), async (c) => {
     const [documentId, versionId] = ids(c, 'documentId', 'versionId') ?? [];
     if (!documentId || !versionId) return fail(c, 'not_found', 404);
-    const { orgId, userId } = scope(c);
-    const opened = await documents.openVersion(orgId, userId, documentId, versionId);
+    const opened = await documents.openVersion(scope(c).orgId, { actor: actorOf(c, DOCUMENT_READERS), ctx: c.get('ctx') }, documentId, versionId);
     if (typeof opened === 'string') return fail(c, opened, STATUS[opened] ?? 400);
     return c.body(opened.body, 200, {
       'Content-Type': 'application/octet-stream',

@@ -19,8 +19,9 @@ create table documents.documents (
 -- The library's order (DOC-D6): newest first, by id within the same instant.
 create index documents_list_idx on documents.documents (organization_id, created_at desc, id desc);
 
--- A version's states (DOC-D3). T12 runs uploading → scanning → rejected | clean (extraction queued) and
--- failed; T13 continues from clean (extracting, requires_ocr, extracted_with_gaps, indexing, indexed).
+-- A version's states (DOC-D3). T12 runs uploading → receiving → scanning → rejected | clean (extraction
+-- queued) and failed; T13 continues from clean (extracting, requires_ocr, extracted_with_gaps, indexing,
+-- indexed).
 create table documents.versions (
   id uuid primary key,
   organization_id uuid not null,
@@ -32,7 +33,7 @@ create table documents.versions (
   size_bytes bigint not null check (size_bytes between 1 and 52428800),
   sha256 text check (sha256 ~ '^[0-9a-f]{64}$'),
   state text not null default 'uploading' check (state in (
-    'uploading', 'scanning', 'rejected', 'clean', 'extracting', 'requires_ocr', 'extracted_with_gaps', 'indexing', 'indexed', 'failed'
+    'uploading', 'receiving', 'scanning', 'rejected', 'clean', 'extracting', 'requires_ocr', 'extracted_with_gaps', 'indexing', 'indexed', 'failed'
   )),
   rejection_code text check (rejection_code ~ '^[a-z][a-z0-9_]*$'),
   -- The antimalware signature, when that is the reason; nothing else is stored as detail.
@@ -41,6 +42,11 @@ create table documents.versions (
   failed_stage text check (failed_stage in ('upload', 'scan', 'extract', 'index')),
   -- How many times someone asked to retry it; part of the retried job's idempotency key.
   retries integer not null default 0 check (retries >= 0),
+  -- The one PUT receiving the bytes (DOC-D2): set when it reserves the version, required to finish.
+  receive_token uuid,
+  receiving_since timestamptz(3),
+  -- The job whose outcome counts (DOC-D3): an older delivery of a retried stage changes nothing.
+  active_job_id uuid,
   uploaded_by uuid not null,
   -- The bytes must arrive before this instant; afterwards the intent fails as upload_expired (DOC-D2).
   upload_expires_at timestamptz(3) not null,
@@ -54,14 +60,15 @@ create table documents.versions (
   foreign key (organization_id, document_id) references documents.documents (organization_id, id),
   check ((state = 'rejected') = (rejection_code is not null)),
   check ((state = 'failed') = (failure_code is not null and failed_stage is not null)),
-  check (sha256 is not null or state = 'uploading' or (state = 'failed' and failed_stage = 'upload')),
+  check (sha256 is not null or state in ('uploading', 'receiving') or (state = 'failed' and failed_stage = 'upload')),
+  check ((state = 'receiving') = (receive_token is not null and receiving_since is not null)),
   check (promoted_at is null or sha256 is not null),
   check (state not in ('clean', 'extracting', 'requires_ocr', 'extracted_with_gaps', 'indexing', 'indexed') or promoted_at is not null)
 );
 create index versions_document_idx on documents.versions (document_id, number desc);
 -- Versions still moving through the pipeline, for the organization's backpressure (DOC-D5).
 create index versions_in_progress_idx on documents.versions (organization_id)
-  where state in ('uploading', 'scanning', 'clean', 'extracting', 'indexing');
+  where state in ('uploading', 'receiving', 'scanning', 'extracting', 'indexing');
 
 -- A version is immutable once its bytes are known (DOC-D1): what it is (document, number, name,
 -- format, size) never changes, and its hash is written once. Also binding on the table's owner.
@@ -103,5 +110,6 @@ create policy versions_tenant on documents.versions to mezq_app
 grant select, insert on documents.documents to mezq_app;
 grant update (updated_at) on documents.documents to mezq_app;
 grant select, insert on documents.versions to mezq_app;
-grant update (state, sha256, rejection_code, rejection_detail, failure_code, failed_stage, retries, uploaded_at, promoted_at, updated_at)
+grant update (state, sha256, rejection_code, rejection_detail, failure_code, failed_stage, retries, receive_token, receiving_since,
+  active_job_id, uploaded_at, promoted_at, updated_at)
   on documents.versions to mezq_app;

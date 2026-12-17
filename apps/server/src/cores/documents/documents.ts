@@ -18,7 +18,7 @@ import { IsolateError, runIsolated } from '../../kernel/isolate.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
-import type { ObjectStore } from '../../kernel/storage.ts';
+import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { record, type AuditActor } from '../audit/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
@@ -32,13 +32,15 @@ export const DOCUMENTS_BUCKET = 'documents';
 
 /** Hash, antimalware, structural check and promotion of one version. */
 export const SCAN_JOB = 'documents.scan';
-/** Fails an upload whose bytes never arrived. */
+/** Fails an upload whose bytes never arrived, or whose receipt stopped, and cleans its quarantine. */
 export const UPLOAD_EXPIRY_JOB = 'documents.upload_expiry';
 /** Text extraction of a clean version: enqueued here, run by the knowledge pipeline (T13). */
 export const EXTRACT_JOB = 'documents.extract';
 
-/** How long an intent waits for its bytes (DOC-D2). */
+/** How long an intent waits for its bytes to start arriving (DOC-D2). */
 export const UPLOAD_TTL_MS = 60 * 60_000;
+/** Longest receipt of one upload's bytes; past it the PUT is cut and the version fails (DOC-D2). */
+export const RECEIVE_TIMEOUT_MS = 30 * 60_000;
 /** Versions an organization may have in the pipeline at once (DOC-D5). */
 export const MAX_IN_PROGRESS = 20;
 
@@ -55,8 +57,9 @@ export interface DocumentsOptions {
   pool: pg.Pool;
   store: ObjectStore;
   clamd: ClamdConfig;
-  /** For tests: a shorter wait for the bytes, a smaller pipeline, fewer scan attempts. */
+  /** For tests: shorter waits, a smaller pipeline, fewer scan attempts. */
   uploadTtlMs?: number;
+  receiveTimeoutMs?: number;
   maxInProgress?: number;
   scanAttempts?: number;
 }
@@ -70,9 +73,15 @@ type VersionRow = Selectable<Versions>;
 const SYSTEM: AuditActor = { userId: null, name: null, email: null, role: 'system' };
 const objectKey = (organizationId: string, versionId: string) => `${organizationId}/${versionId}`;
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
+// Identifiers only: a file name or content never reaches the logs.
+const logIntegrity = (organizationId: string, versionId: string) => console.error(`document integrity_mismatch organization=${organizationId} version=${versionId}`);
 
 /** The job that redoes a failed stage, by stage; later stages add theirs with their pipeline (T13). */
 const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = { scan: { state: 'scanning', kind: SCAN_JOB } };
+/** Failures a retry cannot fix (DOC-D3): the stored bytes are not the received ones, or clamd's limit. */
+const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded']);
+const retryable = (v: Pick<VersionRow, 'state' | 'failed_stage' | 'failure_code'>) =>
+  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !FINAL_FAILURES.has(v.failure_code ?? '');
 
 function versionView(v: VersionRow, names: ReadonlyMap<string, string>): VersionView {
   const state = v.state as VersionState;
@@ -90,7 +99,7 @@ function versionView(v: VersionRow, names: ReadonlyMap<string, string>): Version
     createdAt: v.created_at.toISOString(),
     uploadedAt: iso(v.uploaded_at),
     downloadable: v.promoted_at !== null,
-    retryable: state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined,
+    retryable: retryable(v),
   };
 }
 
@@ -109,10 +118,12 @@ export function createDocuments(options: DocumentsOptions) {
   const db: Kysely<DocumentsDB> = schemaDb<DocumentsDB>(options.pool, 'documents');
   const { store, clamd } = options;
   const ttlMs = options.uploadTtlMs ?? UPLOAD_TTL_MS;
+  const receiveTimeoutMs = options.receiveTimeoutMs ?? RECEIVE_TIMEOUT_MS;
   const maxInProgress = options.maxInProgress ?? MAX_IN_PROGRESS;
   const scanAttempts = options.scanAttempts;
 
-  const audit = (trx: Trx, organizationId: string, ctx: RequestContext | null, actor: AuditActor, action: (typeof actions)[keyof typeof actions], versionId: string, values: { old?: Record<string, string | number | null>; new?: Record<string, string | number | null> }) =>
+  type Values = Record<string, string | number | null>;
+  const audit = (trx: Trx, organizationId: string, ctx: RequestContext | null, actor: AuditActor, action: (typeof actions)[keyof typeof actions], versionId: string, values: { old?: Values; new?: Values } = {}) =>
     record(trx, {
       organizationId,
       actor,
@@ -131,37 +142,72 @@ export function createDocuments(options: DocumentsOptions) {
   }
 
   /**
-   * Moves a version out of `from` to `to` with the given columns, only if it is still in `from`:
-   * whoever finds it moved already (a retried job, a concurrent finisher) changes nothing.
+   * Moves a version out of `from` with the given columns, only if it is still in `from` and, with
+   * `owner`, still held by that receipt or job: whoever finds it moved already (a repeated delivery,
+   * an older job after «Retry», an expired receipt) changes nothing.
    */
-  const transition = (trx: Trx, versionId: string, from: VersionState, set: UpdateObject<DocumentsDB, 'versions'>) =>
-    trx
+  const transition = (trx: Trx, versionId: string, from: VersionState, set: UpdateObject<DocumentsDB, 'versions'>, owner: { receiveToken?: string; jobId?: string } = {}) => {
+    let query = trx
       .updateTable('versions')
       .set({ ...set, updated_at: sql<Date>`now()` })
       .where('id', '=', versionId)
-      .where('state', '=', from)
-      .returningAll()
-      .executeTakeFirst();
+      .where('state', '=', from);
+    if (owner.receiveToken !== undefined) query = query.where('receive_token', '=', owner.receiveToken);
+    if (owner.jobId !== undefined) query = query.where('active_job_id', '=', owner.jobId);
+    return query.returningAll().executeTakeFirst();
+  };
 
-  /** The version's failure on its stage, recorded once (a repeated delivery finds it moved). */
-  async function failVersion(organizationId: string, versionId: string, from: VersionState, stage: string, code: string): Promise<boolean> {
+  /**
+   * Admission to the pipeline (DOC-D5), for a new intent and for «Retry»: serialized per organization
+   * with a transaction lock, so concurrent requests never pass the limit together. An intent past its
+   * expiry no longer holds a place, even before its job fails it.
+   */
+  async function admitted(trx: Trx, organizationId: string): Promise<boolean> {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${`documents.intake:${organizationId}`}, 0))`.execute(trx);
+    const { busy } = await trx
+      .selectFrom('versions')
+      .select((eb) => eb.fn.countAll<string>().as('busy'))
+      .where('organization_id', '=', organizationId)
+      .where('state', 'in', [...IN_PROGRESS_STATES])
+      .where((w) => w.or([w('state', '<>', 'uploading'), w('upload_expires_at', '>', sql<Date>`now()`)]))
+      .executeTakeFirstOrThrow();
+    return Number(busy) < maxInProgress;
+  }
+
+  /** Queues `kind` for the version and makes it the one job whose outcome counts (DOC-D3). */
+  async function startJob(trx: Trx, organizationId: string, versionId: string, kind: string, retries: number): Promise<void> {
+    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, organizationId, subjectId: versionId, maxAttempts: kind === SCAN_JOB ? scanAttempts : undefined });
+    await trx.updateTable('versions').set({ active_job_id: job.id }).where('id', '=', versionId).execute();
+  }
+
+  /** Removes an upload's quarantined bytes; a failure is left to the expiry job, which cleans again. */
+  const dropQuarantine = (organizationId: string, versionId: string) => store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId)).catch(() => undefined);
+
+  /** A stored copy that does not match its hash (DOC-D1): logged by id and audited, never served. */
+  async function integrityFailed(organizationId: string, versionId: string): Promise<void> {
+    logIntegrity(organizationId, versionId);
+    await withTenant(db, organizationId, null, (trx) => audit(trx, organizationId, null, SYSTEM, actions.versionIntegrityFailed, versionId));
+  }
+
+  /** The version's failure on its stage, recorded once, for the job that still owns it. */
+  async function failVersion(organizationId: string, versionId: string, from: VersionState, stage: string, code: string, jobId?: string): Promise<boolean> {
     return withTenant(db, organizationId, null, async (trx) => {
-      const failed = await transition(trx, versionId, from, { state: 'failed', failure_code: code, failed_stage: stage });
+      const failed = await transition(trx, versionId, from, { state: 'failed', failure_code: code, failed_stage: stage, receive_token: null, receiving_since: null }, { jobId });
       if (failed) await audit(trx, organizationId, null, SYSTEM, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage, code } });
       return failed !== undefined;
     });
   }
 
-  /** The scan's outcome: clean (promoted, extraction queued) or rejected with its code. */
-  async function settleScan(organizationId: string, versionId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
+  /** The scan's outcome for the job that owns it: clean (promoted, extraction queued) or rejected. */
+  async function settleScan(organizationId: string, versionId: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
     await withTenant(db, organizationId, null, async (trx) => {
       if (outcome.clean) {
-        const clean = await transition(trx, versionId, 'scanning', { state: 'clean', promoted_at: sql<Date>`now()` });
+        const clean = await transition(trx, versionId, 'scanning', { state: 'clean', promoted_at: sql<Date>`now()` }, { jobId });
         if (!clean) return;
-        await enqueue(trx, { kind: EXTRACT_JOB, idempotencyKey: `${EXTRACT_JOB}:${versionId}:${clean.retries}`, organizationId, subjectId: versionId });
+        await startJob(trx, organizationId, versionId, EXTRACT_JOB, clean.retries);
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, { old: { state: 'scanning' }, new: { state: 'clean', sha256: clean.sha256 } });
       } else {
-        const rejected = await transition(trx, versionId, 'scanning', { state: 'rejected', rejection_code: outcome.code, rejection_detail: outcome.detail ?? null });
+        const rejected = await transition(trx, versionId, 'scanning', { state: 'rejected', rejection_code: outcome.code, rejection_detail: outcome.detail ?? null }, { jobId });
         if (!rejected) return;
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, {
           old: { state: 'scanning' },
@@ -169,7 +215,7 @@ export function createDocuments(options: DocumentsOptions) {
         });
       }
     });
-    // After the commit: a retry of this job deletes it again, which is harmless.
+    // After the commit: a repeated delivery deletes it again, which is harmless.
     await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
   }
 
@@ -196,15 +242,17 @@ export function createDocuments(options: DocumentsOptions) {
     return Buffer.concat(chunks);
   }
 
-  /** The scan job: hash again, clamd, the structural check, then promotion (DOC-D4, DOC-D8). */
-  async function runScan(organizationId: string, versionId: string, signal: AbortSignal): Promise<void> {
+  /** The scan job: hash again, clamd, the structural check, then promotion of those very bytes (DOC-D4, DOC-D8). */
+  async function runScan(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').selectAll().where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    // Already settled by an earlier delivery: only the quarantine copy may be left to remove.
+    // Settled already: only the quarantine copy may be left to remove (kept while failed, for «Retry»).
     if (version.state !== 'scanning') {
       if (version.state !== 'failed') await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId), { signal });
       return;
     }
+    // Another job owns the version now (a «Retry» after this one failed): its outcome counts, not this one.
+    if (version.active_job_id !== jobId) return;
     const bytes = await quarantined(organizationId, version, signal);
     if (!bytes) throw new JobError('object_missing', false);
     if (bytes.length !== Number(version.size_bytes) || createHash('sha256').update(bytes).digest('hex') !== version.sha256) {
@@ -218,65 +266,98 @@ export function createDocuments(options: DocumentsOptions) {
       if (error instanceof ScanError) throw new JobError(error.code, error.code === 'scan_unavailable' || error.code === 'scan_incomplete');
       throw error;
     }
-    if (!verdict.clean) return settleScan(organizationId, versionId, { clean: false, code: 'malware', detail: verdict.signature });
+    if (!verdict.clean) return settleScan(organizationId, versionId, jobId, { clean: false, code: 'malware', detail: verdict.signature });
 
     try {
       await runIsolated(INSPECT_TASK, { format: version.format, bytes }, INSPECT_LIMITS, signal);
     } catch (error) {
       if (!(error instanceof IsolateError)) throw error;
-      if (REFUSAL.test(error.code)) return settleScan(organizationId, versionId, { clean: false, code: error.code });
+      if (REFUSAL.test(error.code)) return settleScan(organizationId, versionId, jobId, { clean: false, code: error.code });
       // A file that exhausts the check's memory or time is refused, never let through.
-      if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout') return settleScan(organizationId, versionId, { clean: false, code: 'inspection_limits' });
+      if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout') return settleScan(organizationId, versionId, jobId, { clean: false, code: 'inspection_limits' });
       throw new JobError(error.code, true);
     }
 
-    // The copy overwrites the same key on a retry; the state changes only once.
-    await store.copy({ bucket: QUARANTINE_BUCKET, key: objectKey(organizationId, versionId) }, { bucket: DOCUMENTS_BUCKET, key: objectKey(organizationId, versionId) }, { signal });
-    await settleScan(organizationId, versionId, { clean: true });
+    // The bytes analysed here are the ones promoted: never a copy of a key that may have changed since.
+    await store.put(DOCUMENTS_BUCKET, objectKey(organizationId, versionId), bytes, { size: bytes.length, signal });
+    await settleScan(organizationId, versionId, jobId, { clean: true });
   }
 
   const scanKind: JobKind = {
     async run(job, signal) {
-      if (job.organizationId && job.subjectId) await runScan(job.organizationId, job.subjectId, signal);
+      if (job.organizationId && job.subjectId) await runScan(job.organizationId, job.subjectId, job.id, signal);
     },
     // Attempts spent, a definitive failure or a last lease that expired: the version shows it,
-    // keeping its quarantined bytes for «Retry».
+    // keeping its quarantined bytes for «Retry». Only for the job that still owns the version.
     async onFailure(job) {
-      if (job.organizationId && job.subjectId) await failVersion(job.organizationId, job.subjectId, 'scanning', 'scan', job.code);
+      if (job.organizationId && job.subjectId) await failVersion(job.organizationId, job.subjectId, 'scanning', 'scan', job.code, job.id);
     },
   };
 
-  /** Fails an upload whose bytes did not arrive in time, and drops whatever part of them storage kept. */
+  /**
+   * The expiry of an upload (DOC-D2), idempotent: an intent whose bytes never started arriving fails
+   * as `upload_expired`; a receipt in course is waited for until its own deadline, and one past it
+   * fails as `upload_interrupted`; a version that already failed its upload only has its quarantine
+   * cleaned again. Waiting is a new job due at the deadline, never a held one.
+   */
   async function expireUpload(organizationId: string, versionId: string): Promise<void> {
-    const expired = await withTenant(db, organizationId, null, async (trx) => {
-      const row = await trx.selectFrom('versions').select(['state', 'upload_expires_at']).where('id', '=', versionId).executeTakeFirst();
-      if (row?.state !== 'uploading') return false;
-      // The job is due at the expiry; a clock that runs behind the database's tries again shortly.
-      if (row.upload_expires_at.getTime() > Date.now()) throw new JobError('not_expired', true);
-      const failed = await transition(trx, versionId, 'uploading', { state: 'failed', failure_code: 'upload_expired', failed_stage: 'upload' });
-      if (failed) await audit(trx, organizationId, null, SYSTEM, actions.versionFailed, versionId, { old: { state: 'uploading' }, new: { state: 'failed', stage: 'upload', code: 'upload_expired' } });
-      return failed !== undefined;
+    const cleanup = await withTenant(db, organizationId, null, async (trx) => {
+      // Due or not by the database's clock, the one the queue's run_after uses.
+      const row = await trx
+        .selectFrom('versions')
+        .selectAll()
+        .select([
+          sql<boolean>`upload_expires_at <= now()`.as('expired'),
+          sql<boolean>`receiving_since + ${receiveTimeoutMs}::int * interval '1 millisecond' <= now()`.as('stalled'),
+        ])
+        .where('id', '=', versionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return false;
+      const fail = async (from: 'uploading' | 'receiving', code: string) => {
+        await transition(trx, versionId, from, { state: 'failed', failure_code: code, failed_stage: 'upload', receive_token: null, receiving_since: null });
+        await audit(trx, organizationId, null, SYSTEM, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code } });
+        return true;
+      };
+      const later = (at: Date, key: string) =>
+        enqueue(trx, { kind: UPLOAD_EXPIRY_JOB, idempotencyKey: `${UPLOAD_EXPIRY_JOB}:${versionId}:${key}`, organizationId, subjectId: versionId, runAfter: at }).then(() => false);
+      if (row.state === 'uploading') {
+        return row.expired ? fail('uploading', 'upload_expired') : later(row.upload_expires_at, `${row.upload_expires_at.getTime()}`);
+      }
+      if (row.state === 'receiving' && row.receiving_since !== null) {
+        return row.stalled ? fail('receiving', 'upload_interrupted') : later(new Date(row.receiving_since.getTime() + receiveTimeoutMs), row.receive_token ?? '');
+      }
+      return row.state === 'failed' && row.failed_stage === 'upload';
     });
-    if (expired) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
+    if (cleanup) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
   }
 
   const expiryKind: JobKind = {
     async run(job) {
       if (job.organizationId && job.subjectId) await expireUpload(job.organizationId, job.subjectId);
     },
+    // The expiry itself failed for good: nothing may wait for it, so an upload still open fails.
     async onFailure(job) {
-      if (job.organizationId && job.subjectId) await failVersion(job.organizationId, job.subjectId, 'uploading', 'upload', 'upload_expired');
+      if (!job.organizationId || !job.subjectId) return;
+      for (const from of ['uploading', 'receiving'] as const) await failVersion(job.organizationId, job.subjectId, from, 'upload', 'upload_expired');
     },
   };
+
+  /** Ends a receipt that did not finish: the version fails its upload with `code`, audited, and its quarantine goes. */
+  async function failReceipt(actor: Actor, organizationId: string, versionId: string, token: string, code: string, ctx: RequestContext): Promise<void> {
+    await withTenant(db, organizationId, actor.userId, async (trx) => {
+      const failed = await transition(trx, versionId, 'receiving', { state: 'failed', failure_code: code, failed_stage: 'upload', receive_token: null, receiving_since: null }, { receiveToken: token });
+      if (failed) await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code } });
+    });
+    await dropQuarantine(organizationId, versionId);
+  }
 
   return {
     // ----- Commands -----
 
     /**
      * Step one of an upload (DOC-D2): records the coming version (a new document, or the next version
-     * of `documentId`) in `uploading` and schedules its expiry. Refused when the organization already
-     * has MAX_IN_PROGRESS versions in the pipeline (DOC-D5); the check and the insert are serialized
-     * per organization, so concurrent intents never pass the limit together.
+     * of `documentId`) in `uploading` and schedules its expiry, once admitted (DOC-D5).
      */
     async createUpload(
       actor: Actor,
@@ -287,17 +368,7 @@ export function createDocuments(options: DocumentsOptions) {
       if (!format) return 'unsupported_format';
       if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_UPLOAD_BYTES) return 'file_too_large';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        await sql`select pg_advisory_xact_lock(hashtextextended(${`documents.intake:${organizationId}`}, 0))`.execute(trx);
-        const { busy } = await trx
-          .selectFrom('versions')
-          .select((eb) => eb.fn.countAll<string>().as('busy'))
-          .where('organization_id', '=', organizationId)
-          .where('state', 'in', [...IN_PROGRESS_STATES])
-          // An intent past its expiry no longer holds a place, even before its job fails it.
-          .where((w) => w.or([w('state', '<>', 'uploading'), w('upload_expires_at', '>', sql<Date>`now()`)]))
-          .executeTakeFirstOrThrow();
-        if (Number(busy) >= maxInProgress) return 'uploads_busy';
-
+        if (!(await admitted(trx, organizationId))) return 'uploads_busy';
         let documentId = input.documentId;
         let number = 1;
         if (documentId) {
@@ -333,9 +404,11 @@ export function createDocuments(options: DocumentsOptions) {
     },
 
     /**
-     * Step two (DOC-D2): streams the bytes of the actor's own intent into quarantine while counting,
-     * hashing and sniffing them, then moves the version to `scanning` and queues the scan, in one
-     * transaction with its audit event. Nothing reads the bytes until the scan promotes them.
+     * Step two (DOC-D2): the actor's own intent is first reserved for this one PUT (`receiving`, with a
+     * token), so a second PUT gets `conflict`; then the bytes stream into quarantine while they are
+     * counted, hashed and sniffed. A receipt that ends whole moves the version to `scanning` and
+     * queues the scan with its audit event, even if the intent's hour ran out meanwhile; one that is
+     * refused, cut or not stored fails the upload with its code, audited, and leaves nothing behind.
      */
     async receiveUpload(
       actor: Actor,
@@ -343,55 +416,72 @@ export function createDocuments(options: DocumentsOptions) {
       versionId: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format'> {
-      const version = await withTenant(db, organizationId, actor.userId, (trx) =>
-        trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('uploaded_by', '=', actor.userId).executeTakeFirst(),
-      );
-      if (!version) return 'not_found';
-      const expired = version.state === 'uploading' ? version.upload_expires_at.getTime() <= Date.now() : version.failed_stage === 'upload';
-      if (expired) return 'upload_expired';
-      // The bytes already arrived: a version is received once.
-      if (version.state !== 'uploading') return 'conflict';
-      if (!body) return 'size_mismatch';
-      const intake = intakeStream(Number(version.size_bytes), version.format as DocumentFormat);
+    ): Promise<'done' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format' | 'upload_interrupted' | 'storage_unavailable'> {
+      const token = randomUUID();
+      const reserved = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const version = await trx
+          .selectFrom('versions')
+          .selectAll()
+          .select(sql<boolean>`upload_expires_at <= now()`.as('expired'))
+          .where('id', '=', versionId)
+          .where('uploaded_by', '=', actor.userId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!version) return 'not_found' as const;
+        if (version.state === 'failed' && version.failure_code === 'upload_expired') return 'upload_expired' as const;
+        if (version.state !== 'uploading') return 'conflict' as const;
+        if (version.expired) return 'upload_expired' as const;
+        await transition(trx, versionId, 'uploading', { state: 'receiving', receive_token: token, receiving_since: sql<Date>`now()` });
+        return version;
+      });
+      if (typeof reserved === 'string') return reserved;
+      const size = Number(reserved.size_bytes);
+      if (!body) {
+        await failReceipt(actor, organizationId, versionId, token, 'size_mismatch', ctx);
+        return 'size_mismatch';
+      }
+      const intake = intakeStream(size, reserved.format as DocumentFormat);
       try {
-        await store.put(QUARANTINE_BUCKET, objectKey(organizationId, versionId), body.pipeThrough(intake.stream), { size: Number(version.size_bytes) });
+        await store.put(QUARANTINE_BUCKET, objectKey(organizationId, versionId), body.pipeThrough(intake.stream), { size, signal: AbortSignal.timeout(receiveTimeoutMs) });
       } catch (error) {
-        const refused = intake.refusal();
-        if (refused) return refused.code;
-        throw error;
+        const code = intake.refusal()?.code ?? (error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
+        await failReceipt(actor, organizationId, versionId, token, code, ctx);
+        return code;
       }
       const sha256 = intake.digest();
-      return withTenant(db, organizationId, actor.userId, async (trx) => {
-        // Only one arrival counts, and only within the intent's time.
-        const arrived = await trx
-          .updateTable('versions')
-          .set({ state: 'scanning', sha256, uploaded_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
-          .where('id', '=', versionId)
-          .where('state', '=', 'uploading')
-          .where('upload_expires_at', '>', sql<Date>`now()`)
-          .returningAll()
-          .executeTakeFirst();
-        if (!arrived) return 'upload_expired';
-        await trx.updateTable('documents').set({ updated_at: sql<Date>`now()` }).where('id', '=', arrived.document_id).execute();
-        await enqueue(trx, { kind: SCAN_JOB, idempotencyKey: `${SCAN_JOB}:${versionId}:0`, organizationId, subjectId: versionId, maxAttempts: scanAttempts });
+      const arrived = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const version = await transition(trx, versionId, 'receiving', { state: 'scanning', sha256, uploaded_at: sql<Date>`now()`, receive_token: null, receiving_since: null }, { receiveToken: token });
+        if (!version) return false;
+        await trx.updateTable('documents').set({ updated_at: sql<Date>`now()` }).where('id', '=', version.document_id).execute();
+        await startJob(trx, organizationId, versionId, SCAN_JOB, 0);
         await audit(trx, organizationId, ctx, actor, actions.versionUploaded, versionId, {
-          new: { document_id: arrived.document_id, number: arrived.number, file_name: arrived.file_name, size_bytes: Number(arrived.size_bytes), sha256 },
+          new: { document_id: version.document_id, number: version.number, file_name: version.file_name, size_bytes: size, sha256 },
         });
-        return 'done';
+        return true;
       });
+      if (arrived) return 'done';
+      // The expiry ended this receipt (past its deadline) while the bytes were on their way.
+      await dropQuarantine(organizationId, versionId);
+      return 'upload_expired';
     },
 
-    /** «Retry» (DOC-D3): queues the failed stage again for a version whose stage can be redone, audited. */
-    async retryVersion(actor: Actor, organizationId: string, documentId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_retryable'> {
+    /**
+     * «Retry» (DOC-D3): queues the failed stage again for a version a retry can help, once admitted to
+     * the pipeline like a new upload (DOC-D5), audited.
+     */
+    async retryVersion(actor: Actor, organizationId: string, documentId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_retryable' | 'uploads_busy'> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        const version = await trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('document_id', '=', documentId).forUpdate().executeTakeFirst();
-        if (!version) return 'not_found';
-        const redo = version.state === 'failed' && version.failed_stage !== null ? RETRY[version.failed_stage] : undefined;
+        const exists = await trx.selectFrom('versions').select('id').where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst();
+        if (!exists) return 'not_found';
+        // The admission lock first, then the row: the order createUpload takes them in.
+        const open = await admitted(trx, organizationId);
+        const version = await trx.selectFrom('versions').selectAll().where('id', '=', versionId).forUpdate().executeTakeFirstOrThrow();
+        const redo = retryable(version) ? RETRY[version.failed_stage as string] : undefined;
         if (!redo) return 'not_retryable';
+        if (!open) return 'uploads_busy';
         const retries = version.retries + 1;
         await transition(trx, versionId, 'failed', { state: redo.state, failure_code: null, failed_stage: null, retries });
-        await enqueue(trx, { kind: redo.kind, idempotencyKey: `${redo.kind}:${versionId}:${retries}`, organizationId, subjectId: versionId, maxAttempts: redo.kind === SCAN_JOB ? scanAttempts : undefined });
+        await startJob(trx, organizationId, versionId, redo.kind, retries);
         await audit(trx, organizationId, ctx, actor, actions.versionRetried, versionId, {
           old: { state: 'failed', stage: version.failed_stage, code: version.failure_code },
           new: { state: redo.state, retries },
@@ -404,29 +494,42 @@ export function createDocuments(options: DocumentsOptions) {
 
     /**
      * A version's bytes for a download or a parser (DOC-D4): only from the documents bucket, only once
-     * promoted, and verified against its hash and size as they stream (DOC-D1).
+     * promoted, and verified against its hash and size as they stream (DOC-D1). A download names its
+     * reader, and is audited before a byte leaves (who, which version, when); a parser passes null.
+     * A stored copy of another size is refused before anything is sent.
      */
     async openVersion(
       organizationId: string,
-      userId: string | null,
+      reader: { actor: Actor; ctx: RequestContext } | null,
       documentId: string,
       versionId: string,
-    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'not_found' | 'not_available'> {
-      const version = await withTenant(db, organizationId, userId, (trx) =>
+    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'not_found' | 'not_available' | 'integrity_mismatch'> {
+      const version = await withTenant(db, organizationId, reader?.actor.userId ?? null, (trx) =>
         trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst(),
       );
       if (!version) return 'not_found';
       // Promoted means clean: a later stage may fail (extraction) without changing that.
       if (version.promoted_at === null || version.sha256 === null) return 'not_available';
-      const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, versionId));
-      if (!object) throw Object.assign(new Error('a promoted version is missing from storage'), { code: 'integrity_mismatch' });
       const size = Number(version.size_bytes);
-      return { fileName: version.file_name, format: version.format as DocumentFormat, size, body: verifiedStream(object.body, version.sha256, size) };
+      const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, versionId));
+      if (!object || (object.size !== null && object.size !== size)) {
+        await object?.body.cancel().catch(() => undefined);
+        await integrityFailed(organizationId, versionId);
+        return 'integrity_mismatch';
+      }
+      if (reader) {
+        await withTenant(db, organizationId, reader.actor.userId, (trx) =>
+          audit(trx, organizationId, reader.ctx, reader.actor, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } }),
+        );
+      }
+      const body = verifiedStream(object.body, version.sha256, size, () => void integrityFailed(organizationId, versionId).catch(() => undefined));
+      return { fileName: version.file_name, format: version.format as DocumentFormat, size, body };
     },
 
     /**
-     * The library: documents newest first with their latest version, filtered by text in the name,
-     * with a total and a cursor over (created_at, id) (DOC-D6).
+     * The library: documents newest first with their latest version and how many they have, filtered
+     * by text in the name, with a total and a cursor over (created_at, id) (DOC-D6). Only the latest
+     * version of each shown document is read.
      */
     async listDocuments(organizationId: string, userId: string, filters: { q?: string }, page: { cursor?: string; limit?: number } = {}): Promise<Page<DocumentSummary> | 'invalid'> {
       const limit = page.limit ?? 50;
@@ -444,12 +547,15 @@ export function createDocuments(options: DocumentsOptions) {
         }
         const docs = await rows.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit + 1).execute();
         const shown = docs.slice(0, limit);
-        const versions = shown.length === 0 ? [] : await trx.selectFrom('versions').selectAll().where('document_id', 'in', shown.map((d) => d.id)).orderBy('number', 'desc').execute();
-        const names = await namesOf(trx, versions);
+        const ids = shown.map((d) => d.id);
+        const latest = ids.length === 0 ? [] : await trx.selectFrom('versions').selectAll().where('document_id', 'in', ids).distinctOn('document_id').orderBy('document_id').orderBy('number', 'desc').execute();
+        const counts =
+          ids.length === 0 ? [] : await trx.selectFrom('versions').select(['document_id', (eb) => eb.fn.countAll<string>().as('n')]).where('document_id', 'in', ids).groupBy('document_id').execute();
+        const names = await namesOf(trx, latest);
         const items: DocumentSummary[] = shown.flatMap((d) => {
-          const own = versions.filter((v) => v.document_id === d.id);
-          const latest = own[0];
-          return latest ? [{ id: d.id, name: d.name, createdAt: d.created_at.toISOString(), updatedAt: d.updated_at.toISOString(), versions: own.length, latest: versionView(latest, names) }] : [];
+          const version = latest.find((v) => v.document_id === d.id);
+          const versions = Number(counts.find((c) => c.document_id === d.id)?.n ?? 0);
+          return version ? [{ id: d.id, name: d.name, createdAt: d.created_at.toISOString(), updatedAt: d.updated_at.toISOString(), versions, latest: versionView(version, names) }] : [];
         });
         return { items, total: Number(total), nextCursor: docs.length > limit && shown.length > 0 ? cursorOf(shown.at(-1) as { created_at: Date; id: string }) : null };
       });

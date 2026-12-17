@@ -23,6 +23,7 @@ export interface Documents {
 }
 
 export interface Versions {
+  active_job_id: string | null;
   created_at: Generated<Timestamp>;
   document_id: string;
   failed_stage: string | null;
@@ -33,6 +34,8 @@ export interface Versions {
   number: number;
   organization_id: string;
   promoted_at: Timestamp | null;
+  receive_token: string | null;
+  receiving_since: Timestamp | null;
   rejection_code: string | null;
   rejection_detail: string | null;
   retries: Generated<number>;

@@ -18,11 +18,12 @@ export function formatOf(fileName: string): DocumentFormat | undefined {
 }
 
 /**
- * Who reads the library and who adds to it (DOC-D7): every role reads, the read-only auditor never
- * uploads or retries.
+ * Who reads the library and who adds to it (DOC-D7): the GMP roles read (review, approval and the
+ * read-only audit), review and approval upload and retry. Administration manages people and never
+ * reads documents (Annex 11: administration apart from GMP content).
  */
-export const DOCUMENT_READERS: readonly Role[] = ['org_admin', 'auditor', 'qa_reviewer', 'qa_approver'];
-export const DOCUMENT_WRITERS: readonly Role[] = ['org_admin', 'qa_reviewer', 'qa_approver'];
+export const DOCUMENT_READERS: readonly Role[] = ['auditor', 'qa_reviewer', 'qa_approver'];
+export const DOCUMENT_WRITERS: readonly Role[] = ['qa_reviewer', 'qa_approver'];
 
 /** A file's name as the library shows it: one line, NFC, without path separators or control characters. */
 export const fileName = z
@@ -65,6 +66,7 @@ export const documentsQuery = z.strictObject({
  */
 export const VERSION_STATES = [
   'uploading',
+  'receiving',
   'scanning',
   'rejected',
   'clean',
@@ -77,8 +79,12 @@ export const VERSION_STATES = [
 ] as const;
 export type VersionState = (typeof VERSION_STATES)[number];
 
-/** States in which the pipeline still has work to do: the page keeps polling while one is shown. */
-export const IN_PROGRESS_STATES: readonly VersionState[] = ['uploading', 'scanning', 'clean', 'extracting', 'indexing'];
+/**
+ * States the pipeline is moving forward (DOC-D5): they count against the organization's limit and the
+ * pages poll while one is shown. `clean` waits for the extraction of T13, which nothing runs yet, so
+ * it neither counts nor is polled until then.
+ */
+export const IN_PROGRESS_STATES: readonly VersionState[] = ['uploading', 'receiving', 'scanning', 'extracting', 'indexing'];
 
 export type VersionView = {
   id: string;
@@ -120,5 +126,13 @@ export type DocumentErrorCode =
   | 'upload_expired'
   | 'uploads_busy'
   | 'not_available'
-  | 'not_retryable';
+  | 'not_retryable'
+  /** Another PUT is already receiving this version's bytes. */
+  | 'conflict'
+  /** The bytes did not arrive whole: the connection was cut. */
+  | 'upload_interrupted'
+  /** Storage did not take the bytes: upload the file again later. */
+  | 'storage_unavailable'
+  /** The stored copy does not match its hash; nothing is served. */
+  | 'integrity_mismatch';
 export type DocumentErrorResponse = { error: DocumentErrorCode };
