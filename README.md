@@ -31,6 +31,10 @@ pnpm check           # lint + typecheck + test + guardians + db:types:check + te
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
 
+## Despliegue
+
+Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La configuración está en `Dockerfile`, `railway.json` e `infra/clamav/`; el procedimiento, las variables, las migraciones y la parada ordenada, en [docs/guides/deploy.md](docs/guides/deploy.md). La CI (`.github/workflows/ci.yml`) ejecuta `pnpm check` contra un Supabase local.
+
 ## Propietarios y guardianes
 
 `owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0011). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.

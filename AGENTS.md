@@ -18,6 +18,12 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.
 
+## Deploy and CI
+
+- Railway services `app` (`Dockerfile`, `railway.json`) and `clamav` (`infra/clamav/`); read [docs/guides/deploy.md](docs/guides/deploy.md) before changing them. Base images and GitHub Actions are pinned by digest or SHA; update the pin and its version comment together.
+- Migrations are an explicit `supabase db push` before deploying, never applied at app start.
+- `.github/workflows/ci.yml` runs `pnpm check` in one job without secrets; do not add jobs or triggers without the owner's approval.
+
 ## Code
 
 - Workspace: `apps/server` (Hono on `@hono/node-server`), `apps/web`, `packages/contracts`.

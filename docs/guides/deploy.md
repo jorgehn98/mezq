@@ -1,0 +1,93 @@
+# Despliegue en Railway
+
+Cómo se despliega Mezq V1 (decisión [0001](../decisions/0001-platform-supabase-railway-eu.md)): un proyecto de Railway Pro en la región `EU West Metal` (Ámsterdam, identificador `europe-west4-drams3a`) con dos servicios en la red privada, y Supabase Pro en Frankfurt (`eu-central-1`) para Postgres, Auth y Storage. Esta guía describe la configuración versionada; todavía no hay nada creado en Railway ni en el Supabase alojado.
+
+## Servicios
+
+| Servicio | Configuración | Imagen | Exposición |
+| --- | --- | --- | --- |
+| `app` | `railway.json` (raíz) | `Dockerfile` (raíz) | Dominio público; sirve la web y `/api` en el mismo origen |
+| `clamav` | `infra/clamav/railway.json` | `infra/clamav/Dockerfile` | Sin dominio público; solo `clamav.railway.internal:3310` |
+
+Los dos servicios salen del mismo repositorio. En Railway, cada servicio se conecta al repo y en *Settings → Config-as-code* se indica la ruta de su fichero: `/railway.json` para `app` y `/infra/clamav/railway.json` para `clamav`. Ambos construyen con la raíz del repo como contexto, por eso los `COPY` usan rutas desde la raíz. La región va fijada en `multiRegionConfig` de cada fichero; si se cambia en el panel, el fichero vuelve a imponerla en el siguiente despliegue.
+
+`clamav` solo se redespliega cuando cambia `infra/clamav/**` (`watchPatterns`). El servicio debe llamarse exactamente `clamav` para que su nombre DNS privado sea `clamav.railway.internal`.
+
+## Variables del servicio `app`
+
+| Variable | Valor |
+| --- | --- |
+| `MEZQ_APP_DATABASE_URL` | Conexión del rol `mezq_app` a través del pooler de Supabase en modo transacción (puerto 6543, usuario `mezq_app.<project-ref>`). Es el mismo modo con el que los tests de aislamiento pasan por el pooler local (54329). Obligatoria: sin ella el contenedor no arranca. |
+| `PORT` | La inyecta Railway. No se fija a mano. |
+
+`NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL` o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
+
+La contraseña de `mezq_app` en el proyecto alojado se fija con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
+
+## Migraciones
+
+Las migraciones no se aplican al arrancar la app. Son un paso previo, explícito, que se ejecuta desde el equipo del responsable antes de desplegar un cambio que las necesite:
+
+```sh
+supabase link --project-ref <project-ref>   # una vez por equipo
+supabase db push --dry-run                  # revisar qué se aplicará
+supabase db push
+```
+
+Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
+
+## Health checks
+
+- `GET /api/health`: liveness. Responde 200 `{"status":"ok"}` mientras el proceso atiende peticiones; no consulta la base.
+- `GET /api/health/ready`: readiness. Responde 200 si la base contesta a `select 1` en menos de 2 s, y 503 `{"status":"unavailable"}` si no. No expone versiones ni detalles del error.
+
+Railway usa la readiness (`healthcheckPath`) para decidir si un despliegue nuevo recibe tráfico; si no pasa en 60 s, el despliegue anterior sigue activo. Railway solo la consulta al desplegar, no de forma continua.
+
+## Parada ordenada
+
+Al redesplegar, Railway envía SIGTERM al despliegue anterior y SIGKILL `drainingSeconds` (30) después. El contenedor arranca `node` directamente, sin pnpm, para que la señal llegue al servidor (`apps/server/src/main.ts`):
+
+1. Deja de aceptar conexiones y cierra las keep-alive ociosas.
+2. Espera hasta 20 s a las peticiones en curso; las que sigan abiertas al vencer el límite se cortan.
+3. Cierra el pool de la base y sale con código 0. Si algo se queda colgado, sale con código 1 a los 25 s, antes del SIGKILL.
+
+## ClamAV
+
+Imagen oficial `clamav/clamav` fijada por versión y digest en `infra/clamav/Dockerfile`, con un `clamd.conf` propio: TCP en el puerto 3310 sobre IPv4 e IPv6 (la DNS privada de Railway devuelve IPv6, y también IPv4 en los entornos creados desde octubre de 2025), logs a stderr sin registrar los resultados limpios, y `ConcurrentDatabaseReload no` para no tener dos bases de firmas en memoria durante una recarga. Freshclam, incluido en la imagen, actualiza las firmas en segundo plano.
+
+Medido en local con la imagen fijada: unos 955 MiB estables y un pico de 1,6 GiB durante la primera actualización de firmas. El servicio necesita por tanto un límite de memoria de 2 GB; si el pico se acerca a ese límite tras una actualización de ClamAV, hay que escalarlo antes de desplegar.
+
+Sin volumen, cada arranque parte de las firmas que trae la imagen y freshclam descarga solo el diferencial del día. Si los reinicios se vuelven frecuentes, conviene montar un volumen en `/var/lib/clamav` para no repetir descargas.
+
+Para actualizar ClamAV:
+
+1. Elegir el tag nuevo en Docker Hub (por ejemplo `1.5.6`) y obtener su digest.
+2. Cambiar `FROM` en `infra/clamav/Dockerfile`.
+3. Probarlo en local como se indica abajo, incluida la memoria.
+
+## Verificación local
+
+Con el Supabase local en marcha (`pnpm db:start`):
+
+```sh
+docker build -t mezq-app .
+docker run --rm --name mezq-app --network host -e PORT=3000 \
+  -e MEZQ_APP_DATABASE_URL=postgresql://mezq_app:mezq_app_local@127.0.0.1:54322/postgres mezq-app
+curl -i localhost:3000/api/health/ready   # 200 con la base arriba
+docker stop mezq-app                       # el log termina en "stopped" y el código de salida es 0
+```
+
+ClamAV:
+
+```sh
+docker build -f infra/clamav/Dockerfile -t mezq-clamav .
+docker run --rm -p 127.0.0.1:3310:3310 mezq-clamav
+# cuando el log diga "socket found, clamd started":
+printf 'zPING\0' | nc 127.0.0.1 3310       # PONG
+```
+
+La prueba de EICAR por `INSTREAM` llega con la integración del antimalware (E2).
+
+## CI
+
+`.github/workflows/ci.yml` tiene un único job sin secretos y con permiso `contents: read`. Se dispara al abrir, reabrir o marcar como listo un PR, con cada commit nuevo de un PR que no sea borrador y con cada push a `main`. Instala con `pnpm install --frozen-lockfile`, arranca el Supabase local con la CLI 3.6.0 y ejecuta `pnpm check`. Las acciones van fijadas por SHA; para actualizarlas hay que cambiar el SHA y el comentario con la versión a la vez.

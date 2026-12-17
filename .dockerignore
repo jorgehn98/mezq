@@ -1,0 +1,23 @@
+# Only what the Dockerfile copies is needed; everything else stays out of the build context.
+**/node_modules
+**/dist
+**/.react-router
+**/.env
+**/.env.*
+.git
+.github
+.engram
+work
+worktrees
+coverage
+docs
+infra
+scripts
+supabase
+tools
+*.md
+
+# Tests and their helpers are not part of the image.
+**/*.test.ts
+**/testing
+apps/web/test
