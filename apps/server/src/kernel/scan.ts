@@ -6,8 +6,10 @@ import { once } from 'node:events';
  * in chunks, each preceded by its length (4 bytes, big-endian), and a zero length ends them.
  *
  * It fails closed: a verdict counts only after the whole content and the closing zero length were
- * sent, and only clamd's explicit `OK` is clean. An error, a lost connection, a source that fails or
- * stalls, or the deadline throw ScanError, never a clean result.
+ * sent, and only clamd's explicit `OK` is clean. Any answer that arrives before the closing zero
+ * length was sent voids a clean verdict. An error, a lost connection, a source that fails or
+ * stalls, or the deadline throw ScanError, never a clean result; a source left unfinished is
+ * cancelled (a ReadableStream through its reader, which also frees a fetch body's connection).
  *
  * What clamd itself reports depends on infra/clamav/clamd.conf. Verified with ClamAV 1.5.5: content
  * past StreamMaxLength is cut with an error; archives nested past MaxRecursion, holding more than
@@ -68,16 +70,43 @@ export function parseReply(reply: string): ScanVerdict {
 /** Marks a failure of the content's source, as opposed to the connection. */
 class SourceFailed extends Error {}
 
+/** The content's chunks, and how to stop the source when the scan ends before it does. */
+interface Source {
+  next(): Promise<IteratorResult<Uint8Array>>;
+  cancel(): void;
+}
+
+function sourceOf(content: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | Uint8Array): Source {
+  if (content instanceof Uint8Array) {
+    let sent = false;
+    return { next: () => Promise.resolve(sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: content })), cancel: () => undefined };
+  }
+  if (content instanceof ReadableStream) {
+    // Through the reader: cancelling it ends a read that is still waiting, which an iterator's
+    // return() would only queue behind.
+    const reader = content.getReader();
+    return {
+      next: () => reader.read() as Promise<IteratorResult<Uint8Array>>,
+      cancel: () => void reader.cancel().catch(() => undefined),
+    };
+  }
+  const iterator = content[Symbol.asyncIterator]();
+  return { next: () => iterator.next(), cancel: () => void Promise.resolve(iterator.return?.()).catch(() => undefined) };
+}
+
 /** Scans `content`, streamed as it arrives; the caller keeps its own copy of the bytes. */
-export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array> | Uint8Array): Promise<ScanVerdict> {
-  const source: Iterator<Uint8Array> | AsyncIterator<Uint8Array> =
-    content instanceof Uint8Array ? [content][Symbol.iterator]() : content[Symbol.asyncIterator]();
+export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | Uint8Array): Promise<ScanVerdict> {
+  const source = sourceOf(content);
   const socket = connect({ host: clamd.host, port: clamd.port });
   socket.on('error', () => undefined);
   let reply = '';
+  // Set once the closing zero length was written; an answer before it voids a clean verdict.
+  let finished = false;
+  let early = false;
   // The answer ends with NUL (the z- form of the command); clamd closes the connection after it.
   const answered = new Promise<void>((resolve) => {
     socket.on('data', (chunk: Buffer) => {
+      if (!finished) early = true;
       reply += chunk.toString('latin1');
       if (reply.includes('\0')) resolve();
     });
@@ -116,6 +145,7 @@ export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array
     }
     drained = true;
     await send(socket, Buffer.alloc(4));
+    finished = true;
   }
 
   try {
@@ -132,12 +162,14 @@ export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array
     }
     await within(answered);
     if (!reply.includes('\0')) throw new ScanError('scan_unavailable');
-    return parseReply(reply);
+    const verdict = parseReply(reply);
+    if (early && verdict.clean) throw new ScanError('scan_incomplete');
+    return verdict;
   } finally {
     clearTimeout(timer);
     socket.destroy();
     // A source still producing (the deadline, a failed send) is cancelled; its own errors are not ours.
-    if (!drained) void Promise.resolve(source.return?.()).catch(() => undefined);
+    if (!drained) source.cancel();
   }
 }
 

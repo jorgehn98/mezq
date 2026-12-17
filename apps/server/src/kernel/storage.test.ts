@@ -45,4 +45,21 @@ describe('the object store', () => {
     const copied = store.copy({ bucket: 'quarantine', key: 'a' }, { bucket: 'documents', key: 'b' });
     await expect(copied).rejects.toBeInstanceOf(StorageError);
   });
+
+  it('lets the caller’s signal end a download midway, releasing the connection', async () => {
+    let closed!: () => void;
+    const connectionClosed = new Promise<void>((resolve) => (closed = resolve));
+    const store = await fakeStorage((req, res) => {
+      res.writeHead(200, { 'content-length': '1000' });
+      res.write(Buffer.alloc(10)); // and nothing more
+      req.socket.once('close', () => closed());
+    });
+    const abort = new AbortController();
+    const object = await store.get('documents', 'org/version', { signal: abort.signal });
+    const reader = object!.body.getReader();
+    await reader.read();
+    abort.abort();
+    await expect(reader.read()).rejects.toThrow();
+    await connectionClosed;
+  });
 });

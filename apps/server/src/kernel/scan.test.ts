@@ -66,6 +66,34 @@ describe('scan against a misbehaving clamd', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('never passes content when clamd answered before the whole of it was sent', async () => {
+    const clamd = await fakeClamd((socket) => {
+      socket.on('error', () => undefined);
+      socket.once('data', () => socket.write('stream: OK\0'));
+      socket.on('end', () => socket.end());
+      socket.resume();
+    });
+    async function* slow() {
+      yield new Uint8Array(1024);
+      await new Promise((resolve) => setTimeout(resolve, 50)); // the early answer arrives meanwhile
+      yield new Uint8Array(1024);
+    }
+    expect(await codeOf(scan(clamd, slow()))).toBe('scan_incomplete');
+  });
+
+  it('cancels a stream that blocks, so its source is released', async () => {
+    const clamd = await fakeClamd((socket) => socket.resume());
+    let cancelled = false;
+    const blocked = new ReadableStream<Uint8Array>({
+      pull: () => new Promise<void>(() => undefined),
+      cancel: () => void (cancelled = true),
+    });
+    const started = performance.now();
+    expect(await codeOf(scan({ ...clamd, timeoutMs: 200 }, blocked))).toBe('scan_unavailable');
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(cancelled).toBe(true);
+  });
+
   it('refuses an answer that is not a verdict', async () => {
     const clamd = await fakeClamd((socket) => socket.once('data', () => socket.end('stream: lstat() failed: No such file. ERROR\0')));
     expect(await codeOf(scan(clamd, Buffer.from('x')))).toBe('scan_failed');
