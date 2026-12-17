@@ -528,6 +528,48 @@ const cases: Case[] = [
     to: 'mezq_ghost',
   },
   {
+    rule: 'dead-path',
+    patch: (m) => (m.generatedTypes = 'apps/server/src/kernel/gone'),
+    from: 'generatedTypes',
+    to: 'apps/server/src/kernel/gone',
+  },
+  {
+    rule: 'duplicate-owner',
+    patch: (m) => m.owners.organizations?.schemas?.push('identity'),
+    from: 'identity',
+    to: 'identity,organizations',
+  },
+  {
+    rule: 'duplicate-owner',
+    patch: (m) => {
+      if (m.owners.identity) m.owners.identity.roles = ['mezq_app'];
+    },
+    from: 'mezq_app',
+    to: 'identity,kernel',
+  },
+  {
+    // Commented-out SQL does not make a schema or role live.
+    rule: 'dead-schema',
+    patch: (m) => m.owners.ai?.schemas?.push('ghost'),
+    files: { [`${mig}/20260102000000_ai__note.sql`]: '-- create schema ghost;\n/* create schema ghost; */\n' },
+    from: 'ai',
+    to: 'ghost',
+  },
+  {
+    rule: 'dead-schema',
+    patch: (m) => m.owners.ai?.schemas?.push('ghost_ts'),
+    files: { 'apps/server/src/cores/ai/notes.ts': '// create schema ghost_ts\n/* create schema ghost_ts */\nexport {};\n' },
+    from: 'ai',
+    to: 'ghost_ts',
+  },
+  {
+    rule: 'dead-role',
+    patch: (m) => m.owners.kernel?.roles?.push('mezq_ghost'),
+    files: { [`${mig}/20260102000000_kernel__note.sql`]: '-- create role mezq_ghost;\n' },
+    from: 'kernel',
+    to: 'mezq_ghost',
+  },
+  {
     rule: 'unknown-owner-ref',
     patch: (m) => m.owners.web?.imports?.push('nobody'),
     from: 'web',

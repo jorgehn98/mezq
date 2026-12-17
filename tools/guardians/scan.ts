@@ -35,6 +35,8 @@ export interface FileFacts {
    * or template literal: SQL text, `.query()`, `sql`, `fn('set_config')`.
    */
   tenantContext: string[];
+  /** Text of every string and template literal, the only place SQL can live in code. */
+  literals: string[];
 }
 
 const toPosix = (p: string) => p.split(sep).join('/');
@@ -189,7 +191,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       );
       const isKysely = kyselyBindings(source);
       const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
-      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [] };
+      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [], literals: [] };
 
       const addImport = (usage: ts.StringLiteralLike) => {
         const specifier = usage.text;
@@ -209,6 +211,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
 
       const visit = (node: ts.Node): void => {
         if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node)) {
+          facts.literals.push(node.text);
           for (const [form, pattern] of TENANT_CONTEXT) {
             if (pattern.test(node.text) && !facts.tenantContext.includes(form)) facts.tenantContext.push(form);
           }

@@ -33,6 +33,7 @@ export const RULES = [
   'dead-path',
   'dead-schema',
   'dead-role',
+  'duplicate-owner',
   'unknown-owner-ref',
 ] as const;
 
@@ -54,7 +55,7 @@ export function runGuardians(root: string): Report {
 
   const unique = new Map<string, Violation>();
   for (const v of [
-    ...checkMeta(root, map, sources, migrations),
+    ...checkMeta(root, map, sources, migrations, facts),
     ...checkImports(map, facts),
     ...checkDataAccess(map, facts),
     ...checkMigrations(root, map, migrations),
