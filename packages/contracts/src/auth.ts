@@ -13,7 +13,9 @@ export const PASSWORD_MAX_BYTES = 72;
  */
 export const POLL_HEADER = 'x-mezq-poll';
 
-const email = z.string().trim().pipe(z.email().max(254));
+/** An email address, trimmed. Accounts store it in lowercase (IDN-D2). */
+export const emailAddress = z.string().trim().pipe(z.email().max(254));
+const email = emailAddress;
 /** Only the length is checked here; the server applies the full policy when a password is set. */
 const anyPassword = z.string().min(1).max(1024);
 const newPassword = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_BYTES);

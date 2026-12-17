@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./auth": "./src/auth.ts"
+    "./auth": "./src/auth.ts",
+    "./orgs": "./src/orgs.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

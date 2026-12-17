@@ -81,7 +81,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, grantFirstOperator; userProfiles and userNames for organizations.",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, grantOperator; userProfiles and userNames for organizations.",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {
@@ -121,7 +121,90 @@
         }
       }
     },
-    "contracts": {
+    "organizations": {
+      "kind": "core",
+      "level": 3,
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels.",
+      "paths": ["apps/server/src/cores/organizations"],
+      "schemas": ["organizations"],
+      "grants": {
+        "mezq_app": {
+          "schema organizations": ["usage"],
+          "organizations.organizations": ["select", "insert", "update"],
+          "organizations.memberships": ["select", "insert", "update"],
+          "organizations.invitations": ["select", "insert", "update"]
+        },
+        "mezq_operator": {
+          "schema organizations": ["usage"],
+          "organizations.organizations.id": ["select"],
+          "organizations.organizations.slug": ["select"],
+          "organizations.organizations.name": ["select"],
+          "organizations.organizations.status": ["select"],
+          "organizations.organizations.default_locale": ["select"],
+          "organizations.organizations.created_at": ["select"],
+          "organizations.organizations.updated_at": ["select"],
+          "organizations.memberships.organization_id": ["select"],
+          "organizations.memberships.user_id": ["select"],
+          "organizations.memberships.roles": ["select"],
+          "organizations.memberships.status": ["select"],
+          "organizations.invitations.id": ["select"],
+          "organizations.invitations.organization_id": ["select"],
+          "organizations.invitations.email": ["select"],
+          "organizations.invitations.roles": ["select"],
+          "organizations.invitations.status": ["select"],
+          "organizations.invitations.expires_at": ["select"],
+          "organizations.invitations.created_at": ["select"]
+        }
+      },
+      "policies": {
+        "organizations.organizations": {
+          "organizations_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "organizations_member": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(EXISTS ( SELECT\n   FROM organizations.memberships m\n  WHERE ((m.organization_id = organizations.id) AND (m.status = 'active'::text) AND (m.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))))",
+            "check": null
+          },
+          "organizations_operator": {
+            "command": "select",
+            "roles": ["mezq_operator"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "organizations.memberships": {
+          "memberships_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "memberships_self": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": null
+          },
+          "memberships_operator": {
+            "command": "select",
+            "roles": ["mezq_operator"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        }
+      }
+    },    "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",
       "paths": ["packages/contracts/src"],
