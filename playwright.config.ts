@@ -28,10 +28,14 @@ export default defineConfig({
   use: { baseURL: ORIGIN, browserName: 'chromium', headless: true, trace: 'retain-on-failure', extraHTTPHeaders: { 'x-real-ip': clientIp } },
   webServer: [
     {
-    command: 'node apps/server/src/main.ts',
+    // The server with the documents core: the local stack's Storage and a clamd of this run (e2e/serve.ts).
+    command: 'node e2e/serve.ts',
     url: `${ORIGIN}/api/health/ready`,
     reuseExistingServer: false,
-    timeout: 60_000,
+    // clamd loads its signatures first (about 20 s).
+    timeout: 240_000,
+    // serve.ts stops the server and removes its clamd container on SIGTERM; the server drains for up to 25 s.
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 40_000 },
     stdout: 'ignore',
     stderr: 'pipe',
     env: {
