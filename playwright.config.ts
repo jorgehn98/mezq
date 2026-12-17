@@ -1,0 +1,45 @@
+import { defineConfig } from '@playwright/test';
+import { localAuth, localUrls } from './apps/server/src/kernel/testing/local-db.ts';
+
+// End-to-end tests of the built app (`pnpm build`) against the local Supabase stack (`pnpm db:start`).
+// Playwright launches its own bundled headless Chromium; it never connects to an existing browser.
+const PORT = 3000;
+const ORIGIN = `http://localhost:${PORT}`;
+const urls = localUrls();
+const auth = localAuth();
+// The server reads the client's IP from a header, as behind Railway's edge (IDN-D1). Each run comes
+// from its own /64 of the documentation range, so the per-network login throttle (IDN-D5) of one run
+// never slows the next.
+const hex = () => Math.floor(Math.random() * 0x10000).toString(16);
+const clientIp = `2001:db8:${hex()}:${hex()}::1`;
+
+export default defineConfig({
+  testDir: 'e2e',
+  // One flow over shared accounts, in order; TOTP steps wait for fresh 30-second codes.
+  workers: 1,
+  fullyParallel: false,
+  retries: 0,
+  timeout: 6 * 60_000,
+  expect: { timeout: 15_000 },
+  reporter: 'list',
+  outputDir: 'e2e/.results',
+  use: { baseURL: ORIGIN, browserName: 'chromium', headless: true, trace: 'retain-on-failure', extraHTTPHeaders: { 'x-real-ip': clientIp } },
+  webServer: {
+    command: 'node apps/server/src/main.ts',
+    url: `${ORIGIN}/api/health/ready`,
+    reuseExistingServer: false,
+    timeout: 60_000,
+    stdout: 'ignore',
+    stderr: 'pipe',
+    env: {
+      PORT: String(PORT),
+      MEZQ_PUBLIC_ORIGIN: ORIGIN,
+      MEZQ_CLIENT_IP_HEADER: 'x-real-ip',
+      MEZQ_APP_DATABASE_URL: urls.app,
+      MEZQ_OPERATOR_DATABASE_URL: urls.operator,
+      SUPABASE_URL: auth.url,
+      SUPABASE_SECRET_KEY: auth.secretKey,
+      MEZQ_MAILPIT_URL: process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.1:54324',
+    },
+  },
+});

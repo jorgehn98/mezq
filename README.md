@@ -29,7 +29,10 @@ pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en a
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
 pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build + test:dist
+pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnpm build y pnpm db:start)
 ```
+
+`pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
 
 `supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
 
