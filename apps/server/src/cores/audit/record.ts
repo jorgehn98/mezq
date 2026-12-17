@@ -51,9 +51,10 @@ function uuid(value: string | null | undefined, field: string): string | null {
 /**
  * Appends `event` to its stream inside the caller's transaction `trx`, so it commits or rolls back
  * with the change it describes. The stream's head row stays locked until that transaction ends,
- * which serializes the writers of one stream: call record() as the last step of the command. Under
- * row level security the organization must be the one in scope (`withTenant`); the platform stream
- * accepts appends from any scope.
+ * which serializes the writers of one stream: call record() as the last step of the command, for a
+ * single stream per transaction, under READ COMMITTED (AUD-D2). Under row level security the
+ * organization must be the one in scope (`withTenant`); the platform stream accepts appends from
+ * any scope.
  */
 export async function record<DB>(trx: Transaction<DB>, event: AuditEvent): Promise<RecordedEvent> {
   if (!isDefined(event.action)) throw new AuditError('audit_unknown_action', 'actions come from defineAction');

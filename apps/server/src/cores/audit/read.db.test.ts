@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { exportEvents, listEvents, MAX_EXPORT_EVENTS, type EventFilters } from './read.ts';
+import { record } from './record.ts';
 import { actor, changed, pools, removed, Rollback, write } from './testing.ts';
 
 const { app, owner, end } = pools();
@@ -34,7 +35,6 @@ describe('listEvents', () => {
   it('never returns another stream, whether asked for or not', async () => {
     const empty = { items: [], total: 0, nextCursor: null };
     expect(await list(orgB)).toEqual(empty);
-    expect(await list('platform')).toEqual(empty);
     // Without a tenant scope nothing is visible at all.
     expect(await app.transaction().execute((trx) => listEvents(trx, orgA))).toEqual(empty);
   });
@@ -80,8 +80,17 @@ describe('listEvents', () => {
     await expect(list(orgA, {}, page)).rejects.toMatchObject({ code: 'audit_invalid_query' });
   });
 
-  it('refuses a stream that is neither an organization nor platform', async () => {
+  it('refuses a stream that is not an organization', async () => {
     await expect(list("' or true --")).rejects.toMatchObject({ code: 'audit_invalid_query' });
+  });
+
+  it('refuses the platform stream, whose events and head are not for the application', async () => {
+    await app.transaction().execute((trx) =>
+      record(trx, { organizationId: null, actor: { ...actor, role: 'system' }, action: changed, object: { type: 'session', id: null } }),
+    );
+    await expect(list('platform')).rejects.toMatchObject({ code: 'audit_invalid_query' });
+    const exported = withTenant(app, orgA, actor.userId, (trx) => exportEvents(trx, 'platform', { fromSeq: 1, format: 'json' }));
+    await expect(exported).rejects.toMatchObject({ code: 'audit_invalid_query' });
   });
 });
 

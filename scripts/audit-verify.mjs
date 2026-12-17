@@ -5,14 +5,16 @@
 //
 // It needs a role that reads every stream, like the migration owner: MEZQ_AUDIT_VERIFY_DATABASE_URL,
 // or the local stack's admin URL when that is unset. It reads in one repeatable-read, read-only
-// transaction and prints identifiers and hashes only. Exit codes: 0 intact, 1 broken, 2 usage or
-// connection error.
+// transaction and prints identifiers and hashes only. Exit codes: 0 intact, 1 broken, 2 usage,
+// unknown stream (`unknown_stream`) or connection error.
 import { parseArgs } from 'node:util';
 import { assertReadsEveryStream, listStreams, verifyStream } from '../apps/server/src/cores/audit/index.ts';
 import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
 import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 const USAGE = 'usage: pnpm audit:verify --stream <organization id | platform> | --all';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UNKNOWN = 'unknown_stream';
 
 function fail(message) {
   console.error(`audit-verify: ${message}`);
@@ -26,6 +28,9 @@ try {
   fail(USAGE);
 }
 if (Boolean(options.stream) === Boolean(options.all)) fail(USAGE);
+// Streams are stored as Postgres writes UUIDs: lowercase.
+const wanted = options.stream?.toLowerCase();
+if (wanted !== undefined && wanted !== 'platform' && !UUID.test(wanted)) fail(USAGE);
 
 let pool;
 try {
@@ -37,7 +42,9 @@ try {
     .setAccessMode('read only')
     .execute(async (trx) => {
       await assertReadsEveryStream(trx);
-      const streams = options.all ? await listStreams(trx) : [options.stream];
+      const known = await listStreams(trx);
+      if (wanted !== undefined && !known.includes(wanted)) throw new Error(UNKNOWN);
+      const streams = options.all ? known : [wanted];
       const out = [];
       for (const stream of streams) out.push(await verifyStream(trx, stream));
       return out;
@@ -56,7 +63,7 @@ try {
   // Only our own messages and database error codes: anything else could quote a URL or a value.
   const message = error?.message ?? '';
   fail(
-    /^(refusing|password must match|audit verification needs)/.test(message)
+    /^(refusing|password must match|audit verification needs|unknown_stream$)/.test(message)
       ? message
       : `failed${error?.code ? ` (code ${error.code})` : ''}`,
   );

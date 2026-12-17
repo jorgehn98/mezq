@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { sql } from 'kysely';
+import { Kysely, PostgresDialect, sql, WithSchemaPlugin } from 'kysely';
+import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
+import type { DB as AuditDB } from '../../kernel/db/types/audit.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { defineAction } from './actions.ts';
-import { listEvents } from './read.ts';
 import { record } from './record.ts';
 import { actor, changed, pools, removed, Rollback, write } from './testing.ts';
 import { verifyStream } from './verify.ts';
 
 const { app, owner, end } = pools();
-afterAll(end);
+const appPool = new pg.Pool({ connectionString: urls.app, max: 2 });
+afterAll(() => Promise.all([end(), appPool.end()]));
 
 const rowsOf = (stream: string) =>
   owner.selectFrom('events').selectAll().where('stream_id', '=', stream).orderBy('seq').execute();
@@ -104,10 +106,37 @@ describe('record', () => {
     const inside = await withTenant(app, randomUUID(), actor.userId, (trx) => record(trx, event));
     expect([outside.streamId, inside.streamId]).toEqual(['platform', 'platform']);
     expect(inside.seq).toBeGreaterThan(outside.seq);
-    const seen = await app.transaction().execute((trx) => listEvents(trx, 'platform'));
-    expect(seen).toEqual({ items: [], total: 0, nextCursor: null });
+    const seen = await app.selectFrom('events').select('id').where('id', 'in', [outside.id, inside.id]).execute();
+    expect(seen).toEqual([]);
     const stored = await owner.selectFrom('events').select('id').where('id', 'in', [outside.id, inside.id]).execute();
     expect(stored).toHaveLength(2);
+  });
+
+  it('copies a platform event to an organization once, and only a platform event', async () => {
+    const org = randomUUID();
+    const platform = await app.transaction().execute((trx) =>
+      record(trx, { organizationId: null, actor, action: changed, object: { type: 'session', id: null } }),
+    );
+    const own = await write(app, org);
+    await expect(write(app, org, { sourceEventId: platform.id })).resolves.toMatchObject({ seq: 2 });
+    // A retried copy job hits the unique (stream, source) pair instead of copying twice.
+    await expect(write(app, org, { sourceEventId: platform.id })).rejects.toMatchObject({ code: '23505' });
+    await expect(write(app, org, { sourceEventId: own.id })).rejects.toMatchObject({ code: '23503' });
+    const platformCopy = app.transaction().execute((trx) =>
+      record(trx, { organizationId: null, actor, action: changed, object: { type: 'session', id: null }, sourceEventId: platform.id }),
+    );
+    await expect(platformCopy).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('ignores the schema the caller transaction is bound to', async () => {
+    const org = randomUUID();
+    // A caller's client qualifies unqualified tables with its own schema; this one does not exist.
+    const elsewhere = new Kysely<AuditDB>({ dialect: new PostgresDialect({ pool: appPool }) }).withPlugin(new WithSchemaPlugin('elsewhere'));
+    await expect(
+      withTenant(elsewhere, org, actor.userId, (trx) =>
+        record(trx, { organizationId: org, actor, action: changed, object: { type: 'thing', id: 'x' } }),
+      ),
+    ).resolves.toMatchObject({ seq: 1 });
   });
 
   it('requires a reason where the action declares one, and writes nothing without it', async () => {

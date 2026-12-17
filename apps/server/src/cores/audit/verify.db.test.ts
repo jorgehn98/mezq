@@ -2,10 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql, type Transaction } from 'kysely';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DB as AuditDB } from '../../kernel/db/types/audit.ts';
+import { urls } from '../../kernel/testing/db.ts';
+import { assertLocalDatabaseUrl } from '../../kernel/testing/local-db.ts';
 import { chainedFields, chainHash } from './chain.ts';
 import { record } from './record.ts';
+import type { AuditEvent } from './record.ts';
 import { actor, changed, pools, Rollback, write } from './testing.ts';
 import { assertReadsEveryStream, verifyStream, type StreamReport } from './verify.ts';
 
@@ -13,9 +16,9 @@ const { app, owner, end } = pools();
 afterAll(end);
 
 /** A stream of `n` intact events. */
-async function stream(n: number): Promise<string> {
+async function stream(n: number, extra: Partial<AuditEvent> = {}): Promise<string> {
   const org = randomUUID();
-  for (let i = 0; i < n; i++) await write(app, org, { object: { type: 'thing', id: `thing-${i + 1}` } });
+  for (let i = 0; i < n; i++) await write(app, org, { object: { type: 'thing', id: `thing-${i + 1}` }, ...extra });
   return org;
 }
 
@@ -102,6 +105,50 @@ describe('verifyStream', () => {
     expect(report).toMatchObject({ events: 2, broken: { seq: 2, eventId: rows[0]?.id, problem: 'head_mismatch' } });
   });
 
+  it('reads back values jsonb reorders, with any key and every safe integer', async () => {
+    const org = await stream(2, {
+      oldValues: {
+        b: 1,
+        aa: 2,
+        '10': 3,
+        '2': 4,
+        ñandú: 'ü',
+        '€': '😀 "citado" \\ \n',
+        nested: [[1, [2, []]], { z: [], a: null }],
+        max: 9007199254740991,
+        min: -9007199254740991,
+      },
+      newValues: { '': null, '\u0080': true, Z: false },
+    });
+    const report = await owner.transaction().execute((trx) => verifyStream(trx, org));
+    expect(report).toMatchObject({ events: 2, broken: null });
+  });
+
+  it('stores instants to the millisecond, so a change below it cannot exist', async () => {
+    const org = await stream(3);
+    const instant = (trx: Transaction<AuditDB>) =>
+      sql<{ t: string }>`select occurred_at::text as t from audit.events where stream_id = ${org} and seq = 2`.execute(trx);
+    const report = await tamperAndVerify(org, async (trx) => {
+      const before = (await instant(trx)).rows[0]?.t;
+      await sql`update audit.events set occurred_at = occurred_at + interval '1 microsecond' where stream_id = ${org} and seq = 2`.execute(trx);
+      expect((await instant(trx)).rows[0]?.t).toBe(before);
+    });
+    expect(report.broken).toBeNull();
+  });
+
+  it.each([
+    ['a number with more digits than JavaScript reads', '{"version": 1.00000000000000001}'],
+    ['a fraction', '{"version": 0.5}'],
+    ['a reformatted integer', '{"version": 1.0}'],
+    ['an integer beyond 2^53 - 1', '{"version": 9007199254740993}'],
+  ])('names the event that holds %s instead of failing', async (_name, values) => {
+    const org = await stream(3, { oldValues: { version: 1 } });
+    const report = await tamperAndVerify(org, (trx) =>
+      sql`update audit.events set old_values = ${values}::jsonb where stream_id = ${org} and seq = 2`.execute(trx),
+    );
+    expect(report.broken).toMatchObject({ seq: 2, problem: 'non_canonical' });
+  });
+
   it('refuses a connection that cannot read every stream', async () => {
     await expect(assertReadsEveryStream(app)).rejects.toThrow(/bypasses row level security/);
     await expect(assertReadsEveryStream(owner)).resolves.toBeUndefined();
@@ -110,10 +157,23 @@ describe('verifyStream', () => {
 
 describe('pnpm audit:verify', () => {
   const script = fileURLToPath(new URL('../../../../../scripts/audit-verify.mjs', import.meta.url));
+  // The child gets this environment only, never the suite's: an inherited verification URL could
+  // point at a real database.
+  const env = { MEZQ_AUDIT_VERIFY_DATABASE_URL: assertLocalDatabaseUrl(urls.admin) };
   const run = (...args: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
     return { status, stdout, stderr };
   };
+
+  // A URL inherited from the shell must not reach the child. This one stands for a remote database.
+  const inherited = process.env.MEZQ_AUDIT_VERIFY_DATABASE_URL;
+  beforeAll(() => {
+    process.env.MEZQ_AUDIT_VERIFY_DATABASE_URL = 'postgresql://nobody:x@127.0.0.1:1/postgres';
+  });
+  afterAll(() => {
+    if (inherited === undefined) delete process.env.MEZQ_AUDIT_VERIFY_DATABASE_URL;
+    else process.env.MEZQ_AUDIT_VERIFY_DATABASE_URL = inherited;
+  });
 
   it('reports an intact stream and every stream', async () => {
     const org = await stream(2);
@@ -154,7 +214,23 @@ describe('pnpm audit:verify', () => {
     }
   });
 
-  it.each([[[]], [['--all', '--stream', 'platform']], [['--stream']], [['--bogus']]])('refuses %o', (args) => {
-    expect(run(...args)).toMatchObject({ status: 2, stdout: '' });
+  it('accepts an organization id in any case and reports it as stored', async () => {
+    const org = await stream(1);
+    const out = run('--stream', org.toUpperCase());
+    expect(out.status).toBe(0);
+    expect(out.stdout).toMatch(new RegExp(`^${org} ok events=1 `));
   });
+
+  it('exits 2 for a stream that does not exist', () => {
+    const out = run('--stream', randomUUID());
+    expect(out).toMatchObject({ status: 2, stdout: '' });
+    expect(out.stderr).toContain('unknown_stream');
+  });
+
+  it.each([[[]], [['--all', '--stream', 'platform']], [['--stream']], [['--bogus']], [['--stream', "' or true --"]]])(
+    'refuses %o',
+    (args) => {
+      expect(run(...args)).toMatchObject({ status: 2, stdout: '' });
+    },
+  );
 });

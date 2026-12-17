@@ -54,6 +54,7 @@ export interface Events {
   seq: Int8;
   session_ref: string | null;
   source_event_id: string | null;
+  source_stream_id: Generated<string | null>;
   stream_id: Generated<string>;
 }
 

@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { chainedFields, chainHash, GENESIS_HASH, type AuditDb } from './chain.ts';
+import { chainedFields, chainHash, GENESIS_HASH, type AuditDb, type ChainedEvent, type EventRow } from './chain.ts';
 
 export type ChainProblem =
   /** The event's content no longer produces its hash: it was altered. */
@@ -9,7 +9,12 @@ export type ChainProblem =
   /** The event is not at the next position: one was removed before it, or positions repeat. */
   | 'seq_mismatch'
   /** The stream's head does not match its last event: the tail was removed or appended without the head. */
-  | 'head_mismatch';
+  | 'head_mismatch'
+  /**
+   * The event holds a value its hash cannot cover exactly: a fractional, unsafe or reformatted number
+   * (1.0, 1.00000000000000001) that only a change outside record() can have written.
+   */
+  | 'non_canonical';
 
 export interface StreamReport {
   stream: string;
@@ -37,6 +42,8 @@ export async function verifyStream(db: AuditDb, stream: string): Promise<StreamR
     const rows = await db
       .selectFrom('events')
       .selectAll()
+      // The jsonb columns as Postgres prints them: numbers keep every digit it stores.
+      .select([sql<string | null>`old_values::text`.as('old_values_text'), sql<string | null>`new_values::text`.as('new_values_text')])
       .where('stream_id', '=', stream)
       .where('seq', '>=', String(expectedSeq))
       .orderBy('seq')
@@ -44,18 +51,20 @@ export async function verifyStream(db: AuditDb, stream: string): Promise<StreamR
       .limit(BATCH)
       .execute();
     for (const row of rows) {
-      const event = chainedFields(row);
+      const seq = Number(row.seq);
       const report = (problem: ChainProblem): StreamReport => ({
         stream,
         events: expectedSeq - 1,
         head,
-        broken: { seq: event.seq, eventId: row.id, problem },
+        broken: { seq, eventId: row.id, problem },
       });
-      if (event.seq !== expectedSeq) return report('seq_mismatch');
-      if (chainHash(event, row.prev_hash) !== row.hash) return report('hash_mismatch');
+      if (seq !== expectedSeq) return report('seq_mismatch');
+      const hash = recompute(row);
+      if (hash === null) return report('non_canonical');
+      if (hash !== row.hash) return report('hash_mismatch');
       if (row.prev_hash !== prevHash) return report('prev_hash_mismatch');
       prevHash = row.hash;
-      last = { seq: event.seq, id: row.id };
+      last = { seq, id: row.id };
       expectedSeq++;
     }
     if (rows.length < BATCH) break;
@@ -68,6 +77,31 @@ export async function verifyStream(db: AuditDb, stream: string): Promise<StreamR
     head,
     broken: headMatches ? null : { seq: last?.seq ?? null, eventId: last?.id ?? null, problem: 'head_mismatch' },
   };
+}
+
+/** The event's hash from the stored values, or null when they cannot be hashed exactly. */
+function recompute(row: EventRow & { old_values_text: string | null; new_values_text: string | null }): string | null {
+  try {
+    const event: ChainedEvent = {
+      ...chainedFields(row),
+      old_values: exactJson(row.old_values_text),
+      new_values: exactJson(row.new_values_text),
+    };
+    return chainHash(event, row.prev_hash);
+  } catch (error) {
+    // canonicalJson and exactJson refuse with TypeError; anything else is a fault, not the data's.
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+}
+
+/** Parses jsonb text, refusing a number whose text JavaScript would not write back the same. */
+function exactJson(text: string | null): ChainedEvent['old_values'] {
+  if (text === null) return null;
+  return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+    if (typeof value === 'number' && context?.source !== String(value)) throw new TypeError('inexact number');
+    return value;
+  }) as ChainedEvent['old_values'];
 }
 
 /** Every stream with a head or an event, platform included. */

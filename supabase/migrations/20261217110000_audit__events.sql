@@ -35,14 +35,23 @@ create table audit.events (
   old_values jsonb check (jsonb_typeof(old_values) = 'object'),
   new_values jsonb check (jsonb_typeof(new_values) = 'object'),
   reason text check (btrim(reason) <> ''),
-  -- The platform event an organization's copy of an access event comes from.
-  source_event_id uuid references audit.events (id),
-  occurred_at timestamptz not null,
+  -- The platform event an organization's copy of an access event comes from (AUD-D2): only the
+  -- platform stream can be a source, enforced by the foreign key below, and each event is copied to
+  -- a stream once.
+  source_event_id uuid,
+  source_stream_id text generated always as (case when source_event_id is not null then 'platform' end) stored,
+  -- Milliseconds, what the clock gives and the hash covers: a finer change could not alter the hash.
+  occurred_at timestamptz(3) not null,
   schema_version integer not null check (schema_version > 0),
   prev_hash text not null check (prev_hash ~ '^[0-9a-f]{64}$'),
   hash text not null check (hash ~ '^[0-9a-f]{64}$'),
   -- The backstop of record(): two writers can never land the same position.
-  unique (stream_id, seq)
+  unique (stream_id, seq),
+  -- The target of the source foreign key.
+  unique (stream_id, id),
+  unique (stream_id, source_event_id),
+  foreign key (source_stream_id, source_event_id) references audit.events (stream_id, id),
+  check (source_event_id is null or organization_id is not null)
 );
 
 create index events_object_idx on audit.events (stream_id, object_type, object_id, seq);

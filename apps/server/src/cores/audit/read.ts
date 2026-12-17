@@ -1,15 +1,18 @@
 import type { Kysely, Transaction } from 'kysely';
 import { canonicalJson } from '../../kernel/hash.ts';
-import { auditView, chainedFields, GENESIS_HASH, PLATFORM_STREAM, type ChainedEvent, type EventRow } from './chain.ts';
+import { auditView, chainedFields, GENESIS_HASH, type ChainedEvent, type EventRow } from './chain.ts';
 import { AuditError } from './errors.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POSITIVE = /^[1-9][0-9]{0,15}$/;
 
-function assertStream(stream: string): void {
-  if (stream !== PLATFORM_STREAM && !UUID.test(stream)) {
-    throw new AuditError('audit_invalid_query', 'stream is an organization id or platform');
-  }
+/**
+ * Only organization streams are readable here (AUD-D3). The platform stream holds every user's
+ * access events, so even its head would tell how much signing in happens across tenants; only
+ * the verification reads it.
+ */
+function assertOrganization(stream: string): void {
+  if (!UUID.test(stream)) throw new AuditError('audit_invalid_query', 'stream is a lowercase organization id');
 }
 
 export interface EventFilters {
@@ -71,9 +74,9 @@ function view(row: EventRow): AuditEventView {
 }
 
 /**
- * One page of a stream, newest first. `stream` is an organization id (read inside its
- * `withTenant`) or `platform`; row level security hides every other stream, so asking for one
- * returns an empty page, the same as a stream with no events. The cursor is the seq of the last
+ * One page of an organization's stream, newest first, read inside its `withTenant`. Row level
+ * security hides every other organization, so asking for one returns an empty page, the same as a
+ * stream with no events. The cursor is the seq of the last
  * event returned, and whether a next page exists is decided over the matching events only, so
  * neither reveals events the caller cannot see.
  */
@@ -83,7 +86,7 @@ export async function listEvents<DB>(
   filters: EventFilters = {},
   page: { cursor?: string; limit?: number } = {},
 ): Promise<EventPage> {
-  assertStream(stream);
+  assertOrganization(stream);
   const limit = page.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
     throw new AuditError('audit_invalid_query', `limit is between 1 and ${MAX_PAGE}`);
@@ -164,7 +167,7 @@ function csvField(value: string | number | null): string {
 }
 
 /**
- * The events `fromSeq`..`toSeq` of a stream (inclusive) with the stream's head, as JSON or CSV. The
+ * The events `fromSeq`..`toSeq` of an organization's stream (inclusive) with its head, as JSON or CSV. The
  * head is read first and the range clamped to it, so the export is a consistent prefix even while
  * others append. JSON carries every hashed field, prev_hash and hash: anyone can recompute the chain
  * from it. CSV is for people: values that would run as spreadsheet formulas are neutralized, so it
@@ -175,7 +178,7 @@ export async function exportEvents<DB>(
   stream: string,
   range: { fromSeq: number; toSeq?: number; format: 'json' | 'csv' },
 ): Promise<AuditExport> {
-  assertStream(stream);
+  assertOrganization(stream);
   const { fromSeq } = range;
   if (!Number.isSafeInteger(fromSeq) || fromSeq < 1 || !Number.isSafeInteger(range.toSeq ?? 1)) {
     throw new AuditError('audit_invalid_query', 'the range is made of positive integers');
