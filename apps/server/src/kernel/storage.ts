@@ -74,7 +74,32 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
     async put(bucket, key, body, options = {}) {
       const headers: Record<string, string> = { 'content-type': 'application/octet-stream' };
       if (options.size !== undefined) headers['content-length'] = String(options.size);
-      const res = await send(path(bucket, key), { method: 'PUT', body, headers, signal: options.signal, duplex: 'half' });
+      // fetch reports a failing body as its own network error: keep the source's error to pass it on.
+      let failed: { error: unknown } | undefined;
+      let watched: ReadableStream<Uint8Array> | Uint8Array = body;
+      if (!(body instanceof Uint8Array)) {
+        const reader = body.getReader();
+        watched = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            let chunk: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              chunk = await reader.read();
+            } catch (error) {
+              failed = { error };
+              throw error;
+            }
+            if (chunk.done) controller.close();
+            else controller.enqueue(chunk.value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        });
+      }
+      let res: Response;
+      try {
+        res = await send(path(bucket, key), { method: 'PUT', body: watched, headers, signal: options.signal, duplex: 'half' });
+      } catch (error) {
+        throw failed ? failed.error : error;
+      }
       await drop(res);
       if (!res.ok) throw new StorageError(res.status);
     },
@@ -100,7 +125,13 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
         signal: options.signal,
       });
       // S3 may answer a failed copy with 200 and an <Error> body: only a CopyObjectResult counts.
-      const text = await res.text();
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        throw new StorageError(null);
+      }
       if (!res.ok || !text.includes('<CopyObjectResult')) throw new StorageError(res.ok ? 502 : res.status);
     },
 
