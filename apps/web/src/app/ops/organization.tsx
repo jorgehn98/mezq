@@ -1,16 +1,18 @@
 import { LOCALES } from '@mezq/contracts';
+import type { OperatorCommandResponse } from '@mezq/contracts/auth';
 import { adminInvitationRequest, type AdminInvitationRequest, type CommandResponse, type OperatorOrganizationDetail } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { fill, LOCALE_NAMES, useLocale, useMessages, type Locale } from '~/i18n';
+import { useAccountKey } from '../account.ts';
 import { api } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
@@ -32,13 +34,15 @@ export default function OperatorOrganization() {
   const id = useParams().id ?? '';
   const queryClient = useQueryClient();
   const base = `/api/ops/organizations/${encodeURIComponent(id)}`;
-  const detail = useQuery({ queryKey: ['ops', 'organization', id], queryFn: () => api<OperatorOrganizationDetail>(base) });
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['ops'] });
+  const accountKey = useAccountKey();
+  // Read again on every visit: whether the operator may still manage invitations depends on its current status.
+  const detail = useQuery({ queryKey: [...accountKey, 'ops', 'organization', id], queryFn: () => api<OperatorOrganizationDetail>(base), staleTime: 0 });
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: [...accountKey, 'ops'] });
 
   const [form, setForm] = useState<{ email: string; locale: '' | Locale }>({ email: '', locale: '' });
   const [invalid, setInvalid] = useState(false);
   // Kept as a choice of text, so it follows a change of language.
-  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked' | 'done' | 'unchanged'; email?: string }>();
+  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked' | 'done' | 'unchanged' | 'unlocked' | 'notLocked' | 'mfaWasReset'; email?: string }>();
   const invite = useMutation({
     mutationFn: (body: AdminInvitationRequest) => api<{ id: string }>(`${base}/invitations`, { method: 'POST', body }),
     onSuccess: () => {
@@ -55,32 +59,64 @@ export default function OperatorOrganization() {
       refresh();
     },
   });
-  const [statusCommand, setStatusCommand] = useState<'suspend' | 'reactivate'>();
+  type Pending = { kind: 'suspend' | 'reactivate' } | { kind: 'unlock' | 'resetMfa'; admin: { userId: string; displayName: string } };
+  const [pending, setPending] = useState<Pending>();
 
   if (detail.isPending) return <ContentSkeleton />;
   if (detail.error) return <PageError error={detail.error} onRetry={() => void detail.refetch()} />;
   const org = detail.data;
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotice(undefined);
     const checked = validate(adminInvitationRequest, { email: form.email, ...(form.locale ? { locale: form.locale } : {}) });
     setInvalid(!checked.ok);
     if (checked.ok) invite.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
-  const command: Command | undefined = statusCommand && {
-    title: fill(statusCommand === 'suspend' ? t.suspendTitle : t.reactivateTitle, { name: org.name }),
-    text: statusCommand === 'suspend' ? t.suspendText : t.reactivateText,
-    submit: statusCommand === 'suspend' ? t.suspend : t.reactivate,
-    destructive: statusCommand === 'suspend',
-    reason: true,
-    run: (reason) => api<CommandResponse>(`${base}/${statusCommand}`, { method: 'POST', body: { reason } }),
-    onDone: (result) => {
-      setNotice({ text: (result as CommandResponse).status === 'unchanged' ? 'unchanged' : 'done' });
-      refresh();
-    },
-  };
+  // The operator's audited commands: the organization's status, and an administrator's account
+  // (IDN-D10: unlock, or reset MFA when the TOTP is lost), each with its reason.
+  function commandFor(p: Pending): Command {
+    if (!('admin' in p)) {
+      return {
+        title: fill(p.kind === 'suspend' ? t.suspendTitle : t.reactivateTitle, { name: org.name }),
+        text: p.kind === 'suspend' ? t.suspendText : t.reactivateText,
+        submit: p.kind === 'suspend' ? t.suspend : t.reactivate,
+        destructive: p.kind === 'suspend',
+        reason: true,
+        run: (reason) => api<CommandResponse>(`${base}/${p.kind}`, { method: 'POST', body: { reason } }),
+        onDone: (result) => {
+          setNotice({ text: (result as CommandResponse).status === 'unchanged' ? 'unchanged' : 'done' });
+          refresh();
+        },
+      };
+    }
+    const unlock = p.kind === 'unlock';
+    const { admin } = p;
+    return {
+      title: fill(unlock ? t.unlockTitle : t.resetMfaTitle, { name: admin.displayName }),
+      text: unlock ? t.unlockText : t.resetMfaText,
+      submit: unlock ? t.unlock : t.resetMfa,
+      destructive: !unlock,
+      reason: true,
+      run: (reason) =>
+        api<OperatorCommandResponse>(`/api/ops/identity/users/${admin.userId}/${unlock ? 'unlock' : 'mfa/reset'}`, { method: 'POST', body: { reason } }),
+      onDone: (result) => {
+        const status = (result as OperatorCommandResponse).status;
+        setNotice({ text: status === 'unlocked' ? 'unlocked' : status === 'not_locked' ? 'notLocked' : 'mfaWasReset' });
+      },
+    };
+  }
+  const noticeText =
+    notice &&
+    (notice.text === 'done' || notice.text === 'unchanged'
+      ? m.app.members[notice.text]
+      : notice.text === 'unlocked' || notice.text === 'notLocked' || notice.text === 'mfaWasReset'
+        ? t[notice.text]
+        : fill(m.app.invitations[notice.text], { email: notice.email ?? '' }));
+  // Only while the organization waits for its first administrator does the operator manage its invitations (ORG-D8).
+  const managesInvitations = org.status === 'pending_admin';
 
   return (
     <>
@@ -90,9 +126,9 @@ export default function OperatorOrganization() {
       </Link>
       <PageHeader
         title={org.name}
-        description={t.description}
+        description={t.detailDescription}
         actions={
-          <Button variant={org.status === 'suspended' ? 'outline' : 'destructive'} onClick={() => setStatusCommand(org.status === 'suspended' ? 'reactivate' : 'suspend')}>
+          <Button variant={org.status === 'suspended' ? 'outline' : 'destructive'} onClick={() => setPending({ kind: org.status === 'suspended' ? 'reactivate' : 'suspend' })}>
             {org.status === 'suspended' ? t.reactivate : t.suspend}
           </Button>
         }
@@ -121,9 +157,7 @@ export default function OperatorOrganization() {
 
       {notice && (
         <div className="mt-6">
-          <FormMessage tone="success">
-            {notice.text === 'done' || notice.text === 'unchanged' ? m.app.members[notice.text] : fill(m.app.invitations[notice.text], { email: notice.email ?? '' })}
-          </FormMessage>
+          <FormMessage tone="success">{noticeText}</FormMessage>
         </div>
       )}
 
@@ -136,9 +170,19 @@ export default function OperatorOrganization() {
         ) : (
           <ul className="mt-3 divide-y rounded-lg border bg-card">
             {org.admins.map((admin) => (
-              <li key={admin.userId} className="px-4 py-3 text-sm">
-                <span className="block font-medium">{admin.displayName}</span>
-                <span className="block text-xs break-all text-muted-foreground">{admin.email}</span>
+              <li key={admin.userId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+                <span>
+                  <span className="block font-medium">{admin.displayName}</span>
+                  <span className="block text-xs break-all text-muted-foreground">{admin.email}</span>
+                </span>
+                <span className="flex flex-wrap gap-2">
+                  <Button variant="outline" size="sm" aria-label={`${t.unlock}: ${admin.displayName}`} onClick={() => setPending({ kind: 'unlock', admin })}>
+                    {t.unlock}
+                  </Button>
+                  <Button variant="destructive" size="sm" aria-label={`${t.resetMfa}: ${admin.displayName}`} onClick={() => setPending({ kind: 'resetMfa', admin })}>
+                    {t.resetMfa}
+                  </Button>
+                </span>
               </li>
             ))}
           </ul>
@@ -179,6 +223,7 @@ export default function OperatorOrganization() {
         <h2 id="org-invitations" className="text-base font-semibold">
           {t.invitationsTitle}
         </h2>
+        {!managesInvitations && org.invitations.length > 0 && <p className="text-sm text-muted-foreground">{t.invitationsReadOnly}</p>}
         {act.error && <FormMessage tone="error">{errorText(m, act.error)}</FormMessage>}
         {org.invitations.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t.noInvitations}</p>
@@ -187,14 +232,18 @@ export default function OperatorOrganization() {
             items={org.invitations}
             locale={locale}
             busy={act.isPending}
-            onAction={(invitation, command) => {
-              setNotice(undefined);
-              act.mutate({ invitation, command });
-            }}
+            onAction={
+              managesInvitations
+                ? (invitation, command) => {
+                    setNotice(undefined);
+                    act.mutate({ invitation, command });
+                  }
+                : undefined
+            }
           />
         )}
       </section>
-      <CommandDialog command={command} onClose={() => setStatusCommand(undefined)} />
+      <CommandDialog command={pending && commandFor(pending)} onClose={() => setPending(undefined)} />
     </>
   );
 }

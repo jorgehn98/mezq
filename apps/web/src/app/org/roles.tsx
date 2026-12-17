@@ -25,10 +25,12 @@ export function RoleChoice({ value, onChange, error }: { value: Role[]; onChange
     <fieldset aria-describedby={`${id}-hint${error ? ` ${id}-error` : ''}`} className="grid gap-2">
       <legend className="mb-1.5 text-sm font-medium">{m.invitations.roles}</legend>
       <div className="flex flex-wrap gap-x-5 gap-y-2">
-        {ROLES.map((role) => (
+        {ROLES.map((role, i) => (
           <label key={role} className="flex min-h-6 items-center gap-2 text-sm">
             <input
               type="checkbox"
+              // The first box carries the group's error, so a failed submit can focus it.
+              aria-invalid={error && i === 0 ? true : undefined}
               className="size-4 accent-primary"
               checked={value.includes(role)}
               onChange={(e) => onChange(e.target.checked ? [...value, role] : value.filter((r) => r !== role))}

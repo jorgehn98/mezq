@@ -1,3 +1,5 @@
+import { PASSWORD_MAX_BYTES } from '@mezq/contracts/auth';
+
 /**
  * Validation of a form with the contract's schema (packages/contracts), the same one the server
  * applies. On failure it names the fields that failed; each form words them from its catalog.
@@ -24,3 +26,9 @@ export function safeNext(next: unknown): string | undefined {
   if (url.origin !== 'http://mezq.invalid' || !/^\/app(\/|$)/.test(url.pathname)) return undefined;
   return `${url.pathname}${url.search}${url.hash}`;
 }
+
+/**
+ * Whether a new password fits the 72 bytes Supabase Auth hashes (IDN-D6). The contract counts
+ * characters; ñ, accented letters and emoji take two to four bytes each, so this is stricter.
+ */
+export const passwordFits = (password: string) => new TextEncoder().encode(password).length <= PASSWORD_MAX_BYTES;

@@ -2,7 +2,7 @@ import { acceptInvitationRequest, invitationTokenRequest, type AcceptInvitationR
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button, buttonVariants } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
@@ -10,11 +10,11 @@ import { Skeleton } from '~/components/ui/skeleton';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
-import { validate } from '../forms.ts';
+import { passwordFits, validate } from '../forms.ts';
 import { formatDateTime } from '../format.ts';
-import { useSession, useSignOut } from '../session.ts';
+import { announceSessionChange, useSession, useSignOut } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
-import { useLinkFragment } from './link-fragment.ts';
+import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
 
 /**
  * `/app/invite#token=…` (ORG-D5). Opening it consumes nothing (mail scanners open links): it only
@@ -41,7 +41,9 @@ function InviteFlow({ token }: { token: string }) {
   });
   const session = useSession();
   const signedIn = session.data?.state === 'active';
-  const signOut = useSignOut();
+  // Another account is signed in here: sign it out and come back with the invitation still in memory.
+  const signOut = useSignOut({ next: '/app/invite', notice: 'invite' });
+  const holdInvitation = () => holdLink('/app/invite', new URLSearchParams({ token }));
 
   const [values, setValues] = useState({ displayName: '', password: '', repeat: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
@@ -49,8 +51,10 @@ function InviteFlow({ token }: { token: string }) {
     mutationFn: (body: AcceptInvitationRequest) => api<AcceptInvitationResponse>('/api/invitations/accept', { method: 'POST', body }),
     onSuccess: (result) => {
       const target = `/app/o/${result.organization.slug}`;
+      releaseLink('/app/invite');
       if (result.state === 'mfa_enroll') {
         queryClient.clear();
+        announceSessionChange();
         void navigate('/app/enroll', { replace: true, state: { next: target } });
       } else {
         void queryClient.invalidateQueries();
@@ -96,13 +100,16 @@ function InviteFlow({ token }: { token: string }) {
     : accept.error ? errorText(m, accept.error)
     : undefined;
 
-  function create(event: FormEvent) {
+  function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = event.currentTarget;
     const checked = validate(acceptInvitationRequest, { token, displayName: values.displayName, password: values.password });
     const fields = checked.ok ? new Set<string>() : checked.fields;
+    if (!passwordFits(values.password)) fields.add('password');
     if (values.repeat !== values.password) fields.add('repeat');
     setInvalid(fields);
     if (checked.ok && fields.size === 0) accept.mutate(checked.data);
+    else focusFirstInvalid(form);
   }
 
   return (
@@ -130,6 +137,7 @@ function InviteFlow({ token }: { token: string }) {
         </dl>
 
         {outcome && <FormMessage tone="error">{outcome}</FormMessage>}
+        {signOut.isError && <FormMessage tone="error">{m.app.user.signOutFailed}</FormMessage>}
 
         {signedIn ? (
           <div className="flex flex-wrap gap-3">
@@ -143,7 +151,11 @@ function InviteFlow({ token }: { token: string }) {
               </Button>
             )}
             {code === 'wrong_account' && (
-              <Button variant="outline" size="lg" onClick={() => signOut.mutate()}>
+              <Button variant="outline" size="lg" onClick={() => {
+                  holdInvitation();
+                  signOut.mutate();
+                }}
+              >
                 {t.signOut}
               </Button>
             )}
@@ -153,7 +165,8 @@ function InviteFlow({ token }: { token: string }) {
             <p className="text-sm">{t.existing}</p>
             <Link
               to="/app/login"
-              state={{ next: `/app/invite#token=${token}`, notice: 'invite' }}
+              state={{ next: '/app/invite', notice: 'invite' }}
+              onClick={holdInvitation}
               className={buttonVariants({ size: 'lg', className: 'justify-self-start' })}
             >
               {t.signIn}

@@ -1,12 +1,14 @@
 import { LOCALES } from '@mezq/contracts';
 import { holdsAny, ORG_ADMINS, ORG_READERS } from '@mezq/contracts/orgs';
-import { Building2, ChevronsUpDown, Inbox, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
-import { useState } from 'react';
+import { Building2, ChevronsUpDown, Inbox, KeyRound, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 import { PageSkeleton } from '~/components/page-skeleton';
+import { StatusPage } from '~/components/status-page';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
-import { buttonVariants } from '~/components/ui/button';
+import { Button, buttonVariants } from '~/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,52 +24,78 @@ import { Wordmark } from '~/components/wordmark';
 import { LOCALE_NAMES, setPreferredLocale, useLocale, useMessages, type Locale } from '~/i18n';
 import { cn } from '~/lib/utils';
 import { afterStep } from './auth/flow.ts';
+import { AccountContext } from './account.ts';
 import { InactivityWarning } from './inactivity.tsx';
 import { useIsOperator, useMyOrganizations } from './queries.ts';
-import { useSession, useSignOut } from './session.ts';
+import { useSaveLocale, useSession, useSessionChanges, useSignOut } from './session.ts';
 
 // The authenticated app shell (SPA): only an active session gets past it.
 export default function AppLayout() {
-  const m = useMessages().app;
+  const m = useMessages();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const session = useSession(true);
+  useSessionChanges();
+  const signOut = useSignOut();
+  const saveLocale = useSaveLocale();
   // Remembers that this shell had an active session, to tell the login why it is back there.
   const [wasActive, setWasActive] = useState(false);
-  if (session.data?.state === 'active' && !wasActive) setWasActive(true);
+  const user = session.data?.state === 'active' ? session.data.user : undefined;
+  if (user && !wasActive) setWasActive(true);
+
+  // The app speaks the account's language (IDN-D17), from sign-in and whenever it changes.
+  const accountLocale = user?.locale;
+  useEffect(() => {
+    if (accountLocale) setPreferredLocale(accountLocale);
+  }, [accountLocale]);
+  // What was cached for another account of this browser is dropped (queries are keyed by account).
+  const userId = user?.id;
+  useEffect(() => {
+    if (userId) queryClient.removeQueries({ predicate: (q) => q.queryKey[0] === 'as' && q.queryKey[1] !== userId });
+  }, [userId, queryClient]);
 
   if (session.isPending) return <PageSkeleton />;
+  // The session could not be read (a server or network failure): that is not a signed-out user.
+  if (session.data === undefined) return <StatusPage code={m.errors.errorCode} title={m.errors.errorTitle} text={m.errors.errorText} retry />;
+  const here = `${location.pathname}${location.search}`;
   if (!session.data) {
     // Without a session: to the login, back here afterwards; say why if the session just ended.
-    const next = `${location.pathname}${location.search}`;
-    return <Navigate to="/app/login" replace state={{ next, notice: wasActive ? 'ended' : undefined }} />;
+    return <Navigate to="/app/login" replace state={{ next: here, notice: wasActive ? 'ended' : undefined }} />;
   }
-  if (session.data.state !== 'active') return <Navigate to={afterStep(session.data.state, undefined)} replace />;
-  const user = session.data.user;
+  if (!user) return <Navigate to={afterStep(session.data.state, here)} replace state={{ next: here }} />;
+
+  function chooseLocale(locale: Locale) {
+    if (!user) return;
+    const saved = user.locale;
+    setPreferredLocale(locale);
+    saveLocale.mutate(locale, { onError: () => setPreferredLocale(saved) });
+  }
+  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: () => signOut.mutate() };
 
   return (
-    <>
+    <AccountContext value={user}>
       <SkipLink />
       <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card lg:flex">
           <div className="flex h-14 items-center border-b px-5">
-            <Link to="/app" aria-label={m.nav.myWork} className="-m-1 rounded-sm p-1">
+            <Link to="/app" aria-label={m.app.nav.myWork} className="-m-1 rounded-sm p-1">
               <Wordmark className="h-5" />
             </Link>
           </div>
           <div className="grid flex-1 content-start gap-3 p-3">
             <OrganizationSwitcher />
-            <nav aria-label={m.nav.label}>
+            <nav aria-label={m.app.nav.label}>
               <NavItems />
             </nav>
           </div>
           <div className="border-t p-3">
-            <UserMenu name={user.displayName} email={user.email} />
+            <UserMenu {...menu} />
           </div>
         </aside>
 
         <div className="flex min-w-0 flex-col">
           <header className="flex h-14 items-center gap-3 border-b px-4 lg:px-8">
-            <Link to="/app" aria-label={m.nav.myWork} className="-m-1 rounded-sm p-1 lg:hidden">
+            <Link to="/app" aria-label={m.app.nav.myWork} className="-m-1 rounded-sm p-1 lg:hidden">
               <Wordmark className="h-5" />
             </Link>
             <div className="ml-auto flex items-center gap-2">
@@ -76,22 +104,32 @@ export default function AppLayout() {
               </div>
               <ThemeToggle />
               <div className="lg:hidden">
-                <UserMenu name={user.displayName} email={user.email} compact />
+                <UserMenu {...menu} compact />
               </div>
             </div>
           </header>
-          <nav aria-label={m.nav.label} className="overflow-x-auto border-b px-4 py-2 lg:hidden">
+          <nav aria-label={m.app.nav.label} className="overflow-x-auto border-b px-4 py-2 lg:hidden">
             <NavItems horizontal />
           </nav>
           <main id="main" tabIndex={-1} className="flex-1 px-4 py-8 outline-none sm:px-6 lg:px-8 lg:py-10">
             <div className="mx-auto w-full max-w-[72rem]">
+              {(signOut.isError || saveLocale.isError) && (
+                <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
+                  <span>{signOut.isError ? m.app.user.signOutFailed : m.app.user.localeFailed}</span>
+                  {signOut.isError && (
+                    <Button variant="outline" size="sm" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+                      {m.app.retry}
+                    </Button>
+                  )}
+                </div>
+              )}
               <Outlet />
             </div>
           </main>
         </div>
       </div>
-      <InactivityWarning session={session} />
-    </>
+      <InactivityWarning session={session} signOut={signOut} />
+    </AccountContext>
   );
 }
 
@@ -191,10 +229,22 @@ function OrganizationSwitcher({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function UserMenu({ name, email, compact = false }: { name: string; email: string; compact?: boolean }) {
+function UserMenu({
+  name,
+  email,
+  onLocale,
+  onSignOut,
+  compact = false,
+}: {
+  name: string;
+  email: string;
+  onLocale: (locale: Locale) => void;
+  onSignOut: () => void;
+  compact?: boolean;
+}) {
   const m = useMessages().app.user;
   const locale = useLocale();
-  const signOut = useSignOut();
+  const navigate = useNavigate();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -216,7 +266,7 @@ function UserMenu({ name, email, compact = false }: { name: string; email: strin
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuLabel>{m.language}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={locale} onValueChange={(value: Locale) => setPreferredLocale(value)}>
+          <DropdownMenuRadioGroup value={locale} onValueChange={(value: Locale) => onLocale(value)}>
             {LOCALES.map((l) => (
               <DropdownMenuRadioItem key={l} value={l} lang={l}>
                 {LOCALE_NAMES[l]}
@@ -225,7 +275,11 @@ function UserMenu({ name, email, compact = false }: { name: string; email: strin
           </DropdownMenuRadioGroup>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => signOut.mutate()}>
+        <DropdownMenuItem onClick={() => void navigate('/app/account/password')}>
+          <KeyRound aria-hidden />
+          {m.password}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onSignOut}>
           <LogOut aria-hidden />
           {m.signOut}
         </DropdownMenuItem>

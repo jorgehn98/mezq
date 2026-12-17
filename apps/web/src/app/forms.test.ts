@@ -1,6 +1,6 @@
 import { loginRequest } from '@mezq/contracts/auth';
 import { describe, expect, it } from 'vitest';
-import { safeNext, validate } from './forms.ts';
+import { passwordFits, safeNext, validate } from './forms.ts';
 
 describe('validate', () => {
   it('returns the parsed data the server would accept', () => {
@@ -29,4 +29,13 @@ describe('safeNext', () => {
       expect(safeNext(next)).toBeUndefined();
     },
   );
+});
+
+describe('passwordFits', () => {
+  it('counts bytes, as Auth does: 72 plain letters fit, 37 ñ (74 bytes) do not', () => {
+    expect(passwordFits('a'.repeat(72))).toBe(true);
+    expect(passwordFits('a'.repeat(73))).toBe(false);
+    expect(passwordFits('ñ'.repeat(36))).toBe(true);
+    expect(passwordFits('ñ'.repeat(37))).toBe(false);
+  });
 });

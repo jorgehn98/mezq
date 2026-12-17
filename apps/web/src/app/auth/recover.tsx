@@ -2,13 +2,13 @@ import { recoveryConfirmRequest, recoveryRequest, type RecoveryConfirmRequest, t
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
-import { validate } from '../forms.ts';
+import { passwordFits, validate } from '../forms.ts';
 import { AuthPage } from './auth-page.tsx';
 import { useLinkFragment } from './link-fragment.ts';
 import { TotpField } from './totp-field.tsx';
@@ -38,11 +38,12 @@ function RequestRecovery() {
   const [invalid, setInvalid] = useState(false);
   const request = useMutation({ mutationFn: (body: RecoveryRequest) => api('/api/auth/recovery', { method: 'POST', body }) });
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = validate(recoveryRequest, { email });
     setInvalid(!checked.ok);
     if (checked.ok) request.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   return (
@@ -79,14 +80,17 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
   const [invalid, setInvalid] = useState(new Set<string>());
   const confirm = useMutation({ mutationFn: (body: RecoveryConfirmRequest) => api('/api/auth/recovery/confirm', { method: 'POST', body }) });
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = event.currentTarget;
     const checked = validate(recoveryConfirmRequest, { token, password: values.password, ...(totp ? { code: values.code.trim() } : {}) });
     const fields = checked.ok ? new Set<string>() : checked.fields;
     if (totp && !/^\d{6}$/.test(values.code.trim())) fields.add('code');
+    if (!passwordFits(values.password)) fields.add('password');
     if (values.repeat !== values.password) fields.add('repeat');
     setInvalid(fields);
     if (checked.ok && fields.size === 0) confirm.mutate(checked.data);
+    else focusFirstInvalid(form);
   }
 
   if (confirm.isSuccess) {

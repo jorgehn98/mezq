@@ -1,8 +1,8 @@
-import { holdsAny, ORG_ADMINS, ORG_READERS, ROLES, rolesChangeRequest, type CommandResponse, type MemberView, type Page, type Role } from '@mezq/contracts/orgs';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { holdsAny, membersQuery, ORG_ADMINS, ORG_READERS, ROLES, rolesChangeRequest, type CommandResponse, type MemberView, type Page, type Role } from '@mezq/contracts/orgs';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, MoreHorizontal } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
@@ -10,7 +10,9 @@ import { Button, buttonVariants } from '~/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { fill, useLocale, useMessages } from '~/i18n';
-import { api, ApiError, query } from '../api.ts';
+import { useAccountKey } from '../account.ts';
+import { api, ApiError, download, query } from '../api.ts';
+import { errorText } from '../errors.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
@@ -33,10 +35,12 @@ export default function Members() {
   const canRead = holdsAny(org.roles, ORG_READERS);
   const canCommand = holdsAny(org.roles, ORG_ADMINS);
 
+  const accountKey = useAccountKey();
   const [draft, setDraft] = useState<Filters>({ status: 'active' });
   const [filters, setFilters] = useState<Filters>({ status: 'active' });
+  const [searchInvalid, setSearchInvalid] = useState(false);
   const members = useInfiniteQuery({
-    queryKey: ['org', org.slug, 'members', filters],
+    queryKey: [...accountKey, 'org', org.slug, 'members', filters],
     queryFn: ({ pageParam }) => api<Page<MemberView>>(`${base}/members${query({ ...filters, cursor: pageParam, limit: 50 })}`),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
@@ -48,6 +52,7 @@ export default function Members() {
   const [rolesInvalid, setRolesInvalid] = useState(false);
   // Kept as a choice of text, so it follows a change of language.
   const [notice, setNotice] = useState<'done' | 'unchanged'>();
+  const report = useMutation({ mutationFn: () => download(`${base}/members/report.csv`, `users-and-roles-${org.slug}.csv`) });
 
   if (!canRead) return <PageError error={new ApiError(403, 'forbidden')} />;
 
@@ -55,7 +60,7 @@ export default function Members() {
     const name = a.member.displayName;
     const done = (result: unknown) => {
       setNotice((result as CommandResponse).status === 'unchanged' ? 'unchanged' : 'done');
-      void queryClient.invalidateQueries({ queryKey: ['org', org.slug] });
+      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug] });
     };
     const post = (path: string, body: unknown) => api<CommandResponse>(`${base}/members/${a.member.userId}/${path}`, { method: 'POST', body });
     if (a.kind === 'roles') {
@@ -87,9 +92,14 @@ export default function Members() {
     setAction(a);
   }
 
-  function apply(event: FormEvent) {
+  function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setFilters({ ...draft, q: draft.q?.trim() || undefined });
+    const candidate = { ...draft, q: draft.q?.trim() || undefined };
+    // The same query schema the API applies: an invalid search asks for nothing.
+    const checked = validate(membersQuery, candidate);
+    setSearchInvalid(!checked.ok);
+    if (checked.ok) setFilters(candidate);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   const items = members.data?.pages.flatMap((p) => p.items) ?? [];
@@ -99,17 +109,21 @@ export default function Members() {
         title={t.title}
         description={t.description}
         actions={
-          <a href={`${base}/members/report.csv`} download className={buttonVariants({ variant: 'outline' })}>
+          <Button variant="outline" disabled={report.isPending} onClick={() => report.mutate()}>
             <Download aria-hidden data-icon="inline-start" />
             {t.report}
-          </a>
+          </Button>
         }
       />
-      <form role="search" onSubmit={apply} className="mt-6 flex flex-wrap items-end gap-3">
-        <label className="grid gap-1.5 text-sm font-medium">
-          {t.search}
-          <Input type="search" className="w-64" value={draft.q ?? ''} onChange={(e) => setDraft({ ...draft, q: e.target.value })} />
-        </label>
+      {report.error && (
+        <div className="mt-6">
+          <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, report.error)}`}</FormMessage>
+        </div>
+      )}
+      <form role="search" noValidate onSubmit={apply} className="mt-6 flex flex-wrap items-start gap-3">
+        <Field label={t.search} error={searchInvalid ? m.auth.fields.search : undefined}>
+          {(c) => <Input {...c} type="search" className="w-64" value={draft.q ?? ''} onChange={(e) => setDraft({ ...draft, q: e.target.value })} />}
+        </Field>
         <label className="grid gap-1.5 text-sm font-medium">
           {t.status}
           <NativeSelect className="w-40" value={draft.status ?? ''} onChange={(e) => setDraft({ ...draft, status: e.target.value || undefined })}>
@@ -129,7 +143,7 @@ export default function Members() {
             ))}
           </NativeSelect>
         </label>
-        <Button type="submit" variant="outline">
+        <Button type="submit" variant="outline" className="mt-7">
           {m.app.filter}
         </Button>
       </form>

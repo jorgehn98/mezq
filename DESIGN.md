@@ -45,7 +45,8 @@ Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` 
 | `ring` / `link` | `#2c6a61` | `#8fc7ba` | Foco y enlaces |
 | `brand` | `#b4864b` latón | `#c79a5b` | La `z` y marcas editoriales |
 | `brand-foreground` | `#7d5a26` | `#d4a868` | Texto en latón (etiquetas), AA |
-| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón) |
+| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón). El botón `destructive` (texto sobre su tinte al 10 % en claro y 20 % en oscuro) supera 4.5:1 sobre lienzo, papel y menú; lo mide el test de contraste. |
+| `scrim` | tinta al 45 % | negro al 60 % | Fondo tras un diálogo modal: oscurece en los dos temas |
 
 Estados: cada uno tiene texto, superficie y borde (`success`, `warning`, `danger`, `info`, `neutral` + `-surface` y `-border`). Tonos apagados, sin saturación de alarma. Todos los pares de texto superan 4.5:1 en ambos temas (medido: el más bajo es `muted-foreground` sobre `muted`, 5.7:1 en claro).
 
@@ -150,9 +151,10 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 ## 12. Idioma y tono
 
 - Español por defecto (España, tuteo sobrio) e inglés británico (la audiencia es la UE: `organisation`, `judgement`). Los textos viven en `apps/web/src/i18n/es.ts` y `en.ts`; `en` debe tener exactamente la forma de `es` y el compilador lo comprueba. Ningún texto visible va escrito en un componente.
-- En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es una preferencia del usuario (`mezq.locale` hasta que existan cuentas).
+- En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es el idioma de la cuenta (IDN-D17): la app lo adopta al entrar y el menú de cuenta lo guarda; antes de entrar, las pantallas de acceso usan la preferencia del navegador (`mezq.locale`).
 - Frases cortas, verbos concretos, sin exclamaciones ni superlativos. Se describe lo que hace el producto, no lo que promete.
 - Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".
+- Roles y funciones con sustantivos de función, neutros y con la misma forma en ES y EN: Administración / Administration, Auditoría (solo lectura) / Audit (read-only), Revisión QA / QA review, Aprobación QA / QA approval; la sección se llama «Registro de auditoría» / «Audit trail» para no confundirse con el rol. El operador de plataforma es «Operación de plataforma» / «Platform operations».
 - Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así).
 - La portada actual es provisional (E0): su texto y las afirmaciones sobre datos en la UE están pendientes de revisión del propietario, y las páginas legales llegan en E6.
 

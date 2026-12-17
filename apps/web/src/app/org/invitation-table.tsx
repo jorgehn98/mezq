@@ -7,17 +7,20 @@ import { RoleBadges } from './roles.tsx';
 
 const invitationBadge = (status: InvitationStatus) => (status === 'accepted' ? 'success' : status === 'pending' ? 'info' : 'neutral');
 
-/** Invitations with their state; pending and expired ones can be resent or revoked. */
+/**
+ * Invitations with their state. Without `onAction` the table only shows them; with it, pending and
+ * expired ones can be resent or revoked.
+ */
 export function InvitationTable({
   items,
   locale,
-  busy,
+  busy = false,
   onAction,
 }: {
   items: Pick<InvitationView, 'id' | 'email' | 'roles' | 'status' | 'expiresAt' | 'createdAt'>[];
   locale: Locale;
-  busy: boolean;
-  onAction: (id: string, command: 'resend' | 'revoke') => void;
+  busy?: boolean;
+  onAction?: (id: string, command: 'resend' | 'revoke') => void;
 }) {
   const m = useMessages().app;
   const t = m.invitations;
@@ -31,9 +34,11 @@ export function InvitationTable({
             <th scope="col" className="px-4 py-2.5 font-medium">{t.status}</th>
             <th scope="col" className="px-4 py-2.5 font-medium">{t.created}</th>
             <th scope="col" className="px-4 py-2.5 font-medium">{t.expires}</th>
-            <th scope="col" className="px-4 py-2.5 font-medium">
-              <span className="sr-only">{m.actions}</span>
-            </th>
+            {onAction && (
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                <span className="sr-only">{m.actions}</span>
+              </th>
+            )}
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -47,7 +52,8 @@ export function InvitationTable({
                 <Badge variant={invitationBadge(invitation.status)}>{t.statuses[invitation.status]}</Badge>
               </td>
               <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">{formatDateTime(locale, invitation.createdAt)}</td>
-              <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">{invitation.expiresAt ? formatDateTime(locale, invitation.expiresAt) : '—'}</td>
+              <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">{invitation.expiresAt ? formatDateTime(locale, invitation.expiresAt) : invitation.status === 'pending' ? t.notSent : null}</td>
+              {onAction && (
               <td className="px-4 py-3">
                 {(invitation.status === 'pending' || invitation.status === 'expired') && (
                   <span className="flex justify-end gap-2">
@@ -60,6 +66,7 @@ export function InvitationTable({
                   </span>
                 )}
               </td>
+              )}
             </tr>
           ))}
         </tbody>

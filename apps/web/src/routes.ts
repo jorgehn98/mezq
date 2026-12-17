@@ -16,6 +16,7 @@ export default [
       index('app/home.tsx'),
       route('ops', 'app/ops/organizations.tsx'),
       route('ops/:id', 'app/ops/organization.tsx'),
+      route('account/password', 'app/account/password.tsx'),
       route('o/:slug', 'app/org/organization.tsx', [
         index('app/my-work.tsx'),
         route('members', 'app/org/members.tsx'),

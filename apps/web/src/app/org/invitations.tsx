@@ -2,12 +2,13 @@ import { LOCALES } from '@mezq/contracts';
 import { holdsAny, invitationRequest, ORG_ADMINS, type CommandResponse, type InvitationStatus, type InvitationView, type Page, type Role } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { fill, LOCALE_NAMES, useLocale, useMessages, type Locale } from '~/i18n';
+import { useAccountKey } from '../account.ts';
 import { api, ApiError, query } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
@@ -29,9 +30,10 @@ export default function Invitations() {
   const base = `/api/orgs/${org.slug}/invitations`;
   const allowed = holdsAny(org.roles, ORG_ADMINS);
 
+  const accountKey = useAccountKey();
   const [status, setStatus] = useState<string>('');
   const list = useInfiniteQuery({
-    queryKey: ['org', org.slug, 'invitations', status],
+    queryKey: [...accountKey, 'org', org.slug, 'invitations', status],
     queryFn: ({ pageParam }) => api<Page<InvitationView>>(`${base}${query({ status, cursor: pageParam, limit: 50 })}`),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
@@ -42,7 +44,7 @@ export default function Invitations() {
   const [invalid, setInvalid] = useState(new Set<string>());
   // Kept as a choice of text, so it follows a change of language.
   const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked'; email?: string }>();
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['org', org.slug, 'invitations'] });
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'invitations'] });
   const invite = useMutation({
     mutationFn: (body: unknown) => api<{ id: string }>(base, { method: 'POST', body }),
     onSuccess: () => {
@@ -61,12 +63,13 @@ export default function Invitations() {
 
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotice(undefined);
     const checked = validate(invitationRequest, { email: form.email, roles: form.roles, ...(form.locale ? { locale: form.locale } : {}) });
     setInvalid(checked.ok ? new Set() : checked.fields);
     if (checked.ok) invite.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];

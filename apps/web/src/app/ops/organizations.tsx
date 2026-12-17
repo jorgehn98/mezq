@@ -1,15 +1,16 @@
 import { LOCALES } from '@mezq/contracts';
-import { createOrganizationRequest, type CreateOrganizationRequest, type OperatorOrganization, type OrganizationStatus, type Page } from '@mezq/contracts/orgs';
+import { createOrganizationRequest, organizationsQuery, type CreateOrganizationRequest, type OperatorOrganization, type OrganizationStatus, type Page } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { LOCALE_NAMES, useLocale, useMessages, type Locale } from '~/i18n';
+import { useAccountKey } from '../account.ts';
 import { api, query } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatDateTime } from '../format.ts';
@@ -28,12 +29,13 @@ export default function OperatorOrganizations() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
+  const accountKey = useAccountKey();
   const [draft, setDraft] = useState({ q: '', status: '' });
-  const [filters, setFilters] = useState({ q: '', status: '' });
+  const [filters, setFilters] = useState<{ q?: string; status?: string }>({});
+  const [searchInvalid, setSearchInvalid] = useState(false);
   const list = useInfiniteQuery({
-    queryKey: ['ops', 'organizations', filters],
-    queryFn: ({ pageParam }) =>
-      api<Page<OperatorOrganization>>(`/api/ops/organizations${query({ q: filters.q.trim(), status: filters.status, cursor: pageParam, limit: 50 })}`),
+    queryKey: [...accountKey, 'ops', 'organizations', filters],
+    queryFn: ({ pageParam }) => api<Page<OperatorOrganization>>(`/api/ops/organizations${query({ ...filters, cursor: pageParam, limit: 50 })}`),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
@@ -43,16 +45,27 @@ export default function OperatorOrganizations() {
   const create = useMutation({
     mutationFn: (body: CreateOrganizationRequest) => api<{ id: string }>('/api/ops/organizations', { method: 'POST', body }),
     onSuccess: ({ id }) => {
-      void queryClient.invalidateQueries({ queryKey: ['ops', 'organizations'] });
+      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'ops', 'organizations'] });
       void navigate(`/app/ops/${id}`);
     },
   });
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = validate(createOrganizationRequest, form);
     setInvalid(checked.ok ? new Set() : checked.fields);
     if (checked.ok) create.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
+  }
+
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const candidate = { q: draft.q.trim() || undefined, status: draft.status || undefined };
+    // The same query schema the API applies: an invalid search asks for nothing.
+    const checked = validate(organizationsQuery, candidate);
+    setSearchInvalid(!checked.ok);
+    if (checked.ok) setFilters(candidate);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
@@ -90,18 +103,10 @@ export default function OperatorOrganizations() {
       </section>
 
       <section aria-label={t.title} className="mt-10 grid gap-4">
-        <form
-          role="search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setFilters(draft);
-          }}
-          className="flex flex-wrap items-end gap-3"
-        >
-          <label className="grid gap-1.5 text-sm font-medium">
-            {t.search}
-            <Input type="search" className="w-64" value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })} />
-          </label>
+        <form role="search" noValidate onSubmit={search} className="flex flex-wrap items-start gap-3">
+          <Field label={t.search} error={searchInvalid ? m.auth.fields.search : undefined}>
+            {(c) => <Input {...c} type="search" className="w-64" value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })} />}
+          </Field>
           <label className="grid gap-1.5 text-sm font-medium">
             {t.status}
             <NativeSelect className="w-56" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
@@ -113,7 +118,7 @@ export default function OperatorOrganizations() {
               ))}
             </NativeSelect>
           </label>
-          <Button type="submit" variant="outline">
+          <Button type="submit" variant="outline" className="mt-7">
             {m.app.filter}
           </Button>
         </form>

@@ -2,14 +2,14 @@ import { mfaVerifyRequest, type AuthStepResponse, type MfaVerifyRequest } from '
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
-import { FormMessage } from '~/components/field';
+import { focusFirstInvalid, FormMessage } from '~/components/field';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { useSession } from '../session.ts';
+import { announceSessionChange, useSession } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { TotpField } from './totp-field.tsx';
 import { afterStep, readFlow } from './flow.ts';
@@ -28,6 +28,7 @@ export default function Verify() {
     mutationFn: (body: MfaVerifyRequest) => api<AuthStepResponse>('/api/auth/mfa/verify', { method: 'POST', body }),
     onSuccess: ({ state }) => {
       queryClient.clear();
+      announceSessionChange();
       void navigate(afterStep(state, flow.next), { replace: true });
     },
     onError: () => setCode(''),
@@ -51,11 +52,12 @@ export default function Verify() {
     );
   }
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = validate(mfaVerifyRequest, { code: code.trim() });
     setInvalid(!checked.ok);
     if (checked.ok) verify.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   const failure = verify.error && (isApiError(verify.error, 401) ? t.invalid : errorText(m, verify.error));

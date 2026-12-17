@@ -1,14 +1,16 @@
 import { loginRequest, type AuthStepResponse, type LoginRequest } from '@mezq/contracts/auth';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router';
-import { Field, FormMessage } from '~/components/field';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
+import { announceSessionChange, useSession } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
 
@@ -18,6 +20,7 @@ export default function Login() {
   const navigate = useNavigate();
   const flow = readFlow(useLocation().state);
   const queryClient = useQueryClient();
+  const session = useSession();
   const [values, setValues] = useState({ email: '', password: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
 
@@ -26,19 +29,27 @@ export default function Login() {
     onSuccess: ({ state }) => {
       // Another account may have been signed in here: nothing of it stays in the cache.
       queryClient.clear();
+      if (state === 'active') announceSessionChange();
       void navigate(afterStep(state, flow.next), { state: { next: flow.next } });
     },
     onError: () => setValues((v) => ({ ...v, password: '' })),
   });
 
-  function submit(event: FormEvent) {
+  if (session.isPending) return <PageSkeleton />;
+  // Already signed in: straight to where the user was going.
+  if (session.data?.state === 'active' && !login.isSuccess) return <Navigate to={afterStep('active', flow.next)} replace />;
+
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = validate(loginRequest, values);
     setInvalid(checked.ok ? new Set() : checked.fields);
     if (checked.ok) login.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
-  const notice = flow.notice && { ended: t.ended, signedOut: t.signedOut, invite: t.inviteHint }[flow.notice];
+  const notice =
+    flow.notice &&
+    { ended: t.ended, signedOut: t.signedOut, invite: t.inviteHint, passwordChanged: t.passwordChanged, passwordUnchanged: t.passwordUnchanged }[flow.notice];
   const failure = login.error && (isApiError(login.error, 401) ? t.invalid : errorText(m, login.error));
 
   return (

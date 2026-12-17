@@ -1,7 +1,7 @@
 import { reasonText } from '@mezq/contracts/auth';
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { Field, FormMessage } from '~/components/field';
+import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
@@ -44,12 +44,13 @@ function CommandForm({ command, onClose }: { command: Command; onClose: () => vo
     },
   });
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const extraOk = command.valid?.() ?? true;
     const checked = command.reason ? reasonText.safeParse(reason) : undefined;
     setInvalid(checked?.success === false);
     if (extraOk && checked?.success !== false) run.mutate(checked?.data ?? '');
+    else focusFirstInvalid(event.currentTarget);
   }
 
   return (

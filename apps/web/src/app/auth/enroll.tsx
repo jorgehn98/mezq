@@ -2,7 +2,7 @@ import { mailboxProofRequest, mfaVerifyRequest, type AuthStepResponse, type MfaE
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
-import { FormMessage } from '~/components/field';
+import { focusFirstInvalid, FormMessage } from '~/components/field';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { Skeleton } from '~/components/ui/skeleton';
@@ -10,10 +10,10 @@ import { fill, useMessages } from '~/i18n';
 import { api, ApiError, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { useSession } from '../session.ts';
+import { announceSessionChange, useSession } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
-import { useLinkFragment } from './link-fragment.ts';
+import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
 import { TotpField } from './totp-field.tsx';
 
 /**
@@ -47,6 +47,7 @@ function EnrollFlow({ token }: { token: string | undefined }) {
         const proof = validate(mailboxProofRequest, { token });
         if (!proof.ok) throw new ApiError(400, 'invalid_proof');
         await api('/api/auth/mfa/proof', { method: 'POST', body: proof.data });
+        releaseLink('/app/enroll');
       }
       return api<MfaEnrollResponse>('/api/auth/mfa/enroll', { method: 'POST' });
     },
@@ -65,6 +66,7 @@ function EnrollFlow({ token }: { token: string | undefined }) {
     mutationFn: (body: MfaVerifyRequest) => api<AuthStepResponse>('/api/auth/mfa/verify', { method: 'POST', body }),
     onSuccess: ({ state }) => {
       queryClient.clear();
+      announceSessionChange();
       void navigate(afterStep(state, flow.next), { replace: true });
     },
     onError: () => setCode(''),
@@ -72,8 +74,9 @@ function EnrollFlow({ token }: { token: string | undefined }) {
 
   if (session.isPending) return <PageSkeleton />;
   if (session.data === null && !verify.isSuccess) {
-    // Opened without a session (a link from the mail): sign in first, then come back with the token.
-    return <Navigate to="/app/login" replace state={{ next: token ? `/app/enroll#token=${token}` : flow.next }} />;
+    // Opened without a session (a link from the mail): sign in first; the token waits in memory.
+    if (token) holdLink('/app/enroll', new URLSearchParams({ token }));
+    return <Navigate to="/app/login" replace state={{ next: token ? '/app/enroll' : flow.next }} />;
   }
   if (session.data && !ready && !verify.isSuccess) return <Navigate to={afterStep(session.data.state, flow.next)} replace />;
 
@@ -119,11 +122,12 @@ function EnrollFlow({ token }: { token: string | undefined }) {
     );
   }
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = validate(mfaVerifyRequest, { code: code.trim() });
     setInvalidCode(!checked.ok);
     if (checked.ok) verify.mutate(checked.data);
+    else focusFirstInvalid(event.currentTarget);
   }
 
   const enrollment = prepare.data;
