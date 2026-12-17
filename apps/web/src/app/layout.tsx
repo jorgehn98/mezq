@@ -1,6 +1,7 @@
 import { LOCALES } from '@mezq/contracts';
+import { DOCUMENT_READERS } from '@mezq/contracts/documents';
 import { holdsAny, ORG_ADMINS, ORG_READERS } from '@mezq/contracts/orgs';
-import { Building2, ChevronsUpDown, Inbox, KeyRound, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
+import { Building2, ChevronsUpDown, FileText, Gauge, Inbox, KeyRound, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
@@ -151,9 +152,11 @@ function NavItems({ horizontal = false }: { horizontal?: boolean }) {
   const items: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = slug
     ? [
         { to: `/app/o/${slug}`, label: m.myWork, icon: Inbox, end: true },
+        ...(holdsAny(roles, DOCUMENT_READERS) ? [{ to: `/app/o/${slug}/documents`, label: m.documents, icon: FileText }] : []),
         ...(holdsAny(roles, ORG_READERS) ? [{ to: `/app/o/${slug}/members`, label: m.members, icon: Users }] : []),
         ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/invitations`, label: m.invitations, icon: UserRoundPlus }] : []),
         ...(holdsAny(roles, ORG_READERS) ? [{ to: `/app/o/${slug}/audit`, label: m.audit, icon: ScrollText }] : []),
+        ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/ai-usage`, label: m.aiUsage, icon: Gauge }] : []),
       ]
     : [];
   if (operator.data) items.push({ to: '/app/ops', label: m.operator, icon: ServerCog });

@@ -1,5 +1,6 @@
 import { LOCALES } from '@mezq/contracts';
 import type { OperatorCommandResponse } from '@mezq/contracts/auth';
+import { usdAmount, type AiBudgetView } from '@mezq/contracts/ai';
 import { adminInvitationRequest, type AdminInvitationRequest, type CommandResponse, type OperatorOrganizationDetail } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
@@ -16,7 +17,7 @@ import { useAccountKey } from '../account.ts';
 import { api } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
-import { formatDateTime } from '../format.ts';
+import { formatDateTime, formatUsd } from '../format.ts';
 import { validate } from '../forms.ts';
 import { InvitationTable } from '../org/invitation-table.tsx';
 import { PageError } from '../org/page-error.tsx';
@@ -37,12 +38,16 @@ export default function OperatorOrganization() {
   const accountKey = useAccountKey();
   // Read again on every visit: whether the operator may still manage invitations depends on its current status.
   const detail = useQuery({ queryKey: [...accountKey, 'ops', 'organization', id], queryFn: () => api<OperatorOrganizationDetail>(base), staleTime: 0 });
+  // The AI budget composed next to the organization's metadata (AI-D4): its limit and this month's use.
+  const budget = useQuery({ queryKey: [...accountKey, 'ops', 'organization', id, 'ai-budget'], queryFn: () => api<AiBudgetView>(`${base}/ai-budget`), staleTime: 0 });
+  const [amount, setAmount] = useState('');
+  const [amountInvalid, setAmountInvalid] = useState(false);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: [...accountKey, 'ops'] });
 
   const [form, setForm] = useState<{ email: string; locale: '' | Locale }>({ email: '', locale: '' });
   const [invalid, setInvalid] = useState(false);
   // Kept as a choice of text, so it follows a change of language.
-  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked' | 'done' | 'unchanged' | 'unlocked' | 'notLocked' | 'mfaWasReset'; email?: string }>();
+  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked' | 'done' | 'unchanged' | 'unlocked' | 'notLocked' | 'mfaWasReset' | 'budgetChanged'; email?: string }>();
   const invite = useMutation({
     mutationFn: (body: AdminInvitationRequest) => api<{ id: string }>(`${base}/invitations`, { method: 'POST', body }),
     onSuccess: () => {
@@ -59,7 +64,7 @@ export default function OperatorOrganization() {
       refresh();
     },
   });
-  type Pending = { kind: 'suspend' | 'reactivate' } | { kind: 'unlock' | 'resetMfa'; admin: { userId: string; displayName: string } };
+  type Pending = { kind: 'suspend' | 'reactivate' | 'budget' } | { kind: 'unlock' | 'resetMfa'; admin: { userId: string; displayName: string } };
   const [pending, setPending] = useState<Pending>();
 
   if (detail.isPending) return <ContentSkeleton />;
@@ -78,6 +83,31 @@ export default function OperatorOrganization() {
   // The operator's audited commands: the organization's status, and an administrator's account
   // (IDN-D10: unlock, or reset MFA when the TOTP is lost), each with its reason.
   function commandFor(p: Pending): Command {
+    if (p.kind === 'budget') {
+      // A decimal comma is read as the point the contract expects.
+      const typed = amount.trim().replace(',', '.');
+      return {
+        title: fill(t.changeBudgetTitle, { name: org.name }),
+        text: t.changeBudgetText,
+        submit: t.changeBudget,
+        reason: true,
+        extra: (
+          <Field label={t.budgetAmount} error={amountInvalid ? m.auth.fields.amount : undefined}>
+            {(c) => <Input {...c} inputMode="decimal" autoComplete="off" className="w-40" value={amount} onChange={(e) => setAmount(e.target.value)} />}
+          </Field>
+        ),
+        valid: () => {
+          const ok = usdAmount.safeParse(typed).success;
+          setAmountInvalid(!ok);
+          return ok;
+        },
+        run: (reason) => api<CommandResponse>(`${base}/ai-budget`, { method: 'POST', body: { monthlyLimitUsd: typed, reason } }),
+        onDone: () => {
+          setNotice({ text: 'budgetChanged' });
+          refresh();
+        },
+      };
+    }
     if (!('admin' in p)) {
       return {
         title: fill(p.kind === 'suspend' ? t.suspendTitle : t.reactivateTitle, { name: org.name }),
@@ -113,7 +143,7 @@ export default function OperatorOrganization() {
     notice &&
     (notice.text === 'done' || notice.text === 'unchanged'
       ? m.app.members[notice.text]
-      : notice.text === 'unlocked' || notice.text === 'notLocked' || notice.text === 'mfaWasReset'
+      : notice.text === 'unlocked' || notice.text === 'notLocked' || notice.text === 'mfaWasReset' || notice.text === 'budgetChanged'
         ? t[notice.text]
         : fill(m.app.invitations[notice.text], { email: notice.email ?? '' }));
   // Only while the organization waits for its first administrator does the operator manage its invitations (ORG-D8).
@@ -161,6 +191,44 @@ export default function OperatorOrganization() {
           <FormMessage tone="success">{noticeText}</FormMessage>
         </div>
       )}
+
+      <section aria-labelledby="budget-title" className="mt-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="budget-title" className="text-base font-semibold">
+            {t.budgetTitle}
+          </h2>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!budget.data}
+            onClick={() => {
+              setNotice(undefined);
+              setAmountInvalid(false);
+              setAmount(budget.data?.limitMicroUsd == null ? '' : String(budget.data.limitMicroUsd / 1_000_000));
+              setPending({ kind: 'budget' });
+            }}
+          >
+            {t.changeBudget}
+          </Button>
+        </div>
+        <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.budgetText}</p>
+        {budget.error ? (
+          <div className="mt-3">
+            <FormMessage tone="error">{errorText(m, budget.error)}</FormMessage>
+          </div>
+        ) : budget.data && (
+          <dl className="mt-3 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">{t.budgetLimit}</dt>
+              <dd className="tabular-nums">{budget.data.limitMicroUsd === null ? t.budgetNone : formatUsd(locale, budget.data.limitMicroUsd)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t.budgetUsed}</dt>
+              <dd className="tabular-nums">{formatUsd(locale, budget.data.usedMicroUsd)}</dd>
+            </div>
+          </dl>
+        )}
+      </section>
 
       <section aria-labelledby="admins-title" className="mt-8">
         <h2 id="admins-title" className="text-base font-semibold">
