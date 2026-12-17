@@ -145,6 +145,8 @@ describe('the operator', () => {
       actor_user_id: operator.id,
       actor_role: 'operator',
       reason: 'Llamada verificada del usuario',
+      old_values: { status: 'locked' },
+      new_values: { status: 'active' },
     });
     expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_verify');
   }, 20_000);
@@ -156,8 +158,11 @@ describe('the operator', () => {
     const path = `/api/ops/identity/users/${user.id}/mfa/reset`;
     expect(await operator.browser.call('POST', path, { reason: 'Móvil perdido, petición del administrador' })).toMatchObject({ status: 200, body: { status: 'reset' } });
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
-    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_enroll');
     expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.mfa.reset', new_values: { factors: 1 }, actor_role: 'operator' });
+    // Knowing the password is not enough to enroll a new factor: that needs the link mailed to the user (IDN-D14).
+    const intruder = browser(h.app);
+    expect((await login(intruder, user.email, user.password)).body?.state).toBe('mfa_enroll');
+    expect(await intruder.call('POST', '/api/auth/mfa/enroll')).toMatchObject({ status: 403, body: { error: 'mailbox_proof_required' } });
   });
 });
 

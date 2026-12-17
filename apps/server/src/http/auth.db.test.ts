@@ -12,7 +12,7 @@ import {
   supabaseSessions,
   totpCodes,
 } from '../cores/identity/testing.ts';
-import { browser, enrolledUser, harness, newUser, ORIGIN, signIn } from './auth-testing.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
@@ -44,6 +44,26 @@ describe('login with mandatory TOTP', () => {
     // No factor to verify until enrollment starts.
     expect((await b.call('POST', '/api/auth/mfa/verify', { code: '123456' })).status).toBe(401);
 
+    // Enrolling needs the link mailed to the user (IDN-D14), which only the owner of the mailbox reads.
+    expect(await b.call('POST', '/api/auth/mfa/enroll')).toMatchObject({ status: 403, body: { error: 'mailbox_proof_required' } });
+    const mail = await h.runJobs(async () => {
+      for (;;) {
+        const found = (await mailsTo(user.email)).find((m) => m.subject === 'Activa la verificación en dos pasos de Mezq');
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    });
+    const linkToken = /\/app\/enroll#token=([A-Za-z0-9_-]{43})/.exec(mail.text)?.[1] as string;
+    // Another user's pending session cannot spend it, and a wrong token proves nothing.
+    const other = await newUser(h);
+    const intruder = browser(h.app);
+    await intruder.call('POST', '/api/auth/login', { email: other.email, password: other.password });
+    expect(await intruder.call('POST', '/api/auth/mfa/proof', { token: linkToken })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    expect(await b.call('POST', '/api/auth/mfa/proof', { token: 'A'.repeat(43) })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(204);
+    // Single use.
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(400);
+
     const enroll = await b.call('POST', '/api/auth/mfa/enroll');
     expect(enroll.status).toBe(200);
     expect(enroll.body?.qrCode).toMatch(/^data:image\/svg\+xml;/);
@@ -60,7 +80,13 @@ describe('login with mandatory TOTP', () => {
     old.cookie = pending;
     expect((await old.call('GET', '/api/auth/session')).status).toBe(401);
     expect(await endReasons(user.id)).toEqual(['rotated']);
-    expect(await actionsOf(user.id)).toEqual(['identity.user.created', 'identity.login.failed', 'identity.mfa.enrolled', 'identity.login.succeeded']);
+    expect(await actionsOf(user.id)).toEqual([
+      'identity.user.created',
+      'identity.mfa.mailbox_verified',
+      'identity.login.failed',
+      'identity.mfa.enrolled',
+      'identity.login.succeeded',
+    ]);
   });
 
   it('sends an enrolled user to TOTP verification, and refuses a code already spent', async () => {

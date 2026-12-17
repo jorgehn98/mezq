@@ -115,18 +115,22 @@ interface TestUser {
 }
 
 /** An account created as an accepted invitation would (Supabase user and identity row), with no factor yet. */
-export async function newUser(h: Harness, locale: 'es' | 'en' = 'es'): Promise<TestUser> {
+export async function newUser(h: Pick<Harness, 'identity'>, locale: 'es' | 'en' = 'es'): Promise<TestUser> {
   const email = `t-${randomUUID()}@example.test`;
   const created = await h.identity.provisionUser({ email, password: PASSWORD, displayName: 'Ana Prueba', locale }, { ip: null, requestId: null });
   if (!created.ok) throw new Error(`provisioning failed: ${created.error}`);
   return { id: created.userId, email, password: PASSWORD };
 }
 
-/** A user who enrolled TOTP and holds an active session in `b`; `code()` yields fresh codes. */
-export async function enrolledUser(h: Harness, b: Browser = browser(h.app)) {
+/**
+ * A user who enrolled TOTP and holds an active session in `b`; `code()` yields fresh codes. The
+ * session starts with the mailbox proven, as after an accepted invitation (IDN-D14).
+ */
+export async function enrolledUser(h: Pick<Harness, 'identity'> & { app: Hono<SessionEnv> }, b: Browser = browser(h.app)) {
   const user = await newUser(h);
-  const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
-  if (login.body?.state !== 'mfa_enroll') throw new Error(`unexpected login answer ${login.status}`);
+  const login = await h.identity.login(user.email, user.password, { ip: null, requestId: null }, { mailboxProven: true });
+  if (!login.ok || login.state !== 'mfa_enroll') throw new Error('unexpected login answer');
+  b.cookie = login.token;
   const enroll = await b.call('POST', '/api/auth/mfa/enroll');
   const code = totpCodes(enroll.body?.secret as string);
   const verify = await b.call('POST', '/api/auth/mfa/verify', { code: await code() });

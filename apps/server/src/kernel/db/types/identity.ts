@@ -31,6 +31,7 @@ export interface Sessions {
   id: string;
   ip: string | null;
   last_seen_at: Timestamp;
+  mailbox_proven: Generated<boolean>;
   pending_auth: string | null;
   state: string;
   token_hash: string;
@@ -48,6 +49,8 @@ export interface Users {
   credential_generation: Generated<number>;
   display_name: string;
   email: string;
+  enroll_token_hash: string | null;
+  enroll_token_until: Timestamp | null;
   failed_attempts: Generated<number>;
   id: string;
   lease_token: string | null;

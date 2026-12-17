@@ -74,7 +74,8 @@ describe('the account lease', () => {
     await expect(h.identity.verifyCredentials(user.id, user.password, '123456', { ip: null, requestId: null })).rejects.toMatchObject({ code: 'state_conflict' });
     const fresh = await newUser(h);
     const enrolling = browser(h.app);
-    await login(enrolling, fresh.email, fresh.password);
+    const pending = await h.identity.login(fresh.email, fresh.password, { ip: null, requestId: null }, { mailboxProven: true });
+    enrolling.cookie = pending.ok ? pending.token : undefined;
     await takeLease(fresh.id);
     expect(await enrolling.call('POST', '/api/auth/mfa/enroll')).toMatchObject(conflict);
   });

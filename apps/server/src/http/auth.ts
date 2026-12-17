@@ -1,5 +1,6 @@
 import {
   loginRequest,
+  mailboxProofRequest,
   mfaVerifyRequest,
   passwordChangeRequest,
   recoveryConfirmRequest,
@@ -69,7 +70,16 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
   auth.post('/mfa/enroll', async (c) => {
     const enrollment = await identity.enrollTotp(sessionToken(c) ?? '', ctxOf(c));
     if (!enrollment) return fail(c, 'unauthenticated', 401);
+    if (enrollment === 'mailbox_proof_required') return fail(c, enrollment, 403);
     return c.json<MfaEnrollResponse>(enrollment);
+  });
+
+  // The enrollment link's token, posted by the page it opens from a session waiting to enroll.
+  auth.post('/mfa/proof', async (c) => {
+    const body = await readBody(c, mailboxProofRequest);
+    if (!body) return fail(c, 'invalid_request', 400);
+    if (!(await identity.proveMailbox(sessionToken(c) ?? '', body.token, ctxOf(c)))) return fail(c, 'invalid_proof', 400);
+    return c.body(null, 204);
   });
 
   auth.post('/mfa/verify', async (c) => {

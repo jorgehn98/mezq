@@ -9,14 +9,14 @@ import { schemaDb } from '../../kernel/db.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler } from '../../kernel/jobs/worker.ts';
-import { MailError, type Mailer, type MailMessage } from '../../kernel/mail/mailer.ts';
+import { sendFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
 import { withUser } from '../../kernel/tenant.ts';
 import { record, type AuditActor, type AuditEvent } from '../audit/index.ts';
 import { actions } from './actions.ts';
 import { authGateway, type AuthConfig, type AuthSession } from './auth-client.ts';
 import { IdentityError } from './errors.ts';
 import { clearRefusals, countRefusal, INVALID, LOCK_AFTER, throttleWait, type Refusal } from './guards.ts';
-import { lockedMail, recoveryMail, type Locale } from './mail.ts';
+import { enrollMail, lockedMail, recoveryMail, type Locale } from './mail.ts';
 import { newSessionToken, seal, sessionTokenHash, unseal } from './tokens.ts';
 
 /** Inactivity and absolute limits of an active session, and the life of a pending one (decision 0013). */
@@ -25,8 +25,10 @@ export const ABSOLUTE_MS = 12 * 60 * 60_000;
 export const PENDING_MS = 10 * 60_000;
 /** Supabase accepts a TOTP code for up to 90 s (the current step and its neighbours): spent codes are refused for longer (IDN-D7). */
 const TOTP_REUSE_MS = 2 * 60_000;
-/** At most one recovery mail per user in each window (IDN-D8). */
+/** At most one recovery mail per user in each window (IDN-D8), and one enrollment link (IDN-D14). */
 const RECOVERY_WINDOW_MS = 5 * 60_000;
+/** How long an enrollment link works (IDN-D14). */
+const ENROLL_LINK_MS = 60 * 60_000;
 /** supabase/config.jsonc mfa.max_enrolled_factors: the most factors an enrollment or a reset may delete. */
 const MAX_FACTORS = 10;
 /** Added to the worst case of an operation's calls to Auth (database work, scheduling). */
@@ -46,6 +48,14 @@ export const RECOVERY_MAIL_JOB = 'identity.recovery_mail';
 export const LOCKED_MAIL_JOB = 'identity.locked_mail';
 /** Applies the current Mezq status of a user to its Auth ban (IDN-D5). */
 export const SYNC_BAN_JOB = 'identity.sync_ban';
+/** Mails the single-use link that proves the mailbox before a TOTP enrollment (IDN-D14). */
+export const ENROLL_MAIL_JOB = 'identity.enroll_mail';
+/**
+ * Queued with every access event about a user (subject_id is the user): the notice upper cores
+ * handle to react to access events, such as copying them to organization streams (IDN-D11).
+ * Identity registers no handler for it; the composition does.
+ */
+export const ACCESS_EVENT_JOB = 'identity.access_event';
 
 export interface IdentityOptions {
   /** The `mezq_app` pool. */
@@ -122,6 +132,9 @@ function warn(event: string, ctx: RequestContext, userId: string | null, error?:
 
 const busy = () => new IdentityError('state_conflict', 'another operation holds the account');
 
+/** Thrown inside a transaction to roll it back on purpose. */
+class Rollback extends Error {}
+
 /**
  * The minimum duration of a refused login answer from MEZQ_LOGIN_FLOOR_MS (whole milliseconds,
  * 0 to 10000), or undefined for the default; anything else stops the server at start (IDN-D5).
@@ -149,8 +162,15 @@ export function createIdentity(options: IdentityOptions) {
   const floorMs = options.failureFloorMs ?? 400;
   const origin = new URL(options.publicOrigin).origin;
 
-  const audit = (trx: Trx, ctx: RequestContext, event: Omit<AuditEvent, 'organizationId' | 'ip' | 'requestId'>) =>
-    record(trx, { organizationId: null, ip: ctx.ip, requestId: ctx.requestId, ...event });
+  /**
+   * Records an access event on the platform stream and, when it is about a known user (the object's
+   * account, or else the actor), queues ACCESS_EVENT_JOB for them, before the platform head is locked.
+   */
+  async function audit(trx: Trx, ctx: RequestContext, event: Omit<AuditEvent, 'organizationId' | 'ip' | 'requestId'>) {
+    const subject = event.object.type === 'user' ? event.object.id : event.actor.userId;
+    if (subject) await enqueue(trx, { kind: ACCESS_EVENT_JOB, idempotencyKey: `${ACCESS_EVENT_JOB}:${randomUUID()}`, subjectId: subject });
+    return record(trx, { organizationId: null, ip: ctx.ip, requestId: ctx.requestId, ...event });
+  }
 
   /** Refusals take at least `floorMs`, so an answer given without Auth is not faster than one with it. */
   async function padded<T extends { ok: boolean }>(started: number, result: T): Promise<T> {
@@ -297,6 +317,10 @@ export function createIdentity(options: IdentityOptions) {
   const scheduleBanSync = (trx: Trx | Kysely<IdentityDB>, userId: string, key: string) =>
     enqueue(trx as Trx, { kind: SYNC_BAN_JOB, idempotencyKey: `${SYNC_BAN_JOB}:${userId}:${key}`, subjectId: userId, maxAttempts: SYNC_BAN_ATTEMPTS });
 
+  /** Queues the enrollment link mail, at most one per user in each window (IDN-D14). */
+  const scheduleEnrollMail = (trx: Trx, userId: string, at: Date) =>
+    enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${userId}:${Math.floor(at.getTime() / RECOVERY_WINDOW_MS)}`, subjectId: userId });
+
   /**
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
    * a new credential generation that revokes every session, mail and ban jobs), once, because only
@@ -391,6 +415,7 @@ export function createIdentity(options: IdentityOptions) {
         'sessions.state',
         'sessions.factor_id',
         'sessions.pending_auth',
+        'sessions.mailbox_proven',
         'sessions.last_seen_at',
         'sessions.expires_at',
         'users.id as user_id',
@@ -415,7 +440,14 @@ export function createIdentity(options: IdentityOptions) {
     return { ...session, pending_auth: session.pending_auth };
   }
 
-  async function createSession(trx: Trx, userId: string, state: SessionState, at: Date, ctx: RequestContext, pending?: { factorId: string | null; accessToken: string }) {
+  async function createSession(
+    trx: Trx,
+    userId: string,
+    state: SessionState,
+    at: Date,
+    ctx: RequestContext,
+    pending?: { factorId: string | null; accessToken: string; mailboxProven: boolean },
+  ) {
     const token = newSessionToken();
     const id = randomUUID();
     await trx
@@ -427,6 +459,7 @@ export function createIdentity(options: IdentityOptions) {
         state,
         factor_id: pending?.factorId ?? null,
         pending_auth: pending ? seal(token, pending.accessToken) : null,
+        mailbox_proven: pending?.mailboxProven ?? false,
         ip: ctx.ip,
         created_at: at,
         last_seen_at: at,
@@ -436,15 +469,6 @@ export function createIdentity(options: IdentityOptions) {
     return { id, token };
   }
 
-  async function send(mailer: Mailer, message: MailMessage): Promise<void> {
-    try {
-      await mailer.send(message);
-    } catch (error) {
-      if (error instanceof MailError) throw new JobError(error.code, error.retryable);
-      throw error;
-    }
-  }
-
   return {
     /**
      * Step 1 of the login: email and password. A known, active account that Auth accepts gets a
@@ -452,8 +476,12 @@ export function createIdentity(options: IdentityOptions) {
      * Every other outcome is the same generic refusal, counted by the throttle and padded to the
      * floor: a wrong password, an unknown, locked or busy account, and any trouble with Auth (an
      * outage, a rate limit, an unexpected ban or answer), which also leaves the lock count alone.
+     *
+     * `mailboxProven` is for the invitation acceptance alone, whose token proved the mailbox: its
+     * `mfa_enroll` session may enroll at once. Any other `mfa_enroll` session needs the link that
+     * this login mails to the user (IDN-D14).
      */
-    async login(rawEmail: string, password: string, ctx: RequestContext): Promise<StepResult> {
+    async login(rawEmail: string, password: string, ctx: RequestContext, options: { mailboxProven?: boolean } = {}): Promise<StepResult> {
       const started = performance.now();
       const email = normalizeEmail(rawEmail);
       const wait = await throttled(started, email, ctx);
@@ -489,10 +517,13 @@ export function createIdentity(options: IdentityOptions) {
           session.userId === user.id
             ? await settle(
                 lease,
-                async (trx, current) =>
-                  current.status === 'active'
-                    ? createSession(trx, user.id, state, now(), ctx, { factorId: session.totpFactorId, accessToken: session.accessToken })
-                    : undefined,
+                async (trx, current) => {
+                  if (current.status !== 'active') return undefined;
+                  const mailboxProven = options.mailboxProven === true;
+                  const at = now();
+                  if (state === 'mfa_enroll' && !mailboxProven) await scheduleEnrollMail(trx, user.id, at);
+                  return createSession(trx, user.id, state, at, ctx, { factorId: session.totpFactorId, accessToken: session.accessToken, mailboxProven });
+                },
                 undefined,
               )
             : undefined;
@@ -507,10 +538,14 @@ export function createIdentity(options: IdentityOptions) {
       return refused(started, email, ctx);
     },
 
-    /** Starts the TOTP enrollment of an `mfa_enroll` session; undefined when the session cannot enroll. 409 while the account is busy. */
+    /**
+     * Starts the TOTP enrollment of an `mfa_enroll` session; undefined when the session cannot enroll,
+     * `mailbox_proof_required` until the session proved the mailbox (IDN-D14). 409 while the account is busy.
+     */
     async enrollTotp(token: string, ctx: RequestContext) {
       const session = await pendingSession(token);
       if (session?.state !== 'mfa_enroll') return undefined;
+      if (!session.mailbox_proven) return 'mailbox_proof_required' as const;
       const outcome = await leased(session.user_id, 0, async (lease) => {
         await renew(lease, CALLS.enroll);
         const enrollment = await auth.enrollTotp(session.user_id, unseal(token, session.pending_auth), ctx.ip);
@@ -530,6 +565,43 @@ export function createIdentity(options: IdentityOptions) {
       });
       if (outcome === 'busy') throw busy();
       return outcome;
+    },
+
+    /**
+     * Proves the mailbox of an `mfa_enroll` session with the single-use link mailed to its user
+     * (IDN-D14): the link's token is spent and the session may enroll. False when the session cannot
+     * enroll or the token is not this user's live one.
+     */
+    async proveMailbox(token: string, linkToken: string, ctx: RequestContext): Promise<boolean> {
+      const session = await pendingSession(token);
+      const linkHash = sessionTokenHash(linkToken);
+      if (session?.state !== 'mfa_enroll' || !linkHash) return false;
+      return db.transaction().execute(async (trx) => {
+        // The user row first, then the session, then the audit head (IDN-D13).
+        const spent = await trx
+          .updateTable('users')
+          .set({ enroll_token_hash: null, enroll_token_until: null })
+          .where('id', '=', session.user_id)
+          .where('enroll_token_hash', '=', linkHash)
+          .where('enroll_token_until', '>', sql<Date>`clock_timestamp()`)
+          .returning('id')
+          .executeTakeFirst();
+        if (!spent) return false;
+        const proven = await trx
+          .updateTable('sessions')
+          .set({ mailbox_proven: true })
+          .where('id', '=', session.id)
+          .where('ended_at', 'is', null)
+          .returning('id')
+          .executeTakeFirst();
+        // The session ended meanwhile: keep the link unspent.
+        if (!proven) throw new Rollback();
+        await audit(trx, ctx, { actor: actorOf(userOf(session)), action: actions.mailboxVerified, object: { type: 'user', id: session.user_id }, sessionRef: session.id });
+        return true;
+      }).catch((error: unknown) => {
+        if (error instanceof Rollback) return false;
+        throw error;
+      });
     },
 
     /**
@@ -763,9 +835,21 @@ export function createIdentity(options: IdentityOptions) {
             await recordRefusal(user, user.email, ctx, 'fenced', actions.reauthFailed);
             return INVALID;
           }
-          await renew(lease, CALLS.setPassword);
-          const changed = await checked.setPassword(newPassword);
-          if (changed !== 'ok') return { ok: false, error: changed };
+          // Every session is revoked from here on: a password that does not change is recorded too.
+          const changeFailed = (stage: string) =>
+            db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordChangeFailed, object: { type: 'user', id: user.id }, newValues: { stage } }));
+          await renew(lease, CALLS.setPassword).catch(async (error: unknown) => {
+            await changeFailed('fenced');
+            throw error;
+          });
+          const changed = await checked.setPassword(newPassword).catch(async (error: unknown) => {
+            await changeFailed('unavailable');
+            throw error;
+          });
+          if (changed !== 'ok') {
+            await changeFailed(changed);
+            return { ok: false, error: changed };
+          }
         } finally {
           await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
         }
@@ -862,7 +946,14 @@ export function createIdentity(options: IdentityOptions) {
               .execute();
             await clearRefusals(trx, user.email);
             await scheduleBanSync(trx, user.id, String(at.getTime()));
-            await audit(trx, ctx, { actor, action: actions.accountUnlocked, object: { type: 'user', id: user.id }, reason: valid.data });
+            await audit(trx, ctx, {
+              actor,
+              action: actions.accountUnlocked,
+              object: { type: 'user', id: user.id },
+              oldValues: { status: 'locked' },
+              newValues: { status: 'active' },
+              reason: valid.data,
+            });
             return 'unlocked' as const;
           },
           'busy' as const,
@@ -894,6 +985,32 @@ export function createIdentity(options: IdentityOptions) {
       });
     },
 
+    /**
+     * Makes the account of `email` the first platform operator, creating it if it does not exist
+     * with an unguessable password and a recovery mail to set a real one (IDN-D16). Refuses when an
+     * operator already exists. Needs a pool whose role may write identity.platform_operators (the
+     * migrator): mezq_app may only read it, so the application itself can never grant it.
+     */
+    async grantFirstOperator(input: { email: string; displayName: string; locale: Locale }, ctx: RequestContext): Promise<'granted' | 'operator_exists'> {
+      const email = normalizeEmail(input.email);
+      let user = await findUser(db, { email });
+      if (!user) {
+        const created = await this.provisionUser({ ...input, email, password: newSessionToken() }, ctx);
+        if (!created.ok) throw new IdentityError('state_conflict', `the account could not be created: ${created.error}`);
+        user = await findUser(db, { email });
+        await this.requestRecovery(email, ctx);
+      }
+      const target = user as UserRow;
+      return db.transaction().execute(async (trx) => {
+        // One first operator, even with two commands at once.
+        await sql`lock table identity.platform_operators in exclusive mode`.execute(trx);
+        if (await trx.selectFrom('platform_operators').select('user_id').executeTakeFirst()) return 'operator_exists' as const;
+        await trx.insertInto('platform_operators').values({ user_id: target.id }).execute();
+        await audit(trx, ctx, { actor: SYSTEM, action: actions.operatorGranted, object: { type: 'user', id: target.id }, newValues: { operator: true } });
+        return 'granted' as const;
+      });
+    },
+
     /** Whether the user is a platform operator. */
     async isOperator(userId: string): Promise<boolean> {
       const row = await withUser(db, userId, (trx) =>
@@ -921,11 +1038,24 @@ export function createIdentity(options: IdentityOptions) {
           const factors = await auth.hasTotp(job.subjectId as string).catch(unavailable);
           // The fragment never reaches a server log; `totp=1` tells the page to ask for the code.
           const link = `${origin}/app/recover#token=${token}${factors ? '&totp=1' : ''}`;
-          await send(mailer, recoveryMail(to, link));
+          await sendFromJob(mailer, recoveryMail(to, link));
+        },
+        async [ENROLL_MAIL_JOB](job) {
+          const to = await recipient(job.subjectId);
+          if (to?.status !== 'active') return;
+          // The job mints the token it sends and keeps only its hash: a retry mints a new one, and
+          // only the latest link works (IDN-D14).
+          const token = newSessionToken();
+          await db
+            .updateTable('users')
+            .set({ enroll_token_hash: sessionTokenHash(token), enroll_token_until: sql<Date>`clock_timestamp() + ${ENROLL_LINK_MS}::int * interval '1 millisecond'` })
+            .where('id', '=', job.subjectId as string)
+            .execute();
+          await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
         },
         async [LOCKED_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);
-          if (to) await send(mailer, lockedMail(to));
+          if (to) await sendFromJob(mailer, lockedMail(to));
         },
         async [SYNC_BAN_JOB](job) {
           if (!job.subjectId) return;

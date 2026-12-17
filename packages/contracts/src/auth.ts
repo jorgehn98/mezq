@@ -23,6 +23,10 @@ export const loginRequest = z.strictObject({ email, password: anyPassword });
 export type LoginRequest = z.infer<typeof loginRequest>;
 
 export const mfaVerifyRequest = z.strictObject({ code: totpCode });
+
+/** Body of `POST /api/auth/mfa/proof`: the token from the fragment of the enrollment link mailed to the user. */
+export const mailboxProofRequest = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+export type MailboxProofRequest = z.infer<typeof mailboxProofRequest>;
 export type MfaVerifyRequest = z.infer<typeof mfaVerifyRequest>;
 
 export const recoveryRequest = z.strictObject({ email });
@@ -88,13 +92,16 @@ export const REQUEST_ID_HEADER = 'x-request-id';
 
 /**
  * Error bodies. Login, MFA, recovery and password answers are generic on purpose: they never
- * say whether an account exists, is locked or which factor failed.
+ * say whether an account exists, is locked or which factor failed. `mailbox_proof_required`
+ * answers an enrollment until the session proved the mailbox: the user has been mailed a link.
  */
 export type AuthErrorCode =
   | 'invalid_request'
   | 'invalid_credentials'
   | 'too_many_attempts'
   | 'invalid_recovery'
+  | 'mailbox_proof_required'
+  | 'invalid_proof'
   | 'weak_password'
   | 'same_password'
   | 'conflict'

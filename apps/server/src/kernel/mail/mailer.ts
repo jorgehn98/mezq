@@ -1,3 +1,5 @@
+import { JobError } from '../jobs/worker.ts';
+
 /**
  * Transactional mail (decision 0009). Production sends through the Scaleway Transactional Email
  * HTTP API, local development through the Mailpit of the Supabase stack. Each consumer core brings
@@ -39,6 +41,19 @@ export class MailError extends Error {
     this.name = 'MailError';
     this.code = code;
     this.retryable = code === 'mail_unavailable';
+  }
+}
+
+/**
+ * Sends from a job handler: a MailError becomes a JobError with its code, retried only when the
+ * provider was unavailable (decision 0009).
+ */
+export async function sendFromJob(mailer: Mailer, message: MailMessage): Promise<void> {
+  try {
+    await mailer.send(message);
+  } catch (error) {
+    if (error instanceof MailError) throw new JobError(error.code, error.retryable);
+    throw error;
   }
 }
 

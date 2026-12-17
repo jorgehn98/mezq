@@ -1,9 +1,12 @@
 // The identity core's channels. Other cores and the composition layer import from here only.
 export { authConfigFromEnv, type AuthConfig } from './auth-client.ts';
 export { IdentityError } from './errors.ts';
+export { userIdByEmail, userNames, userProfiles, type UserName, type UserProfile } from './profiles.ts';
 export {
   ABSOLUTE_MS,
+  ACCESS_EVENT_JOB,
   createIdentity,
+  ENROLL_MAIL_JOB,
   IDLE_MS,
   LOCKED_MAIL_JOB,
   loginFloorFromEnv,

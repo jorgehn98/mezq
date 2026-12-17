@@ -16,4 +16,7 @@ export const actions = {
   passwordReset: defineAction('identity.password.reset', { reason: 'optional' }),
   passwordChanged: defineAction('identity.password.changed', { reason: 'optional' }),
   reauthFailed: defineAction('identity.reauth.failed', { reason: 'optional' }),
+  passwordChangeFailed: defineAction('identity.password.change_failed', { reason: 'optional' }),
+  mailboxVerified: defineAction('identity.mfa.mailbox_verified', { reason: 'optional' }),
+  operatorGranted: defineAction('identity.operator.granted', { reason: 'optional' }),
 };

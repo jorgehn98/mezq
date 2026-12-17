@@ -124,5 +124,10 @@ describe('password change', () => {
     const user = await enrolledUser(healthy);
     const answer = await user.browser.call('POST', '/api/auth/password', { currentPassword: user.password, newPassword: user.password, code: await user.code() });
     expect(answer).toMatchObject({ status: 422, body: { error: 'same_password' } });
+    // The sessions were revoked before Auth refused it: the failure is recorded with its stage.
+    expect(await openSessions(user.id)).toEqual([]);
+    const events = await platformEventsAbout(user.id);
+    expect(events.at(-1)).toMatchObject({ action: 'identity.password.change_failed', new_values: { stage: 'same_password' } });
+    expect(events.map((e) => e.action)).not.toContain('identity.password.changed');
   });
 });
