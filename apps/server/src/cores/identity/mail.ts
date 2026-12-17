@@ -1,0 +1,35 @@
+import type { MailMessage } from '../../kernel/mail/mailer.ts';
+
+export type Locale = 'es' | 'en';
+
+interface Recipient {
+  email: string;
+  name: string;
+  locale: Locale;
+}
+
+/** The recovery mail: the link carries the single-use token in its fragment, which never reaches a server log. */
+export function recoveryMail(to: Recipient, link: string): MailMessage {
+  const text =
+    to.locale === 'es'
+      ? `Hola, ${to.name}:\n\nHemos recibido una solicitud para restablecer la contraseña de tu cuenta de Mezq. Abre este enlace en la próxima hora para elegir una nueva:\n\n${link}\n\nSi no lo has pedido tú, ignora este mensaje: tu contraseña no cambia.\n`
+      : `Hello ${to.name},\n\nWe received a request to reset the password of your Mezq account. Open this link within the next hour to choose a new one:\n\n${link}\n\nIf you did not ask for it, ignore this message: your password stays the same.\n`;
+  return {
+    to: [{ email: to.email, name: to.name }],
+    subject: to.locale === 'es' ? 'Restablece tu contraseña de Mezq' : 'Reset your Mezq password',
+    text,
+  };
+}
+
+/** Tells the user their account was locked and how to get it back. */
+export function lockedMail(to: Recipient): MailMessage {
+  const text =
+    to.locale === 'es'
+      ? `Hola, ${to.name}:\n\nHemos bloqueado tu cuenta de Mezq tras cinco intentos de acceso fallidos seguidos. Para recuperar el acceso, pide a un administrador de tu organización que la desbloquee.\n\nSi esos intentos no fueron tuyos, díselo también: alguien puede estar intentando entrar con tu cuenta.\n`
+      : `Hello ${to.name},\n\nWe locked your Mezq account after five failed sign-in attempts in a row. To get access back, ask an administrator of your organization to unlock it.\n\nIf those attempts were not yours, tell them too: someone may be trying to sign in with your account.\n`;
+  return {
+    to: [{ email: to.email, name: to.name }],
+    subject: to.locale === 'es' ? 'Tu cuenta de Mezq está bloqueada' : 'Your Mezq account is locked',
+    text,
+  };
+}

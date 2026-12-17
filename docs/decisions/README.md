@@ -20,6 +20,7 @@
 ## Logs de decisiones por core
 
 - [`audit`](audit.md) (`AUD-D*`)
+- [`identity`](identity.md) (`IDN-D*`)
 
 ## Pendiente
 

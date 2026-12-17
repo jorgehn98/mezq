@@ -43,6 +43,20 @@ export function localPasswords(env: Env = process.env): { mezq_app: string; mezq
   return passwords;
 }
 
+/**
+ * Supabase Auth of the local stack, for the identity tests: a loopback URL on the API port of
+ * supabase/config.jsonc and the stack's fixed development secret key (`supabase status`), which
+ * every fresh local stack shares and which opens nothing else.
+ */
+export function localAuth(env: Env = process.env): { url: string; secretKey: string } {
+  const url = env.MEZQ_LOCAL_SUPABASE_URL ?? 'http://127.0.0.1:54321';
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'http:' || !LOOPBACK.has(parsed.hostname) || parsed.port !== '54321') {
+    throw new Error('refusing a Supabase URL outside the local stack (loopback host, port 54321)');
+  }
+  return { url, secretKey: env.MEZQ_LOCAL_SUPABASE_SECRET_KEY ?? 'sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz' };
+}
+
 /** Connection strings of the local stack, each checked with assertLocalDatabaseUrl. */
 export function localUrls(env: Env = process.env) {
   const passwords = localPasswords(env);

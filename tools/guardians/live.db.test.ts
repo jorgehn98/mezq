@@ -119,6 +119,22 @@ const cases: (Violation & { setup: string })[] = [
     from: 'audit',
     to: 'audit.events events_read',
   },
+  {
+    rule: 'live-policy-mismatch',
+    setup: 'alter policy events_read on audit.events to public',
+    from: 'audit',
+    to: 'audit.events events_read',
+  },
+  {
+    // Same name, command, role and predicate, but restrictive: it would only narrow other policies.
+    rule: 'live-policy-mismatch',
+    setup:
+      'drop policy events_read on audit.events;' +
+      ' create policy events_read on audit.events as restrictive for select to mezq_app' +
+      " using (organization_id = nullif(current_setting('app.org_id', true), '')::uuid)",
+    from: 'audit',
+    to: 'audit.events events_read',
+  },
   { rule: 'live-missing-policy', setup: 'drop policy events_read on audit.events', from: 'audit', to: 'audit.events events_read' },
   {
     rule: 'live-foreign-owner',
