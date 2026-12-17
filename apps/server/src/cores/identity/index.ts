@@ -6,6 +6,7 @@ export {
   createIdentity,
   IDLE_MS,
   LOCKED_MAIL_JOB,
+  loginFloorFromEnv,
   PENDING_MS,
   RECOVERY_MAIL_JOB,
   SYNC_BAN_JOB,

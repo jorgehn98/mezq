@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { authConfigFromEnv, createIdentity } from './cores/identity/index.ts';
+import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
@@ -55,7 +55,9 @@ if (production && !clientIpHeader) throw new Error('MEZQ_CLIENT_IP_HEADER is req
 const authConfig = authConfigFromEnv();
 if (production && !authConfig) throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY are required in production');
 if (!authConfig) console.warn('SUPABASE_URL or SUPABASE_SECRET_KEY not set: no login, and every route behind a session is off');
-const identity = pool && authConfig ? createIdentity({ pool, auth: authConfig, publicOrigin: origins[0] as string }) : undefined;
+// Minimum duration of a refused login answer; set it above Auth's p95 in each environment (IDN-D5).
+const failureFloorMs = loginFloorFromEnv();
+const identity = pool && authConfig ? createIdentity({ pool, auth: authConfig, publicOrigin: origins[0] as string, failureFloorMs }) : undefined;
 
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
 function createMailer(): Mailer | undefined {

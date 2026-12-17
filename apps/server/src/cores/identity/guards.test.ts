@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { delaySeconds, ipGuardKey, retryAfter, type Guard } from './guards.ts';
+import { loginFloorFromEnv } from './identity.ts';
 
 describe('login guard delays (IDN-D5)', () => {
   it('make an account wait 1, 2 and 4 s from its second consecutive failure', () => {
@@ -30,5 +31,15 @@ describe('network guard keys', () => {
     expect(ipGuardKey('192.0.2.1')).not.toBe(ipGuardKey('192.0.2.2'));
     expect(ipGuardKey(null)).toMatch(/^ip:[0-9a-f]{64}$/);
     expect(ipGuardKey(null)).not.toBe(ipGuardKey('0.0.0.0'));
+  });
+});
+
+describe('MEZQ_LOGIN_FLOOR_MS', () => {
+  it('is whole milliseconds from 0 to 10000, unset for the default; anything else stops the start', () => {
+    expect(loginFloorFromEnv({})).toBeUndefined();
+    expect(loginFloorFromEnv({ MEZQ_LOGIN_FLOOR_MS: '' })).toBeUndefined();
+    expect(loginFloorFromEnv({ MEZQ_LOGIN_FLOOR_MS: '650' })).toBe(650);
+    expect(loginFloorFromEnv({ MEZQ_LOGIN_FLOOR_MS: '0' })).toBe(0);
+    for (const bad of ['-1', '1.5', '400ms', '10001', ' 400']) expect(() => loginFloorFromEnv({ MEZQ_LOGIN_FLOOR_MS: bad })).toThrow('MEZQ_LOGIN_FLOOR_MS');
   });
 });

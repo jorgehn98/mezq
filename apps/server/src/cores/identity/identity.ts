@@ -31,6 +31,12 @@ const RECOVERY_WINDOW_MS = 5 * 60_000;
 const MAX_FACTORS = 10;
 /** Added to the worst case of an operation's calls to Auth (database work, scheduling). */
 const LEASE_MARGIN_MS = 5_000;
+/**
+ * Calls to Auth each step makes while it holds the account lease, for its TTL (IDN-D12). `upgrade`
+ * is the TOTP challenge, its verification and the token check of getClaims (one JWKS or getUser
+ * call); `enroll` lists, deletes up to MAX_FACTORS leftovers and enrolls.
+ */
+const CALLS = { signIn: 1, upgrade: 3, setPassword: 1, setBanned: 1, enroll: MAX_FACTORS + 2, deleteFactors: MAX_FACTORS + 1 } as const;
 /** With the worker's backoff (capped at 15 minutes) this keeps retrying a ban for about half a day. */
 const SYNC_BAN_ATTEMPTS = 60;
 
@@ -114,6 +120,17 @@ function warn(event: string, ctx: RequestContext, userId: string | null, error?:
 
 const busy = () => new IdentityError('state_conflict', 'another operation holds the account');
 
+/**
+ * The minimum duration of a refused login answer from MEZQ_LOGIN_FLOOR_MS (whole milliseconds,
+ * 0 to 10000), or undefined for the default; anything else stops the server at start (IDN-D5).
+ */
+export function loginFloorFromEnv(env: Record<string, string | undefined> = process.env): number | undefined {
+  const raw = env.MEZQ_LOGIN_FLOOR_MS;
+  if (raw === undefined || raw === '') return undefined;
+  if (!/^\d+$/.test(raw) || Number(raw) > 10_000) throw new Error('MEZQ_LOGIN_FLOOR_MS must be whole milliseconds from 0 to 10000');
+  return Number(raw);
+}
+
 export type Identity = ReturnType<typeof createIdentity>;
 
 /*
@@ -162,6 +179,20 @@ export function createIdentity(options: IdentityOptions) {
     return padded(started, INVALID);
   }
 
+  /**
+   * Records a refused login step that no settled outcome recorded: a busy account, an Auth incident,
+   * a fenced outcome, an inactive or unknown account (IDN-D5). Its own transaction.
+   */
+  const recordRefusal = (user: UserRow | undefined, email: string, ctx: RequestContext, stage: string, action = actions.loginFailed) =>
+    db.transaction().execute((trx) =>
+      audit(trx, ctx, {
+        actor: actorOf(user),
+        action,
+        object: { type: 'user', id: user?.id ?? null },
+        newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
+      }),
+    );
+
   /** The throttle's answer when the email or the network must still wait, uncounted. */
   async function throttled(started: number, email: string, ctx: RequestContext): Promise<Refusal | undefined> {
     const wait = await throttleWait(db, email, ctx.ip, now());
@@ -174,12 +205,13 @@ export function createIdentity(options: IdentityOptions) {
    * lease lasts for the worst case of those calls (each bounded by the gateway's timeout) and is
    * released at the end; an abandoned one just expires. Times come from the database clock.
    */
+  const leaseUntil = (calls: number) => sql<Date>`clock_timestamp() + ${calls * auth.timeoutMs + LEASE_MARGIN_MS}::int * interval '1 millisecond'`;
+
   async function leased<T>(userId: string, calls: number, operation: (lease: Lease) => Promise<T>): Promise<T | 'busy'> {
     const token = randomUUID();
-    const ttlMs = calls * auth.timeoutMs + LEASE_MARGIN_MS;
     const taken = await db
       .updateTable('users')
-      .set({ lease_token: token, lease_until: sql<Date>`clock_timestamp() + ${ttlMs}::int * interval '1 millisecond'` })
+      .set({ lease_token: token, lease_until: leaseUntil(calls) })
       .where('id', '=', userId)
       .where((w) => w.or([w('lease_until', 'is', null), w('lease_until', '<', sql<Date>`clock_timestamp()`)]))
       .returning([...USER_COLUMNS, 'credential_generation'])
@@ -193,8 +225,25 @@ export function createIdentity(options: IdentityOptions) {
   }
 
   /**
+   * Extends a lease that is still this operation's and unexpired to cover `calls` more calls to
+   * Auth, right before an effect Auth cannot undo (setting a password, deleting factors). Otherwise
+   * the operation stops there with 409 and nothing remote happens.
+   */
+  async function renew(lease: Lease, calls: number): Promise<void> {
+    const renewed = await db
+      .updateTable('users')
+      .set({ lease_until: leaseUntil(calls) })
+      .where('id', '=', lease.user.id)
+      .where('lease_token', '=', lease.token)
+      .where('lease_until', '>', sql<Date>`clock_timestamp()`)
+      .returning('id')
+      .executeTakeFirst();
+    if (!renewed) throw busy();
+  }
+
+  /**
    * Applies an operation's outcome in one transaction, fenced: only while the account still carries
-   * this lease's token and the credential generation it started from. Otherwise nothing is applied
+   * this lease's token, unexpired, and the credential generation it started from. Otherwise nothing is applied
    * and `fenced` is returned. Every transaction that changes one account locks its user row first,
    * then sessions, then the audit head, so they cannot deadlock.
    */
@@ -205,6 +254,7 @@ export function createIdentity(options: IdentityOptions) {
         .select([...USER_COLUMNS, 'failed_attempts', 'credential_generation'])
         .where('id', '=', lease.user.id)
         .where('lease_token', '=', lease.token)
+        .where('lease_until', '>', sql<Date>`clock_timestamp()`)
         .forUpdate()
         .executeTakeFirst();
       if (!user || user.credential_generation !== lease.generation) return fenced;
@@ -227,10 +277,18 @@ export function createIdentity(options: IdentityOptions) {
       .execute();
   }
 
-  /** Applies the current Mezq status to the Auth ban: banned unless active. Idempotent, so order does not matter. */
-  async function syncBan(userId: string): Promise<void> {
-    const user = await findUser(db, { id: userId });
-    if (user) await auth.setBanned(user.id, user.status !== 'active');
+  /**
+   * Applies the current Mezq status to the Auth ban (banned unless active), under the account lease
+   * so no lock or unlock interleaves with it. If the status or the credential generation changed
+   * while Auth was called, it queues itself again to apply the new state (IDN-D5).
+   */
+  async function syncBan(userId: string): Promise<'done' | 'changed' | 'busy'> {
+    const outcome = await leased(userId, CALLS.setBanned, async (lease) => {
+      await auth.setBanned(userId, lease.user.status !== 'active');
+      return settle(lease, (_trx, current) => Promise.resolve(current.status === lease.user.status ? ('done' as const) : ('changed' as const)), 'changed' as const);
+    });
+    if (outcome === 'changed') await scheduleBanSync(db, userId, String(now().getTime()));
+    return outcome;
   }
 
   /** Queues syncBan. `key` dedupes: a state change gets its own, a reconciliation one per user and minute. */
@@ -240,10 +298,10 @@ export function createIdentity(options: IdentityOptions) {
   /**
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
    * a new credential generation that revokes every session, mail and ban jobs), once, because only
-   * the lease holder can settle. The ban is also tried at once. Not applied when fenced.
+   * the lease holder can settle. When fenced nothing is applied and the refusal is recorded as such.
    */
   async function confirmWrongSecret(lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<void> {
-    const locked = await settle(
+    const applied = await settle(
       lease,
       async (trx, user) => {
         const at = now();
@@ -261,11 +319,11 @@ export function createIdentity(options: IdentityOptions) {
         }
         await audit(trx, ctx, { actor: actorOf(user), action: failed, object: { type: 'user', id: user.id }, newValues: { stage } });
         if (locking) await audit(trx, ctx, { actor: SYSTEM, action: actions.accountLocked, object: { type: 'user', id: user.id }, newValues: { failures } });
-        return locking;
+        return true;
       },
       false,
     );
-    if (locked) await bestEffort('ban_failed', ctx, lease.user.id, () => syncBan(lease.user.id));
+    if (!applied) await recordRefusal(lease.user, lease.user.email, ctx, 'fenced', failed);
   }
 
   /** Records a TOTP code as spent; false when the user already spent it in the last two minutes (IDN-D7). */
@@ -294,19 +352,20 @@ export function createIdentity(options: IdentityOptions) {
     const { user } = lease;
     const opened = user.status === 'active' ? await auth.signInWithPassword(user.email, password, ctx.ip) : null;
     if (opened === 'banned') {
+      await recordRefusal(user, user.email, ctx, 'ban_out_of_sync', actions.reauthFailed);
       await scheduleBanSync(db, user.id, String(Math.floor(now().getTime() / 60_000)));
       throw new IdentityError('auth_unavailable', 'auth ban out of sync with the account');
     }
     if (!opened || opened.userId !== user.id) {
-      if (opened) await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
       await confirmWrongSecret(lease, ctx, actions.reauthFailed, 'password');
+      if (opened) await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
       return 'refused';
     }
     const factor = opened.totpFactorId;
     const upgraded = factor !== null && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code));
     if (!upgraded) {
-      await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
       await confirmWrongSecret(lease, ctx, actions.reauthFailed, 'totp');
+      await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
       return 'refused';
     }
     return opened;
@@ -390,29 +449,24 @@ export function createIdentity(options: IdentityOptions) {
       if (wait) return wait;
       const user = await findUser(db, { email });
       if (user?.status !== 'active') {
-        await db.transaction().execute((trx) =>
-          audit(trx, ctx, {
-            actor: actorOf(user),
-            action: actions.loginFailed,
-            object: { type: 'user', id: user?.id ?? null },
-            newValues: user ? { stage: 'password' } : { stage: 'password', email_hash: sha256Hex(email) },
-          }),
-        );
+        await recordRefusal(user, email, ctx, 'password');
         return refused(started, email, ctx);
       }
-      const outcome = await leased(user.id, 1, async (lease) => {
+      // A string outcome is the stage of a refusal still to record; undefined, one already recorded.
+      const outcome = await leased(user.id, CALLS.signIn, async (lease) => {
+        // The status read with the lease decides: the account may have been locked since findUser.
+        if (lease.user.status !== 'active') return 'password';
         let opened: AuthSession | null | 'banned';
         try {
           opened = await auth.signInWithPassword(email, password, ctx.ip);
         } catch (error) {
           warn('login_auth_failed', ctx, user.id, error);
-          return undefined;
+          return 'unavailable';
         }
         if (opened === 'banned') {
           // Mezq says active, Auth says banned: bring the ban in line (token.go answers the ban before the password).
-          warn('auth_ban_out_of_sync', ctx, user.id);
           await scheduleBanSync(db, user.id, String(Math.floor(now().getTime() / 60_000)));
-          return undefined;
+          return 'ban_out_of_sync';
         }
         if (!opened) {
           await confirmWrongSecret(lease, ctx, actions.loginFailed, 'password');
@@ -424,25 +478,30 @@ export function createIdentity(options: IdentityOptions) {
           session.userId === user.id
             ? await settle(
                 lease,
-                (trx) => createSession(trx, user.id, state, now(), ctx, { factorId: session.totpFactorId, accessToken: session.accessToken }),
+                async (trx, current) =>
+                  current.status === 'active'
+                    ? createSession(trx, user.id, state, now(), ctx, { factorId: session.totpFactorId, accessToken: session.accessToken })
+                    : undefined,
                 undefined,
               )
             : undefined;
         if (!created) {
-          warn(session.userId === user.id ? 'login_fenced' : 'login_state_conflict', ctx, user.id);
           await bestEffort('auth_sign_out_failed', ctx, user.id, () => session.signOut('local'));
-          return undefined;
+          return session.userId === user.id ? 'fenced' : 'state_conflict';
         }
         return { ok: true as const, token: created.token, state };
       });
-      return outcome && outcome !== 'busy' ? outcome : refused(started, email, ctx);
+      if (typeof outcome === 'object') return outcome;
+      if (outcome !== undefined) await recordRefusal(user, email, ctx, outcome);
+      return refused(started, email, ctx);
     },
 
     /** Starts the TOTP enrollment of an `mfa_enroll` session; undefined when the session cannot enroll. 409 while the account is busy. */
     async enrollTotp(token: string, ctx: RequestContext) {
       const session = await pendingSession(token);
       if (session?.state !== 'mfa_enroll') return undefined;
-      const outcome = await leased(session.user_id, MAX_FACTORS + 2, async (lease) => {
+      const outcome = await leased(session.user_id, 0, async (lease) => {
+        await renew(lease, CALLS.enroll);
         const enrollment = await auth.enrollTotp(session.user_id, unseal(token, session.pending_auth), ctx.ip);
         const stored = await settle(
           lease,
@@ -476,7 +535,7 @@ export function createIdentity(options: IdentityOptions) {
       const wait = await throttled(started, user.email, ctx);
       if (wait) return wait;
       const supabase = auth.resume(user.id, unseal(token, session.pending_auth), factorId, ctx.ip);
-      const outcome = await leased(user.id, 3, async (lease) => {
+      const outcome = await leased(user.id, CALLS.upgrade, async (lease) => {
         const upgraded = (await spendCode(user.id, code)) && (await supabase.upgrade(factorId, code));
         if (!upgraded) {
           await confirmWrongSecret(lease, ctx, actions.loginFailed, 'totp');
@@ -502,9 +561,10 @@ export function createIdentity(options: IdentityOptions) {
           undefined,
         );
       });
-      if (outcome === 'busy') throw busy();
-      if (outcome !== 'refused') await bestEffort('auth_sign_out_failed', ctx, user.id, () => supabase.signOut('local'));
       if (outcome === 'refused') return refused(started, user.email, ctx);
+      if (outcome === 'busy' || outcome === undefined) await recordRefusal(user, user.email, ctx, outcome ?? 'fenced');
+      if (outcome === 'busy') throw busy();
+      await bestEffort('auth_sign_out_failed', ctx, user.id, () => supabase.signOut('local'));
       return outcome && { ok: true, token: outcome.token, state: 'active' };
     },
 
@@ -631,7 +691,8 @@ export function createIdentity(options: IdentityOptions) {
       try {
         const user = await findUser(db, { id: opened.userId });
         if (user?.status !== 'active') return await padded<Outcome>(started, invalid);
-        const outcome = await leased(user.id, 4, async (lease): Promise<Outcome> => {
+        const outcome = await leased(user.id, CALLS.upgrade, async (lease): Promise<Outcome> => {
+          if (lease.user.status !== 'active') return invalid;
           const factor = opened.totpFactorId;
           if (factor && !(code !== undefined && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code)))) {
             await confirmWrongSecret(lease, ctx, actions.loginFailed, 'recovery_totp');
@@ -639,7 +700,8 @@ export function createIdentity(options: IdentityOptions) {
           }
           const revoked = await settle(
             lease,
-            async (trx) => {
+            async (trx, current) => {
+              if (current.status !== 'active') return false;
               await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
               await revokeAll(trx, user.id, now());
               return true;
@@ -647,6 +709,7 @@ export function createIdentity(options: IdentityOptions) {
             false,
           );
           if (!revoked) return invalid;
+          await renew(lease, CALLS.setPassword);
           const changed = await opened.setPassword(password);
           if (changed !== 'ok') return { ok: false, error: changed };
           await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordReset, object: { type: 'user', id: user.id } }));
@@ -672,7 +735,7 @@ export function createIdentity(options: IdentityOptions) {
       if (!user) return padded<Outcome>(started, INVALID);
       const wait = await throttled(started, user.email, ctx);
       if (wait) return wait as Outcome;
-      const outcome = await leased(user.id, 5, async (lease): Promise<Outcome> => {
+      const outcome = await leased(user.id, CALLS.signIn + CALLS.upgrade, async (lease): Promise<Outcome> => {
         const checked = await checkSecrets(lease, currentPassword, code, ctx);
         if (checked === 'refused') return INVALID;
         try {
@@ -686,6 +749,7 @@ export function createIdentity(options: IdentityOptions) {
             false,
           );
           if (!revoked) return INVALID;
+          await renew(lease, CALLS.setPassword);
           const changed = await checked.setPassword(newPassword);
           if (changed !== 'ok') return { ok: false, error: changed };
         } finally {
@@ -710,11 +774,10 @@ export function createIdentity(options: IdentityOptions) {
       if (!user) return padded(started, INVALID);
       const wait = await throttled(started, user.email, ctx);
       if (wait) return wait;
-      const outcome = await leased(user.id, 4, async (lease) => {
+      const outcome = await leased(user.id, CALLS.signIn + CALLS.upgrade, async (lease) => {
         const checked = await checkSecrets(lease, password, code, ctx);
         if (checked === 'refused') return false;
-        await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
-        return settle(
+        const settled = await settle(
           lease,
           async (trx) => {
             await trx.updateTable('users').set({ failed_attempts: 0 }).where('id', '=', user.id).execute();
@@ -722,6 +785,8 @@ export function createIdentity(options: IdentityOptions) {
           },
           false,
         );
+        await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
+        return settled;
       });
       if (outcome === 'busy') throw busy();
       return outcome ? { ok: true } : refused(started, user.email, ctx);
@@ -759,20 +824,30 @@ export function createIdentity(options: IdentityOptions) {
      * operator or an organization administrator; the caller has authorized them. The Auth ban is
      * lifted after the commit, at once and by a job.
      */
-    async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason'> {
+    async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'> {
       const valid = reasonText.safeParse(reason);
       if (!valid.success) return 'invalid_reason';
-      const outcome = await db.transaction().execute(async (trx) => {
-        const user = await trx.selectFrom('users').select(['id', 'email', 'status']).where('id', '=', userId).forUpdate().executeTakeFirst();
-        if (!user) return 'not_found' as const;
-        if (user.status !== 'locked') return 'not_locked' as const;
-        const at = now();
-        await trx.updateTable('users').set({ status: 'active', failed_attempts: 0, updated_at: at }).where('id', '=', user.id).execute();
-        await clearRefusals(trx, user.email);
-        await scheduleBanSync(trx, user.id, String(at.getTime()));
-        await audit(trx, ctx, { actor, action: actions.accountUnlocked, object: { type: 'user', id: user.id }, reason: valid.data });
-        return 'unlocked' as const;
-      });
+      if (!(await findUser(db, { id: userId }))) return 'not_found';
+      const outcome = await leased(userId, 0, (lease) =>
+        settle(
+          lease,
+          async (trx, user) => {
+            if (user.status !== 'locked') return 'not_locked' as const;
+            const at = now();
+            await trx
+              .updateTable('users')
+              .set((eb) => ({ status: 'active', failed_attempts: 0, credential_generation: eb('credential_generation', '+', 1), updated_at: at }))
+              .where('id', '=', user.id)
+              .execute();
+            await clearRefusals(trx, user.email);
+            await scheduleBanSync(trx, user.id, String(at.getTime()));
+            await audit(trx, ctx, { actor, action: actions.accountUnlocked, object: { type: 'user', id: user.id }, reason: valid.data });
+            return 'unlocked' as const;
+          },
+          'busy' as const,
+        ),
+      );
+      // After the lease is released: syncBan takes it too.
       if (outcome === 'unlocked') await bestEffort('unban_failed', ctx, userId, () => syncBan(userId));
       return outcome;
     },
@@ -787,8 +862,9 @@ export function createIdentity(options: IdentityOptions) {
       if (!valid.success) return 'invalid_reason';
       const user = await findUser(db, { id: userId });
       if (!user) return 'not_found';
-      return leased(user.id, MAX_FACTORS + 1, async (lease) => {
+      return leased(user.id, 0, async (lease) => {
         if (!(await settle(lease, async (trx) => (await revokeAll(trx, user.id, now()), true), false))) return 'busy';
+        await renew(lease, CALLS.deleteFactors);
         const factors = await auth.deleteFactors(user.id);
         await db.transaction().execute((trx) =>
           audit(trx, ctx, { actor, action: actions.mfaReset, object: { type: 'user', id: user.id }, newValues: { factors }, reason: valid.data }),
@@ -831,7 +907,9 @@ export function createIdentity(options: IdentityOptions) {
           if (to) await send(mailer, lockedMail(to));
         },
         async [SYNC_BAN_JOB](job) {
-          if (job.subjectId) await syncBan(job.subjectId).catch(unavailable);
+          if (!job.subjectId) return;
+          // A busy account is retried with the worker's backoff; a changed state has queued a new job.
+          if ((await syncBan(job.subjectId).catch(unavailable)) === 'busy') throw new JobError('account_busy', true);
         },
       };
     },

@@ -166,6 +166,10 @@ export const takeLease = (userId: string, expired = false) =>
     return token;
   });
 
+/** Lets the account lease run out while its holder still works (token unchanged). */
+export const expireLease = (userId: string) =>
+  asOwner((db) => db.updateTable('users').set({ lease_until: sql<Date>`now() - interval '1 second'` }).where('id', '=', userId).where('lease_token', 'is not', null).execute());
+
 /** Starts a new credential generation, as a password change elsewhere would. */
 export const bumpGeneration = (userId: string) =>
   asOwner((db) => db.updateTable('users').set((eb) => ({ credential_generation: eb('credential_generation', '+', 1) })).where('id', '=', userId).execute());

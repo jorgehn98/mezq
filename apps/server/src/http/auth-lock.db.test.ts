@@ -40,7 +40,6 @@ describe('account lock', () => {
     expect(fifth).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
 
     expect(await userStatus(user.id)).toBe('locked');
-    expect(await banned(user.id)).toBe(true);
     // Revoked at once, not only when the session is next used.
     expect(await openSessions(user.id)).toEqual([]);
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
@@ -65,6 +64,10 @@ describe('account lock', () => {
       }
     });
     expect(mail.subject).toBe('Tu cuenta de Mezq está bloqueada');
+    // The ban follows the status through its job.
+    await h.runJobs(async () => {
+      while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
+    });
     expect(mail.text).toContain('cinco intentos de acceso fallidos');
   }, 20_000);
 

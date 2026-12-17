@@ -36,6 +36,7 @@ export function identityOpsRoutes(identity: Identity): Hono<SessionEnv> {
     if (input instanceof Response) return input;
     const status = await identity.unlockAccount(input.actor, input.userId, input.reason, input.ctx);
     if (status === 'invalid_reason') return fail(c, 'invalid_request', 400);
+    if (status === 'busy') return fail(c, 'conflict', 409);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<OperatorCommandResponse>({ status });
   });
 

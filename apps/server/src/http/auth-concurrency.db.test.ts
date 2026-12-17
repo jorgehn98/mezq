@@ -6,6 +6,7 @@ import { SYNC_BAN_JOB } from '../cores/identity/index.ts';
 import {
   accountFailures,
   bumpGeneration,
+  expireLease,
   elapseDelay,
   holdSessionEnd,
   ipFailures,
@@ -33,15 +34,15 @@ const banned = async (userId: string) => {
   return until != null && Date.parse(until) > Date.now();
 };
 
-/** An app whose calls to Auth's /token wait until `open()`; `reached` resolves when one is waiting. */
-function slowToken() {
+/** An app whose calls to Auth on a matching path wait until `open()`; `reached` resolves when one is waiting. */
+function slowAuth(match: (path: string) => boolean) {
   let open!: () => void;
   let reached!: () => void;
   const gate = new Promise<void>((resolve) => (open = resolve));
   const waiting = new Promise<void>((resolve) => (reached = resolve));
   const slow = harness({
     fault: async (path) => {
-      if (path.endsWith('/token')) {
+      if (match(path)) {
         reached();
         await gate;
       }
@@ -63,6 +64,7 @@ describe('the account lease', () => {
     expect(await login(browser(h.app), user.email, user.password)).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
     expect(h.authCalls()).toBe(before);
     expect(await refusals(user.email)).toBe(1);
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.login.failed', new_values: { stage: 'busy' } });
     expect(await accountFailures(user.email)).toBe(0);
     const conflict = { status: 409, body: { error: 'conflict' } };
     expect(await b.call('POST', '/api/auth/mfa/verify', { code: await user.code() })).toMatchObject(conflict);
@@ -78,7 +80,7 @@ describe('the account lease', () => {
   });
 
   it('discards the outcome of an operation whose lease another one took meanwhile (fencing)', async () => {
-    const slow = slowToken();
+    const slow = slowAuth((path) => path.endsWith('/token'));
     try {
       const user = await enrolledUser(h);
       const right = login(browser(slow.app), user.email, user.password);
@@ -88,13 +90,73 @@ describe('the account lease', () => {
       expect(await right).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
       expect(await openSessions(user.id)).toHaveLength(1); // only the enrollment's active session
       expect(await accountFailures(user.email)).toBe(0);
+      expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.login.failed', new_values: { stage: 'fenced' } });
+    } finally {
+      await slow.end();
+    }
+  });
+
+  it('discards the outcome of an operation whose lease expired while Auth answered', async () => {
+    const slow = slowAuth((path) => path.endsWith('/token'));
+    try {
+      const user = await newUser(h);
+      const right = login(browser(slow.app), user.email, user.password);
+      await slow.reached;
+      await expireLease(user.id);
+      slow.open();
+      expect(await right).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+      expect(await openSessions(user.id)).toEqual([]);
+    } finally {
+      await slow.end();
+    }
+  });
+
+  it('decides on the status read with the lease: an account locked since it was looked up never reaches Auth', async () => {
+    const user = await newUser(h);
+    const held = await holdSessionEnd(user.id, true); // locks the user row and the account, ban not yet applied
+    const before = h.authCalls();
+    const attempt = login(browser(h.app), user.email, user.password);
+    await lockWaiters(1);
+    await held.end();
+    expect(await attempt).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    expect(h.authCalls()).toBe(before);
+    expect(await openSessions(user.id)).toEqual([]);
+  });
+
+  it('renews the lease before deleting factors, so it outlasts a slow deletion', async () => {
+    const slow = slowAuth((path) => /\/factors\/[0-9a-f-]{36}$/.test(path));
+    try {
+      const user = await enrolledUser(h);
+      const actor = { userId: null, name: null, email: null, role: 'operator' };
+      const reset = slow.identity.resetMfa(actor, user.id, 'Móvil perdido', { ip: null, requestId: null });
+      await slow.reached;
+      // Longer than the lease taken for the revocation alone (the 5 s margin).
+      await new Promise((r) => setTimeout(r, 5_500));
+      expect(await login(browser(h.app), user.email, user.password)).toMatchObject({ status: 401 });
+      expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ new_values: { stage: 'busy' } });
+      slow.open();
+      expect(await reset).toBe('reset');
+    } finally {
+      await slow.end();
+    }
+  }, 20_000);
+
+  it('settles a re-authentication before closing its Supabase session', async () => {
+    const slow = slowAuth((path) => path.endsWith('/logout'));
+    try {
+      const user = await enrolledUser(h);
+      const check = slow.identity.verifyCredentials(user.id, user.password, await user.code(), { ip: null, requestId: null });
+      await slow.reached;
+      await expireLease(user.id);
+      slow.open();
+      expect(await check).toEqual({ ok: true });
     } finally {
       await slow.end();
     }
   });
 
   it('creates no session for a login in flight when the credentials change meanwhile', async () => {
-    const slow = slowToken();
+    const slow = slowAuth((path) => path.endsWith('/token'));
     try {
       const user = await newUser(h);
       const pending = login(browser(slow.app), user.email, user.password);
@@ -161,7 +223,9 @@ describe('the Auth ban', () => {
     const user = await enrolledUser(h);
     await setFailures(user.email, 4);
     await login(browser(h.app), user.email, 'wrong password!!');
-    expect(await banned(user.id)).toBe(true);
+    await h.runJobs(async () => {
+      while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
+    });
     const operator = await enrolledUser(h);
     await makeOperator(operator.id);
     await operator.browser.call('POST', `/api/ops/identity/users/${user.id}/unlock`, { reason: 'Verificado' });
@@ -171,6 +235,39 @@ describe('the Auth ban', () => {
     expect(await banned(user.id)).toBe(false);
   });
 
+  it('ends unbanned when a slow ban lands after an unlock', async () => {
+    const slow = slowAuth((path) => /\/admin\/users\/[0-9a-f-]{36}$/.test(path));
+    try {
+      const user = await enrolledUser(h);
+      await setFailures(user.email, 4);
+      await login(browser(h.app), user.email, 'wrong password!!');
+      await h.runJobs(async () => {
+        while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
+      });
+      const slowHandlers = slow.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
+      const late = slowHandlers[SYNC_BAN_JOB]?.(
+        { id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: user.id, attempt: 1, token: randomUUID() },
+        new AbortController().signal,
+      );
+      await slow.reached;
+      await expireLease(user.id);
+      const operator = await enrolledUser(h);
+      await makeOperator(operator.id);
+      expect((await operator.browser.call('POST', `/api/ops/identity/users/${user.id}/unlock`, { reason: 'Verificado' })).body).toEqual({ status: 'unlocked' });
+      // The unlock's own job runs and finishes first; then the slow ban of the old state lands.
+      await h.runJobs(() => new Promise((r) => setTimeout(r, 1_500)));
+      slow.open();
+      await late;
+      await h.runJobs(async () => {
+        for (let i = 0; i < 50 && (await banned(user.id)); i++) await new Promise((r) => setTimeout(r, 100));
+      });
+      expect(await banned(user.id)).toBe(false);
+      expect(await userStatus(user.id)).toBe('active');
+    } finally {
+      await slow.end();
+    }
+  }, 30_000);
+
   it('is reconciled when Auth answers a ban for an account Mezq has active, and the answer reveals nothing', async () => {
     const user = await enrolledUser(h);
     await admin().updateUserById(user.id, { ban_duration: '876000h' });
@@ -179,6 +276,7 @@ describe('the Auth ban', () => {
     expect([right.status, right.body]).toEqual([401, { error: 'invalid_credentials' }]);
     expect([wrong.status, wrong.body]).toEqual([right.status, right.body]);
     expect(await accountFailures(user.email)).toBe(0);
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.login.failed', new_values: { stage: 'ban_out_of_sync' } });
     await h.runJobs(async () => {
       while (await banned(user.id)) await new Promise((r) => setTimeout(r, 100));
     });

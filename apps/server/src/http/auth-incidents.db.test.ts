@@ -39,7 +39,10 @@ describe('when Auth fails or limits the login', () => {
         expect([known.status, known.body]).toEqual([401, { error: 'invalid_credentials' }]);
         expect([unknown.status, unknown.body]).toEqual([known.status, known.body]);
         expect(await accountFailures(user.email)).toBe(0);
-        expect((await platformEventsAbout(user.id)).map((e) => e.action)).toEqual(['identity.user.created']);
+        expect((await platformEventsAbout(user.id)).map((e) => [e.action, e.new_values])).toEqual([
+          ['identity.user.created', null],
+          ['identity.login.failed', { stage: 'unavailable' }],
+        ]);
       } finally {
         await h.end();
       }
