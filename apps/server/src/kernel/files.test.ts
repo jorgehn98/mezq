@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_NESTING, MAX_ZIP_TOTAL_BYTES, openZip, sniff, ZipError, type ZipLimits } from './files.ts';
-import { buildZip, CENTRAL, headerAt, LOCAL } from './testing/zip.ts';
+import { buildZip, CENTRAL, headerAt, LOCAL, type ZipEntry as BuiltEntry } from './testing/zip.ts';
 
 const limits: ZipLimits = { maxEntries: 10, maxEntryBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
 const codeOf = (run: () => unknown) => {
@@ -97,6 +97,15 @@ describe('openZip', () => {
   });
 
   // Synthetic OOXML: the parts Word writes, with the first bytes that identify each type.
+  const FONT_KEY = 'B4EA6E4D-2C1F-4E2B-9C3A-0D5E6F7A8B9C';
+  const TRUETYPE = Buffer.concat([Buffer.from([0, 1, 0, 0]), Buffer.alloc(60, 0x11)]);
+  /** Obfuscates a font as Word does: its first 32 bytes XOR the key's 16 bytes, in reverse order. */
+  const obfuscate = (font: Buffer, guid: string) => {
+    const key = Buffer.from(guid.replaceAll('-', ''), 'hex').reverse();
+    const out = Buffer.from(font);
+    for (let i = 0; i < 32; i++) out[i] = (out[i] as number) ^ (key[i % 16] as number);
+    return out;
+  };
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
   const emf = Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(36), Buffer.from(' EMF'), Buffer.alloc(40)]);
   const ole2 = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)]);
@@ -106,7 +115,7 @@ describe('openZip', () => {
       { name: 'xl/workbook.xml', data: '<workbook/>' },
       { name: 'xl/worksheets/sheet1.xml', data: '<worksheet/>' },
     ]);
-  const docx = (...extra: { name: string; data: Buffer | string; method?: 'store' }[]) =>
+  const docx = (...extra: BuiltEntry[]) =>
     buildZip([
       { name: '[Content_Types].xml', data: '\ufeff<?xml version="1.0"?><Types/>' },
       { name: 'word/document.xml', data: '<w:document/>' },
@@ -121,12 +130,36 @@ describe('openZip', () => {
         { name: 'word/embeddings/Microsoft_Excel_Worksheet.xlsx', data: xlsx(), method: 'store' },
         { name: 'word/media/image1.png', data: png },
         { name: 'word/media/image2.emf', data: emf },
-        { name: 'word/fonts/font1.odttf', data: Buffer.alloc(64, 0x5a) },
+        { name: 'word/fontTable.xml', data: `<w:fonts><w:font><w:embedRegular r:id="rId1" w:fontKey="{${FONT_KEY}}"/></w:font></w:fonts>` },
+        { name: 'word/fonts/font1.odttf', data: obfuscate(TRUETYPE, FONT_KEY) },
       ),
-      { ...limits, maxEntries: 11 }, // the workbook's 3 entries count with the document's 8
+      { ...limits, maxEntries: 12 }, // the workbook's 3 entries count with the document's 9
     );
     expect(codeOf(open)).toBe('ok');
     expect(open().entries.map((e) => e.name)).toContain('word/embeddings/Microsoft_Excel_Worksheet.xlsx');
+  });
+
+  it('inflates and checks every entry, also one declared empty', () => {
+    const lying = docx({ name: 'word/empty.xml', data: '<a/>', raw: deflateRawSync(Buffer.from('<a>more than nothing</a>')), declaredSize: 0 });
+    expect(codeOf(() => openZip(lying, { ...limits, maxEntries: 20 }))).toBe('zip_malformed');
+  });
+
+  it.each<[string, string, Buffer, string]>([
+    ['a font obfuscated with the GUID of its name', `word/fonts/{${FONT_KEY}}.odttf`, obfuscate(TRUETYPE, FONT_KEY), 'ok'],
+    ['an OpenType font obfuscated with the GUID of its name', `word/fonts/{${FONT_KEY}}.odttf`, obfuscate(Buffer.concat([Buffer.from('OTTO'), Buffer.alloc(60)]), FONT_KEY), 'ok'],
+    ['arbitrary bytes named after a GUID', `word/fonts/{${FONT_KEY}}.odttf`, Buffer.alloc(64, 0x5a), 'zip_part_refused'],
+    ['arbitrary bytes without any key', 'word/fonts/font1.odttf', Buffer.alloc(64, 0x5a), 'zip_part_refused'],
+    ['a font obfuscated with another key', `word/fonts/{${FONT_KEY}}.odttf`, obfuscate(TRUETYPE, '00112233-4455-6677-8899-AABBCCDDEEFF'), 'zip_part_refused'],
+  ])('accepts an .odttf part only when it deobfuscates to a font: %s', (_name, name, data, code) => {
+    expect(codeOf(() => openZip(docx({ name, data }), limits))).toBe(code);
+  });
+
+  it.each<[string, Buffer]>([
+    ['binary bytes after the first <', Buffer.concat([Buffer.from('<a>'), Buffer.from([0x00, 0xff, 0xfe, 0x01])])],
+    ['a control character', Buffer.from('<a>\u001b[31m</a>')],
+    ['Latin-1 text', Buffer.from('<a>Desviaci\xf3n</a>', 'latin1')],
+  ])('refuses an XML part holding %s', (_name, data) => {
+    expect(codeOf(() => openZip(docx({ name: 'word/custom.xml', data }), limits))).toBe('zip_part_refused');
   });
 
   it('accepts a DOCX with an embedded OLE2 object, which clamd scans whole', () => {

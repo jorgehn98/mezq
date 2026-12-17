@@ -114,22 +114,52 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type Part = 'zip' | 'ole2' | 'xml' | 'image' | 'font';
 const starts = (data: Buffer, at: number, bytes: number[]) => data.length >= at + bytes.length && bytes.every((b, i) => data[at + i] === b);
-const PART_TYPES: [Part, (data: Buffer, name: string) => boolean][] = [
+const isFont = (d: Buffer) => starts(d, 0, [0, 1, 0, 0]) || starts(d, 0, [0x4f, 0x54, 0x54, 0x4f]) || starts(d, 0, [0x74, 0x72, 0x75, 0x65]) || starts(d, 0, [0x74, 0x74, 0x63, 0x66]); // TrueType, OpenType, Apple TrueType, collection
+const GUID = /\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?/gi;
+
+/**
+ * Whether an obfuscated font (.odttf, ECMA-376 Part 1, 17.8.1) is one: its first 32 bytes XOR the
+ * key's 16 bytes (the GUID's hex digits read as bytes, in reverse order) must give a font signature.
+ * The key is the GUID in the part's name, or one of the w:fontKey GUIDs of the archive's font
+ * tables, where Word keeps it.
+ */
+function isObfuscatedFont(data: Buffer, name: string, fontKeys: readonly string[]): boolean {
+  if (data.length < 32) return false;
+  const keys = [...[...name.matchAll(GUID)].map((m) => m[0]), ...fontKeys];
+  return keys.some((guid) => {
+    const key = Buffer.from(guid.replace(/[{}-]/g, ''), 'hex').reverse();
+    const head = Buffer.from(data.subarray(0, 32));
+    for (let i = 0; i < 32; i++) head[i] = (head[i] as number) ^ (key[i % 16] as number);
+    return isFont(head);
+  });
+}
+
+/** Text a parser reads as XML: UTF-8 throughout, without the control characters sniff refuses. */
+function isXml(data: Buffer): boolean {
+  if (!/^(?:\xef\xbb\xbf)?[ \t\r\n]*</.test(data.subarray(0, 64).toString('latin1'))) return false;
+  try {
+    return !CONTROL.test(utf8.decode(data));
+  } catch {
+    return false;
+  }
+}
+
+const PART_TYPES: [Part, (data: Buffer, name: string, fontKeys: readonly string[]) => boolean][] = [
   // An archive counts only with its first local header at byte 0; one with bytes before is refused.
   ['zip', (d) => starts(d, 0, [0x50, 0x4b, 0x03, 0x04])],
   ['ole2', (d) => starts(d, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])],
-  // UTF-8 XML: an optional byte order mark and white space, then '<'.
-  ['xml', (d) => /^(?:\xef\xbb\xbf)?[ \t\r\n]*</.test(d.subarray(0, 64).toString('latin1'))],
+  // UTF-8 XML: an optional byte order mark and white space, then '<', and valid text throughout.
+  ['xml', (d) => isXml(d)],
   ['image', (d) => starts(d, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], // PNG
   ['image', (d) => starts(d, 0, [0xff, 0xd8, 0xff])], // JPEG
   ['image', (d) => starts(d, 0, [0x47, 0x49, 0x46, 0x38])], // GIF
   ['image', (d) => starts(d, 0, [1, 0, 0, 0]) && starts(d, 40, [0x20, 0x45, 0x4d, 0x46])], // EMF
   ['image', (d) => starts(d, 0, [0xd7, 0xcd, 0xc6, 0x9a]) || starts(d, 0, [1, 0, 9, 0]) || starts(d, 0, [2, 0, 9, 0])], // WMF
-  ['font', (d) => starts(d, 0, [0, 1, 0, 0]) || starts(d, 0, [0x4f, 0x54, 0x54, 0x4f]) || starts(d, 0, [0x74, 0x74, 0x63, 0x66])], // TrueType, OpenType, collection
-  // Word obfuscates embedded fonts (ECMA-376 Part 2): their first 32 bytes are scrambled.
-  ['font', (_d, name) => name.toLowerCase().endsWith('.odttf')],
+  ['font', (d) => isFont(d)],
+  ['font', (d, name, keys) => name.toLowerCase().endsWith('.odttf') && isObfuscatedFont(d, name, keys)],
 ];
-const partOf = (data: Buffer, name: string): Part | undefined => PART_TYPES.find(([, test]) => test(data, name))?.[0];
+const partOf = (data: Buffer, name: string, fontKeys: readonly string[]): Part | undefined =>
+  PART_TYPES.find(([, test]) => test(data, name, fontKeys))?.[0];
 
 /** What every level of one openZip call may still use. */
 interface Budget {
@@ -287,11 +317,15 @@ function verify(buf: Buffer, maxEntryBytes: number, budget: Budget, depth: numbe
     if (out.length !== entry.size || crc32(out) !== entry.crc) throw malformed();
     return out;
   };
+  // Word keeps the keys of obfuscated fonts in its font table (w:fontKey).
+  const fontKeys = entries
+    .filter((e) => e.name.toLowerCase().endsWith('fonttable.xml'))
+    .flatMap((e) => [...inflate(e).toString('utf8').matchAll(/w:fontKey="([^"]*)"/g)].map((m) => m[1] as string));
   for (const entry of entries) {
-    // Empty entries: folders, and parts with nothing in them.
-    if (entry.size === 0) continue;
+    // Every entry is inflated and checked, also one declared empty; only a truly empty one has no type.
     const data = inflate(entry);
-    const part = partOf(data, entry.name);
+    if (data.length === 0) continue;
+    const part = partOf(data, entry.name, fontKeys);
     if (part === undefined) throw new ZipError('zip_part_refused');
     if (part === 'zip') {
       if (depth >= MAX_ZIP_NESTING) throw new ZipError('zip_nested');
