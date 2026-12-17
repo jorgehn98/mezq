@@ -76,8 +76,10 @@ export async function capture(page: Page, name: string): Promise<void> {
         },
         [locale, theme] as const,
       );
-      // The root layout writes the active language to <html lang> once the page has re-rendered in it.
-      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      // The root layout writes the active language to <html lang> once the page has re-rendered in it;
+      // on a public page (/es, /en) the path's language wins over the preference.
+      const fromPath = new URL(page.url()).pathname.split('/')[1];
+      await expect(page.locator('html')).toHaveAttribute('lang', fromPath === 'es' || fromPath === 'en' ? fromPath : locale);
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?![\s\S]*\bdark\b)/);
       await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: true });
     }
