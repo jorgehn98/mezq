@@ -86,9 +86,19 @@ export function upload(path: string, file: Blob, onProgress: (sent: number, tota
   });
 }
 
-/** The file name a Content-Disposition header offers (`attachment; filename="x.csv"`), if any. */
+/**
+ * The file name a Content-Disposition header offers, if any: the exact UTF-8 one (`filename*=UTF-8''…`,
+ * RFC 6266) when present, else the plain `filename="x.csv"`. Never one with a path separator.
+ */
 export function filenameFrom(disposition: string | null): string | undefined {
-  const name = disposition?.match(/filename="([^"\\/]+)"/)?.[1] ?? disposition?.match(/filename=([^;\s"\\/]+)/)?.[1];
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1];
+  let exact: string | undefined;
+  try {
+    exact = encoded === undefined ? undefined : decodeURIComponent(encoded);
+  } catch {
+    exact = undefined;
+  }
+  const name = (exact && !/[\\/]/.test(exact) ? exact : undefined) ?? disposition?.match(/filename="([^"\\/]+)"/)?.[1] ?? disposition?.match(/filename=([^;\s"\\/]+)/)?.[1];
   return name || undefined;
 }
 
