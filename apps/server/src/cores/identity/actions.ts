@@ -19,4 +19,5 @@ export const actions = {
   passwordChangeFailed: defineAction('identity.password.change_failed', { reason: 'optional' }),
   mailboxVerified: defineAction('identity.mfa.mailbox_verified', { reason: 'optional' }),
   operatorGranted: defineAction('identity.operator.granted', { reason: 'optional' }),
+  localeChanged: defineAction('identity.user.locale_changed', { reason: 'optional' }),
 };

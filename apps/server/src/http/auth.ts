@@ -3,6 +3,7 @@ import {
   mailboxProofRequest,
   mfaVerifyRequest,
   passwordChangeRequest,
+  profileUpdateRequest,
   recoveryConfirmRequest,
   recoveryRequest,
   type AuthErrorCode,
@@ -135,6 +136,15 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
       return c.body(null, 204);
     }
     return result.error === 'invalid_recovery' ? fail(c, 'invalid_recovery', 400) : fail(c, result.error, 422);
+  });
+
+  // The account's language (T09): the app switches to it at sign-in and mails follow it.
+  auth.patch('/me', requireSession(identity), async (c) => {
+    const body = await readBody(c, profileUpdateRequest);
+    if (!body) return fail(c, 'invalid_request', 400);
+    const session = c.get('session');
+    const result = await identity.setLocale(session.user.id, body.locale, session.id, ctxOf(c));
+    return result === 'not_found' ? fail(c, 'unauthenticated', 401) : c.body(null, 204);
   });
 
   auth.post('/password', requireSession(identity), async (c) => {

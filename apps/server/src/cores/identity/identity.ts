@@ -769,6 +769,29 @@ export function createIdentity(options: IdentityOptions) {
       return undefined;
     },
 
+    /**
+     * Sets the account's language, which the app and every mail to the user follow (T09). Locks the
+     * account row before the platform head (IDN-D13) and records the change with the old and new
+     * values; the same language again changes and records nothing.
+     */
+    async setLocale(userId: string, locale: Locale, sessionId: string, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
+      return db.transaction().execute(async (trx) => {
+        const user = await trx.selectFrom('users').select(USER_COLUMNS).where('id', '=', userId).forUpdate().executeTakeFirst();
+        if (!user) return 'not_found';
+        if (user.locale === locale) return 'unchanged';
+        await trx.updateTable('users').set({ locale }).where('id', '=', user.id).execute();
+        await audit(trx, ctx, {
+          actor: actorOf(user),
+          action: actions.localeChanged,
+          object: { type: 'user', id: user.id },
+          oldValues: { locale: user.locale },
+          newValues: { locale },
+          sessionRef: sessionId,
+        });
+        return 'done';
+      });
+    },
+
     /** Ends the session of `token`, whatever its state. */
     async logout(token: string | undefined, ctx: RequestContext): Promise<void> {
       const hash = sessionTokenHash(token);

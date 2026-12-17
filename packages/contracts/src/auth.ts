@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LOCALES } from './locale.ts';
 
 // Schemas of the /api/auth and /api/ops/identity routes (decision 0013, docs/decisions/identity.md).
 // The server validates every body with them; the web uses the inferred types.
@@ -41,6 +42,10 @@ export const recoveryConfirmRequest = z.strictObject({
   code: totpCode.optional(),
 });
 export type RecoveryConfirmRequest = z.infer<typeof recoveryConfirmRequest>;
+
+/** Body of `PATCH /api/auth/me`: the account's language, for the app and for every mail to the user. */
+export const profileUpdateRequest = z.strictObject({ locale: z.enum(LOCALES) });
+export type ProfileUpdateRequest = z.infer<typeof profileUpdateRequest>;
 
 export const passwordChangeRequest = z.strictObject({ currentPassword: anyPassword, newPassword, code: totpCode });
 export type PasswordChangeRequest = z.infer<typeof passwordChangeRequest>;

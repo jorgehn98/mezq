@@ -152,6 +152,26 @@ describe('client IP', () => {
   });
 });
 
+describe('the account language', () => {
+  it('saves the language of an active session, records it on the platform stream and answers it in the session', async () => {
+    const user = await enrolledUser(h);
+    expect((await user.browser.call('PATCH', '/api/auth/me', { locale: 'en' })).status).toBe(204);
+    expect((await user.browser.call('GET', '/api/auth/session')).body?.user).toMatchObject({ locale: 'en' });
+    const [changed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.user.locale_changed');
+    expect(changed).toMatchObject({ object_type: 'user', object_id: user.id, old_values: { locale: 'es' }, new_values: { locale: 'en' } });
+    // The same language again changes and records nothing.
+    expect((await user.browser.call('PATCH', '/api/auth/me', { locale: 'en' })).status).toBe(204);
+    expect((await actionsOf(user.id)).filter((a) => a === 'identity.user.locale_changed')).toHaveLength(1);
+  });
+
+  it('refuses another language, extra fields and a request without an active session', async () => {
+    const user = await enrolledUser(h);
+    expect((await user.browser.call('PATCH', '/api/auth/me', { locale: 'fr' })).status).toBe(400);
+    expect((await user.browser.call('PATCH', '/api/auth/me', { locale: 'en', email: 'x@example.test' })).status).toBe(400);
+    expect((await browser(h.app).call('PATCH', '/api/auth/me', { locale: 'en' })).status).toBe(401);
+  });
+});
+
 describe('CSRF', () => {
   const login = (headers: Record<string, string>) =>
     browser(h.app).call('POST', '/api/auth/login', { email: 'a@example.test', password: 'whatever!!!!' }, headers);

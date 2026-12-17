@@ -81,7 +81,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userNames for organizations.",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, setLocale, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userNames for organizations.",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {

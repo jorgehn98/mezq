@@ -82,12 +82,12 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 
 ## IDN-D11. Canales
 
-- Para `http`: `login`, `enrollTotp`, `verifyTotp`, `resolveSession`, `logout`, `requestRecovery`, `confirmRecovery`, `changePassword`, `unlockAccount`, `resetMfa`, `isOperator` y `jobHandlers`.
+- Para `http`: `login`, `enrollTotp`, `verifyTotp`, `resolveSession`, `logout`, `requestRecovery`, `confirmRecovery`, `changePassword`, `setLocale` (IDN-D17), `unlockAccount`, `resetMfa`, `isOperator` y `jobHandlers`.
 - Para `http` también: `proveMailbox` (IDN-D14) y, solo con el rol propietario de las migraciones, `grantOperator` (IDN-D16).
 - Para `organizations` y la composición: `provisionUser`, `login` con `mailboxProven` (solo tras aceptar una invitación), `unlockAccountIn` y `liftBan`, `lockOperatorRole`, y las lecturas `userNames`, `userProfiles` y `userIdByEmail` (IDN-D15).
 - **Aviso de eventos de acceso.** Cada evento de acceso sobre un usuario conocido (el objeto es su cuenta o, si no, él es el actor) encola en su misma transacción `identity.access_event`, con el usuario como sujeto. `identity` no registra handler para ese tipo: es el aviso al que reaccionan los cores superiores, y la composición registra el de `organizations` (ORG-D7).
 - Para E5: `verifyCredentials(userId, password, code, ctx)`. Comprueba contraseña y TOTP en una sesión de Supabase que se cierra antes de volver, con el lease de la cuenta y el mismo bloqueo que el login, y registra `identity.reauth.failed` en cada fallo.
-- Eventos de acceso (stream `platform`): `identity.user.created`, `identity.login.succeeded`, `identity.login.failed` (con `stage` y, si el correo no tiene cuenta, `email_hash` sin actor), `identity.mfa.enrolled`, `identity.mfa.reset`, `identity.session.logged_out`, `identity.session.expired`, `identity.account.locked`, `identity.account.unlocked`, `identity.password.recovery_requested`, `identity.password.reset`, `identity.password.changed`, `identity.password.change_failed`, `identity.mfa.mailbox_verified`, `identity.operator.granted` e `identity.reauth.failed`.
+- Eventos de acceso (stream `platform`): `identity.user.created`, `identity.login.succeeded`, `identity.login.failed` (con `stage` y, si el correo no tiene cuenta, `email_hash` sin actor), `identity.mfa.enrolled`, `identity.mfa.reset`, `identity.session.logged_out`, `identity.session.expired`, `identity.account.locked`, `identity.account.unlocked`, `identity.password.recovery_requested`, `identity.password.reset`, `identity.password.changed`, `identity.password.change_failed`, `identity.mfa.mailbox_verified`, `identity.operator.granted`, `identity.reauth.failed` e `identity.user.locale_changed`.
 ## IDN-D12. Lease de cuenta con fencing y generación de credenciales
 
 - Toda operación que comprueba un secreto o cambia credenciales, MFA o el estado de una cuenta toma antes el lease de la cuenta: login con contraseña, verificación TOTP, reautenticación, confirmación de recuperación, enrolamiento, reset de MFA, cambio de contraseña, desbloqueo y `sync_ban`.
@@ -125,3 +125,8 @@ Log del core `identity` (nivel 2, decisión 0012). Desarrolla la decisión 0013 
 - Necesita un rol que pueda escribir `identity.platform_operators` (el propietario de las migraciones) y el Auth del mismo proyecto: `MEZQ_GRANT_OPERATOR_DATABASE_URL`, `SUPABASE_URL` y `SUPABASE_SECRET_KEY` juntas, o ninguna para el stack local. Una mezcla se rechaza antes de conectar, para no crear la cuenta en un proyecto y darle el rol en otro. `mezq_app` solo puede leer la tabla, así que la aplicación nunca puede dar el rol (verificado con un test: `42501`).
 - Rechaza una cuenta que ya es miembro activo de una organización: un operador no tiene membresías (ORG-D8). La comprobación corre dentro de la transacción de la concesión, con la fila de la cuenta bloqueada, la misma que bloquea la aceptación de una invitación.
 - Se generaliza a cualquier operador, no solo el primero: quien tiene la conexión del propietario ya puede hacer cualquier cosa, así que limitarlo al primero no añadía protección y no se podía probar sin vaciar una tabla compartida.
+
+## IDN-D17. Idioma de la cuenta
+
+- `PATCH /api/auth/me` con `{ locale }` (`profileUpdateRequest`: `es` o `en`, nada más) fija el idioma de la cuenta desde una sesión activa. La web lo usa al entrar y lo guarda al cambiar de idioma dentro de `/app`; los correos ya lo seguían.
+- `setLocale` bloquea la fila de la cuenta antes de la cabeza de `platform` (IDN-D13) y registra `identity.user.locale_changed` con el idioma anterior y el nuevo. No toma el lease: no comprueba ningún secreto ni cambia credenciales. El mismo idioma otra vez responde 204 sin cambio ni evento.
