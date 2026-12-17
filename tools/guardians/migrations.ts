@@ -9,7 +9,7 @@ const NAME = '[a-z_][a-z0-9_]*(?:\\.[a-z_][a-z0-9_]*)?';
 const SCHEMA_DDL = /\b(?:create|alter|drop)\s+schema\s+(?:if\s+(?:not\s+)?exists\s+)?([a-z_][a-z0-9_]*)/g;
 const OBJECT_DDL = new RegExp(
   `\\b(create(?:\\s+or\\s+replace)?|alter|drop|comment\\s+on)\\s+(?:(?:temp|temporary|unlogged|materialized|unique)\\s+)*` +
-    `(table|view|function|procedure|type|sequence|domain|aggregate|index)\\s+(?:concurrently\\s+)?` +
+    `(table|view|function|procedure|routine|type|sequence|domain|aggregate|index)\\s+(?:concurrently\\s+)?` +
     `(?:if\\s+(?:not\\s+)?exists\\s+)?(?:only\\s+)?(${NAME})`,
   'g',
 );
@@ -21,7 +21,12 @@ const GRANT = /\b(grant|revoke)\s+([^;]*?)\s+on\s+([^;]*?)\s+(?:to|from)\s+([^;]
 /** `grant <role>[, …] to <role>[, …]`: a role membership grant (it has no `on`). */
 const MEMBERSHIP = /\bgrant\s+([^;]*?)\s+to\s+([^;]*)/g;
 const SET_SCHEMA =
-  /\balter\s+(?:table|view|materialized\s+view|function|procedure|type|sequence|domain|aggregate)\b[^;]*?\bset\s+schema\s+([a-z_][a-z0-9_]*)/g;
+  /\balter\s+(?:table|view|materialized\s+view|function|procedure|routine|type|sequence|domain|aggregate)\b[^;]*?\bset\s+schema\s+([a-z_][a-z0-9_]*)/g;
+/** The options of `create role <name> …`, where `in role`, `role` and `admin` grant memberships. */
+const CREATE_ROLE_OPTIONS = /\bcreate\s+role\s+(?:if\s+not\s+exists\s+)?[a-z_][a-z0-9_]*([^;]*)/g;
+const ROLE_LIST = '([a-z_][a-z0-9_]*(?:\\s*,\\s*[a-z_][a-z0-9_]*)*)';
+const IN_ROLE = new RegExp(`\\bin\\s+(?:role|group)\\s+${ROLE_LIST}`, 'g');
+const MEMBER_ROLES = new RegExp(`\\b(?:role|admin|user)\\s+${ROLE_LIST}`, 'g');
 const DEFAULT_PRIVILEGES = /\balter\s+default\s+privileges\b([^;]*)/g;
 const ROLE_DDL = /\b(?:create|alter|drop)\s+role\s+(?:if\s+(?:not\s+)?exists\s+)?([a-z_][a-z0-9_]*)/g;
 const REFERENCE = /\b([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)/g;
@@ -107,6 +112,19 @@ export function checkMigrations(root: string, map: OwnerMap, files: string[]): V
       for (const grantee of list((grantees as string).split(/\s+(?:with|granted)\b/)[0] as string)) {
         if (CLIENT_ROLE.test(grantee)) report('migration-client-grant', grantee);
         else if (!roles.has(grantee)) report('migration-foreign-role', grantee);
+      }
+    }
+    for (const [, options] of sql.matchAll(CREATE_ROLE_OPTIONS)) {
+      // `in role r`: the new role joins r, like `grant r to <new>`.
+      for (const [, granted] of (options as string).matchAll(IN_ROLE)) {
+        for (const role of list(granted as string)) if (!roles.has(role)) report('migration-foreign-role', role);
+      }
+      // `role m` / `admin m`: m joins the new role, like `grant <new> to m`.
+      for (const [, members] of (options as string).replace(IN_ROLE, '').matchAll(MEMBER_ROLES)) {
+        for (const member of list(members as string)) {
+          if (CLIENT_ROLE.test(member)) report('migration-client-grant', member);
+          else if (!roles.has(member)) report('migration-foreign-role', member);
+        }
       }
     }
     for (const [, role] of sql.matchAll(ROLE_DDL)) {

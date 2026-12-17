@@ -321,6 +321,18 @@ const cases: Case[] = [
     to: 'organizations',
   },
   {
+    rule: 'foreign-schema-sql',
+    files: { [`${id}/alias-sql.ts`]: "import { sql } from 'kysely';\nconst q = sql;\nexport const x = q`select 1 from ai.calls`;\n" },
+    from: `${id}/alias-sql.ts`,
+    to: "ai",
+  },
+  {
+    rule: 'foreign-schema-sql',
+    files: { [`${id}/alias-alias-sql.ts`]: "import * as k from 'kysely';\nconst q = k.sql;\nconst r = q;\nexport const x = r.raw('delete from ai.calls');\n" },
+    from: `${id}/alias-alias-sql.ts`,
+    to: "ai",
+  },
+  {
     rule: 'foreign-schema-types',
     files: { [`${id}/types.ts`]: "import type { DB } from '../../kernel/db/types/organizations.ts';\nexport type M = DB['members'];\n" },
     from: `${id}/types.ts`,
@@ -340,6 +352,24 @@ const cases: Case[] = [
     },
     from: `${id}/dyn-schema.ts`,
     to: '<dynamic>',
+  },
+  {
+    rule: 'foreign-schema-client',
+    files: { [`${id}/renamed-schema-db.ts`]: "import { schemaDb as open } from '../../kernel/db.ts';\nexport const c = open(null, 'ai');\n" },
+    from: `${id}/renamed-schema-db.ts`,
+    to: "ai",
+  },
+  {
+    rule: 'foreign-schema-client',
+    files: { [`${id}/alias-schema-db.ts`]: "declare function schemaDb(pool: unknown, schema: string): unknown;\nconst open = schemaDb;\nexport const c = open(null, 'ai');\n" },
+    from: `${id}/alias-schema-db.ts`,
+    to: "ai",
+  },
+  {
+    rule: 'dynamic-schema',
+    files: { [`${id}/renamed-dyn-schema.ts`]: "import { schemaDb as open } from '../../kernel/db.ts';\ndeclare const s: string;\nexport const c = open(null, s);\n" },
+    from: `${id}/renamed-dyn-schema.ts`,
+    to: "<dynamic>",
   },
   {
     rule: 'tenant-context-outside-scope',
@@ -405,7 +435,79 @@ const cases: Case[] = [
     from: 'apps/server/src/kernel/policy.ts',
     to: 'app.org_id',
   },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: { [`${id}/quoted-set.ts`]: "export const q = 'set local \"app\".\"role\" = 1';\n" },
+    from: `${id}/quoted-set.ts`,
+    to: "set app.",
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: { [`${id}/spaced-set.ts`]: "export const q = 'set app . role = 1';\n" },
+    from: `${id}/spaced-set.ts`,
+    to: "set app.",
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: { [`${id}/quoted-parts.ts`]: "export const q = 'select \"app\".\"org_id\"';\n" },
+    from: `${id}/quoted-parts.ts`,
+    to: "app.org_id",
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: { [`${id}/quoted-whole.ts`]: "export const q = 'show \"app.org_id\"';\n" },
+    from: `${id}/quoted-whole.ts`,
+    to: "app.org_id",
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: { [`${id}/spaced-read.ts`]: "export const q = 'show app . org_id';\n" },
+    from: `${id}/spaced-read.ts`,
+    to: "app.org_id",
+  },
   // Migrations.
+  {
+    rule: 'migration-foreign-object',
+    files: { [`${mig}/20260102000000_identity__move_fn.sql`]: "alter function identity.f(int, text) set schema organizations;\n" },
+    from: `${mig}/20260102000000_identity__move_fn.sql`,
+    to: "organizations",
+  },
+  {
+    rule: 'migration-foreign-object',
+    files: { [`${mig}/20260102000000_identity__move_proc.sql`]: "alter procedure identity.p() set schema ai;\n" },
+    from: `${mig}/20260102000000_identity__move_proc.sql`,
+    to: "ai",
+  },
+  {
+    rule: 'migration-foreign-object',
+    files: { [`${mig}/20260102000000_identity__move_routine.sql`]: "alter routine identity.r(text) set schema ai;\n" },
+    from: `${mig}/20260102000000_identity__move_routine.sql`,
+    to: "ai",
+  },
+  {
+    rule: 'migration-foreign-role',
+    files: { [`${mig}/20260102000000_kernel__in_role.sql`]: "create role mezq_app with login in role postgres;\n" },
+    from: `${mig}/20260102000000_kernel__in_role.sql`,
+    to: "postgres",
+  },
+  {
+    rule: 'migration-foreign-role',
+    files: { [`${mig}/20260102000000_kernel__in_group.sql`]: "create role mezq_app in group anon, mezq_app;\n" },
+    from: `${mig}/20260102000000_kernel__in_group.sql`,
+    to: "anon",
+  },
+  {
+    rule: 'migration-client-grant',
+    files: { [`${mig}/20260102000000_kernel__role_member.sql`]: "create role mezq_app nologin role authenticated;\n" },
+    from: `${mig}/20260102000000_kernel__role_member.sql`,
+    to: "authenticated",
+  },
+  {
+    rule: 'migration-foreign-role',
+    files: { [`${mig}/20260102000000_kernel__admin_member.sql`]: "create role mezq_app admin supabase_admin;\n" },
+    from: `${mig}/20260102000000_kernel__admin_member.sql`,
+    to: "supabase_admin",
+  },
   {
     rule: 'migration-name',
     files: { [`${mig}/20260102000000_identity_users.sql`]: 'select 1;\n' },

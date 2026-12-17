@@ -6,8 +6,9 @@ const CODE = /\.(?:[cm]?[jt]sx?)$/;
 /** Ways to read or write the tenant context; only the tenant module may use them. */
 const TENANT_CONTEXT: [form: string, pattern: RegExp][] = [
   ['set_config', /\bset_config\b/i],
-  ['set app.', /\bset\s+(?:session\s+|local\s+)?app\./i],
-  ['app.org_id', /\bapp\.org_id\b/i],
+  // Identifiers may be quoted (`"app"."org_id"`, `"app.org_id"`) and the dot spaced.
+  ['set app.', /\bset\s+(?:session\s+|local\s+)?"?app"?\s*\./i],
+  ['app.org_id', /(?<![\w$])"?app"?\s*\.\s*"?org_id(?![\w$])/i],
 ];
 
 export interface ImportFact {
@@ -137,32 +138,63 @@ const TABLE_METHODS = new Set([
   'using',
 ]);
 
+type Bound = 'sql' | 'CompiledQuery' | 'schemaDb';
+
 /**
- * Local names bound to kysely's `sql` and `CompiledQuery`, renamed or not, and kysely namespace
- * imports. A bare `sql` identifier always counts, so local SQL helpers are read too.
+ * Local names bound to kysely's `sql` and `CompiledQuery` and to the kernel's `schemaDb`: renamed
+ * imports, kysely namespace imports and local aliases (`const q = sql`, `const r = q`). A bare
+ * `sql` or `schemaDb` identifier always counts, so local helpers of that name are read too.
  */
-function kyselyBindings(source: ts.SourceFile) {
-  const bound = { sql: new Set(['sql']), CompiledQuery: new Set(['CompiledQuery']), namespaces: new Set<string>() };
+function bindingsOf(source: ts.SourceFile) {
+  const bound: Record<Bound, Set<string>> = {
+    sql: new Set(['sql']),
+    CompiledQuery: new Set(['CompiledQuery']),
+    schemaDb: new Set(['schemaDb']),
+  };
+  const namespaces = new Set<string>();
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    if (statement.moduleSpecifier.text !== 'kysely') continue;
+    const fromKysely = statement.moduleSpecifier.text === 'kysely';
     const bindings = statement.importClause?.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) bound.namespaces.add(bindings.name.text);
+    if (fromKysely && bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const element of bindings.elements) {
         const imported = (element.propertyName ?? element.name).text;
-        if (imported === 'sql' || imported === 'CompiledQuery') bound[imported].add(element.name.text);
+        if (imported === 'schemaDb' || (fromKysely && (imported === 'sql' || imported === 'CompiledQuery'))) {
+          bound[imported].add(element.name.text);
+        }
       }
     }
   }
-  /** Whether `expr` is kysely's `name` (`sql` or `CompiledQuery`) under any local name. */
-  return (expr: ts.Expression, name: 'sql' | 'CompiledQuery'): boolean =>
+  const is = (expr: ts.Expression, name: Bound): boolean =>
     ts.isIdentifier(expr)
       ? bound[name].has(expr.text)
       : ts.isPropertyAccessExpression(expr) &&
         expr.name.text === name &&
-        ts.isIdentifier(expr.expression) &&
-        bound.namespaces.has(expr.expression.text);
+        // A namespace import of kysely, or of any module for schemaDb.
+        (name === 'schemaDb' || (ts.isIdentifier(expr.expression) && namespaces.has(expr.expression.text)));
+  // Aliases can chain, so collect them until a pass adds nothing.
+  const aliases: [string, ts.Expression][] = [];
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      aliases.push([node.name.text, node.initializer]);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [alias, value] of aliases) {
+      for (const name of ['sql', 'CompiledQuery', 'schemaDb'] as const) {
+        if (!bound[name].has(alias) && is(value, name)) {
+          bound[name].add(alias);
+          grew = true;
+        }
+      }
+    }
+  }
+  /** Whether `expr` is `name` under any local name. */
+  return is;
 }
 
 /**
@@ -189,7 +221,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
         },
         true,
       );
-      const isKysely = kyselyBindings(source);
+      const isKysely = bindingsOf(source);
       const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
       const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [], literals: [] };
 
@@ -259,7 +291,11 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
               for (const table of tables) if (table !== undefined) facts.sqlTexts.push(table);
             }
           }
-          const schemaArg = callee === 'schemaDb' ? second : callee === 'withSchema' ? first : undefined;
+          const schemaArg = isKysely(node.expression, 'schemaDb')
+            ? second
+            : callee === 'withSchema'
+              ? first
+              : undefined;
           if (schemaArg) facts.schemaArgs.push(ts.isStringLiteralLike(schemaArg) ? schemaArg.text : null);
         }
         ts.forEachChild(node, visit);
