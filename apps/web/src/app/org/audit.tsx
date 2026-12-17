@@ -1,7 +1,7 @@
-import { auditExportQuery, auditQuery, holdsAny, ORG_READERS, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
@@ -11,14 +11,13 @@ import { fill, useLocale, useMessages, type Messages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError, download, query } from '../api.ts';
 import { errorText } from '../errors.ts';
-import { formatDateTime } from '../format.ts';
+import { formatDateTime, shortEmail } from '../format.ts';
 import { validate } from '../forms.ts';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
 import { PageError } from './page-error.tsx';
+import { exportRange, MAX_EXPORT } from './export-range.ts';
 
-/** At most this many events per export (AUD-D6); the server refuses a larger range. */
-const MAX_EXPORT = 10_000;
 
 type Draft = { action: string; actor: string; objectType: string; objectId: string; from: string; to: string };
 const EMPTY: Draft = { action: '', actor: '', objectType: '', objectId: '', from: '', to: '' };
@@ -42,17 +41,9 @@ export default function Audit() {
   const base = `/api/orgs/${org.slug}/audit`;
   const allowed = holdsAny(org.roles, ORG_READERS);
 
-  // The members, active or not, name the actors and the accounts the events are about.
-  const members = useQuery({
-    queryKey: [...accountKey, 'org', org.slug, 'members', 'all'],
-    queryFn: () => api<Page<MemberView>>(`/api/orgs/${org.slug}/members?limit=200`),
-    enabled: allowed,
-  });
-  const names = new Map((members.data?.items ?? []).map((member) => [member.userId, member.displayName]));
-
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [filters, setFilters] = useState<Record<string, string | undefined>>({});
-  const [invalidFilters, setInvalidFilters] = useState(false);
+  const [invalid, setInvalid] = useState<{ objectId?: true; dates?: true }>({});
   const events = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'audit', filters],
     queryFn: ({ pageParam }) => api<Page<AuditEventView>>(`${base}${query({ ...filters, cursor: pageParam, limit: 50 })}`),
@@ -61,8 +52,11 @@ export default function Audit() {
     enabled: allowed,
   });
 
-  // The newest position of the stream, read from the unfiltered first page, sets the export's end.
-  const head = Object.keys(filters).every((k) => filters[k] === undefined) ? events.data?.pages[0]?.items[0]?.seq : undefined;
+  // The newest position of the stream, from the unfiltered first page (always the first one read),
+  // sets the export's default range; it is kept while filters narrow the list.
+  const unfilteredHead = Object.values(filters).every((v) => v === undefined) ? events.data?.pages[0]?.items[0]?.seq : undefined;
+  const [head, setHead] = useState<number>();
+  if (unfilteredHead !== undefined && unfilteredHead !== head) setHead(unfilteredHead);
   const [exportForm, setExportForm] = useState({ format: 'csv', fromSeq: '', toSeq: '' });
   const [exportInvalid, setExportInvalid] = useState(new Set<string>());
   const exported = useMutation({
@@ -83,17 +77,21 @@ export default function Audit() {
       to: toInstant(draft.to),
     };
     const checked = validate(auditQuery, candidate);
-    const ordered = !candidate.from || !candidate.to || candidate.from < candidate.to;
-    setInvalidFilters(!checked.ok || !ordered);
-    if (checked.ok && ordered) setFilters(candidate);
+    const fields = checked.ok ? new Set<string>() : checked.fields;
+    // "From" must come before "To": the error belongs to the dates, not to another field.
+    if (candidate.from && candidate.to && candidate.from >= candidate.to) fields.add('from');
+    const next = {
+      ...(fields.has('objectId') ? { objectId: true as const } : {}),
+      ...(fields.has('from') || fields.has('to') ? { dates: true as const } : {}),
+    };
+    setInvalid(next);
+    if (fields.size === 0) setFilters(candidate);
     else focusFirstInvalid(event.currentTarget);
   }
 
   function submitExport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const fromSeq = exportForm.fromSeq.trim() || '1';
-    const toSeq = exportForm.toSeq.trim() || (head === undefined ? undefined : String(head));
-    const values = { format: exportForm.format, fromSeq, toSeq };
+    const values = { format: exportForm.format, ...exportRange(exportForm.fromSeq, exportForm.toSeq, head) };
     const checked = validate(auditExportQuery, values);
     const fields = checked.ok ? new Set<string>() : checked.fields;
     // The server refuses more than MAX_EXPORT events: say so here, before asking.
@@ -104,6 +102,14 @@ export default function Audit() {
   }
 
   const items = events.data?.pages.flatMap((p) => p.items) ?? [];
+  // What the loaded events themselves say: the name of each actor, and the email each invitation was
+  // created for (its event's new values), to name accounts and invitations instead of showing ids.
+  const names = new Map<string, string>();
+  for (const e of items) {
+    if (e.actor.userId && e.actor.name) names.set(e.actor.userId, e.actor.name);
+    const email = e.action === 'organizations.invitation.created' ? e.newValues?.email : undefined;
+    if (e.object.id && typeof email === 'string') names.set(e.object.id, email);
+  }
   const text = (key: keyof Draft) => ({ value: draft[key], onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [key]: e.target.value }) });
   return (
     <>
@@ -123,18 +129,7 @@ export default function Audit() {
               </NativeSelect>
             )}
           </Field>
-          <Field label={t.actor}>
-            {(c) => (
-              <NativeSelect {...c} {...text('actor')}>
-                <option value="">{t.anyone}</option>
-                {(members.data?.items ?? []).map((member) => (
-                  <option key={member.userId} value={member.userId}>
-                    {member.displayName} ({member.email})
-                  </option>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>
+          <PersonFilter slug={org.slug} value={draft.actor} onChange={(actor) => setDraft({ ...draft, actor })} />
           <Field label={t.objectType}>
             {(c) => (
               <NativeSelect {...c} {...text('objectType')}>
@@ -147,11 +142,15 @@ export default function Audit() {
               </NativeSelect>
             )}
           </Field>
-          <Field label={t.objectId} error={invalidFilters ? t.invalidFilters : undefined}>
+          <Field label={t.objectId} error={invalid.objectId ? t.invalidObjectId : undefined}>
             {(c) => <Input {...c} className="font-mono" {...text('objectId')} />}
           </Field>
-          <Field label={t.from}>{(c) => <Input {...c} type="datetime-local" {...text('from')} />}</Field>
-          <Field label={t.to}>{(c) => <Input {...c} type="datetime-local" {...text('to')} />}</Field>
+          <Field label={t.from} error={invalid.dates ? t.invalidDates : undefined}>
+            {(c) => <Input {...c} type="datetime-local" {...text('from')} />}
+          </Field>
+          <Field label={t.to} error={invalid.dates ? t.invalidDates : undefined}>
+            {(c) => <Input {...c} type="datetime-local" {...text('to')} />}
+          </Field>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="outline">
@@ -163,7 +162,7 @@ export default function Audit() {
             onClick={() => {
               setDraft(EMPTY);
               setFilters({});
-              setInvalidFilters(false);
+              setInvalid({});
             }}
           >
             {m.app.clearFilters}
@@ -210,7 +209,7 @@ export default function Audit() {
                   {...c}
                   className="w-36"
                   inputMode="numeric"
-                  placeholder={head === undefined ? '1' : String(Math.max(1, head - MAX_EXPORT + 1))}
+                  placeholder={exportRange('', exportForm.toSeq, head).fromSeq}
                   value={exportForm.fromSeq}
                   onChange={(e) => setExportForm({ ...exportForm, fromSeq: e.target.value })}
                 />
@@ -245,12 +244,12 @@ function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<
   const locale = useLocale();
   const role = (t.actorRoles as Record<string, string>)[event.actor.role] ?? event.actor.role;
   const type = (t.objectTypes as Record<string, string>)[event.object.type] ?? event.object.type;
-  // An account the organization knows is named; anything else keeps its id.
-  const objectName = event.object.id === null ? null : event.object.type === 'user' ? (names.get(event.object.id) ?? event.object.id) : event.object.id;
+  // An account or invitation the loaded events name is shown by that name; anything else keeps its id.
+  const objectName = event.object.id === null ? null : (names.get(event.object.id) ?? event.object.id);
   return (
     <li className="grid gap-2 px-4 py-3 text-sm">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <span className="font-mono text-xs text-muted-foreground">{fill(t.seq, { seq: event.seq })}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{fill(t.seq, { seq: event.seq })}</span>
         <time dateTime={event.occurredAt} className="text-muted-foreground">
           {formatDateTime(locale, event.occurredAt)}
         </time>
@@ -307,5 +306,70 @@ function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<
         </dl>
       </details>
     </li>
+  );
+}
+
+/**
+ * "Who": the organization's members, found by name or email a page at a time (the members API's
+ * search and cursor), so a large organization is not cut at a fixed number. The chosen person stays
+ * listed while another search runs. Platform operations and the system cannot be chosen: the audit
+ * API filters by a person's id only.
+ */
+function PersonFilter({ slug, value, onChange }: { slug: string; value: string; onChange: (actor: string) => void }) {
+  const m = useMessages();
+  const t = m.app.audit;
+  const accountKey = useAccountKey();
+  const [typed, setTyped] = useState('');
+  const [term, setTerm] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(typed.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [typed]);
+  const valid = validate(membersQuery, term ? { q: term } : {}).ok;
+  const people = useInfiniteQuery({
+    queryKey: [...accountKey, 'org', slug, 'members', 'people', term],
+    queryFn: ({ pageParam }) => api<Page<MemberView>>(`/api/orgs/${slug}/members${query({ q: term || undefined, cursor: pageParam, limit: 20 })}`),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled: valid,
+  });
+  const [chosen, setChosen] = useState<{ id: string; label: string }>();
+  const label = (p: MemberView) => `${p.displayName} · ${shortEmail(p.email)}`;
+  const found = people.data?.pages.flatMap((page) => page.items) ?? [];
+  const options = chosen && value === chosen.id && !found.some((p) => p.userId === chosen.id) ? [chosen, ...found.map((p) => ({ id: p.userId, label: label(p) }))] : found.map((p) => ({ id: p.userId, label: label(p) }));
+  return (
+    <fieldset className="grid content-start gap-1.5">
+      <legend className="mb-1.5 text-sm font-medium">{t.actor}</legend>
+      <Input
+        type="search"
+        aria-label={t.personSearch}
+        placeholder={t.personSearch}
+        aria-invalid={valid ? undefined : true}
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+      />
+      {!valid && <p className="text-xs text-danger">{m.auth.fields.search}</p>}
+      <NativeSelect
+        aria-label={t.person}
+        value={value}
+        onChange={(e) => {
+          const option = options.find((o) => o.id === e.target.value);
+          setChosen(option);
+          onChange(e.target.value);
+        }}
+      >
+        <option value="">{t.anyone}</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </NativeSelect>
+      {people.hasNextPage && (
+        <Button type="button" variant="ghost" size="sm" className="justify-self-start" disabled={people.isFetchingNextPage} onClick={() => void people.fetchNextPage()}>
+          {t.morePeople}
+        </Button>
+      )}
+    </fieldset>
   );
 }
