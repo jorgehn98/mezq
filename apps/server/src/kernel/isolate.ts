@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
 
 /**
  * Runs CPU-heavy work on untrusted bytes (PDF and DOCX parsing) in a worker thread with its own heap
@@ -37,18 +37,39 @@ export class IsolateError extends Error {
 }
 
 /** What the worker posts back. */
-export type IsolateReply = { ok: true; value: unknown } | { ok: false; code: string };
+type IsolateReply = { ok: true; value: unknown } | { ok: false; code: string };
+
+const SAFE_CODE = /^[a-z][a-z0-9_]*$/;
 
 /**
- * Runs the default export of the module `task` (one of ours, never a path from input) with `input`,
- * which is copied to the worker, and resolves with what it returns. `signal` (a job's) ends the
- * worker at once and rejects with its reason.
+ * The body of a task module: call it once at the module's top level with the function to run. The
+ * module is the worker's entry point, so it runs only inside runIsolated()'s worker.
+ */
+export function isolatedTask<I, O>(run: (input: I) => O | Promise<O>): void {
+  if (!parentPort) throw new Error('isolatedTask runs only inside runIsolated');
+  const port = parentPort;
+  const finish = (reply: IsolateReply) => port.postMessage(reply);
+  Promise.resolve()
+    .then(() => run(workerData as I))
+    .then(
+      (value) => finish({ ok: true, value }),
+      (error: unknown) => {
+        const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : '';
+        finish({ ok: false, code: SAFE_CODE.test(code) ? code : 'isolate_failed' });
+      },
+    );
+}
+
+/**
+ * Runs the task module `task` (one of ours, built with isolatedTask, never a path from input) in a
+ * new worker thread with `input`, which is copied to it, and resolves with what the task returns.
+ * `signal` (a job's) ends the worker at once and rejects with its reason.
  */
 export function runIsolated<T>(task: URL, input: unknown, limits: IsolateLimits, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason as Error);
-    const worker = new Worker(new URL('./isolate-worker.ts', import.meta.url), {
-      workerData: { task: task.href, input },
+    const worker = new Worker(task, {
+      workerData: input,
       // Not the parent's flags (an --eval or --input-type would change how the worker loads).
       execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: limits.memoryMb, maxYoungGenerationSizeMb: Math.min(32, Math.max(1, Math.floor(limits.memoryMb / 4))) },

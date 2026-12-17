@@ -1,8 +1,10 @@
+import { isolatedTask } from '../isolate.ts';
+
 // Tasks for the tests of runIsolated(); each test names the one it runs in the input.
 
 type Input = { task: string; text?: string };
 
-export default async function run({ task, text }: Input): Promise<unknown> {
+isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
   switch (task) {
     case 'echo':
       return { upper: text?.toUpperCase(), bytes: new TextEncoder().encode(text) };
@@ -27,4 +29,4 @@ export default async function run({ task, text }: Input): Promise<unknown> {
     default:
       throw new Error('unknown task');
   }
-}
+});
