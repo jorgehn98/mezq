@@ -17,7 +17,7 @@ Antimalware, extracción, indexación, evaluación LLM (minutos) y exportación 
 ## Decision outcome
 Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada core, la cola solo entrega trabajo y se encola en la misma transacción que el cambio de dominio.
 
-- Campos: tipo, organización, sujeto, clave de idempotencia única, estado, intentos, `run_after`, lease y código de error seguro.
+- Campos: tipo, organización, sujeto, clave de idempotencia única, estado, intentos, `run_after`, lease, token de reclamación (nuevo en cada `claim`; toda escritura del worker lo exige) y código de error seguro.
 - El worker corre en el mismo servicio Node; el trabajo pesado de CPU va en `worker_threads`.
 - Llamada LLM: registrar `dispatched` y reservar presupuesto antes de enviar; liquidar con el coste real; si la lease caduca en `dispatched`, pasa a `outcome_unknown`, no se reintenta y la UI ofrece una reejecución explícita y auditada.
 

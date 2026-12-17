@@ -64,23 +64,27 @@ export function runWorker(
   const onError = options.onError ?? logError;
   const stopping = new AbortController();
 
-  async function execute(job: ClaimedJob, handler: JobHandler, claimedAt: number): Promise<void> {
+  async function execute(job: ClaimedJob, handler: JobHandler, confirmedAt: number): Promise<void> {
     const jobAbort = new AbortController();
     const abortJob = () => jobAbort.abort();
     stopping.signal.addEventListener('abort', abortJob, { once: true });
     // The lease is only known to be ours until `leaseMs` after the last heartbeat the database
     // accepted (measured from when it was sent). Past that, another worker may hold the job.
-    let confirmedAt = claimedAt;
+    // One heartbeat at a time, so the one in flight can be awaited before the final write.
+    let inFlight: Promise<void> | undefined;
     const beat = setInterval(() => {
       if (performance.now() - confirmedAt > leaseMs) {
         abortJob();
         return;
       }
+      if (inFlight) return;
       const sentAt = performance.now();
-      heartbeat(db, job, leaseMs).then((owned) => {
-        if (owned) confirmedAt = sentAt;
-        else abortJob();
-      }, onError);
+      inFlight = heartbeat(db, job, leaseMs)
+        .then((owned) => {
+          if (owned) confirmedAt = sentAt;
+          else abortJob();
+        }, onError)
+        .finally(() => (inFlight = undefined));
     }, heartbeatMs);
 
     let failure: Failure | undefined;
@@ -95,6 +99,8 @@ export function runWorker(
       clearInterval(beat);
       stopping.signal.removeEventListener('abort', abortJob);
     }
+    // No heartbeat of this claim may reach the database after its final write.
+    await inFlight;
     // A false result means another claim owns the job now; its outcome is the one that counts.
     if (failure && stopping.signal.aborted) await release(db, job, 'shutdown');
     else if (failure) await fail(db, job, failure);
@@ -107,7 +113,6 @@ export function runWorker(
       try {
         for (const [kind, handler] of Object.entries(handlers)) {
           if (stopping.signal.aborted) break;
-          const claimedAt = performance.now();
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
@@ -116,7 +121,12 @@ export function runWorker(
             await release(db, job, 'shutdown');
             break;
           }
-          await execute(job, handler, claimedAt);
+          // The lease may have ended before the worker saw it (a pause between the database granting
+          // it and this line). A heartbeat proves it is still live; if not, the job is left for
+          // the next claim and the handler never starts.
+          const confirmedAt = performance.now();
+          if (!(await heartbeat(db, job, leaseMs))) continue;
+          await execute(job, handler, confirmedAt);
         }
       } catch (error) {
         onError(error);

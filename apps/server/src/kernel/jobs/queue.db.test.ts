@@ -6,7 +6,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
-import { claim, complete, enqueue, fail, heartbeat, type ClaimedJob } from './queue.ts';
+import { claim, complete, enqueue, fail, heartbeat, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
 const otherPool = new pg.Pool({ connectionString: urls.app });
@@ -112,6 +112,22 @@ describe('claim', () => {
     expect(await complete(kernel, first)).toBe(false);
     expect(await complete(otherKernel, second)).toBe(true);
     expect(await jobRow(id)).toMatchObject({ state: 'succeeded', attempts: 2 });
+  });
+
+  it('gives each claim a new owner token, so a released claim can never write again', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const first = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    expect(await release(kernel, first, 'shutdown')).toBe(true);
+    const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
+    expect(second.id).toBe(id);
+    // Every write of the first owner arrives late and must be refused, a heartbeat included.
+    expect(await heartbeat(kernel, first, 60_000)).toBe(false);
+    expect(await complete(kernel, first)).toBe(false);
+    expect(await fail(kernel, first, { code: 'too_late', retryable: false })).toBe(false);
+    expect(await release(kernel, first, 'too_late')).toBe(false);
+    expect(await complete(otherKernel, second)).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ state: 'succeeded' });
   });
 
   it('refuses heartbeat, complete and fail once the lease expired, even before another claim', async () => {

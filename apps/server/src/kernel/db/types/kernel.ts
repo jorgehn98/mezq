@@ -13,6 +13,7 @@ export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
 export interface Jobs {
   attempts: Generated<number>;
+  claim_token: string | null;
   created_at: Generated<Timestamp>;
   id: Generated<string>;
   idempotency_key: string;

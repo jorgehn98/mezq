@@ -4,8 +4,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { urls } from '../testing/db.ts';
-import type { ClaimedJob } from './queue.ts';
-import { enqueue } from './queue.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { ColumnNode, type KyselyPlugin, type RootOperationNode } from 'kysely';
+import { claim, enqueue, heartbeat, type ClaimedJob } from './queue.ts';
 import { JobError, runWorker } from './worker.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -31,6 +32,40 @@ const attemptsRow = async (id: string) =>
       [id],
     )
   ).rows[0];
+/**
+ * Inserts a job of `kind` on its last attempt with an expired lease and locks it: claim() first ends
+ * such jobs, so it waits on this row until `unblock()`.
+ */
+async function blockClaim(kind: string) {
+  const { rows } = await admin.query<{ id: string }>(
+    `insert into kernel.jobs (kind, idempotency_key, state, attempts, max_attempts, lease_until, claim_token)
+     values ($1, $2, 'running', 1, 1, now() - interval '1 second', gen_random_uuid()) returning id`,
+    [kind, `${kind}:blocker`],
+  );
+  const lock = await admin.connect();
+  await lock.query('begin');
+  await lock.query('select 1 from kernel.jobs where id = $1 for update', [rows[0]?.id]);
+  let open = true;
+  return {
+    waitForClaim: () =>
+      vi.waitFor(
+        async () => {
+          const waiting = await admin.query<{ n: number }>(
+            "select count(*)::int as n from pg_stat_activity where usename = 'mezq_app' and wait_event_type = 'Lock'",
+          );
+          expect(waiting.rows[0]?.n).toBeGreaterThan(0);
+        },
+        { timeout: 5_000, interval: 20 },
+      ),
+    async unblock() {
+      if (!open) return;
+      open = false;
+      await lock.query('commit');
+      lock.release();
+    },
+  };
+}
+
 const settles = (id: string, expected: object) =>
   vi.waitFor(async () => expect(await jobRow(id)).toMatchObject(expected), { timeout: 5_000, interval: 20 });
 const failOnError = (error: unknown) => {
@@ -45,7 +80,8 @@ describe('runWorker', () => {
     const worker = runWorker(kernel, { [kind]: (job) => Promise.resolve(void seen.push(job)) }, { idleMs: 10, onError: failOnError });
     await settles(id, { state: 'succeeded', last_error_code: null });
     await worker.stop();
-    expect(seen).toEqual([{ id, kind, organizationId: null, subjectId, attempt: 1 }]);
+    expect(seen).toEqual([{ id, kind, organizationId: null, subjectId, attempt: 1, token: seen[0]?.token }]);
+    expect(seen[0]?.token).toMatch(/^[0-9a-f-]{36}$/);
   });
 
   it('stores the code of a JobError and retries unexpected errors', async () => {
@@ -101,8 +137,8 @@ describe('runWorker', () => {
       kernel,
       {
         [kind]: async (_job, signal) => {
-          // Simulates a reclaim after an expired lease: the attempt this worker holds is now stale.
-          await admin.query('update kernel.jobs set attempts = attempts + 1 where id = $1', [id]);
+          // Simulates a reclaim after an expired lease: the token this worker holds is now stale.
+          await admin.query('update kernel.jobs set claim_token = gen_random_uuid() where id = $1', [id]);
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
           aborted = true;
           throw new Error('aborted');
@@ -119,33 +155,17 @@ describe('runWorker', () => {
   it('releases a job it claimed after stop() without running it or spending an attempt', async () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
-    // A job on its last attempt with an expired lease: claim() first ends such jobs, so it waits
-    // while the test holds this row. stop() lands during that wait.
-    const { rows } = await admin.query<{ id: string }>(
-      `insert into kernel.jobs (kind, idempotency_key, state, attempts, max_attempts, lease_until)
-       values ($1, $2, 'running', 1, 1, now() - interval '1 second') returning id`,
-      [kind, `${kind}:blocker`],
-    );
-    const lock = await admin.connect();
+    // stop() lands while claim() waits on the blocker.
+    const block = await blockClaim(kind);
     let handled = false;
     try {
-      await lock.query('begin');
-      await lock.query('select 1 from kernel.jobs where id = $1 for update', [rows[0]?.id]);
       const worker = runWorker(kernel, { [kind]: () => Promise.resolve(void (handled = true)) }, { idleMs: 10, onError: failOnError });
-      await vi.waitFor(
-        async () => {
-          const waiting = await admin.query<{ n: number }>(
-            "select count(*)::int as n from pg_stat_activity where usename = 'mezq_app' and wait_event_type = 'Lock'",
-          );
-          expect(waiting.rows[0]?.n).toBeGreaterThan(0);
-        },
-        { timeout: 5_000, interval: 20 },
-      );
+      await block.waitForClaim();
       const stopped = worker.stop();
-      await lock.query('commit');
+      await block.unblock();
       await stopped;
     } finally {
-      lock.release();
+      await block.unblock();
     }
     expect(handled).toBe(false);
     expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
@@ -209,5 +229,96 @@ describe('runWorker', () => {
     } finally {
       await worker.stop();
     }
+  });
+
+  it('grants a live lease even when claim() waited on a lock for longer than the lease', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const block = await blockClaim(kind);
+    let job: ClaimedJob | undefined;
+    try {
+      const claiming = claim(kernel, kind, 200);
+      await block.waitForClaim();
+      await sleep(400);
+      await block.unblock();
+      job = await claiming;
+    } finally {
+      await block.unblock();
+    }
+    expect(job).toMatchObject({ id });
+    expect(await heartbeat(kernel, job as ClaimedJob, 60_000)).toBe(true);
+  });
+
+  it('does not start a handler whose lease expired before it could run', async () => {
+    const kind = newKind();
+    const { id } = await kernel
+      .transaction()
+      .execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:1`, maxAttempts: 2 }));
+    // A pause between the database granting the lease and the worker seeing it (GC, slow network):
+    // the claim's result reaches the worker 150 ms late, after its 50 ms lease ended.
+    const late: KyselyPlugin = {
+      transformQuery: (args) => args.node,
+      transformResult: async (args) => {
+        if (args.result.rows.some((row) => typeof row === 'object' && row !== null && 'attempts' in row)) await sleep(150);
+        return args.result;
+      },
+    };
+    let handled = false;
+    const worker = runWorker(
+      kernel.withPlugin(late),
+      { [kind]: () => Promise.resolve(void (handled = true)) },
+      { idleMs: 10, leaseMs: 50, onError: failOnError },
+    );
+    try {
+      await settles(id, { state: 'dead', last_error_code: 'lease_expired' });
+    } finally {
+      await worker.stop();
+    }
+    expect(handled).toBe(false);
+  });
+
+  it('waits for the heartbeat in flight before the final write', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    // Heartbeats are the updates that set lease_until without a state; each answers 150 ms late.
+    // Writes of a state (claim, complete) are recorded as `write`.
+    const heartbeats = new Set<unknown>();
+    const events: string[] = [];
+    const columns = (node: RootOperationNode) =>
+      node.kind === 'UpdateQueryNode'
+        ? (node.updates ?? []).map((u) => (ColumnNode.is(u.column) ? u.column.column.name : ''))
+        : [];
+    const slowBeats: KyselyPlugin = {
+      transformQuery: (args) => {
+        const set = columns(args.node);
+        if (set.includes('lease_until') && !set.includes('state')) heartbeats.add(args.queryId);
+        else if (set.includes('state')) events.push('write');
+        return args.node;
+      },
+      transformResult: async (args) => {
+        if (heartbeats.has(args.queryId)) {
+          await sleep(150);
+          events.push('beat');
+        }
+        return args.result;
+      },
+    };
+    const worker = runWorker(
+      kernel.withPlugin(slowBeats),
+      { [kind]: () => sleep(60) },
+      { idleMs: 10, leaseMs: 60_000, heartbeatMs: 20, onError: failOnError },
+    );
+    try {
+      await settles(id, { state: 'succeeded', last_error_code: null });
+    } finally {
+      await worker.stop();
+    }
+    await sleep(200); // lets any beat still answering land in `events`
+    // The check before the handler and at least one beat while it ran; the write that ends the job
+    // (the first after a beat) comes after every beat.
+    const final = events.indexOf('write', events.indexOf('beat') + 1);
+    expect(events.filter((e) => e === 'beat').length).toBeGreaterThanOrEqual(2);
+    expect(final).toBeGreaterThan(0);
+    expect(events.slice(final)).not.toContain('beat');
   });
 });
