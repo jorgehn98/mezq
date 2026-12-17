@@ -97,9 +97,27 @@ describe('inspectDocx', () => {
     expect(docxCode(docx({ documentBody: '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' }))).toBeUndefined();
   });
 
+  it('reads relationships by namespace: a prefixed decoy beside the real TargetMode changes nothing', () => {
+    // The package reads the unprefixed TargetMode; a namespaced one with another value is not it.
+    const decoy = rels('<Relationship xmlns:x="urn:decoy" x:TargetMode="Internal" TargetMode="External" Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="https://x.example/t.dotm"/>');
+    expect(docxCode(docx({ documentRels: decoy }))).toBe('docx_external_link');
+    // A Relationship outside the relationships namespace is not one the package follows.
+    const foreign = '<?xml version="1.0"?><Relationships xmlns="urn:not-opc"><Relationship Id="rId1" Type="t" Target="https://x.example" TargetMode="External"/></Relationships>';
+    expect(docxCode(docx({ documentRels: foreign }))).toBeUndefined();
+  });
+
+  it('finds a DDE field inside mc:AlternateContent, in whichever branch Word takes', () => {
+    const alternate = (choice: string, fallback: string) =>
+      `<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent></w:p>`;
+    const field = (code: string) => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">${code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    expect(docxCode(docx({ documentBody: alternate(field('DDEAUTO c:\\\\x.exe'), '<w:r><w:t>x</w:t></w:r>') }))).toBe('docx_dde');
+    expect(docxCode(docx({ documentBody: alternate('<w:r><w:t>x</w:t></w:r>', field(' DDE c:\\\\x.exe ')) }))).toBe('docx_dde');
+    expect(docxCode(docx({ documentBody: alternate(field(' PAGE '), '<w:r><w:t>1</w:t></w:r>') }))).toBeUndefined();
+  });
   it('refuses a part it cannot read whole, and a DOCTYPE', () => {
     expect(docxCode(docx({ documentBody: '<w:p><w:r></w:p>' }))).toBe('docx_xml_invalid');
     expect(docxCode(docx({ documentRels: '<!DOCTYPE r [<!ENTITY x "External">]><Relationships/>' }))).toBe('docx_xml_invalid');
+    expect(docxCode(docx({ documentBody: '<w:p><w:r><w:t>&constructor;</w:t></w:r></w:p>' }))).toBe('docx_xml_invalid');
   });
   it('refuses an archive that is not a Word document', () => {
     const notWord = docx().toString('latin1').replaceAll('word/document.xml', 'word/documenx.xml');

@@ -1,6 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import type { ZipArchive } from '../../kernel/files.ts';
-import { localName, XmlError, xmlEvents, type XmlEvent } from '../../kernel/xml.ts';
+import { attributeOf, XmlError, xmlEvents, type XmlEvent } from '../../kernel/xml.ts';
 
 /**
  * The structural check of an upload (DOC-D8), after clamd and before promotion: what antimalware
@@ -261,6 +261,14 @@ function* partEvents(xml: string): Generator<XmlEvent> {
 
 const DDE = /\bDDE(?:AUTO)?\b/i;
 
+/** WordprocessingML in its transitional and strict namespaces; the package's relationships and content types. */
+const WORDML = new Set(['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main']);
+const RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const CONTENT_TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types';
+/** A WordprocessingML element named `local`, and the value of its WordprocessingML attribute `attr`. */
+const isWord = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.local === local && event.uri !== null && WORDML.has(event.uri);
+const wordAttr = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.attributes.find((a) => a.local === local && a.uri !== null && WORDML.has(a.uri))?.value;
+
 /**
  * Whether a WordprocessingML part holds a DDE field, which runs a program when Word updates it. Field
  * codes are read as Word assembles them: the text of every instrText between a field's begin and its
@@ -273,11 +281,9 @@ function hasDdeField(xml: string): boolean {
   let inInstr = 0;
   for (const event of partEvents(xml)) {
     if (event.type === 'open') {
-      const name = localName(event.name);
-      const attr = (local: string) => [...event.attributes].find(([key]) => localName(key) === local)?.[1];
-      if (name === 'fldSimple' && DDE.test(attr('instr') ?? '')) return true;
-      if (name === 'fldChar') {
-        const kind = attr('fldCharType');
+      if (isWord(event, 'fldSimple') && DDE.test(wordAttr(event, 'instr') ?? '')) return true;
+      if (isWord(event, 'fldChar')) {
+        const kind = wordAttr(event, 'fldCharType');
         if (kind === 'begin') fields.push('');
         else if ((kind === 'separate' || kind === 'end') && fields.length > 0) {
           if (DDE.test(fields.pop() as string)) return true;
@@ -285,9 +291,10 @@ function hasDdeField(xml: string): boolean {
           if (kind === 'separate') fields.push('\0');
         }
       }
-      if (name === 'instrText' && !event.selfClosing) inInstr++;
+      if (isWord(event, 'instrText') && !event.selfClosing) inInstr++;
     } else if (event.type === 'close') {
-      if (localName(event.name) === 'instrText' && inInstr > 0) inInstr--;
+      // Elements close in order, so the innermost instrText open is the one closing.
+      if (inInstr > 0 && /(?:^|:)instrText$/.test(event.name)) inInstr--;
     } else if (inInstr > 0) {
       all += event.text;
       const top = fields.length - 1;
@@ -317,14 +324,15 @@ export function inspectDocx(archive: ZipArchive): void {
     const xml = archive.read(name).toString('utf8');
     if (part === '[content_types].xml') {
       for (const event of partEvents(xml)) {
-        const type = event.type === 'open' ? ([...event.attributes].find(([key]) => localName(key) === 'ContentType')?.[1] ?? '') : '';
+        const type = event.type === 'open' && event.uri === CONTENT_TYPES ? (attributeOf(event, null, 'ContentType') ?? '') : '';
         if (/macroenabled|vbaproject/i.test(type)) throw new InspectionError('docx_macros');
       }
     } else if (part.endsWith('.rels')) {
       for (const event of partEvents(xml)) {
-        if (event.type !== 'open' || localName(event.name) !== 'Relationship') continue;
-        const attr = (local: string) => [...event.attributes].find(([key]) => localName(key) === local)?.[1]?.trim();
-        if (attr('TargetMode') === 'External' && !/\/hyperlink$/.test(attr('Type') ?? '')) throw new InspectionError('docx_external_link');
+        // The package reads the unprefixed TargetMode and Type of a Relationship in its namespace.
+        if (event.type !== 'open' || event.uri !== RELATIONSHIPS || event.local !== 'Relationship') continue;
+        const mode = attributeOf(event, null, 'TargetMode')?.trim();
+        if (mode === 'External' && !/\/hyperlink$/.test(attributeOf(event, null, 'Type')?.trim() ?? '')) throw new InspectionError('docx_external_link');
       }
     } else if (part.startsWith('word/')) {
       if (hasDdeField(xml)) throw new InspectionError('docx_dde');

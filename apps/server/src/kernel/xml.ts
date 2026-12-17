@@ -3,8 +3,10 @@
  * reuses it). It reads what Word, LibreOffice and Google Docs write and refuses the rest instead of
  * guessing: no DOCTYPE (so no declared entities), only the five predefined entities and numeric
  * character references, attribute values in quotes (a `>` inside one is text), elements that nest
- * and close in order. Names keep their prefix; `localName` drops it, so any namespace prefix reads
- * the same. Everything here is linear in the input and holds only the open elements' names.
+ * and close in order. Element and attribute names are resolved to their namespace URI as XML
+ * Namespaces 1.0 says (a prefix must be declared; an unprefixed attribute has no namespace), so a
+ * reader asks for `(uri, local name)` and no prefix, chosen by whoever wrote the file, can stand in
+ * for another. Everything here is linear in the input and holds only the open elements' scopes.
  */
 
 export class XmlError extends Error {
@@ -16,13 +18,29 @@ export class XmlError extends Error {
   }
 }
 
+/** An attribute with its namespace: `uri` is null for an unprefixed one, as the specification says. */
+export interface XmlAttribute {
+  name: string;
+  uri: string | null;
+  local: string;
+  value: string;
+}
+
 export type XmlEvent =
-  | { type: 'open'; name: string; attributes: ReadonlyMap<string, string>; selfClosing: boolean }
+  | { type: 'open'; name: string; uri: string | null; local: string; attributes: readonly XmlAttribute[]; selfClosing: boolean }
   | { type: 'close'; name: string }
   | { type: 'text'; text: string };
 
-/** The name without its namespace prefix: `w:instrText` and `x:instrText` are both `instrText`. */
-export const localName = (name: string) => name.slice(name.indexOf(':') + 1);
+/** The value of the attribute `local` in namespace `uri` (null: unprefixed) of an element, if any. */
+export const attributeOf = (event: Extract<XmlEvent, { type: 'open' }>, uri: string | null, local: string): string | undefined =>
+  event.attributes.find((a) => a.uri === uri && a.local === local)?.value;
+
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+const split = (name: string): [string, string] => {
+  const colon = name.indexOf(':');
+  return colon < 0 ? ['', name] : [name.slice(0, colon), name.slice(colon + 1)];
+};
 
 const PREDEFINED: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
 // XML 1.0 names, kept to what OOXML uses: letters, digits and `_:.-`, starting with a letter, `_` or `:`.
@@ -33,7 +51,8 @@ function decode(text: string): string {
   if (!text.includes('&')) return text;
   return text.replace(/&([^;&\s]*);?/g, (match, ref: string) => {
     if (!match.endsWith(';')) throw new XmlError();
-    if (ref in PREDEFINED) return PREDEFINED[ref] as string;
+    // Own keys only: `&constructor;` is not an entity.
+    if (Object.hasOwn(PREDEFINED, ref)) return PREDEFINED[ref] as string;
     const code = /^#x([0-9A-Fa-f]{1,6})$/.exec(ref)?.[1] ?? /^#([0-9]{1,7})$/.exec(ref)?.[1];
     if (code === undefined) throw new XmlError();
     const point = ref[1] === 'x' ? parseInt(code, 16) : parseInt(code, 10);
@@ -90,6 +109,16 @@ function tagEnd(xml: string, from: number): number {
  */
 export function* xmlEvents(xml: string): Generator<XmlEvent> {
   const open: string[] = [];
+  // Namespace bindings in scope, one map per open element (prefix '' is the default namespace).
+  const scopes: Map<string, string | null>[] = [new Map<string, string | null>([['xml', XML_NS], ['', null]])];
+  const resolve = (prefix: string): string | null => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const bound = scopes[i]?.get(prefix);
+      if (bound !== undefined) return bound;
+    }
+    // An undeclared prefix: the document is not namespace-well-formed.
+    throw new XmlError();
+  };
   let rootClosed = false;
   let at = 0;
   while (at < xml.length) {
@@ -122,6 +151,7 @@ export function* xmlEvents(xml: string): Generator<XmlEvent> {
       if (end < 0) throw new XmlError();
       const name = xml.slice(lt + 2, end).trim();
       if (open.pop() !== name) throw new XmlError();
+      scopes.pop();
       if (open.length === 0) rootClosed = true;
       yield { type: 'close', name };
       at = end + 1;
@@ -132,10 +162,33 @@ export function* xmlEvents(xml: string): Generator<XmlEvent> {
       if (selfClosing) inner = inner.slice(0, -1);
       const name = /^[^\s/>]*/.exec(inner)?.[0] ?? '';
       if (!NAME.test(name) || rootClosed) throw new XmlError();
-      const attributes = parseAttributes(inner.slice(name.length));
+      const raw = parseAttributes(inner.slice(name.length));
       if (inner.length > name.length && !/\s/.test(inner[name.length] as string)) throw new XmlError();
-      yield { type: 'open', name, attributes, selfClosing };
+      // This element's declarations apply to its own name and attributes.
+      const scope = new Map<string, string | null>();
+      for (const [key, value] of raw) {
+        if (key === 'xmlns') scope.set('', value === '' ? null : value);
+        else if (key.startsWith('xmlns:')) {
+          if (value === '') throw new XmlError();
+          scope.set(key.slice(6), value);
+        }
+      }
+      scopes.push(scope);
+      const [prefix, local] = split(name);
+      const attributes: XmlAttribute[] = [];
+      const seen = new Set<string>();
+      for (const [key, value] of raw) {
+        const [p, l] = split(key);
+        const uri = key === 'xmlns' || p === 'xmlns' ? XMLNS_NS : p === '' ? null : resolve(p);
+        // Two names for one (namespace, local name) pair: the same attribute twice.
+        const id = `${uri ?? ''} ${l}`;
+        if (seen.has(id)) throw new XmlError();
+        seen.add(id);
+        attributes.push({ name: key, uri, local: l, value });
+      }
+      yield { type: 'open', name, uri: resolve(prefix), local, attributes, selfClosing };
       if (selfClosing) {
+        scopes.pop();
         yield { type: 'close', name };
         if (open.length === 0) rootClosed = true;
       } else open.push(name);
