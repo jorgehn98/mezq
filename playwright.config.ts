@@ -26,7 +26,8 @@ export default defineConfig({
   reporter: 'list',
   outputDir: 'e2e/.results',
   use: { baseURL: ORIGIN, browserName: 'chromium', headless: true, trace: 'retain-on-failure', extraHTTPHeaders: { 'x-real-ip': clientIp } },
-  webServer: {
+  webServer: [
+    {
     command: 'node apps/server/src/main.ts',
     url: `${ORIGIN}/api/health/ready`,
     reuseExistingServer: false,
@@ -43,5 +44,16 @@ export default defineConfig({
       SUPABASE_SECRET_KEY: auth.secretKey,
       MEZQ_MAILPIT_URL: process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.1:54324',
     },
-  },
+    },
+    // Vite's development server, for the checks React only makes in development (duplicate keys);
+    // those tests answer every API request themselves.
+    {
+      command: 'pnpm --filter @mezq/web exec react-router dev --port 5173 --strictPort',
+      url: 'http://localhost:5173/es',
+      reuseExistingServer: false,
+      timeout: 120_000,
+      stdout: 'ignore',
+      stderr: 'pipe',
+    },
+  ],
 });
