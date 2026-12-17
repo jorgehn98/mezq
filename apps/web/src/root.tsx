@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration } from 'react-router';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { StatusPage } from '~/components/status-page';
@@ -18,6 +18,11 @@ export const links: Route.LinksFunction = () => [
 
 export function Layout({ children }: { children: ReactNode }) {
   const locale = useLocale();
+  // Hydration keeps the prerendered lang (the SPA fallback and the 404 page are rendered in the
+  // default language), so the attribute follows the active language here, for every route.
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
   return (
     // The theme script sets the class before hydration.
     <html lang={locale} suppressHydrationWarning>
@@ -54,6 +59,6 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   return notFound ? (
     <StatusPage code="404" title={m.errors.notFoundTitle} text={m.errors.notFoundText} />
   ) : (
-    <StatusPage code="Error" title={m.errors.errorTitle} text={m.errors.errorText} retry />
+    <StatusPage code={m.errors.errorCode} title={m.errors.errorTitle} text={m.errors.errorText} retry />
   );
 }

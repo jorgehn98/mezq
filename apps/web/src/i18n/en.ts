@@ -158,6 +158,7 @@ export const en: Messages = {
     },
   },
   errors: {
+    errorCode: 'Error',
     notFoundTitle: 'Page not found',
     notFoundText: 'The address does not exist or has changed.',
     errorTitle: 'We could not show this page',

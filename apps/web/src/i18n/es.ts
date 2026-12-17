@@ -157,6 +157,7 @@ export const es = {
     },
   },
   errors: {
+    errorCode: 'Error',
     notFoundTitle: 'Página no encontrada',
     notFoundText: 'La dirección no existe o ha cambiado.',
     errorTitle: 'No hemos podido mostrar esta página',

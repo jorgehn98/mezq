@@ -1,7 +1,7 @@
 import { LOCALES } from '@mezq/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Building2, ChevronsUpDown, Inbox, LogOut, UserRound } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
@@ -27,11 +27,6 @@ import { cn } from '~/lib/utils';
 export default function AppLayout() {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } }));
   const m = useMessages().app;
-  const locale = useLocale();
-  // The SPA fallback is rendered in the default language; follow the stored preference after load.
-  useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
 
   return (
     <QueryClientProvider client={queryClient}>
