@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
 import { DEFAULT_LOCALE, LOCALES } from '@mezq/contracts';
@@ -41,10 +42,14 @@ const REVALIDATE = 'no-cache';
 function webFile(root: string, path: string): WebFile {
   const body = new Uint8Array(readFileSync(join(root, path)));
   const ext = extname(path);
+  const immutable = path.startsWith(`assets${sep}`);
   const headers: Record<string, string> = {
     'Content-Type': CONTENT_TYPES[ext] ?? 'application/octet-stream',
-    'Cache-Control': path.startsWith(`assets${sep}`) ? IMMUTABLE : REVALIDATE,
+    'Cache-Control': immutable ? IMMUTABLE : REVALIDATE,
   };
+  // Files revalidated on every visit (the HTML above all) get an ETag so the answer can be a 304.
+  // Weak, because compression serves the same content with different bytes.
+  if (!immutable) headers.ETag = `W/"${createHash('sha256').update(body).digest('base64url')}"`;
   if (ext === '.html') headers['Content-Security-Policy'] = documentCsp(new TextDecoder().decode(body));
   return { body, headers };
 }
@@ -65,6 +70,13 @@ export function loadWebBuild(root: string): WebBuild {
   const fallback = files.get('/index.html');
   if (!fallback) throw new Error(`web build at ${root} has no index.html`);
   return { files, fallback };
+}
+
+/** Whether an If-None-Match header names `etag`, compared weakly as RFC 9110 requires. */
+function matchesEtag(ifNoneMatch: string | undefined, etag: string | undefined): boolean {
+  if (!ifNoneMatch || !etag) return false;
+  const opaque = (tag: string) => tag.trim().replace(/^W\//, '');
+  return ifNoneMatch.split(',').some((tag) => tag.trim() === '*' || opaque(tag) === opaque(etag));
 }
 
 export function webRoutes(build: WebBuild): Hono {
@@ -88,11 +100,16 @@ export function webRoutes(build: WebBuild): Hono {
       const target = `/${path.replace(/^[/\\]+/, '').replace(/\/+$/, '')}`;
       return c.redirect(target + new URL(c.req.url).search, 308);
     }
-    const file = build.files.get(path);
-    if (file) return c.body(file.body, 200, file.headers);
     // The authenticated app is a SPA: any path under /app hydrates from the fallback.
-    if (path === '/app' || path.startsWith('/app/')) return c.body(build.fallback.body, 200, build.fallback.headers);
-    return c.body(build.fallback.body, 404, build.fallback.headers);
+    const file =
+      build.files.get(path) ?? (path === '/app' || path.startsWith('/app/') ? build.fallback : undefined);
+    if (!file) return c.body(build.fallback.body, 404, build.fallback.headers);
+    if (matchesEtag(c.req.header('If-None-Match'), file.headers.ETag)) {
+      const headers = { ...file.headers };
+      delete headers['Content-Type'];
+      return c.body(null, 304, headers);
+    }
+    return c.body(file.body, 200, file.headers);
   });
 
   return web;

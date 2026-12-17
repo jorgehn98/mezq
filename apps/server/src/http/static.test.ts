@@ -80,6 +80,39 @@ describe('web pages', () => {
   });
 });
 
+describe('revalidation', () => {
+  it.each(['/es', '/app/cases/42', '/brand/mezq-mark.svg'])('%s answers 304 to its own ETag', async (path) => {
+    const first = await get(path);
+    const etag = first.headers.get('etag') ?? '';
+    expect(etag).toMatch(/^W\/"[\w-]{43}"$/);
+    const again = await get(path, { 'If-None-Match': `"other", ${etag}` });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe('');
+    expect(again.headers.get('etag')).toBe(etag);
+    expect(again.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('keeps the CSP on a 304 of an HTML page', async () => {
+    const etag = (await get('/es')).headers.get('etag') ?? '';
+    expect((await get('/es', { 'If-None-Match': etag })).headers.get('content-security-policy')).toContain(BOOT_HASH);
+  });
+
+  it('answers 200 when the ETag differs, and pages differ in ETag', async () => {
+    const es = (await get('/es')).headers.get('etag');
+    expect((await get('/en')).headers.get('etag')).not.toBe(es);
+    expect((await get('/en', { 'If-None-Match': es ?? '' })).status).toBe(200);
+  });
+
+  it('never turns a 404 into a 304', async () => {
+    const etag = (await get('/app')).headers.get('etag') ?? '';
+    expect((await get('/nope', { 'If-None-Match': etag })).status).toBe(404);
+  });
+
+  it('does not tag fingerprinted assets', async () => {
+    expect((await get('/assets/entry-abc.js')).headers.get('etag')).toBeNull();
+  });
+});
+
 describe('static assets', () => {
   it('caches fingerprinted assets forever', async () => {
     const res = await get('/assets/entry-abc.js');
