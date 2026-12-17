@@ -1,6 +1,6 @@
 // The AI core's channels (decision 0006, docs/decisions/ai.md). Other cores and the composition
 // layer import from here only.
-export { setMonthlyBudget, staleReservations, type BudgetChange, type StaleReservation } from './calls.ts';
+export { assertSeesEveryOrganization, setMonthlyBudget, staleReservations, type BudgetChange, type StaleReservation } from './calls.ts';
 export { AiError } from './errors.ts';
 export {
   createAi,

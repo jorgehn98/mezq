@@ -145,6 +145,17 @@ export async function settle(db: AiDb, organizationId: string | null, callId: st
   if (result.numUpdatedRows !== 1n) throw new Error('the attempt is not dispatched');
 }
 
+/**
+ * Throws unless the connection's role sees every organization (superuser or BYPASSRLS, like the
+ * migration owner), as the stale reservation alert needs: under mezq_app it would see none and report
+ * all is well.
+ */
+export async function assertSeesEveryOrganization(db: AiDb): Promise<void> {
+  const { rows } = await sql<{ ok: boolean }>`
+    select rolsuper or rolbypassrls as ok from pg_catalog.pg_roles where rolname = current_user`.execute(db);
+  if (!rows[0]?.ok) throw new Error('stale calls need a role that bypasses row level security');
+}
+
 /** An attempt still `dispatched`: in flight, or left behind by a process that ended mid-call. */
 export interface StaleReservation {
   id: string;

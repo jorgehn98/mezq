@@ -33,17 +33,19 @@ export function routing(profile: Profile) {
   } as const;
 }
 
-// Metadata OpenRouter returns is external input: before it reaches a URL or a row it must look like
-// what it names (AI-D3). Anything else is stored as INVALID and never matches a profile.
-const GENERATION_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
-const PROVIDER = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}$/;
-const REGION = /^[a-z]{1,16}$/;
-export const INVALID = 'invalid';
+// Metadata OpenRouter returns is external input (AI-D2). An answer id goes into a URL only in the
+// documented format: `gen-…` (the pattern GET /generation declares, at most 128 characters) or the
+// `embd-…` of the embeddings example. Provider, model and region are compared as received but stored
+// in clear only when the profile accepts them (`known`): anything else could be any text at all.
+const GENERATION_ID = /^(gen|embd)-[0-9A-Za-z-]{1,123}$/;
+export const UNKNOWN = 'unknown';
 
-function checked(value: unknown, pattern: RegExp): string | null {
-  if (value === null || value === undefined) return null;
-  return typeof value === 'string' && pattern.test(value) ? value : INVALID;
+const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/** `value` when it is one of `accepted`, `unknown` otherwise, null when absent: what a row may hold. */
+export function known(value: string | null, accepted: readonly string[]): string | null {
+  if (value === null) return null;
+  return accepted.includes(value) ? value : UNKNOWN;
 }
 
 /**
@@ -54,7 +56,8 @@ function checked(value: unknown, pattern: RegExp): string | null {
  *   requirements): it reached no provider.
  * - `unknown`: it was sent and no usable answer came back (timeout, 408, 5xx, a body that is not JSON
  *   or carries an error): it may have run and been charged.
- * - `answered`: a 200 with a JSON body that names its generation and model, both checked.
+ * - `answered`: a 200 with a JSON body that names its generation (`unknown` when not in OpenRouter's
+ *   format) and model.
  */
 export type Outcome =
   | { kind: 'not_sent'; code: 'rate_limited' | 'connect_failed' }
@@ -125,12 +128,7 @@ export function openRouterClient(options: ClientOptions): Client {
     if (data === null || data.id !== id || data.api_type !== operation) return null;
     // Provider and region are filled in after the record appears: until then, not yet available.
     if (data.provider_name == null || data.data_region == null) return null;
-    return {
-      provider: checked(data.provider_name, PROVIDER),
-      model: checked(data.model, MODEL),
-      region: checked(data.data_region, REGION),
-      totalCost: data.total_cost,
-    };
+    return { provider: text(data.provider_name), model: text(data.model), region: text(data.data_region), totalCost: data.total_cost };
   }
 
   return {
@@ -168,12 +166,12 @@ export function openRouterClient(options: ClientOptions): Client {
       if (!isObject(body) || 'error' in body || typeof body.id !== 'string' || typeof body.model !== 'string') {
         return { kind: 'unknown', code: 'invalid_response' };
       }
-      return { kind: 'answered', body, id: checked(body.id, GENERATION_ID) as string, model: checked(body.model, MODEL) as string };
+      return { kind: 'answered', body, id: GENERATION_ID.test(body.id) ? body.id : UNKNOWN, model: body.model };
     },
 
     async generation(id, operation) {
-      // An id that does not look like one never goes into a URL.
-      if (id === INVALID) return null;
+      // An id that is not in OpenRouter's format never goes into a URL.
+      if (id === UNKNOWN) return null;
       for (let attempt = 1; attempt <= options.lookupAttempts; attempt++) {
         if (attempt > 1) await sleep(options.lookupDelayMs * (attempt - 1));
         try {

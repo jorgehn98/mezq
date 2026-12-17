@@ -252,12 +252,13 @@ describe('the generation lookup (AI-D2)', () => {
   });
 
   it.each([
-    ['generation id', { id: 'gen-<b>MARKER</b>' }, 'route_unverified', 'generation_id'],
+    ['generation id outside the documented format', { id: 'LOTE-12345' }, 'route_unverified', 'generation_id'],
+    ['generation id with other characters', { id: 'gen-<b>MARKER</b>' }, 'route_unverified', 'generation_id'],
     ['generation id longer than 128 characters', { id: `gen-${'x'.repeat(130)}MARKER` }, 'route_unverified', 'generation_id'],
-    ['model', { model: 'anthropic/MARKER <script>' }, 'model_not_accepted', 'model'],
-    ['provider name', { provider: 'Amazon Bedrock\nMARKER' }, 'provider_not_accepted', 'provider'],
-    ['data region', { region: 'europe MARKER' }, 'region_not_accepted', 'data_region'],
-  ])('keeps an odd %s out of the URLs and the row, stored as invalid', async (_case, answer, code, column) => {
+    ['provider name the profile does not accept', { provider: 'Paciente Ana Garcia' }, 'provider_not_accepted', 'provider'],
+    ['model the profile does not accept', { model: 'anthropic/MARKER' }, 'model_not_accepted', 'model'],
+    ['data region other than europe', { region: 'europe MARKER' }, 'region_not_accepted', 'data_region'],
+  ])('keeps a %s out of the URLs and the row, stored as unknown', async (_case, answer, code, column) => {
     const id = await org();
     const marker = randomUUID();
     const { ai, fake } = gateway();
@@ -265,10 +266,11 @@ describe('the generation lookup (AI-D2)', () => {
     fake.next({ ...scripted, content: '{"ok":true}' });
     const error = await refusal(ai.complete(completionOf(id)));
     expect(error.message).toBe(`rejected_route: ${code}`);
-    expect(fake.received.some((r) => r.url.includes(marker))).toBe(false);
+    const [value] = Object.values(scripted);
+    expect(fake.received.some((r) => r.url.includes(value ?? '-'))).toBe(false);
     const [row] = await callsOf(pools.owner, id);
-    expect(row?.[column as 'model']).toBe('invalid');
-    expect(await rowText(row?.id ?? '')).not.toContain(marker);
+    expect(row?.[column as 'model']).toBe('unknown');
+    expect(await rowText(row?.id ?? '')).not.toContain(value);
   });
 });
 
@@ -413,6 +415,18 @@ describe('complete()', () => {
     const error = await refusal(call);
     const [row] = await callsOf(pools.owner, id);
     expect([error.code, error.callId]).toEqual(['record_failed', row?.id]);
+  });
+});
+
+describe('record_failed', () => {
+  it('carries the database error code of a failed settlement, and nothing else', async () => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    // A token count beyond ai.calls' integer columns makes the settlement itself fail (22003).
+    fake.next({ content: '{"ok":true}', promptTokens: 3_000_000_000 });
+    const error = await refusal(ai.complete(completionOf(id)));
+    const [row] = await callsOf(pools.owner, id);
+    expect([error.message, error.callId, row?.status]).toEqual(['record_failed: the attempt could not be settled (pg 22003)', row?.id, 'dispatched']);
   });
 });
 

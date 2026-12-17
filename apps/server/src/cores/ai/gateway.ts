@@ -8,7 +8,7 @@ import { sha256Hex } from '../../kernel/hash.ts';
 import { reserve, settle, type Settlement } from './calls.ts';
 import { microUsdFromUsd, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
-import { openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
+import { known, openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
 import { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
 import { identityPseudonymizer, type Pseudonymizer } from './pseudonymize.ts';
 
@@ -167,8 +167,11 @@ export function createAi(options: AiOptions): Ai {
       const finish = async (s: Omit<Settlement, 'latencyMs' | 'finishedAt'>) => {
         try {
           await settle(db, spec.organizationId, callId, { ...s, latencyMs: performance.now() - started, finishedAt: now() });
-        } catch {
-          throw new AiError('record_failed', 'the attempt could not be settled', callId);
+        } catch (error) {
+          // The database's error code only: its message can quote values.
+          const code = (error as { code?: unknown } | null)?.code;
+          const pg = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (pg ${code})` : '';
+          throw new AiError('record_failed', `the attempt could not be settled${pg}`, callId);
         }
       };
 
@@ -193,9 +196,9 @@ export function createAi(options: AiOptions): Ai {
       const usage = isObject(outcome.body.usage) ? outcome.body.usage : {};
       const route = {
         generationId: outcome.id,
-        provider: generation?.provider ?? null,
-        model: generation?.model ?? outcome.model,
-        dataRegion: generation?.region ?? null,
+        provider: known(generation?.provider ?? null, spec.profile.acceptedProviders),
+        model: known(generation?.model ?? outcome.model, spec.profile.acceptedModels),
+        dataRegion: known(generation?.region ?? null, ['europe']),
         promptTokens: count(usage.prompt_tokens),
         completionTokens: count(usage.completion_tokens),
         // Charged even when the answer is discarded; without a figure, the worst case.

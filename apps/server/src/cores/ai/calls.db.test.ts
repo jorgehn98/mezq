@@ -5,7 +5,10 @@ import { streamEvents } from '../audit/testing.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
-import { reserve, setMonthlyBudget, staleReservations } from './calls.ts';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { urls } from '../../kernel/testing/db.ts';
+import { assertSeesEveryOrganization, reserve, setMonthlyBudget, staleReservations } from './calls.ts';
 import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
 import { aiPools, budget, fakeAi } from './testing/db.ts';
@@ -181,5 +184,21 @@ describe('staleReservations', () => {
       [a, 'test.stale', 7],
       [b, 'test.stale', 7],
     ]);
+  });
+});
+
+describe('pnpm ai:stale-calls', () => {
+  it('refuses a role that cannot see every organization, before reading', async () => {
+    await expect(assertSeesEveryOrganization(app)).rejects.toThrow('stale calls need a role that bypasses row level security');
+    await expect(assertSeesEveryOrganization(schemaDb<AiDB>(pools.owner, 'ai'))).resolves.toBeUndefined();
+
+    const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+    const result = spawnSync(process.execPath, ['scripts/ai-stale-calls.mjs'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', MEZQ_AI_OPS_DATABASE_URL: urls.app },
+      timeout: 30_000,
+    });
+    expect([result.status, result.stdout, result.stderr]).toEqual([2, '', 'ai-stale-calls: stale calls need a role that bypasses row level security\n']);
   });
 });
