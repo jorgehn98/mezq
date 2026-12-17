@@ -55,6 +55,7 @@ describe('canonicalJson (RFC 8785)', () => {
     ['a lone surrogate (§3.2.2.2)', '\udead'],
     ['a lone surrogate in a key', { ['\udead']: 1 }],
     ['undefined', { a: undefined }],
+    // eslint-disable-next-line no-sparse-arrays -- the hole is the case under test
     ['a hole', [1, , 3]],
     ['a bigint', 1n],
     ['a date', new Date(0)],

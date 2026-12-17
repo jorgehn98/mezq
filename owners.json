@@ -5,7 +5,7 @@
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withTenant, jobs and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs, clock, canonical hash, mail and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"]

@@ -4,6 +4,9 @@ import { localUrls } from './local-db.ts';
 /** Connection strings of the local stack for the database tests; any non-local URL aborts the run. */
 export const urls = localUrls();
 
+/** The Mailpit API of the local stack (`MAILPIT_URL` in `supabase status`); mailpitMailer refuses non-loopback URLs. */
+export const mailpitUrl = process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.1:54324';
+
 /** Shape of the test-only `probe.items` table that db-global-setup creates. */
 export interface ProbeDB {
   items: { id: Generated<string>; organization_id: string; label: string };
