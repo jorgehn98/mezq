@@ -4,9 +4,9 @@ import { PageSkeleton } from '~/components/page-skeleton';
 import { StatusPage } from '~/components/status-page';
 import { useLocale, useMessages } from '~/i18n';
 import { THEME_SCRIPT } from '~/lib/theme';
-import plexSansMedium from '~/styles/fonts/IBMPlexSans-Medium.woff2?url';
-import plexSansRegular from '~/styles/fonts/IBMPlexSans-Regular.woff2?url';
-import appCss from '~/styles/app.css?url';
+import plexSansMedium from './styles/fonts/IBMPlexSans-Medium.woff2?url';
+import plexSansRegular from './styles/fonts/IBMPlexSans-Regular.woff2?url';
+import appCss from './styles/app.css?url';
 import type { Route } from './+types/root';
 
 export const links: Route.LinksFunction = () => [

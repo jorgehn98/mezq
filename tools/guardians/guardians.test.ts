@@ -186,6 +186,23 @@ const cases: Case[] = [
     to: './nowhere.ts',
   },
   {
+    // A Vite asset import names a file that must exist.
+    rule: 'unresolved-import',
+    files: { 'apps/web/src/missing-asset.ts': "import css from './nowhere.css?url';\nexport const c = css;\n" },
+    from: 'apps/web/src/missing-asset.ts',
+    to: './nowhere.css?url',
+  },
+  {
+    // An asset that exists counts as an import of the owner of its file.
+    rule: 'imports-not-allowed',
+    files: {
+      'apps/server/src/kernel/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+      'apps/web/src/asset-import.ts': "import logo from '../../server/src/kernel/logo.svg?url';\nexport const l = logo;\n",
+    },
+    from: 'apps/web/src/asset-import.ts',
+    to: 'apps/server/src/kernel/logo.svg',
+  },
+  {
     rule: 'unresolved-import',
     files: { [`${id}/missing-alias.ts`]: "export { y } from '@cores/ghost/index.ts';\n" },
     from: `${id}/missing-alias.ts`,

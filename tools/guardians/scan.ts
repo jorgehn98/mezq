@@ -227,6 +227,20 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
 
       const addImport = (usage: ts.StringLiteralLike) => {
         const specifier = usage.text;
+        // A Vite asset import (`./app.css?url`) names a file, not a module, so TypeScript cannot resolve
+        // it. A relative one is checked here: the file must exist, and it counts as an import of its
+        // owner. Through an alias it stays unresolved, so asset imports have to be relative.
+        const asset = /^(\.{1,2}\/[^?]+)\?[\w&=]*$/.exec(specifier);
+        if (asset?.[1]) {
+          const target = join(dirname(abs), asset[1]);
+          if (!existsSync(target)) {
+            facts.unresolved.push(specifier);
+            return;
+          }
+          const rel = toPosix(relative(root, target));
+          facts.imports.push(rel.startsWith('..') ? { external: true } : { external: false, target: rel });
+          return;
+        }
         const mode = ts.getModeForUsageLocation(source, usage, options);
         const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys, undefined, undefined, mode).resolvedModule;
         if (!resolved) {
