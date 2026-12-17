@@ -14,7 +14,8 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
   const id = useId();
   const described = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ');
   return (
-    <div className="grid gap-1.5">
+    // content-start: in a row with a taller neighbour, the label and control stay together at the top.
+    <div className="grid content-start gap-1.5">
       <label htmlFor={id} className="text-sm font-medium">
         {label}
       </label>
