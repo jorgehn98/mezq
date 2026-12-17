@@ -40,8 +40,8 @@ export async function copyAccessEvents<DB>(
     .where('e.stream_id', '=', PLATFORM_STREAM)
     .where((w) => w.or([w('e.actor_user_id', '=', userId), w.and([w('e.object_type', '=', 'user'), w('e.object_id', '=', userId)])]))
     .where('e.occurred_at', '>=', since)
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom('events as c').select('c.id').where('c.stream_id', '=', organizationId).whereRef('c.source_event_id', '=', 'e.id'))),
+    .where((eb) =>
+      eb.not(eb.exists(eb.selectFrom('events as c').select('c.id').where('c.stream_id', '=', organizationId).whereRef('c.source_event_id', '=', 'e.id'))),
     )
     .orderBy('e.seq')
     .limit(COPY_BATCH)
