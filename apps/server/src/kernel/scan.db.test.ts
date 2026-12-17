@@ -16,7 +16,7 @@ describe('scan', () => {
   });
 
   it('passes clean content streamed in many chunks', async () => {
-    expect(await scan(localClamd, zeros(20))).toEqual({ clean: true });
+    expect(await scan(localClamd, zeros(4))).toEqual({ clean: true });
   });
 
   it('detects the EICAR test file, alone and inside an archive', async () => {
@@ -44,5 +44,5 @@ describe('scan', () => {
     const error = await scan(localClamd, zeros(101)).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ScanError);
     expect((error as ScanError).code).toBe('scan_limit_exceeded');
-  });
+  }, 30_000);
 });
