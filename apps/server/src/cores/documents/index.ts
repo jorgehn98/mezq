@@ -1,0 +1,14 @@
+// The documents core's channels (docs/decisions/documents.md). The composition layer imports from here only.
+export {
+  createDocuments,
+  DOCUMENTS_BUCKET,
+  EXTRACT_JOB,
+  MAX_IN_PROGRESS,
+  QUARANTINE_BUCKET,
+  SCAN_JOB,
+  UPLOAD_EXPIRY_JOB,
+  UPLOAD_TTL_MS,
+  type Actor,
+  type Documents,
+  type DocumentsOptions,
+} from './documents.ts';

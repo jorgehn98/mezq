@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
+import { defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
+import { createDocuments } from './cores/documents/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
@@ -11,6 +13,7 @@ import { loadWebBuild } from './http/static.ts';
 import { createPool } from './kernel/db.ts';
 import { startJobWorker } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
+import { createObjectStore } from './kernel/storage.ts';
 import { mailpitMailer } from './kernel/mail/mailpit.ts';
 import { scalewayMailer } from './kernel/mail/scaleway.ts';
 
@@ -72,6 +75,32 @@ const identity = pool && authConfig ? createIdentity({ pool, auth: authConfig, p
 const organizations = identity && pool && operatorPool ? createOrganizations({ pool, operatorPool, publicOrigin: origins[0] as string }) : undefined;
 if (identity && !organizations) console.warn('MEZQ_OPERATOR_DATABASE_URL not set: the organization routes and the operator console are off');
 
+// Every new organization's monthly AI budget (AI-D4): 50 USD unless set; an invalid value stops here.
+const defaultBudgetMicroUsd = defaultBudgetFromEnv();
+
+// Documents (decisions 0005 and 0014): Storage through its S3 protocol, with S3 keys that live only
+// here, and clamd on the private network. All six go together; production needs them.
+const DOCUMENT_VARS = ['MEZQ_S3_ENDPOINT', 'MEZQ_S3_REGION', 'MEZQ_S3_ACCESS_KEY_ID', 'MEZQ_S3_SECRET_ACCESS_KEY', 'MEZQ_CLAMD_HOST', 'MEZQ_CLAMD_PORT'] as const;
+function documentsFromEnv() {
+  const set = DOCUMENT_VARS.filter((name) => process.env[name]);
+  if (set.length === 0) {
+    if (production) throw new Error(`${DOCUMENT_VARS.join(', ')} are required in production`);
+    return undefined;
+  }
+  if (set.length !== DOCUMENT_VARS.length) throw new Error(`${DOCUMENT_VARS.join(', ')} go together: set all of them or none`);
+  const env = process.env as Record<(typeof DOCUMENT_VARS)[number], string>;
+  const clamdPort = Number(env.MEZQ_CLAMD_PORT);
+  if (!Number.isInteger(clamdPort) || clamdPort <= 0 || clamdPort > 65535) throw new Error('MEZQ_CLAMD_PORT must be a TCP port');
+  return {
+    store: createObjectStore({ endpoint: env.MEZQ_S3_ENDPOINT, region: env.MEZQ_S3_REGION, accessKeyId: env.MEZQ_S3_ACCESS_KEY_ID, secretAccessKey: env.MEZQ_S3_SECRET_ACCESS_KEY }),
+    clamd: { host: env.MEZQ_CLAMD_HOST, port: clamdPort },
+  };
+}
+const documentServices = documentsFromEnv();
+const documents = pool && documentServices ? createDocuments({ pool, ...documentServices }) : undefined;
+if (!documents) console.warn('MEZQ_S3_* or MEZQ_CLAMD_* not set: the library and its jobs are off');
+const ai = pool ? { budgets: organizationBudgets(pool), defaultMicroUsd: defaultBudgetMicroUsd } : undefined;
+
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
 function createMailer(): Mailer | undefined {
   const { SCW_SECRET_KEY, SCW_PROJECT_ID, MEZQ_MAILPIT_URL } = process.env;
@@ -87,9 +116,9 @@ const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, mailer })) : undefined;
+const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, mailer })) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

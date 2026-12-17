@@ -1,12 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import pg from 'pg';
+import { organizationBudgets } from '../cores/ai/index.ts';
+import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
 import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
 import { totpCodes } from '../cores/identity/testing.ts';
 import { startJobWorker } from '../kernel/jobs/worker.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
+import { createObjectStore } from '../kernel/storage.ts';
+import { localClamd } from '../kernel/testing/clamd.ts';
 import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
+import { localStorageConfig } from '../kernel/testing/local-db.ts';
 import { createApp } from './app.ts';
 import { SESSION_COOKIE, type SessionEnv } from './session.ts';
 
@@ -20,6 +25,8 @@ interface Harness {
   app: Hono<SessionEnv>;
   identity: Identity;
   organizations: Organizations;
+  /** With the `documents` option: the core, on the local stack's Storage and this run's clamd. */
+  documents: Documents | undefined;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
   /** Runs the identity and organizations job worker until `until` resolves. */
@@ -37,6 +44,10 @@ interface HarnessOptions {
   jobs?: 'all' | 'organizations';
   /** Answers some calls to Auth instead of Auth (by URL path), or delays them, to simulate an incident. */
   fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
+  /** Adds the documents core (and its jobs to runJobs), with these options over the local services. */
+  documents?: Partial<Omit<DocumentsOptions, 'pool'>>;
+  /** Composes the AI budget: organizations are born with this default (micro-USD) and the budget routes exist. */
+  aiBudgetMicroUsd?: number;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
@@ -55,15 +66,18 @@ export function harness(options: HarnessOptions = {}): Harness {
     failureFloorMs: options.failureFloorMs ?? 0,
   });
   const organizations = createOrganizations({ pool, operatorPool, publicOrigin: ORIGIN });
-  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip' });
+  const documents = options.documents && createDocuments({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.documents });
+  const ai = options.aiBudgetMicroUsd === undefined ? undefined : { budgets: organizationBudgets(pool), defaultMicroUsd: options.aiBudgetMicroUsd };
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,
     identity,
     organizations,
+    documents,
     authCalls: () => calls,
     async runJobs(until) {
-      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer) };
+      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...documents?.jobKinds() };
       const worker = startJobWorker(pool, handlers, { idleMs: 50 });
       try {
         return await until();
