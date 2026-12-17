@@ -21,7 +21,10 @@ export interface FileFacts {
   imports: ImportFact[];
   /** `import(expr)` whose argument is not a string literal. */
   dynamicImports: number;
-  /** Text of `sql\`…\`` templates and of literal `.query(…)` arguments. */
+  /**
+   * SQL and table names from literals: kysely `sql` templates (under any local name), `sql.raw/table/
+   * ref/id`, `CompiledQuery.raw`, `.query()` and the table argument of query-builder methods.
+   */
   sqlTexts: string[];
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
   schemaArgs: (string | null)[];
@@ -84,6 +87,55 @@ function templateText(node: ts.TemplateLiteral): string {
 const nameOf = (expr: ts.Expression): string | undefined =>
   ts.isIdentifier(expr) ? expr.text : ts.isPropertyAccessExpression(expr) ? expr.name.text : undefined;
 
+/** `sql.<helper>(…)` calls whose literal arguments name tables or carry SQL. */
+const SQL_HELPERS = new Set(['raw', 'table', 'ref', 'id']);
+/** Query-builder methods whose first argument names a table, possibly schema-qualified. */
+const TABLE_METHODS = new Set([
+  'selectFrom',
+  'insertInto',
+  'replaceInto',
+  'updateTable',
+  'deleteFrom',
+  'mergeInto',
+  'innerJoin',
+  'leftJoin',
+  'rightJoin',
+  'fullJoin',
+  'crossJoin',
+  'innerJoinLateral',
+  'leftJoinLateral',
+  'crossJoinLateral',
+  'using',
+]);
+
+/**
+ * Local names bound to kysely's `sql` and `CompiledQuery`, renamed or not, and kysely namespace
+ * imports. A bare `sql` identifier always counts, so local SQL helpers are read too.
+ */
+function kyselyBindings(source: ts.SourceFile) {
+  const bound = { sql: new Set(['sql']), CompiledQuery: new Set(['CompiledQuery']), namespaces: new Set<string>() };
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    if (statement.moduleSpecifier.text !== 'kysely') continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings)) bound.namespaces.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) {
+        const imported = (element.propertyName ?? element.name).text;
+        if (imported === 'sql' || imported === 'CompiledQuery') bound[imported].add(element.name.text);
+      }
+    }
+  }
+  /** Whether `expr` is kysely's `name` (`sql` or `CompiledQuery`) under any local name. */
+  return (expr: ts.Expression, name: 'sql' | 'CompiledQuery'): boolean =>
+    ts.isIdentifier(expr)
+      ? bound[name].has(expr.text)
+      : ts.isPropertyAccessExpression(expr) &&
+        expr.name.text === name &&
+        ts.isIdentifier(expr.expression) &&
+        bound.namespaces.has(expr.expression.text);
+}
+
 /**
  * Reads each code file's syntax tree once: static, dynamic and type-only imports and re-exports,
  * resolved with the file's tsconfig (so path aliases and workspace packages count), plus the SQL
@@ -97,6 +149,8 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       const abs = join(root, file);
       const source = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true);
       const options = compilerOptionsFor(root, file, optionsCache);
+      const isKysely = kyselyBindings(source);
+      const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
       const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [] };
 
       const addImport = (specifier: string) => {
@@ -133,14 +187,30 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
           const [arg] = node.arguments;
           if (arg && ts.isStringLiteralLike(arg)) addImport(arg.text);
           else facts.dynamicImports++;
-        } else if (ts.isTaggedTemplateExpression(node) && nameOf(node.tag) === 'sql') {
+        } else if (ts.isTaggedTemplateExpression(node) && isKysely(node.tag, 'sql')) {
           facts.sqlTexts.push(templateText(node.template));
         } else if (ts.isCallExpression(node)) {
           const callee = nameOf(node.expression);
           const [first, second] = node.arguments;
-          if (callee === 'query' && ts.isPropertyAccessExpression(node.expression) && first) {
-            if (ts.isStringLiteral(first)) facts.sqlTexts.push(first.text);
-            else if (ts.isTemplateLiteral(first)) facts.sqlTexts.push(templateText(first));
+          if (ts.isPropertyAccessExpression(node.expression)) {
+            const method = node.expression.name.text;
+            const target = node.expression.expression;
+            if (method === 'query' && first) {
+              if (ts.isStringLiteral(first)) facts.sqlTexts.push(first.text);
+              else if (ts.isTemplateLiteral(first)) facts.sqlTexts.push(templateText(first));
+            }
+            if (SQL_HELPERS.has(method) && isKysely(target, 'sql')) {
+              // sql.id('schema', 'table') names one identifier in parts.
+              const parts = method === 'id' ? node.arguments.map(literal) : [literal(first)];
+              if (parts.every((p) => p !== undefined)) facts.sqlTexts.push(parts.join('.'));
+            }
+            if (method === 'raw' && isKysely(target, 'CompiledQuery') && literal(first) !== undefined) {
+              facts.sqlTexts.push(literal(first) as string);
+            }
+            if (TABLE_METHODS.has(method) && first) {
+              const tables = ts.isArrayLiteralExpression(first) ? first.elements.map(literal) : [literal(first)];
+              for (const table of tables) if (table !== undefined) facts.sqlTexts.push(table);
+            }
           }
           const schemaArg = callee === 'schemaDb' ? second : callee === 'withSchema' ? first : undefined;
           if (schemaArg) facts.schemaArgs.push(ts.isStringLiteralLike(schemaArg) ? schemaArg.text : null);
