@@ -20,6 +20,7 @@
     "db:types": "node scripts/db.mjs types",
     "db:types:check": "node scripts/db.mjs types:check",
     "audit:verify": "node scripts/audit-verify.mjs",
+    "ops:grant-operator": "node scripts/ops-grant-operator.mjs",
     "build": "pnpm -r --if-present build",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm guardians && pnpm db:types:check && pnpm test:db && pnpm build && pnpm test:dist"
   },

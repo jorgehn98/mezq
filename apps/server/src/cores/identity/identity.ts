@@ -986,12 +986,12 @@ export function createIdentity(options: IdentityOptions) {
     },
 
     /**
-     * Makes the account of `email` the first platform operator, creating it if it does not exist
-     * with an unguessable password and a recovery mail to set a real one (IDN-D16). Refuses when an
-     * operator already exists. Needs a pool whose role may write identity.platform_operators (the
-     * migrator): mezq_app may only read it, so the application itself can never grant it.
+     * Makes the account of `email` a platform operator (the first one included), creating the
+     * account if it does not exist, with an unguessable password and a recovery mail to choose a real
+     * one (IDN-D16). Needs a pool whose role may write identity.platform_operators (the migrator):
+     * mezq_app may only read it, so the application itself can never grant it.
      */
-    async grantFirstOperator(input: { email: string; displayName: string; locale: Locale }, ctx: RequestContext): Promise<'granted' | 'operator_exists'> {
+    async grantOperator(input: { email: string; displayName: string; locale: Locale }, ctx: RequestContext): Promise<{ status: 'granted' | 'already_operator'; userId: string }> {
       const email = normalizeEmail(input.email);
       let user = await findUser(db, { email });
       if (!user) {
@@ -1000,15 +1000,14 @@ export function createIdentity(options: IdentityOptions) {
         user = await findUser(db, { email });
         await this.requestRecovery(email, ctx);
       }
-      const target = user as UserRow;
-      return db.transaction().execute(async (trx) => {
-        // One first operator, even with two commands at once.
-        await sql`lock table identity.platform_operators in exclusive mode`.execute(trx);
-        if (await trx.selectFrom('platform_operators').select('user_id').executeTakeFirst()) return 'operator_exists' as const;
-        await trx.insertInto('platform_operators').values({ user_id: target.id }).execute();
-        await audit(trx, ctx, { actor: SYSTEM, action: actions.operatorGranted, object: { type: 'user', id: target.id }, newValues: { operator: true } });
+      const userId = (user as UserRow).id;
+      const status = await db.transaction().execute(async (trx) => {
+        const granted = await trx.insertInto('platform_operators').values({ user_id: userId }).onConflict((oc) => oc.column('user_id').doNothing()).returning('user_id').executeTakeFirst();
+        if (!granted) return 'already_operator' as const;
+        await audit(trx, ctx, { actor: SYSTEM, action: actions.operatorGranted, object: { type: 'user', id: userId }, newValues: { operator: true } });
         return 'granted' as const;
       });
+      return { status, userId };
     },
 
     /** Whether the user is a platform operator. */

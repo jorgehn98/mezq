@@ -21,7 +21,7 @@ export interface UserProfile extends UserName {
   status: 'active' | 'locked' | 'deactivated';
 }
 
-/** Name and email of each id: the only columns mezq_operator may read (IDN-D10), so it works on both pools. */
+/** Name and email of each id: the only columns mezq_operator may read (IDN-D15), so it works on both pools. */
 export async function userNames<DB>(trx: Transaction<DB> | Kysely<DB>, ids: readonly string[]): Promise<Map<string, UserName>> {
   if (ids.length === 0) return new Map();
   const rows = await view(trx).selectFrom('users').select(['id', 'email', 'display_name']).where('id', 'in', [...ids]).execute();

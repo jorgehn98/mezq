@@ -1,11 +1,13 @@
 import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import { createClient } from '@supabase/supabase-js';
+import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, elapseDelay, makeOperator, openSessions, refusals, userStatus } from '../cores/identity/testing.ts';
 import { sha256Hex } from '../kernel/hash.ts';
-import { auth } from '../kernel/testing/db.ts';
-import { browser, enrolledUser, harness, mailsTo, newUser, randomIp, type Browser } from './auth-testing.ts';
+import { createIdentity } from '../cores/identity/index.ts';
+import { auth, urls } from '../kernel/testing/db.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, type Browser } from './auth-testing.ts';
 
 const h = harness();
 afterAll(() => h.end());
@@ -164,6 +166,42 @@ describe('the operator', () => {
     expect((await login(intruder, user.email, user.password)).body?.state).toBe('mfa_enroll');
     expect(await intruder.call('POST', '/api/auth/mfa/enroll')).toMatchObject({ status: 403, body: { error: 'mailbox_proof_required' } });
   });
+});
+
+describe('granting the operator role', () => {
+  it('makes an account an operator once, recorded, and only from a role that may write the operator list', async () => {
+    const ctx = { ip: null, requestId: null };
+    const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 2 });
+    try {
+      // What pnpm ops:grant-operator runs, with the migration owner's connection.
+      const asOwner = createIdentity({ pool: ownerPool, auth, publicOrigin: ORIGIN });
+      const email = `t-${crypto.randomUUID()}@example.test`;
+      const granted = await asOwner.grantOperator({ email, displayName: 'Olga Operadora', locale: 'es' }, ctx);
+      expect(granted.status).toBe('granted');
+      expect(await h.identity.isOperator(granted.userId)).toBe(true);
+      expect(await asOwner.grantOperator({ email: email.toUpperCase(), displayName: 'Olga', locale: 'es' }, ctx)).toEqual({ status: 'already_operator', userId: granted.userId });
+      const actions = (await platformEventsAbout(granted.userId)).map((e) => e.action);
+      expect(actions).toEqual(['identity.user.created', 'identity.password.recovery_requested', 'identity.operator.granted']);
+      // The new operator chooses a password from the recovery mail.
+      expect((await mailsToSoon(email)).subject).toBe('Restablece tu contraseña de Mezq');
+
+      const someone = await enrolledUser(h);
+      await expect(h.identity.grantOperator({ email: someone.email, displayName: 'X', locale: 'es' }, ctx)).rejects.toMatchObject({ code: '42501' });
+      expect(await h.identity.isOperator(someone.id)).toBe(false);
+    } finally {
+      await ownerPool.end();
+    }
+  }, 30_000);
+
+  const mailsToSoon = (email: string) =>
+    h.runJobs(async () => {
+      for (let tries = 0; tries < 100; tries++) {
+        const [mail] = await mailsTo(email);
+        if (mail) return mail;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no mail');
+    });
 });
 
 describe('the reason of an operator command', () => {
