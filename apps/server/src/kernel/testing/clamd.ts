@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 // clamd.conf, on a loopback port. Freshclam stays off, so the tests make no call outside the
 // machine and use the signatures the image ships with.
 
-const PORT = 54330;
+// Below Linux's ephemeral range (32768-60999), where an outgoing connection's port in TIME_WAIT
+// would keep Docker from binding it.
+const PORT = 13310;
 const NAME = 'mezq-clamd-test';
 const conf = fileURLToPath(new URL('../../../../../infra/clamav/clamd.conf', import.meta.url));
 const dockerfile = fileURLToPath(new URL('../../../../../infra/clamav/Dockerfile', import.meta.url));
