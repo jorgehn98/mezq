@@ -56,7 +56,7 @@
             "command": "select",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "((organization_id IS NULL) AND ((actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) OR ((object_type = 'user'::text) AND (object_id = NULLIF(current_setting('app.user_id'::text, true), ''::text)))))",
+            "using": "((organization_id IS NULL) AND (actor_role = ANY (ARRAY['user'::text, 'system'::text, 'operator'::text])) AND (((object_type = 'user'::text) AND (object_id = NULLIF(current_setting('app.user_id'::text, true), ''::text))) OR ((actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (object_type <> 'user'::text))))",
             "check": null
           },
           "events_append": {
@@ -132,7 +132,8 @@
           "schema organizations": ["usage"],
           "organizations.organizations": ["select", "insert", "update"],
           "organizations.memberships": ["select", "insert", "update"],
-          "organizations.invitations": ["select", "insert", "update"]
+          "organizations.invitations": ["select", "insert", "update"],
+          "organizations.membership_periods": ["select", "insert", "update"]
         },
         "mezq_operator": {
           "schema organizations": ["usage"],
@@ -169,7 +170,7 @@
             "command": "select",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "(EXISTS ( SELECT\n   FROM organizations.memberships m\n  WHERE ((m.organization_id = organizations.id) AND (m.status = 'active'::text) AND (m.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))))",
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (EXISTS ( SELECT\n   FROM organizations.memberships m\n  WHERE ((m.organization_id = organizations.id) AND (m.status = 'active'::text) AND (m.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)))))",
             "check": null
           },
           "organizations_operator": {
@@ -192,7 +193,7 @@
             "command": "select",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))",
             "check": null
           },
           "memberships_operator": {
@@ -202,9 +203,26 @@
             "using": "true",
             "check": null
           }
+        },
+        "organizations.membership_periods": {
+          "membership_periods_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "membership_periods_self": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))",
+            "check": null
+          }
         }
       }
-    },    "contracts": {
+    },
+    "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",
       "paths": ["packages/contracts/src"],

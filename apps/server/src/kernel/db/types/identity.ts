@@ -50,6 +50,7 @@ export interface Users {
   display_name: string;
   email: string;
   enroll_token_hash: string | null;
+  enroll_token_job: string | null;
   enroll_token_until: Timestamp | null;
   failed_attempts: Generated<number>;
   id: string;

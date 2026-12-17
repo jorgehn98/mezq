@@ -26,8 +26,15 @@ export interface Invitations {
   updated_at: Generated<Timestamp>;
 }
 
+export interface MembershipPeriods {
+  ended_at: Timestamp | null;
+  id: Generated<string>;
+  organization_id: string;
+  started_at: Timestamp;
+  user_id: string;
+}
+
 export interface Memberships {
-  active_since: Timestamp;
   created_at: Generated<Timestamp>;
   id: string;
   organization_id: string;
@@ -49,6 +56,7 @@ export interface Organizations {
 
 export interface DB {
   invitations: Invitations;
+  membership_periods: MembershipPeriods;
   memberships: Memberships;
   organizations: Organizations;
 }
