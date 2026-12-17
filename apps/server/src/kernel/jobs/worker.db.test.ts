@@ -215,6 +215,53 @@ describe('runWorker', () => {
     expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
   });
 
+  it('releases the job when stop() gives up on a handler that ignores its signal', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: async () => {
+          started();
+          await finishP;
+        },
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    await startedP;
+    expect(await worker.stop(100)).toBe(false);
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown_timeout', due: true });
+    // The abandoned handler ends later and the worker tries to complete the job: its claim lost the
+    // token, so the release stands.
+    finish();
+    expect(await worker.stop()).toBe(true);
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown_timeout', due: true });
+  });
+
+  it('resolves stop(timeoutMs) with true when the job in flight finishes in time', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: async () => {
+          started();
+          await sleep(50);
+        },
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    await startedP;
+    expect(await worker.stop(5_000)).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ state: 'succeeded' });
+  });
+
   it('aborts the handler once no heartbeat has succeeded for longer than the lease', async () => {
     const kind = newKind();
     await enqueueOne(kind);
@@ -349,7 +396,7 @@ describe('runWorker', () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
     let handled = false;
-    let stopped: Promise<void> | undefined;
+    let stopped: Promise<boolean> | undefined;
     const worker = runWorker(
       kernel.withPlugin(slowHeartbeats(100, () => {
         stopped ??= worker.stop();
@@ -386,7 +433,7 @@ describe('runWorker', () => {
   it('records a definitive failure even when stop() arrives while a heartbeat is in flight', async () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
-    let stopped: Promise<void> | undefined;
+    let stopped: Promise<boolean> | undefined;
     const worker = runWorker(
       kernel.withPlugin(slowHeartbeats(150)),
       {

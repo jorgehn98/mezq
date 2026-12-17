@@ -1,4 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import type pg from 'pg';
+import { schemaDb } from '../db.ts';
+import type { DB as KernelDB } from '../db/types/kernel.ts';
 import {
   claim,
   complete,
@@ -42,8 +45,13 @@ export interface Worker {
   /**
    * Stops claiming, aborts the signal of the job in flight and waits for it. A job whose handler
    * throws while stopping goes back to the queue without spending an attempt.
+   *
+   * With `timeoutMs`, waits at most that long: a handler still running then has its job released
+   * (code `shutdown_timeout`), so it is due again at once instead of after its lease expires. Its
+   * token is gone, so nothing the abandoned handler writes later can land. Resolves true when the
+   * worker stopped in time.
    */
-  stop(): Promise<void>;
+  stop(timeoutMs?: number): Promise<boolean>;
 }
 
 // Logs a code only: driver messages can quote row values.
@@ -63,6 +71,8 @@ export function runWorker(
   const idleMs = options.idleMs ?? 1_000;
   const onError = options.onError ?? logError;
   const stopping = new AbortController();
+  // The job execute() is working on, for a stop() that gives up waiting on it.
+  let current: ClaimedJob | undefined;
 
   async function execute(job: ClaimedJob, handler: JobHandler): Promise<void> {
     // The lease is known to be ours until this local, monotonic deadline: `leaseMs` after sending the
@@ -126,7 +136,12 @@ export function runWorker(
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
-          await execute(job, handler);
+          current = job;
+          try {
+            await execute(job, handler);
+          } finally {
+            current = undefined;
+          }
         }
       } catch (error) {
         onError(error);
@@ -136,11 +151,29 @@ export function runWorker(
     }
   }
 
-  const done = loop();
+  const done = loop().then(() => true);
   return {
-    stop() {
+    async stop(timeoutMs) {
       stopping.abort();
-      return done;
+      if (timeoutMs === undefined) return done;
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      });
+      const stopped = await Promise.race([done, expired]);
+      clearTimeout(timer);
+      const abandoned = current;
+      if (!stopped && abandoned) await release(db, abandoned, 'shutdown_timeout').catch(onError);
+      return stopped;
     },
   };
+}
+
+/** Starts the worker on the process-wide pool; callers outside the kernel never name its schema. */
+export function startJobWorker(
+  pool: pg.Pool,
+  handlers: Record<string, JobHandler>,
+  options?: WorkerOptions,
+): Worker {
+  return runWorker(schemaDb<KernelDB>(pool, 'kernel'), handlers, options);
 }
