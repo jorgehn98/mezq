@@ -1,0 +1,30 @@
+// Tasks for the tests of runIsolated(); each test names the one it runs in the input.
+
+type Input = { task: string; text?: string };
+
+export default async function run({ task, text }: Input): Promise<unknown> {
+  switch (task) {
+    case 'echo':
+      return { upper: text?.toUpperCase(), bytes: new TextEncoder().encode(text) };
+    case 'heap': {
+      // Keeps every string reachable, so the heap only grows.
+      const kept: string[] = [];
+      for (let i = 0; ; i++) kept.push(`${i}`.repeat(1000));
+    }
+    case 'spin':
+      for (;;);
+    case 'coded':
+      throw Object.assign(new Error(`could not parse ${text}`), { code: 'pdf_encrypted' });
+    case 'uncoded':
+      throw new Error(`Patient ${text} could not be parsed`);
+    case 'chatty':
+      console.log(`content: ${text}`);
+      console.error(`content: ${text}`);
+      return 'done';
+    case 'slow':
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return 'late';
+    default:
+      throw new Error('unknown task');
+  }
+}
