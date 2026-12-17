@@ -7,7 +7,7 @@
 // It needs a role that sees every organization, like the migration owner:
 // MEZQ_AI_OPS_DATABASE_URL, or the local stack's admin URL when that is unset. Prints identifiers,
 // consumers, amounts and ages only. Exit codes: 0 none, 1 some found, 2 usage or connection error.
-import { staleReservations } from '../apps/server/src/cores/ai/index.ts';
+import { assertSeesEveryOrganization, staleReservations } from '../apps/server/src/cores/ai/index.ts';
 import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
 import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
@@ -15,8 +15,10 @@ const HOUR_MS = 3_600_000;
 let pool;
 try {
   pool = createPool(process.env.MEZQ_AI_OPS_DATABASE_URL ?? localUrls().admin);
+  const db = schemaDb(pool, 'ai');
+  await assertSeesEveryOrganization(db);
   const now = Date.now();
-  const stale = await staleReservations(schemaDb(pool, 'ai'), new Date(now - HOUR_MS));
+  const stale = await staleReservations(db, new Date(now - HOUR_MS));
   for (const s of stale) {
     console.log(`${s.id} scope=${s.scope} consumer=${s.consumer} reserved_micro_usd=${s.reservedMicroUsd} age_minutes=${Math.floor((now - s.createdAt.getTime()) / 60_000)}`);
   }
@@ -27,6 +29,6 @@ try {
   await pool?.end().catch(() => undefined);
   // Only our own messages and database error codes: anything else could quote a URL.
   const message = error?.message ?? '';
-  console.error(`ai-stale-calls: ${/^(refusing|password must match)/.test(message) ? message : `failed${error?.code ? ` (code ${error.code})` : ''}`}`);
+  console.error(`ai-stale-calls: ${/^(refusing|password must match|stale calls need)/.test(message) ? message : `failed${error?.code ? ` (code ${error.code})` : ''}`}`);
   process.exit(2);
 }
