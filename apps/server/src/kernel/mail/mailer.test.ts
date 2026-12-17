@@ -84,6 +84,8 @@ describe('scalewayMailer', () => {
 
   it.each([
     ['no email ids', JSON.stringify({ emails: [] })],
+    ['a null email', JSON.stringify({ emails: [null] })],
+    ['an email without id', JSON.stringify({ emails: [{ id: 7 }] })],
     ['an unreadable body', 'not json'],
   ])('treats a 200 with %s as sent but unconfirmed, never to be retried', async (_name, body) => {
     const fetch = (() => Promise.resolve(new Response(body, { status: 200 }))) as typeof globalThis.fetch;

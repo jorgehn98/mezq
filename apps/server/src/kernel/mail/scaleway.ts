@@ -40,8 +40,8 @@ export function scalewayMailer(options: ScalewayOptions): Mailer {
         },
         timeoutMs,
       );
-      const emails = (answer as { emails?: { id?: unknown }[] } | null)?.emails;
-      const ids = Array.isArray(emails) ? emails.map((e) => e.id) : [];
+      const emails = (answer as { emails?: unknown } | null)?.emails;
+      const ids = Array.isArray(emails) ? emails.map((e) => (e as { id?: unknown } | null)?.id) : [];
       if (ids.length === 0 || !ids.every((id): id is string => typeof id === 'string')) {
         throw new MailError('mail_unconfirmed', 'answer without email ids');
       }
