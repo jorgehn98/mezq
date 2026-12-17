@@ -8,6 +8,7 @@ import {
   elapseDelay,
   endReasons,
   idleSessions,
+  ageIpGuard,
   ipFailures,
   openSessions,
   supabaseSessions,
@@ -139,10 +140,13 @@ describe('login with mandatory TOTP', () => {
 describe('client IP', () => {
   it('trusts only a single address in the proxy header, and counts any other request under one unknown key', async () => {
     const user = await newUser(h);
-    const before = await ipFailures(null);
+    // The unknown key is shared by every run against this database: whatever it holds, a guard idle
+    // for more than 15 minutes forgets its refusals (IDN-D5), so this refusal is its first.
+    await ageIpGuard(null, 20);
     const listed = browser(h.app, '192.0.2.1, 198.51.100.2');
     expect((await listed.call('POST', '/api/auth/login', { email: user.email, password: 'wrong password!!' })).status).toBe(401);
-    expect(await ipFailures(null)).toBe(before + 1);
+    expect(await ipFailures(null)).toBe(1);
+    expect(await ipFailures('192.0.2.1')).toBe(0);
     const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
     expect(failed?.ip).toBeNull();
   });

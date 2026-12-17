@@ -127,6 +127,19 @@ export const setFailures = (email: string, failures: number) =>
   asOwner((db) => db.updateTable('users').set({ failed_attempts: failures }).where('email', '=', email).execute());
 
 /** Failures counted for the client network of `ip`. */
+/**
+ * Makes the network guard of `ip` (null: the shared `unknown` key) look idle for `minutes`, as
+ * after a pause between runs; a guard that does not exist yet stays absent.
+ */
+export const ageIpGuard = (ip: string | null, minutes: number) =>
+  asOwner((db) =>
+    db
+      .updateTable('login_guards')
+      .set({ last_failure_at: sql<Date>`clock_timestamp() - make_interval(mins => ${minutes})` })
+      .where('key', '=', ipGuardKey(ip))
+      .execute(),
+  );
+
 export const ipFailures = (ip: string | null) =>
   asOwner(async (db) => (await db.selectFrom('login_guards').select('failures').where('key', '=', ipGuardKey(ip)).executeTakeFirst())?.failures ?? 0);
 
