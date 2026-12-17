@@ -111,7 +111,7 @@ interface Lease {
 }
 
 /** The leased account row as the settling transaction sees it, locked until that transaction ends. */
-type LeasedRow = UserRow & { failed_attempts: number; credential_generation: number };
+type LeasedRow = UserRow & { failed_attempts: number; credential_generation: number; enroll_token_until: Date | null };
 
 /** Supabase Auth stores emails trimmed and in lowercase; Mezq compares them the same way (IDN-D2). */
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
@@ -273,7 +273,7 @@ export function createIdentity(options: IdentityOptions) {
     return db.transaction().execute(async (trx) => {
       const user = await trx
         .selectFrom('users')
-        .select([...USER_COLUMNS, 'failed_attempts', 'credential_generation'])
+        .select([...USER_COLUMNS, 'failed_attempts', 'credential_generation', 'enroll_token_until'])
         .where('id', '=', lease.user.id)
         .where('lease_token', '=', lease.token)
         .where('lease_until', '>', sql<Date>`clock_timestamp()`)
@@ -317,9 +317,16 @@ export function createIdentity(options: IdentityOptions) {
   const scheduleBanSync = (trx: Trx | Kysely<IdentityDB>, userId: string, key: string) =>
     enqueue(trx as Trx, { kind: SYNC_BAN_JOB, idempotencyKey: `${SYNC_BAN_JOB}:${userId}:${key}`, subjectId: userId, maxAttempts: SYNC_BAN_ATTEMPTS });
 
-  /** Queues the enrollment link mail, at most one per user in each window (IDN-D14). */
-  const scheduleEnrollMail = (trx: Trx, userId: string, at: Date) =>
-    enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${userId}:${Math.floor(at.getTime() / RECOVERY_WINDOW_MS)}`, subjectId: userId });
+  /**
+   * Queues the enrollment link mail, at most one per user, credential generation and window: a reset
+   * starts a new generation, so its next sign-in gets a link at once (IDN-D14).
+   */
+  const scheduleEnrollMail = (trx: Trx, userId: string, generation: number, at: Date) =>
+    enqueue(trx, {
+      kind: ENROLL_MAIL_JOB,
+      idempotencyKey: `${ENROLL_MAIL_JOB}:${userId}:${generation}:${Math.floor(at.getTime() / RECOVERY_WINDOW_MS)}`,
+      subjectId: userId,
+    });
 
   /**
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
@@ -521,7 +528,9 @@ export function createIdentity(options: IdentityOptions) {
                   if (current.status !== 'active') return undefined;
                   const mailboxProven = options.mailboxProven === true;
                   const at = now();
-                  if (state === 'mfa_enroll' && !mailboxProven) await scheduleEnrollMail(trx, user.id, at);
+                  // A live link stays the one to open: no new mail replaces it (IDN-D14).
+                  const linkLive = current.enroll_token_until !== null && current.enroll_token_until > at;
+                  if (state === 'mfa_enroll' && !mailboxProven && !linkLive) await scheduleEnrollMail(trx, user.id, current.credential_generation, at);
                   return createSession(trx, user.id, state, at, ctx, { factorId: session.totpFactorId, accessToken: session.accessToken, mailboxProven });
                 },
                 undefined,
@@ -580,7 +589,7 @@ export function createIdentity(options: IdentityOptions) {
         // The user row first, then the session, then the audit head (IDN-D13).
         const spent = await trx
           .updateTable('users')
-          .set({ enroll_token_hash: null, enroll_token_until: null })
+          .set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null })
           .where('id', '=', session.user_id)
           .where('enroll_token_hash', '=', linkHash)
           .where('enroll_token_until', '>', sql<Date>`clock_timestamp()`)
@@ -975,7 +984,17 @@ export function createIdentity(options: IdentityOptions) {
       const user = await findUser(db, { id: userId });
       if (!user) return 'not_found';
       return leased(user.id, 0, async (lease) => {
-        if (!(await settle(lease, async (trx) => (await revokeAll(trx, user.id, now()), true), false))) return 'busy';
+        const revoked = await settle(
+          lease,
+          async (trx) => {
+            await revokeAll(trx, user.id, now());
+            // A pending enrollment link dies with the factors it would replace (IDN-D14).
+            await trx.updateTable('users').set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null }).where('id', '=', user.id).execute();
+            return true;
+          },
+          false,
+        );
+        if (!revoked) return 'busy';
         await renew(lease, CALLS.deleteFactors);
         const factors = await auth.deleteFactors(user.id);
         await db.transaction().execute((trx) =>
@@ -989,9 +1008,15 @@ export function createIdentity(options: IdentityOptions) {
      * Makes the account of `email` a platform operator (the first one included), creating the
      * account if it does not exist, with an unguessable password and a recovery mail to choose a real
      * one (IDN-D16). Needs a pool whose role may write identity.platform_operators (the migrator):
-     * mezq_app may only read it, so the application itself can never grant it.
+     * mezq_app may only read it, so the application itself can never grant it. `refuseIf` runs in the
+     * granting transaction with the account row locked (the lock lockOperatorRole takes): the command
+     * passes the organizations' check that the account is no active member (ORG-D8).
      */
-    async grantOperator(input: { email: string; displayName: string; locale: Locale }, ctx: RequestContext): Promise<{ status: 'granted' | 'already_operator'; userId: string }> {
+    async grantOperator(
+      input: { email: string; displayName: string; locale: Locale },
+      ctx: RequestContext,
+      options: { refuseIf?: (trx: Trx, userId: string) => Promise<boolean> } = {},
+    ): Promise<{ status: 'granted' | 'already_operator' | 'refused'; userId: string }> {
       const email = normalizeEmail(input.email);
       let user = await findUser(db, { email });
       if (!user) {
@@ -1002,6 +1027,8 @@ export function createIdentity(options: IdentityOptions) {
       }
       const userId = (user as UserRow).id;
       const status = await db.transaction().execute(async (trx) => {
+        await trx.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().executeTakeFirst();
+        if (await options.refuseIf?.(trx, userId)) return 'refused' as const;
         const granted = await trx.insertInto('platform_operators').values({ user_id: userId }).onConflict((oc) => oc.column('user_id').doNothing()).returning('user_id').executeTakeFirst();
         if (!granted) return 'already_operator' as const;
         await audit(trx, ctx, { actor: SYSTEM, action: actions.operatorGranted, object: { type: 'user', id: userId }, newValues: { operator: true } });
@@ -1042,15 +1069,22 @@ export function createIdentity(options: IdentityOptions) {
         async [ENROLL_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);
           if (to?.status !== 'active') return;
-          // The job mints the token it sends and keeps only its hash: a retry mints a new one, and
-          // only the latest link works (IDN-D14).
+          // The job mints the token it sends and keeps only its hash. While another job's link is
+          // live it mints and sends nothing, so a sign-in never voids the link the user is about to
+          // open; a retry of this job replaces its own token (IDN-D14).
           const token = newSessionToken();
-          await db
+          const minted = await db
             .updateTable('users')
-            .set({ enroll_token_hash: sessionTokenHash(token), enroll_token_until: sql<Date>`clock_timestamp() + ${ENROLL_LINK_MS}::int * interval '1 millisecond'` })
+            .set({
+              enroll_token_hash: sessionTokenHash(token),
+              enroll_token_until: sql<Date>`clock_timestamp() + ${ENROLL_LINK_MS}::int * interval '1 millisecond'`,
+              enroll_token_job: job.id,
+            })
             .where('id', '=', job.subjectId as string)
-            .execute();
-          await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
+            .where((w) => w.or([w('enroll_token_until', 'is', null), w('enroll_token_until', '<=', sql<Date>`clock_timestamp()`), w('enroll_token_job', '=', job.id)]))
+            .returning('id')
+            .executeTakeFirst();
+          if (minted) await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
         },
         async [LOCKED_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);

@@ -40,6 +40,18 @@ export async function userProfiles<DB>(trx: Transaction<DB> | Kysely<DB>, ids: r
   );
 }
 
+/**
+ * Whether the user is a platform operator, holding their account row until the caller's transaction
+ * ends: a membership and the operator role exclude each other (ORG-D8), and grantOperator takes the
+ * same lock, so an acceptance and a grant of one account never both commit. Within a scope of that
+ * user (row level security on the operator list).
+ */
+export async function lockOperatorRole<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
+  const db = view(trx);
+  await db.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().executeTakeFirst();
+  return (await db.selectFrom('platform_operators').select('user_id').where('user_id', '=', userId).executeTakeFirst()) !== undefined;
+}
+
 /** The id of the account with this email (compared as Auth stores it: trimmed, lowercase), if any. */
 export async function userIdByEmail<DB>(trx: Transaction<DB> | Kysely<DB>, email: string): Promise<string | undefined> {
   const row = await view(trx).selectFrom('users').select('id').where('email', '=', email.trim().toLowerCase()).executeTakeFirst();
