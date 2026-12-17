@@ -12,14 +12,14 @@
       "rule": "live-table-without-rls",
       "from": "identity",
       "to": "identity.users",
-      "reason": "IDN-D3: login, lockout, recovery and the operator read users by email or by another user's id before any user scope exists, and organizations (level 3) lists members by id; a policy on app.user_id would only allow the acting user's own row. Holds profile metadata (email, name, locale, status), never customer content.",
+      "reason": "IDN-D3, confirmed by the owner on 2026-12-17: login, lockout, recovery and the operator read users by email or by another user's id before any user scope exists, and organizations (level 3) lists members by id; a policy on app.user_id would only allow the acting user's own row. Holds profile metadata (email, name, locale, status), never customer content.",
       "status": "permanent"
     },
     {
       "rule": "live-table-without-rls",
       "from": "identity",
       "to": "identity.sessions",
-      "reason": "Decision 0013 and IDN-D3: a session is found by the SHA-256 of its cookie before the user is known; rows hold hashes, states and timestamps only.",
+      "reason": "Decision 0013 and IDN-D3: a session is found by the SHA-256 of its cookie before the user is known. Rows hold that hash, state and timestamps, the client IP in clear and, while pending, the Supabase access token sealed with a key derived from the cookie, which the database never holds (IDN-D4); never customer content.",
       "status": "permanent"
     },
     {

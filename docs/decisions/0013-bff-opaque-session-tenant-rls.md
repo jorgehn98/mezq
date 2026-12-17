@@ -27,7 +27,14 @@ Se mantiene todo 0002 y se precisa el modelo de sesión:
   - `withUser(userId)` fija `app.user_id`. `withTenant(orgId, userId)` fija además `app.org_id`. Las dos son `set_config(..., true)` y solo viven en `kernel/tenant.ts`.
   - Las políticas comparan con esos valores y, si faltan, no devuelven filas.
 - **Operador de plataforma.** Usa `mezq_operator`, sin grants sobre tablas con datos de clientes. Solo ve los metadatos de organizaciones, membresías e invitaciones, y el nombre y el correo de los usuarios.
-- **Excepciones a la RLS.** Las tablas de trabajos (`kernel.jobs`), sesiones, guardas de login e invitaciones quedan fuera de la RLS por organización como excepciones declaradas, porque contienen identificadores, hashes y metadatos, nunca contenido de clientes.
+- **Excepciones a la RLS.** Quedan fuera de la RLS, como excepciones declaradas en `ratchet.json`, estas tablas, que nunca guardan contenido de clientes:
+  - `kernel.jobs` (trabajos): identificadores y códigos.
+  - `identity.sessions` (sesiones): el hash del token, el estado, las fechas, la IP del cliente en claro y, mientras la sesión está pendiente, el token de acceso de Supabase cifrado con una clave que solo deriva la cookie.
+  - `identity.login_guards` (guardas de login): hashes de correo o de red y contadores.
+  - `organizations.invitations` (invitaciones): se buscan por hash.
+  - `identity.users` (usuarios): metadatos de perfil (correo, nombre, idioma, estado). El login, el bloqueo, la recuperación y el operador los buscan por correo o por el id de otro usuario antes de que haya un usuario en ámbito, y `organizations` lista los miembros por id. Excepción añadida y confirmada por el propietario el 2026-12-17 ([IDN-D3](identity.md)).
+
+  `identity.totp_uses` e `identity.platform_operators` sí tienen RLS sobre `app.user_id`.
 
 ### Consequences
 * Good: control total de la revocación, los timeouts y el registro de accesos. No hay tokens de larga vida ni en el navegador ni en la base.
