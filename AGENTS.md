@@ -27,7 +27,7 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 
 - `owners.json` is the only record of who owns what (decision 0011): the platform owners `kernel` and `contracts`, the composition owners `http` and `web`, and each core with its level, paths, schemas and roles. Register a core there when it is born.
 - `pnpm guardians` (`tools/guardians`) fails when code imports an upper core, a sibling or the composition layer, when platform code imports anything above it, on any cycle between owners, when an owner touches another owner's schema (SQL, generated types or schema-bound client), when a migration touches another owner's objects or grants write access to `anon`/`authenticated`, and when a file has no owner or a map entry matches nothing.
-- Only `apps/server/src/kernel/tenant.ts` (`tenantScope` in `owners.json`) and its own tests may name `set_config`; the guardians fail anywhere else.
+- Only `apps/server/src/kernel/tenant.ts` (`tenantScope` in `owners.json`) and its own tests may name the tenant context (`set_config`, `SET [SESSION|LOCAL] app.`, `app.org_id`); the guardians fail anywhere else. Other code takes `TENANT_PREDICATE` from that module.
 - Migrations are named `<timestamp>_<owner>__<description>.sql` and use schema-qualified names.
 - Exceptions live only in `ratchet.json`, each with a reason and a status. A permanent exception is the owner's decision; ask before adding one.
 

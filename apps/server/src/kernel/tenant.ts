@@ -1,5 +1,11 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 
+/**
+ * The row level security predicate of every tenant table. Migrations repeat it verbatim; code that
+ * needs it (the test probe table) takes it from here, the only module allowed to name app.org_id.
+ */
+export const TENANT_PREDICATE = "organization_id = nullif(current_setting('app.org_id', true), '')::uuid";
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**

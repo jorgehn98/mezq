@@ -22,8 +22,9 @@ export interface OwnerMap {
   /** Folder of the generated per-schema Kysely types: `<folder>/<schema>.ts`. */
   generatedTypes: string;
   /**
-   * The only module (with its own tests) allowed to call `set_config`: through the transaction
-   * pooler a session-level value reaches other clients, so tenant scope is set in one place.
+   * The only module (with its own tests) allowed to name the tenant context (`set_config`,
+   * `SET [SESSION|LOCAL] app.`, `app.org_id`): through the transaction pooler a session-level value
+   * reaches other clients, so tenant scope is set in one place.
    */
   tenantScope: string;
   owners: Record<string, Owner>;

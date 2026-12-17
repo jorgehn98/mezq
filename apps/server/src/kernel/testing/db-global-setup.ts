@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { TENANT_PREDICATE } from '../tenant.ts';
 import { urls } from './db.ts';
 
 // `probe` is a minimal tenant table with the standard policy. It exists only while the database
@@ -15,8 +16,8 @@ const PROBE = `
   );
   alter table probe.items enable row level security;
   create policy items_tenant on probe.items to mezq_app
-    using (organization_id = nullif(current_setting('app.org_id', true), '')::uuid)
-    with check (organization_id = nullif(current_setting('app.org_id', true), '')::uuid);
+    using (${TENANT_PREDICATE})
+    with check (${TENANT_PREDICATE});
   grant select, insert, update, delete on probe.items to mezq_app;
 `;
 

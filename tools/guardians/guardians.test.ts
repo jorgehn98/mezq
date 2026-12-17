@@ -59,7 +59,8 @@ const baseFiles: Record<string, string> = {
     'declare const sql: (s: TemplateStringsArray, ...v: unknown[]) => unknown;\n' +
     "export const scope = (org: string) => sql`select set_config('app.org_id', ${org}, true)`;\n",
   'apps/server/src/kernel/tenant.db.test.ts':
-    "declare const client: { query(text: string): unknown };\nclient.query(\"select set_config('app.org_id', '', true)\");\n",
+    "declare const client: { query(text: string): unknown };\nclient.query(\"select set_config('app.org_id', '', true)\");\n" +
+    "client.query(\"set local app.org_id = ''\");\n",
   'apps/server/src/kernel/db/types/identity.ts': 'export interface DB { users: { id: string } }\n',
   'apps/server/src/kernel/db/types/organizations.ts': 'export interface DB { members: { id: string } }\n',
   'packages/contracts/src/index.ts': "export type Health = { status: 'ok' };\n",
@@ -229,7 +230,7 @@ const cases: Case[] = [
     to: '<dynamic>',
   },
   {
-    rule: 'set-config-outside-tenant',
+    rule: 'tenant-context-outside-scope',
     files: {
       [`${id}/scope.ts`]:
         'declare const sql: (s: TemplateStringsArray, ...v: unknown[]) => unknown;\n' +
@@ -239,7 +240,7 @@ const cases: Case[] = [
     to: 'set_config',
   },
   {
-    rule: 'set-config-outside-tenant',
+    rule: 'tenant-context-outside-scope',
     files: {
       'apps/server/src/kernel/session.ts':
         "declare const client: { query(text: string, values: unknown[]): unknown };\n" +
@@ -249,13 +250,48 @@ const cases: Case[] = [
     to: 'set_config',
   },
   {
-    rule: 'set-config-outside-tenant',
+    rule: 'tenant-context-outside-scope',
     files: {
       'apps/server/src/kernel/tenant-helper.ts':
         "declare const eb: { fn(name: string, args: unknown[]): unknown };\nexport const q = eb.fn('set_config', []);\n",
     },
     from: 'apps/server/src/kernel/tenant-helper.ts',
     to: 'set_config',
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      [`${id}/set-local.ts`]:
+        "declare const client: { query(text: string): unknown };\nexport const q = client.query(\"SET LOCAL app.org_id = '00000000-0000-0000-0000-000000000000'\");\n",
+    },
+    from: `${id}/set-local.ts`,
+    to: 'set app.',
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      [`${id}/set-session.ts`]:
+        'declare const sql: (s: TemplateStringsArray) => unknown;\nexport const q = sql`set session app.role = reviewer`;\n',
+    },
+    from: `${id}/set-session.ts`,
+    to: 'set app.',
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      [`${id}/set-plain.ts`]: "export const q = 'set app.anything to 1';\n",
+    },
+    from: `${id}/set-plain.ts`,
+    to: 'set app.',
+  },
+  {
+    rule: 'tenant-context-outside-scope',
+    files: {
+      'apps/server/src/kernel/policy.ts':
+        "export const policy = \"using (organization_id = nullif(current_setting('app.org_id', true), '')::uuid)\";\n",
+    },
+    from: 'apps/server/src/kernel/policy.ts',
+    to: 'app.org_id',
   },
   // Migrations.
   {

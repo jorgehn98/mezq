@@ -3,7 +3,12 @@ import { dirname, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
-const SET_CONFIG = /\bset_config\b/i;
+/** Ways to read or write the tenant context; only the tenant module may use them. */
+const TENANT_CONTEXT: [form: string, pattern: RegExp][] = [
+  ['set_config', /\bset_config\b/i],
+  ['set app.', /\bset\s+(?:session\s+|local\s+)?app\./i],
+  ['app.org_id', /\bapp\.org_id\b/i],
+];
 
 export interface ImportFact {
   /** Repo-relative target, or undefined when it resolves outside the repo or not at all. */
@@ -20,8 +25,11 @@ export interface FileFacts {
   sqlTexts: string[];
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
   schemaArgs: (string | null)[];
-  /** Whether any string or template literal names `set_config` (SQL text, `.query()`, `sql`, `fn('set_config')`). */
-  setConfig: boolean;
+  /**
+   * Tenant-context forms (`set_config`, `SET [SESSION|LOCAL] app.`, `app.org_id`) named by any string
+   * or template literal: SQL text, `.query()`, `sql`, `fn('set_config')`.
+   */
+  tenantContext: string[];
 }
 
 const toPosix = (p: string) => p.split(sep).join('/');
@@ -89,7 +97,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       const abs = join(root, file);
       const source = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true);
       const options = compilerOptionsFor(root, file, optionsCache);
-      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], setConfig: false };
+      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [] };
 
       const addImport = (specifier: string) => {
         const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys).resolvedModule;
@@ -102,11 +110,10 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       };
 
       const visit = (node: ts.Node): void => {
-        if (
-          (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node)) &&
-          SET_CONFIG.test(node.text)
-        ) {
-          facts.setConfig = true;
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node)) {
+          for (const [form, pattern] of TENANT_CONTEXT) {
+            if (pattern.test(node.text) && !facts.tenantContext.includes(form)) facts.tenantContext.push(form);
+          }
         }
         if (
           (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&

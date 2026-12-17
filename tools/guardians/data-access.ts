@@ -12,14 +12,14 @@ const QUALIFIED = /\b([a-z_][a-z0-9_]*)\s*\.\s*[a-z_]/g;
  */
 export function checkDataAccess(map: OwnerMap, facts: FileFacts[]): Violation[] {
   const out: Violation[] = [];
-  // The tenant module and its own tests (`tenant.test.ts`, `tenant.db.test.ts`) may call set_config.
+  // Only the tenant module and its own tests (`tenant.test.ts`, `tenant.db.test.ts`) may set or
+  // read the tenant context: through the transaction pooler a session-level value reaches other clients.
   const scopeBase = map.tenantScope.replace(/\.[^./]+$/, '');
-  const mayCallSetConfig = (file: string) =>
+  const inTenantScope = (file: string) =>
     file === map.tenantScope || (file.startsWith(`${scopeBase}.`) && /\.test\.[cm]?[jt]sx?$/.test(file));
   for (const f of facts) {
-    if (f.setConfig && !mayCallSetConfig(f.file)) {
-      out.push({ rule: 'set-config-outside-tenant', from: f.file, to: 'set_config' });
-    }
+    if (inTenantScope(f.file)) continue;
+    for (const form of f.tenantContext) out.push({ rule: 'tenant-context-outside-scope', from: f.file, to: form });
   }
   const schemas = schemaOwners(map);
   const typesDir = `${map.generatedTypes.replace(/\/$/, '')}/`;

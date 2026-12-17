@@ -19,7 +19,7 @@ export const RULES = [
   'foreign-schema-types',
   'foreign-schema-client',
   'dynamic-schema',
-  'set-config-outside-tenant',
+  'tenant-context-outside-scope',
   'migration-name',
   'migration-unknown-owner',
   'migration-foreign-object',
