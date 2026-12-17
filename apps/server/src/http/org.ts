@@ -2,10 +2,14 @@ import { reasonRequest } from '@mezq/contracts/auth';
 import {
   auditExportQuery,
   auditQuery,
+  holdsAny,
+  ORG_ADMINS,
+  ORG_READERS,
   invitationRequest,
   invitationsQuery,
   membersQuery,
   rolesChangeRequest,
+  type AuditEventView,
   type InvitationView,
   type MemberView,
   type MyOrganizationsResponse,
@@ -15,7 +19,6 @@ import {
 } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import type { EventPage } from '../cores/audit/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
@@ -26,9 +29,9 @@ type OrgEnv = { Variables: SessionEnv['Variables'] & { membership: Membership } 
 
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** Who may read the members, the users and roles report and the audit trail; commands are the administrator's. */
-const READERS: readonly Role[] = ['org_admin', 'auditor'];
-const ADMIN: readonly Role[] = ['org_admin'];
+/** Who may read the members, the users and roles report and the audit trail; commands are the administrator's (ORG-D2). */
+const READERS = ORG_READERS;
+const ADMIN = ORG_ADMINS;
 
 /**
  * /api/orgs: the user's organizations and, under /api/orgs/:slug, everything inside one of them
@@ -61,7 +64,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
   const allow =
     (roles: readonly Role[]): MiddlewareHandler<OrgEnv> =>
     async (c, next) => {
-      if (!c.get('membership').roles.some((r) => roles.includes(r))) return failOrg(c, 'forbidden', 403);
+      if (!holdsAny(c.get('membership').roles, roles)) return failOrg(c, 'forbidden', 403);
       await next();
     };
   const scope = (c: Context<OrgEnv>) => ({ orgId: c.get('membership').organization.id, userId: c.get('session').user.id });
@@ -174,7 +177,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     };
     const page = await organizations.auditPage(orgId, userId, filters, { cursor: query.cursor, limit: query.limit });
     if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
-    return c.json<EventPage>(page);
+    return c.json<Page<AuditEventView>>(page);
   });
 
   org.get('/:slug/audit/export', allow(READERS), async (c) => {
