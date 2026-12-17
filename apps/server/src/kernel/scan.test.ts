@@ -34,6 +34,38 @@ describe('scan against a misbehaving clamd', () => {
     expect(await codeOf(scan(clamd, Buffer.from('x')))).toBe('scan_unavailable');
   });
 
+  it('never passes content it could not send whole, even when clamd already answered OK', async () => {
+    const clamd = await fakeClamd((socket) => {
+      socket.on('error', () => undefined);
+      socket.once('data', () => socket.write('stream: OK\0'));
+      socket.resume();
+    });
+    async function* failing() {
+      yield new Uint8Array(1024);
+      await new Promise((resolve) => setTimeout(resolve, 50)); // the early answer arrives meanwhile
+      throw new Error('storage read failed');
+    }
+    expect(await codeOf(scan(clamd, failing()))).toBe('scan_incomplete');
+  });
+
+  it('gives up on a source that stops producing, and cancels it', async () => {
+    const clamd = await fakeClamd((socket) => socket.resume());
+    let cancelled = false;
+    const stalled: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined),
+        return: () => {
+          cancelled = true;
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      }),
+    };
+    const started = performance.now();
+    expect(await codeOf(scan({ ...clamd, timeoutMs: 200 }, stalled))).toBe('scan_unavailable');
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(cancelled).toBe(true);
+  });
+
   it('refuses an answer that is not a verdict', async () => {
     const clamd = await fakeClamd((socket) => socket.once('data', () => socket.end('stream: lstat() failed: No such file. ERROR\0')));
     expect(await codeOf(scan(clamd, Buffer.from('x')))).toBe('scan_failed');

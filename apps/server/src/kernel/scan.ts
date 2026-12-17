@@ -5,22 +5,33 @@ import { once } from 'node:events';
  * Antimalware scan with clamd over TCP (decisions 0005 and 0014), using INSTREAM: the bytes travel
  * in chunks, each preceded by its length (4 bytes, big-endian), and a zero length ends them.
  *
- * It fails closed: only clamd's explicit `OK` is clean. With infra/clamav/clamd.conf, whatever
- * clamd skips (past a limit, encrypted, with macros) comes back as a detection; a stream past
- * StreamMaxLength, an error, a timeout or a lost connection throw ScanError, never a clean result.
+ * It fails closed: a verdict counts only after the whole content and the closing zero length were
+ * sent, and only clamd's explicit `OK` is clean. An error, a lost connection, a source that fails or
+ * stalls, or the deadline throw ScanError, never a clean result.
+ *
+ * What clamd itself reports depends on infra/clamav/clamd.conf. Verified with ClamAV 1.5.5: content
+ * past StreamMaxLength is cut with an error; archives nested past MaxRecursion, holding more than
+ * MaxFiles files or encrypted come back as detections. An archive member past MaxFileSize is
+ * trimmed to that size and only its head is scanned, without any alert, so archives also go
+ * through files.ts (openZip), whose entry limit stays at or below MaxFileSize.
  */
 export interface ClamdConfig {
   host: string;
   port: number;
-  /** Longest the whole scan may take, sending included. Default 120 s, clamd's MaxScanTime. */
+  /**
+   * Longest the whole scan may take, waiting for the source included. Default 150 s: above clamd's
+   * MaxScanTime (120 s), so clamd's own verdict on a slow archive arrives first.
+   */
   timeoutMs?: number;
 }
 
 export type ScanVerdict = { clean: true } | { clean: false; signature: string };
 
 export type ScanErrorCode =
-  /** clamd could not be reached, or did not answer in time: worth retrying. */
+  /** clamd could not be reached, or the scan ran past its deadline: worth retrying. */
   | 'scan_unavailable'
+  /** The content could not be sent whole: the source or the connection failed midway. */
+  | 'scan_incomplete'
   /** The content is longer than clamd's StreamMaxLength. */
   | 'scan_limit_exceeded'
   /** clamd answered something other than a verdict. */
@@ -37,6 +48,7 @@ export class ScanError extends Error {
 }
 
 const CHUNK = 1024 * 1024;
+const LIMIT_REPLY = 'INSTREAM size limit exceeded. ERROR';
 // A signature name is stored as the rejection's detail; anything unexpected is kept generic.
 const SIGNATURE = /^[A-Za-z0-9][A-Za-z0-9._:\-/]{0,199}$/;
 
@@ -49,14 +61,19 @@ export function parseReply(reply: string): ScanVerdict {
     const signature = found[1] as string;
     return { clean: false, signature: SIGNATURE.test(signature) ? signature : 'unnamed' };
   }
-  if (text === 'INSTREAM size limit exceeded. ERROR') throw new ScanError('scan_limit_exceeded');
+  if (text === LIMIT_REPLY) throw new ScanError('scan_limit_exceeded');
   throw new ScanError('scan_failed');
 }
 
+/** Marks a failure of the content's source, as opposed to the connection. */
+class SourceFailed extends Error {}
+
 /** Scans `content`, streamed as it arrives; the caller keeps its own copy of the bytes. */
 export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array> | Uint8Array): Promise<ScanVerdict> {
+  const source: Iterator<Uint8Array> | AsyncIterator<Uint8Array> =
+    content instanceof Uint8Array ? [content][Symbol.iterator]() : content[Symbol.asyncIterator]();
   const socket = connect({ host: clamd.host, port: clamd.port });
-  const timer = setTimeout(() => socket.destroy(new ScanError('scan_unavailable')), clamd.timeoutMs ?? 120_000);
+  socket.on('error', () => undefined);
   let reply = '';
   // The answer ends with NUL (the z- form of the command); clamd closes the connection after it.
   const answered = new Promise<void>((resolve) => {
@@ -66,38 +83,67 @@ export async function scan(clamd: ClamdConfig, content: AsyncIterable<Uint8Array
     });
     socket.once('close', () => resolve());
   });
-  socket.on('error', () => undefined);
+  // Every wait, the source's included, races the deadline.
+  const deadline = new ScanError('scan_unavailable');
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(deadline), clamd.timeoutMs ?? 150_000);
+  });
+  expired.catch(() => undefined);
+  const within = <T>(promise: Promise<T>) => Promise.race([promise, expired]);
+  let connected = false;
+  let drained = false;
+
+  async function transmit(): Promise<void> {
+    await once(socket, 'connect');
+    connected = true;
+    await send(socket, Buffer.from('zINSTREAM\0'));
+    for (;;) {
+      let next: IteratorResult<Uint8Array>;
+      try {
+        next = await source.next();
+      } catch {
+        throw new SourceFailed();
+      }
+      if (next.done) break;
+      for (let at = 0; at < next.value.length; at += CHUNK) {
+        const part = next.value.subarray(at, at + CHUNK);
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(part.length);
+        await send(socket, length);
+        await send(socket, part);
+      }
+    }
+    drained = true;
+    await send(socket, Buffer.alloc(4));
+  }
+
   try {
     try {
-      await once(socket, 'connect');
-      await send(socket, Buffer.from('zINSTREAM\0'));
-      for await (const piece of content instanceof Uint8Array ? [content] : content) {
-        for (let at = 0; at < piece.length; at += CHUNK) {
-          const part = piece.subarray(at, at + CHUNK);
-          const length = Buffer.alloc(4);
-          length.writeUInt32BE(part.length);
-          await send(socket, length);
-          await send(socket, part);
-        }
-      }
-      await send(socket, Buffer.alloc(4));
+      await within(transmit());
     } catch (error) {
-      // clamd stops reading and answers once a stream passes StreamMaxLength: then its answer
-      // decides. Any other failure while sending is not a verdict.
-      if (!reply) throw error instanceof ScanError ? error : new ScanError('scan_unavailable');
+      if (error === deadline || !connected) throw new ScanError('scan_unavailable');
+      if (error instanceof SourceFailed) throw new ScanError('scan_incomplete');
+      // The connection failed while sending. clamd stops reading and answers once a stream passes
+      // StreamMaxLength, then closes: that explicit error is the only answer that still counts.
+      await within(answered).catch(() => undefined);
+      if (reply.replace(/\0+$/, '').trim() === LIMIT_REPLY) throw new ScanError('scan_limit_exceeded');
+      throw new ScanError('scan_incomplete');
     }
-    await answered;
+    await within(answered);
     if (!reply.includes('\0')) throw new ScanError('scan_unavailable');
     return parseReply(reply);
   } finally {
     clearTimeout(timer);
     socket.destroy();
+    // A source still producing (the deadline, a failed send) is cancelled; its own errors are not ours.
+    if (!drained) void Promise.resolve(source.return?.()).catch(() => undefined);
   }
 }
 
 /** Writes respecting backpressure; throws once the connection is gone. */
 async function send(socket: Socket, bytes: Uint8Array): Promise<void> {
-  if (socket.destroyed) throw new ScanError('scan_unavailable');
+  if (socket.destroyed) throw new ScanError('scan_incomplete');
   if (socket.write(bytes)) return;
   await new Promise<void>((resolve) => {
     const done = () => {
@@ -108,5 +154,5 @@ async function send(socket: Socket, bytes: Uint8Array): Promise<void> {
     socket.on('drain', done);
     socket.on('close', done);
   });
-  if (socket.destroyed) throw new ScanError('scan_unavailable');
+  if (socket.destroyed) throw new ScanError('scan_incomplete');
 }
