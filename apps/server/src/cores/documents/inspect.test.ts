@@ -34,6 +34,8 @@ describe('inspectPdf', () => {
     // The same object stream found by its /N and /First alone, after a comment before the keyword.
     const untyped = objectStream('<< /S /JavaScript /JS (x) >>').toString('latin1').replace('/Type /ObjStm ', '').replace('>>\nstream', '>> % hidden\nstream');
     expect(pdfCode(pdf({ objects: [Buffer.from(untyped, 'latin1')] }))).toBe('pdf_javascript');
+    // A dictionary read as pdf.js reads it: delimiters inside its strings do not end it early.
+    expect(pdfCode(pdf({ objects: [objectStream('<< /S /JavaScript /JS (x) >>', '/Note (<<) ')] }))).toBe('pdf_javascript');
   });
 
   it('refuses launch actions, attachments, XFA forms and other active content', () => {
