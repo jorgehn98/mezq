@@ -62,6 +62,8 @@ export async function api<T = void>(path: string, options: Options = {}): Promis
  */
 export function upload(path: string, file: Blob, onProgress: (sent: number, total: number) => void, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    // Cancelled before it started: nothing is sent.
+    if (signal?.aborted) return reject(new ApiError(0, 'upload_cancelled'));
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', path);
     xhr.withCredentials = true;
@@ -80,7 +82,7 @@ export function upload(path: string, file: Blob, onProgress: (sent: number, tota
       reject(new ApiError(xhr.status, code));
     };
     xhr.onerror = () => reject(new ApiError(0, 'internal'));
-    xhr.onabort = () => reject(new ApiError(0, 'internal'));
+    xhr.onabort = () => reject(new ApiError(0, 'upload_cancelled'));
     signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     xhr.send(file);
   });

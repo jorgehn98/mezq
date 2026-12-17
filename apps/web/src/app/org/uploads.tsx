@@ -53,7 +53,13 @@ export function useUploads(slug: string) {
   async function start(file: File, documentId?: string) {
     const key = next.current++;
     const abort = new AbortController();
-    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending', cancel: () => abort.abort() }, ...all]);
+    let versionId: string | undefined;
+    // The server learns of a cancellation before the connection closes, so the version says
+    // «cancelled» rather than «cut»; the bytes stop either way.
+    const cancelOnServer = () =>
+      versionId ? api(`/api/orgs/${slug}/documents/uploads/${versionId}/cancel`, { method: 'POST', body: {} }).catch(() => undefined) : Promise.resolve(undefined);
+    const cancel = () => void cancelOnServer().finally(() => abort.abort());
+    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending', cancel }, ...all]);
     const refused = refusal(file, documentId);
     if (refused) return update(key, { status: 'failed', error: new ApiError(400, refused), cancel: undefined });
     try {
@@ -61,7 +67,10 @@ export function useUploads(slug: string) {
         method: 'POST',
         body: { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) },
       });
-      update(key, { versionId: intent.versionId });
+      versionId = intent.versionId;
+      update(key, { versionId });
+      // Cancelled while the intent was on its way: it is closed on the server, and nothing is sent.
+      if (abort.signal.aborted) await cancelOnServer();
       await upload(intent.uploadUrl, file, (sent, total) => update(key, { sent, total }), abort.signal);
       update(key, { status: 'sent', sent: file.size, cancel: undefined });
     } catch (error) {
