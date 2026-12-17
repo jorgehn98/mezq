@@ -467,9 +467,36 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await expect(first.getByText(t.auth.enroll.replaced)).toBeVisible();
     await capture(first, 'enroll-replaced');
 
-    await enrollTotp(second, people.admin.email);
-    await expect(second).toHaveURL(new RegExp(`/app/o/${slug}$`));
-    await expect(first).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    // The first tab proved the mailbox with the link; a new code there does not send its token again.
+    let proofs = 0;
+    first.on('request', (r) => {
+      if (r.url().endsWith('/api/auth/mfa/proof')) proofs += 1;
+    });
+    await first.getByRole('button', { name: t.auth.enroll.newCode }).click();
+    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+    expect(proofs).toBe(0);
+    await expect(second.getByRole('img', { name: t.auth.enroll.qrAlt })).toHaveCount(0);
+    await expect(second.getByText(t.auth.enroll.replaced)).toBeVisible();
+
+    // Two tabs opened at once: one enrolls, the other offers a new code (the lock, not a race).
+    await Promise.all([first.close(), second.close()]);
+    const [third, fourth] = [await context.newPage(), await context.newPage()];
+    errors.push(...[third, fourth].map(watchConsole));
+    let started = 0;
+    for (const page of [third, fourth])
+      page.on('request', (r) => {
+        if (r.url().endsWith('/api/auth/mfa/enroll')) started += 1;
+      });
+    await Promise.all([third.goto('/app/enroll'), fourth.goto('/app/enroll')]);
+    const qr = (page: Page) => page.getByRole('img', { name: t.auth.enroll.qrAlt });
+    await expect.poll(async () => (await qr(third).count()) + (await qr(fourth).count())).toBe(1);
+    const [enrolled, waiting] = (await qr(third).count()) === 1 ? [third, fourth] : [fourth, third];
+    await expect(waiting.getByText(t.auth.enroll.otherTab)).toBeVisible();
+    expect(started).toBe(1);
+
+    await enrollTotp(enrolled, people.admin.email);
+    await expect(enrolled).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    await expect(waiting).toHaveURL(new RegExp(`/app/o/${slug}$`));
     expect(errors.flat()).toEqual([]);
     await context.close();
   });
