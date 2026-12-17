@@ -109,6 +109,8 @@ Un handler abandonado no se puede detener: puede seguir vivo hasta que el proces
 
 Imagen oficial `clamav/clamav` fijada por versión y digest en `infra/clamav/Dockerfile`, con un `clamd.conf` propio: TCP en el puerto 3310 sobre IPv4 e IPv6 (la DNS privada de Railway devuelve IPv6, y también IPv4 en los entornos creados desde octubre de 2025), logs a stderr sin registrar los resultados limpios, y `ConcurrentDatabaseReload no` para no tener dos bases de firmas en memoria durante una recarga. Freshclam, incluido en la imagen, actualiza las firmas en segundo plano.
 
+El `clamd.conf` falla cerrado (decisión 0014): `AlertExceedsMax`, `AlertEncrypted` y `AlertOLE2Macros` convierten en detección lo que clamd se saltaría, y los límites (`StreamMaxLength` y `MaxFileSize` de 100 MiB, entre otros) quedan por encima de la subida de 50 MiB; la subida debe seguir por debajo de ambos. `pnpm test:db` arranca esta misma imagen con este `clamd.conf` (contenedor `mezq-clamd-test`, puerto 13310 en loopback, sin freshclam) y comprueba EICAR, cifrado, anidamiento y el corte por tamaño; cualquier cambio de la configuración pasa por esos tests.
+
 Medido en local con la imagen fijada: unos 955 MiB estables y un pico de 1,6 GiB durante la primera actualización de firmas. El servicio necesita por tanto un límite de memoria de 2 GB; si el pico se acerca a ese límite tras una actualización de ClamAV, hay que escalarlo antes de desplegar.
 
 Sin volumen, cada arranque parte de las firmas que trae la imagen y freshclam descarga solo el diferencial del día. Si los reinicios se vuelven frecuentes, conviene montar un volumen en `/var/lib/clamav` para no repetir descargas.
@@ -144,7 +146,7 @@ printf 'zINSTREAM\0\0\0\0\x05hello\0\0\0\0' | nc 127.0.0.1 3310       # stream: 
 docker stop mezq-clamav
 ```
 
-Verificado el 17-12-2026 con la imagen fijada (`clamav/clamav:1.5.5`), bash y ncat 7.92: `PONG`, EICAR detectado y el contenido limpio, `OK`. Esto solo prueba que el servicio arranca y escanea; la integración con las subidas llega con el antimalware (E2).
+Verificado el 17-12-2026 con la imagen fijada (`clamav/clamav:1.5.5`), bash y ncat 7.92: `PONG`, EICAR detectado y el contenido limpio, `OK`. Esto solo prueba que el servicio arranca y escanea; el cliente de la app (`apps/server/src/kernel/scan.ts`) se prueba en `pnpm test:db`.
 
 ## CI
 

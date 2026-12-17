@@ -18,7 +18,7 @@ pnpm dev             # web y API en http://localhost:5173 (Vite reenvía /api al
 pnpm lint
 pnpm typecheck
 pnpm test            # tests unitarios
-pnpm test:db         # tests contra el Postgres local (necesita pnpm db:start)
+pnpm test:db         # tests contra el stack local (necesita pnpm db:start) y ClamAV, que arrancan y paran ellos en Docker
 pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
