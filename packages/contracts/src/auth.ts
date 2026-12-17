@@ -13,7 +13,9 @@ export const PASSWORD_MAX_BYTES = 72;
  */
 export const POLL_HEADER = 'x-mezq-poll';
 
-const email = z.string().trim().pipe(z.email().max(254));
+/** An email address, trimmed. Accounts store it in lowercase (IDN-D2). */
+export const emailAddress = z.string().trim().pipe(z.email().max(254));
+const email = emailAddress;
 /** Only the length is checked here; the server applies the full policy when a password is set. */
 const anyPassword = z.string().min(1).max(1024);
 const newPassword = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_BYTES);
@@ -23,6 +25,10 @@ export const loginRequest = z.strictObject({ email, password: anyPassword });
 export type LoginRequest = z.infer<typeof loginRequest>;
 
 export const mfaVerifyRequest = z.strictObject({ code: totpCode });
+
+/** Body of `POST /api/auth/mfa/proof`: the token from the fragment of the enrollment link mailed to the user. */
+export const mailboxProofRequest = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+export type MailboxProofRequest = z.infer<typeof mailboxProofRequest>;
 export type MfaVerifyRequest = z.infer<typeof mfaVerifyRequest>;
 
 export const recoveryRequest = z.strictObject({ email });
@@ -88,13 +94,16 @@ export const REQUEST_ID_HEADER = 'x-request-id';
 
 /**
  * Error bodies. Login, MFA, recovery and password answers are generic on purpose: they never
- * say whether an account exists, is locked or which factor failed.
+ * say whether an account exists, is locked or which factor failed. `mailbox_proof_required`
+ * answers an enrollment until the session proved the mailbox: the user has been mailed a link.
  */
 export type AuthErrorCode =
   | 'invalid_request'
   | 'invalid_credentials'
   | 'too_many_attempts'
   | 'invalid_recovery'
+  | 'mailbox_proof_required'
+  | 'invalid_proof'
   | 'weak_password'
   | 'same_password'
   | 'conflict'

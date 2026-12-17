@@ -27,6 +27,8 @@ Se mantiene todo 0002 y se precisa el modelo de sesión:
   - `withUser(userId)` fija `app.user_id`. `withTenant(orgId, userId)` fija además `app.org_id`. Las dos son `set_config(..., true)` y solo viven en `kernel/tenant.ts`.
   - Las políticas comparan con esos valores y, si faltan, no devuelven filas.
 - **Operador de plataforma.** Usa `mezq_operator`, sin grants sobre tablas con datos de clientes. Solo ve los metadatos de organizaciones, membresías e invitaciones, y el nombre y el correo de los usuarios.
+  - Precisión de E1 ([ORG-D8](organizations.md), aceptada por el propietario): `mezq_operator` solo lee. El operador escribe únicamente a través de los comandos de `mezq_app`, dentro de `withTenant` de la organización que cambian, que registran su evento en el stream de esa organización.
+  - Una cuenta de operador no tiene membresías en ninguna organización, y el operador solo invita administradores mientras la organización espera al primero.
 - **Excepciones a la RLS.** Quedan fuera de la RLS, como excepciones declaradas en `ratchet.json`, estas tablas, que nunca guardan contenido de clientes:
   - `kernel.jobs` (trabajos): identificadores y códigos.
   - `identity.sessions` (sesiones): el hash del token, el estado, las fechas, la IP del cliente en claro y, mientras la sesión está pendiente, el token de acceso de Supabase cifrado con una clave que solo deriva la cookie.

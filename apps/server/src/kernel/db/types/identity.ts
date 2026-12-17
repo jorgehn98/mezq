@@ -9,12 +9,41 @@ export type Generated<T> = T extends ColumnType<infer S, infer I, infer U>
   ? ColumnType<S, I | undefined, U>
   : ColumnType<T, T | undefined, T>;
 
+export type Json = JsonValue;
+
+export type JsonArray = JsonValue[];
+
+export type JsonObject = {
+  [x: string]: JsonValue | undefined;
+};
+
+export type JsonPrimitive = boolean | number | string | null;
+
+export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
+
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
 export interface LoginGuards {
   failures: Generated<number>;
   key: string;
   last_failure_at: Timestamp | null;
+}
+
+export interface PendingEvents {
+  action: string;
+  actor_email: string | null;
+  actor_name: string | null;
+  actor_role: string;
+  actor_user_id: string;
+  id: string;
+  ip: string | null;
+  new_values: Json | null;
+  object_id: string | null;
+  object_type: string;
+  occurred_at: Timestamp;
+  old_values: Json | null;
+  reason: string | null;
+  request_id: string | null;
 }
 
 export interface PlatformOperators {
@@ -31,6 +60,7 @@ export interface Sessions {
   id: string;
   ip: string | null;
   last_seen_at: Timestamp;
+  mailbox_proven: Generated<boolean>;
   pending_auth: string | null;
   state: string;
   token_hash: string;
@@ -48,6 +78,10 @@ export interface Users {
   credential_generation: Generated<number>;
   display_name: string;
   email: string;
+  enroll_link_requested_at: Timestamp | null;
+  enroll_token_hash: string | null;
+  enroll_token_job: string | null;
+  enroll_token_until: Timestamp | null;
   failed_attempts: Generated<number>;
   id: string;
   lease_token: string | null;
@@ -59,6 +93,7 @@ export interface Users {
 
 export interface DB {
   login_guards: LoginGuards;
+  pending_events: PendingEvents;
   platform_operators: PlatformOperators;
   sessions: Sessions;
   totp_uses: TotpUses;

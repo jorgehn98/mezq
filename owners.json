@@ -52,6 +52,13 @@
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": null
           },
+          "events_read_own_access": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (actor_role = ANY (ARRAY['user'::text, 'system'::text, 'operator'::text])) AND (((object_type = 'user'::text) AND (object_id = NULLIF(current_setting('app.user_id'::text, true), ''::text))) OR ((actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (object_type <> 'user'::text))))",
+            "check": null
+          },
           "events_append": {
             "command": "insert",
             "roles": ["mezq_app"],
@@ -74,7 +81,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator.",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userNames for organizations.",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {
@@ -84,7 +91,14 @@
           "identity.sessions": ["select", "insert", "update"],
           "identity.login_guards": ["select", "insert", "update"],
           "identity.totp_uses": ["select", "insert", "update"],
-          "identity.platform_operators": ["select"]
+          "identity.platform_operators": ["select"],
+          "identity.pending_events": ["select", "insert", "delete"]
+        },
+        "mezq_operator": {
+          "schema identity": ["usage"],
+          "identity.users.id": ["select"],
+          "identity.users.email": ["select"],
+          "identity.users.display_name": ["select"]
         }
       },
       "policies": {
@@ -97,12 +111,122 @@
             "check": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)"
           }
         },
+        "identity.pending_events": {
+          "pending_events_actor": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": "(actor_user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)"
+          }
+        },
         "identity.platform_operators": {
           "platform_operators_self": {
             "command": "select",
             "roles": ["mezq_app"],
             "permissive": true,
             "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": null
+          }
+        }
+      }
+    },
+    "organizations": {
+      "kind": "core",
+      "level": 3,
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels.",
+      "paths": ["apps/server/src/cores/organizations"],
+      "schemas": ["organizations"],
+      "grants": {
+        "mezq_app": {
+          "schema organizations": ["usage"],
+          "organizations.organizations": ["select", "insert", "update"],
+          "organizations.memberships": ["select", "insert", "update"],
+          "organizations.invitations": ["select", "insert", "update"],
+          "organizations.membership_periods": ["select", "insert", "update"]
+        },
+        "mezq_operator": {
+          "schema organizations": ["usage"],
+          "organizations.organizations.id": ["select"],
+          "organizations.organizations.slug": ["select"],
+          "organizations.organizations.name": ["select"],
+          "organizations.organizations.status": ["select"],
+          "organizations.organizations.default_locale": ["select"],
+          "organizations.organizations.created_at": ["select"],
+          "organizations.organizations.updated_at": ["select"],
+          "organizations.memberships.organization_id": ["select"],
+          "organizations.memberships.user_id": ["select"],
+          "organizations.memberships.roles": ["select"],
+          "organizations.memberships.status": ["select"],
+          "organizations.invitations.id": ["select"],
+          "organizations.invitations.organization_id": ["select"],
+          "organizations.invitations.email": ["select"],
+          "organizations.invitations.roles": ["select"],
+          "organizations.invitations.status": ["select"],
+          "organizations.invitations.expires_at": ["select"],
+          "organizations.invitations.created_at": ["select"]
+        }
+      },
+      "policies": {
+        "organizations.organizations": {
+          "organizations_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "organizations_member": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (EXISTS ( SELECT\n   FROM organizations.memberships m\n  WHERE ((m.organization_id = organizations.id) AND (m.status = 'active'::text) AND (m.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)))))",
+            "check": null
+          },
+          "organizations_operator": {
+            "command": "select",
+            "roles": ["mezq_operator"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "organizations.memberships": {
+          "memberships_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "memberships_self": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))",
+            "check": null
+          },
+          "memberships_operator": {
+            "command": "select",
+            "roles": ["mezq_operator"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "organizations.membership_periods": {
+          "membership_periods_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "membership_periods_self": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND (user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))",
             "check": null
           }
         }

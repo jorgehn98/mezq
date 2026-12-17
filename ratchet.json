@@ -28,6 +28,13 @@
       "to": "identity.login_guards",
       "reason": "Decision 0013 and IDN-D3: guards are keyed by the SHA-256 of an email or IP before any user is known; rows hold counters only.",
       "status": "permanent"
+    },
+    {
+      "rule": "live-table-without-rls",
+      "from": "organizations",
+      "to": "organizations.invitations",
+      "reason": "Decision 0013 and ORG-D5: an invitation is found by the SHA-256 of its token before any user or organization is in scope. Rows hold the invitee's email, roles, locale, the token hash and dates, never customer content; every other query filters by organization in code, and the HTTP tests prove isolation.",
+      "status": "permanent"
     }
   ]
 }

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import pg from 'pg';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
+import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
 import { totpCodes } from '../cores/identity/testing.ts';
 import { startJobWorker } from '../kernel/jobs/worker.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
@@ -18,21 +19,29 @@ export const PASSWORD = 'una frase de paso larga 1';
 interface Harness {
   app: Hono<SessionEnv>;
   identity: Identity;
+  organizations: Organizations;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
-  /** Runs the identity job worker until `until` resolves. */
+  /** Runs the identity and organizations job worker until `until` resolves. */
   runJobs: <T>(until: () => Promise<T>) => Promise<T>;
   end: () => Promise<void>;
 }
 
 interface HarnessOptions {
   failureFloorMs?: number;
+  /**
+   * Whose job handlers runJobs registers. Workers of every test file share the queue, so a file
+   * that needs only the organizations' jobs leaves identity's (sync_ban holds an account's lease)
+   * to the identity tests.
+   */
+  jobs?: 'all' | 'organizations';
   /** Answers some calls to Auth instead of Auth (by URL path), or delays them, to simulate an incident. */
   fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
   const pool = new pg.Pool({ connectionString: urls.app, max: 8 });
+  const operatorPool = new pg.Pool({ connectionString: urls.operator, max: 2 });
   let calls = 0;
   const counting: typeof fetch = async (input, init) => {
     calls += 1;
@@ -45,21 +54,26 @@ export function harness(options: HarnessOptions = {}): Harness {
     publicOrigin: ORIGIN,
     failureFloorMs: options.failureFloorMs ?? 0,
   });
-  const app = createApp({ pool, identity, origins: [ORIGIN], clientIpHeader: 'x-real-ip' });
+  const organizations = createOrganizations({ pool, operatorPool, publicOrigin: ORIGIN });
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip' });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,
     identity,
+    organizations,
     authCalls: () => calls,
     async runJobs(until) {
-      const worker = startJobWorker(pool, identity.jobHandlers(mailer), { idleMs: 50 });
+      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer) };
+      const worker = startJobWorker(pool, handlers, { idleMs: 50 });
       try {
         return await until();
       } finally {
         await worker.stop();
       }
     },
-    end: () => pool.end(),
+    end: async () => {
+      await Promise.all([pool.end(), operatorPool.end()]);
+    },
   };
 }
 
@@ -115,18 +129,22 @@ interface TestUser {
 }
 
 /** An account created as an accepted invitation would (Supabase user and identity row), with no factor yet. */
-export async function newUser(h: Harness, locale: 'es' | 'en' = 'es'): Promise<TestUser> {
+export async function newUser(h: Pick<Harness, 'identity'>, locale: 'es' | 'en' = 'es'): Promise<TestUser> {
   const email = `t-${randomUUID()}@example.test`;
   const created = await h.identity.provisionUser({ email, password: PASSWORD, displayName: 'Ana Prueba', locale }, { ip: null, requestId: null });
   if (!created.ok) throw new Error(`provisioning failed: ${created.error}`);
   return { id: created.userId, email, password: PASSWORD };
 }
 
-/** A user who enrolled TOTP and holds an active session in `b`; `code()` yields fresh codes. */
-export async function enrolledUser(h: Harness, b: Browser = browser(h.app)) {
+/**
+ * A user who enrolled TOTP and holds an active session in `b`; `code()` yields fresh codes. The
+ * session starts with the mailbox proven, as after an accepted invitation (IDN-D14).
+ */
+export async function enrolledUser(h: Pick<Harness, 'identity'> & { app: Hono<SessionEnv> }, b: Browser = browser(h.app)) {
   const user = await newUser(h);
-  const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
-  if (login.body?.state !== 'mfa_enroll') throw new Error(`unexpected login answer ${login.status}`);
+  const login = await h.identity.login(user.email, user.password, { ip: null, requestId: null }, { mailboxProven: true });
+  if (!login.ok || login.state !== 'mfa_enroll') throw new Error('unexpected login answer');
+  b.cookie = login.token;
   const enroll = await b.call('POST', '/api/auth/mfa/enroll');
   const code = totpCodes(enroll.body?.secret as string);
   const verify = await b.call('POST', '/api/auth/mfa/verify', { code: await code() });

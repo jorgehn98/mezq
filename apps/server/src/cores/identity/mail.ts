@@ -21,6 +21,22 @@ export function recoveryMail(to: Recipient, link: string): MailMessage {
   };
 }
 
+/**
+ * The link that proves the mailbox before a TOTP enrollment (IDN-D14). Its token travels in the
+ * fragment, which never reaches a server log.
+ */
+export function enrollMail(to: Recipient, link: string): MailMessage {
+  const text =
+    to.locale === 'es'
+      ? `Hola, ${to.name}:\n\nPara terminar de entrar en Mezq tienes que activar la verificación en dos pasos. Abre este enlace en la próxima hora, inicia sesión si te lo pide y sigue los pasos:\n\n${link}\n\nSi no has intentado entrar, no abras el enlace y avisa a un administrador de tu organización: alguien conoce tu contraseña.\n`
+      : `Hello ${to.name},\n\nTo finish signing in to Mezq you need to set up two-step verification. Open this link within the next hour, sign in if asked and follow the steps:\n\n${link}\n\nIf you did not try to sign in, do not open the link and tell an administrator of your organization: someone knows your password.\n`;
+  return {
+    to: [{ email: to.email, name: to.name }],
+    subject: to.locale === 'es' ? 'Activa la verificación en dos pasos de Mezq' : 'Set up two-step verification for Mezq',
+    text,
+  };
+}
+
 /** Tells the user their account was locked and how to get it back. */
 export function lockedMail(to: Recipient): MailMessage {
   const text =

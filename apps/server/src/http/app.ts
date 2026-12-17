@@ -4,8 +4,12 @@ import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
 import type { Identity } from '../cores/identity/index.ts';
+import type { Organizations } from '../cores/organizations/index.ts';
 import { authRoutes } from './auth.ts';
 import { identityOpsRoutes } from './auth-ops.ts';
+import { invitationRoutes } from './invitations.ts';
+import { operatorRoutes } from './ops.ts';
+import { orgRoutes } from './org.ts';
 import { csrfGuard } from './csrf.ts';
 import { healthRoutes } from './health.ts';
 import { securityHeaders } from './security.ts';
@@ -22,13 +26,15 @@ export interface AppOptions {
   pool?: pg.Pool;
   /** The identity core. Without it no route behind a session exists. */
   identity?: Identity;
+  /** The organizations core; its routes need identity too. */
+  organizations?: Organizations;
   /** The origins Mezq is served on; state-changing API requests must come from one of them. */
   origins?: readonly string[];
   /** Header holding the client IP set by the proxy in front (Railway: X-Real-IP); unset, the socket address. */
   clientIpHeader?: string;
 }
 
-export function createApp({ web, pool, identity, origins = DEV_ORIGINS, clientIpHeader }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -48,8 +54,14 @@ export function createApp({ web, pool, identity, origins = DEV_ORIGINS, clientIp
   if (identity) {
     app.route('/api/auth', authRoutes(identity));
     app.route('/api/ops/identity', identityOpsRoutes(identity));
+    // Reachable without a session: accepting an invitation may create the account.
+    if (organizations) app.route('/api/invitations', invitationRoutes(identity, organizations));
     // Every other API route needs an active session (decision 0013); routes added below inherit it.
     app.use('/api/*', requireSession(identity));
+    if (organizations) {
+      app.route('/api/ops/organizations', operatorRoutes(identity, organizations));
+      app.route('/api/orgs', orgRoutes(identity, organizations));
+    }
   }
   // Unknown API paths stay API 404s, never the web app's HTML.
   app.all('/api/*', (c) => c.notFound());

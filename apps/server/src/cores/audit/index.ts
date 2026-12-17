@@ -1,5 +1,6 @@
 // The audit core's channels. Other cores and the composition layer import from here only.
 export { defineAction, type AuditAction } from './actions.ts';
+export { COPY_BATCH, copyAccessEvents, type CopiedEvent, type Period } from './copy.ts';
 export { AuditError } from './errors.ts';
 export {
   exportEvents,

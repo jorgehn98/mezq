@@ -1,0 +1,106 @@
+import pg from 'pg';
+import { afterAll, describe, expect, it } from 'vitest';
+import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
+import { pendingEventsOf, takeLease, userStatus } from '../cores/identity/testing.ts';
+import { urls } from '../kernel/testing/db.ts';
+import { browser, harness } from './auth-testing.ts';
+import { inviteMember, lockAccount, operator, organizationWithAdmin } from './org-testing.ts';
+
+// An organization administrator's unlock (ORG-D6, IDN-D10, IDN-D13), over HTTP on the local stack.
+
+const h = harness();
+afterAll(() => h.end());
+const op = operator(h);
+
+/** An organization with its administrator and a member whose account is locked. */
+async function lockedMember() {
+  const org = await organizationWithAdmin(h, await op);
+  const member = await inviteMember(h, org.admin, org.slug, ['qa_reviewer'], 'Bruno Bloqueado');
+  await lockAccount(h, member);
+  expect(await userStatus(member.id)).toBe('locked');
+  return { ...org, member };
+}
+
+/** Whether a row can be locked at once as the owner, that is, whether no transaction holds it. */
+async function free(table: 'organizations.organizations' | 'identity.users', id: string): Promise<boolean> {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  try {
+    await client.query('begin');
+    await client.query(`select id from ${table} where id = $1 for update nowait`, [id]);
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code === '55P03') return false;
+    throw error;
+  } finally {
+    await client.query('rollback').catch(() => undefined);
+    await client.end();
+  }
+}
+
+describe("an administrator's unlock", () => {
+  it('unlocks the account and records the organization’s event in one transaction: when the event fails, the account stays locked', async () => {
+    const { id, admin, member } = await lockedMember();
+    const actor = { userId: admin.id, name: 'Admin Prueba', email: admin.email, role: 'org_admin' };
+    // An address the audit trail refuses makes the organization's event fail after the unlock.
+    const ctx = { ip: 'not-an-ip', requestId: null };
+    await expect(
+      h.organizations.unlockMember(actor, id, member.id, 'Verificado', ctx, (trx) => h.identity.unlockAccountIn(trx, actor, member.id, 'Verificado', ctx)),
+    ).rejects.toMatchObject({ code: 'audit_invalid_event' });
+    expect(await userStatus(member.id)).toBe('locked');
+    expect((await streamEvents(id)).map((e) => e.action)).not.toContain('organizations.membership.account_unlocked');
+  }, 60_000);
+
+  it('holds no organization or account row while Auth lifts the ban, and records the platform event through a job', async () => {
+    const { id, slug, admin, member } = await lockedMember();
+    const seen: { organization: boolean; account: boolean }[] = [];
+    const watching = harness({
+      fault: async (path) => {
+        if (path === `/auth/v1/admin/users/${member.id}`) seen.push({ organization: await free('organizations.organizations', id), account: await free('identity.users', member.id) });
+        return undefined;
+      },
+    });
+    try {
+      const b = browser(watching.app);
+      b.cookie = admin.browser.cookie;
+      let answer = await b.call('POST', `/api/orgs/${slug}/members/${member.id}/unlock`, { reason: 'Llamada verificada' });
+      // The lock queued identity.sync_ban; while a worker runs it the account answers 409.
+      for (let tries = 0; answer.status === 409 && tries < 50; tries++) {
+        await new Promise((r) => setTimeout(r, 200));
+        answer = await b.call('POST', `/api/orgs/${slug}/members/${member.id}/unlock`, { reason: 'Llamada verificada' });
+      }
+      expect(answer).toMatchObject({ status: 200, body: { status: 'done' } });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((s) => s.organization && s.account)).toBe(true);
+    } finally {
+      await watching.end();
+    }
+    const unlocked = await h.runJobs(async () => {
+      for (let tries = 0; tries < 200; tries++) {
+        const events = (await platformEventsAbout(member.id)).filter((e) => e.action === 'identity.account.unlocked');
+        if (events.length > 0) return events;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no platform event');
+    });
+    expect(unlocked).toHaveLength(1);
+    // Recorded and gone: the actor's email, address and reason stay in the audit trail only.
+    expect(await pendingEventsOf(admin.id)).toBe(0);
+    expect(unlocked[0]).toMatchObject({
+      actor_user_id: admin.id,
+      actor_role: 'org_admin',
+      reason: 'Llamada verificada',
+      old_values: { status: 'locked' },
+      new_values: { status: 'active' },
+    });
+    expect((await streamEvents(id)).filter((e) => e.action === 'organizations.membership.account_unlocked')).toHaveLength(1);
+  }, 60_000);
+
+  it('answers 409 and changes nothing while another operation holds the account', async () => {
+    const { id, slug, admin, member } = await lockedMember();
+    await takeLease(member.id);
+    expect(await admin.browser.call('POST', `/api/orgs/${slug}/members/${member.id}/unlock`, { reason: 'Verificado' })).toMatchObject({ status: 409, body: { error: 'conflict' } });
+    expect(await userStatus(member.id)).toBe('locked');
+    expect((await streamEvents(id)).map((e) => e.action)).not.toContain('organizations.membership.account_unlocked');
+  }, 60_000);
+});

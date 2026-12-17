@@ -1,24 +1,29 @@
 import { reasonRequest, type OperatorCommandResponse } from '@mezq/contracts/auth';
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { Identity } from '../cores/identity/index.ts';
 import { fail, readBody } from './auth.ts';
 import { requireSession, type SessionEnv } from './session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Lets through an active session of a user listed in identity.platform_operators; 403 otherwise. Operator answers are never cached. */
+export function requireOperator(identity: Identity): MiddlewareHandler<SessionEnv> {
+  return async (c, next) => {
+    if (!(await identity.isOperator(c.get('session').user.id))) return fail(c, 'forbidden', 403);
+    c.header('Cache-Control', 'no-store');
+    await next();
+  };
+}
+
 /**
  * /api/ops/identity: the platform operator's account commands, each with a mandatory, audited
  * reason. Only an active session of a user listed in identity.platform_operators gets through.
- * An organization administrator's unlock is composed with organizations (T08) on the same channel.
+ * An organization administrator's unlock is composed with organizations on the same channel (org.ts).
  */
 export function identityOpsRoutes(identity: Identity): Hono<SessionEnv> {
   const ops = new Hono<SessionEnv>();
   ops.use(requireSession(identity));
-  ops.use(async (c, next) => {
-    if (!(await identity.isOperator(c.get('session').user.id))) return fail(c, 'forbidden', 403);
-    c.header('Cache-Control', 'no-store');
-    await next();
-  });
+  ops.use(requireOperator(identity));
 
   /** The target user id and the reason, or an error answer. */
   async function commandInput(c: Context<SessionEnv>) {

@@ -3,6 +3,7 @@ import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { POLL_HEADER, REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import {
   accountFailures,
+  ageEnrollLink,
   ageSessions,
   elapseDelay,
   endReasons,
@@ -12,7 +13,10 @@ import {
   supabaseSessions,
   totpCodes,
 } from '../cores/identity/testing.ts';
-import { browser, enrolledUser, harness, newUser, ORIGIN, signIn } from './auth-testing.ts';
+import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
+import { mailpitMailer } from '../kernel/mail/mailpit.ts';
+import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
@@ -44,6 +48,26 @@ describe('login with mandatory TOTP', () => {
     // No factor to verify until enrollment starts.
     expect((await b.call('POST', '/api/auth/mfa/verify', { code: '123456' })).status).toBe(401);
 
+    // Enrolling needs the link mailed to the user (IDN-D14), which only the owner of the mailbox reads.
+    expect(await b.call('POST', '/api/auth/mfa/enroll')).toMatchObject({ status: 403, body: { error: 'mailbox_proof_required' } });
+    const mail = await h.runJobs(async () => {
+      for (;;) {
+        const found = (await mailsTo(user.email)).find((m) => m.subject === 'Activa la verificación en dos pasos de Mezq');
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    });
+    const linkToken = /\/app\/enroll#token=([A-Za-z0-9_-]{43})/.exec(mail.text)?.[1] as string;
+    // Another user's pending session cannot spend it, and a wrong token proves nothing.
+    const other = await newUser(h);
+    const intruder = browser(h.app);
+    await intruder.call('POST', '/api/auth/login', { email: other.email, password: other.password });
+    expect(await intruder.call('POST', '/api/auth/mfa/proof', { token: linkToken })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    expect(await b.call('POST', '/api/auth/mfa/proof', { token: 'A'.repeat(43) })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(204);
+    // Single use.
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(400);
+
     const enroll = await b.call('POST', '/api/auth/mfa/enroll');
     expect(enroll.status).toBe(200);
     expect(enroll.body?.qrCode).toMatch(/^data:image\/svg\+xml;/);
@@ -60,7 +84,13 @@ describe('login with mandatory TOTP', () => {
     old.cookie = pending;
     expect((await old.call('GET', '/api/auth/session')).status).toBe(401);
     expect(await endReasons(user.id)).toEqual(['rotated']);
-    expect(await actionsOf(user.id)).toEqual(['identity.user.created', 'identity.login.failed', 'identity.mfa.enrolled', 'identity.login.succeeded']);
+    expect(await actionsOf(user.id)).toEqual([
+      'identity.user.created',
+      'identity.mfa.mailbox_verified',
+      'identity.login.failed',
+      'identity.mfa.enrolled',
+      'identity.login.succeeded',
+    ]);
   });
 
   it('sends an enrolled user to TOTP verification, and refuses a code already spent', async () => {
@@ -192,6 +222,68 @@ describe('session lifetime', () => {
   });
 });
 
+describe('the enrollment link (IDN-D14)', () => {
+  const linkIn = async (email: string, skip: string[] = []) => {
+    const mail = await h.runJobs(async () => {
+      for (let tries = 0; tries < 200; tries++) {
+        const found = (await mailsTo(email)).find((m) => m.subject === 'Activa la verificación en dos pasos de Mezq' && !skip.includes(m.id));
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no enrollment mail');
+    });
+    return { id: mail.id, token: /\/app\/enroll#token=([A-Za-z0-9_-]{43})/.exec(mail.text)?.[1] as string };
+  };
+
+  it('stops working when the MFA is reset', async () => {
+    const user = await newUser(h);
+    await browser(h.app).call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    const link = await linkIn(user.email);
+    const actor = { userId: null, name: null, email: null, role: 'operator' };
+    expect(await h.identity.resetMfa(actor, user.id, 'Móvil perdido', { ip: null, requestId: null })).toBe('reset');
+    const again = browser(h.app);
+    expect((await again.call('POST', '/api/auth/login', { email: user.email, password: user.password })).body?.state).toBe('mfa_enroll');
+    expect(await again.call('POST', '/api/auth/mfa/proof', { token: link.token })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+  });
+
+  it('can be asked for again ten minutes after it was sent, which voids it; a sooner request waits', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    const first = await linkIn(user.email);
+    const sooner = await b.call('POST', '/api/auth/mfa/link', {});
+    expect(sooner).toMatchObject({ status: 429, body: { error: 'too_many_attempts' } });
+    expect(Number(sooner.headers.get('retry-after'))).toBeGreaterThan(500);
+    await ageEnrollLink(user.id, 10);
+    expect((await b.call('POST', '/api/auth/mfa/link', {})).status).toBe(202);
+    expect(await b.call('POST', '/api/auth/mfa/proof', { token: first.token })).toMatchObject({ status: 400, body: { error: 'invalid_proof' } });
+    const second = await linkIn(user.email, [first.id]);
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: second.token })).status).toBe(204);
+  });
+  it('waits ten minutes between requested links even before the job mails one, and queues a single job', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    await linkIn(user.email);
+    await ageEnrollLink(user.id, 10);
+    const answers: number[] = [];
+    for (let i = 0; i < 3; i++) answers.push((await b.call('POST', '/api/auth/mfa/link', {})).status);
+    expect(answers).toEqual([202, 429, 429]);
+    expect((await queuedJobs(ENROLL_MAIL_JOB, user.id)).filter((key) => key.includes(':requested:'))).toHaveLength(1);
+  });
+  it('is not replaced while it is live: another mail job mints and sends nothing', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    const link = await linkIn(user.email);
+    // A second job for the user, as a sign-in in a later window would queue.
+    const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
+    const job = { id: crypto.randomUUID(), kind: ENROLL_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, token: crypto.randomUUID() };
+    await handlers[ENROLL_MAIL_JOB]?.(job, new AbortController().signal);
+    expect((await mailsTo(user.email)).filter((m) => m.subject === 'Activa la verificación en dos pasos de Mezq')).toHaveLength(1);
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: link.token })).status).toBe(204);
+  });
+});
 describe('password change', () => {
   it('needs the current password and a TOTP code, and ends every session of the user', async () => {
     const user = await enrolledUser(h);
@@ -212,6 +304,8 @@ describe('password change', () => {
     expect(await accountFailures(user.email)).toBe(0);
     const b = browser(h.app);
     expect((await b.call('POST', '/api/auth/login', { email: user.email, password: user.password })).status).toBe(401);
+    // That refusal is the email's second: the next attempt waits a second unless the delay has passed.
+    await elapseDelay(user.email);
     expect((await b.call('POST', '/api/auth/login', { email: user.email, password: newPassword })).body?.state).toBe('mfa_verify');
     expect((await platformEventsAbout(user.id)).map((e) => e.action)).toContain('identity.password.changed');
     // Three TOTP codes for one user may wait for the next 30-second step.

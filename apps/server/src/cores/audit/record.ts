@@ -30,6 +30,11 @@ export interface AuditEvent {
   ip?: string | null;
   /** The platform event this organization event copies. */
   sourceEventId?: string | null;
+  /**
+   * When the action happened, for an event recorded later from a pending row of the acting core
+   * (IDN-D10); by default the server clock now. It is hashed like every other field.
+   */
+  occurredAt?: Date;
 }
 
 export interface RecordedEvent {
@@ -62,6 +67,35 @@ export async function record<DB>(trx: Transaction<DB>, event: AuditEvent): Promi
   if (event.action.reasonRequired && reason === null) {
     throw new AuditError('audit_reason_required', `${event.action.name} requires a reason`);
   }
+  return append(trx, { ...event, action: event.action.name, reason }, event.occurredAt ?? now());
+}
+
+/** An event whose action and reason were already checked: by record(), or when its source was recorded. */
+export type CheckedEvent = Omit<AuditEvent, 'action' | 'reason'> & { action: string; reason: string | null };
+
+/**
+ * Creates the head of `organizationId`'s stream if it is missing and locks it until the caller's
+ * transaction ends (AUD-D2). A writer that lost the race to create the head waits in the insert
+ * until the winner commits; then each writer waits for the current holder.
+ */
+export async function lockHead<DB>(trx: Transaction<DB>, organizationId: string | null): Promise<{ seq: number; hash: string }> {
+  const db = auditView(trx);
+  await db
+    .insertInto('chain_heads')
+    .values({ organization_id: organizationId, seq: 0, hash: GENESIS_HASH })
+    .onConflict((oc) => oc.column('stream_id').doNothing())
+    .execute();
+  const head = await db
+    .selectFrom('chain_heads')
+    .select(['seq', 'hash'])
+    .where('stream_id', '=', streamOf(organizationId))
+    .forUpdate()
+    .executeTakeFirstOrThrow();
+  return { seq: Number(head.seq), hash: head.hash };
+}
+
+/** Chains and inserts a checked event at `occurredAt` (the server clock, or the source's time for a copy). */
+export async function append<DB>(trx: Transaction<DB>, event: CheckedEvent, occurredAt: Date): Promise<RecordedEvent> {
   if (event.ip != null && isIP(event.ip) === 0) throw new AuditError('audit_invalid_event', 'ip must be an IP address');
   const organizationId = uuid(event.organizationId, 'organizationId');
   const streamId = streamOf(organizationId);
@@ -76,36 +110,23 @@ export async function record<DB>(trx: Transaction<DB>, event: AuditEvent): Promi
     session_ref: event.sessionRef ?? null,
     request_id: event.requestId ?? null,
     ip: event.ip ?? null,
-    action: event.action.name,
+    action: event.action,
     object_type: event.object.type,
     object_id: event.object.id,
     old_values: event.oldValues ?? null,
     new_values: event.newValues ?? null,
-    reason,
+    reason: event.reason,
     source_event_id: uuid(event.sourceEventId, 'sourceEventId'),
-    occurred_at: now().toISOString(),
+    occurred_at: occurredAt.toISOString(),
     schema_version: SCHEMA_VERSION,
   };
   // Refuse values that cannot hash (fractions, lone surrogates...) before touching the stream.
   canonicalJson(columns);
 
-  const db = auditView(trx);
-  await db
-    .insertInto('chain_heads')
-    .values({ organization_id: organizationId, seq: 0, hash: GENESIS_HASH })
-    .onConflict((oc) => oc.column('stream_id').doNothing())
-    .execute();
-  // A writer that lost the race to create the head waited in the insert above until the winner
-  // committed; here each writer waits for the current holder of the head (AUD-D2).
-  const head = await db
-    .selectFrom('chain_heads')
-    .select(['seq', 'hash'])
-    .where('stream_id', '=', streamId)
-    .forUpdate()
-    .executeTakeFirstOrThrow();
-
-  const chained: ChainedEvent = { ...columns, stream_id: streamId, seq: Number(head.seq) + 1 };
+  const head = await lockHead(trx, organizationId);
+  const chained: ChainedEvent = { ...columns, stream_id: streamId, seq: head.seq + 1 };
   const hash = chainHash(chained, head.hash);
+  const db = auditView(trx);
   // No RETURNING: it would need read access, which the platform stream does not grant.
   await db
     .insertInto('events')

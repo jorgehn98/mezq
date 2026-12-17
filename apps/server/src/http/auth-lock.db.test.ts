@@ -1,11 +1,15 @@
 import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import { createClient } from '@supabase/supabase-js';
+import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, elapseDelay, makeOperator, openSessions, refusals, userStatus } from '../cores/identity/testing.ts';
+import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
+import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { sha256Hex } from '../kernel/hash.ts';
-import { auth } from '../kernel/testing/db.ts';
-import { browser, enrolledUser, harness, mailsTo, newUser, randomIp, type Browser } from './auth-testing.ts';
+import { createIdentity } from '../cores/identity/index.ts';
+import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, type Browser } from './auth-testing.ts';
 
 const h = harness();
 afterAll(() => h.end());
@@ -135,19 +139,46 @@ describe('the operator', () => {
     expect((await operator.browser.call('POST', path, { reason: '   ' })).status).toBe(400);
     expect((await operator.browser.call('POST', `/api/ops/identity/users/${crypto.randomUUID()}/unlock`, { reason: 'x' })).status).toBe(404);
     expect(await operator.browser.call('POST', path, { reason: 'Llamada verificada del usuario' })).toMatchObject({ status: 200, body: { status: 'unlocked' } });
-    expect(await operator.browser.call('POST', path, { reason: 'otra vez' })).toMatchObject({ status: 200, body: { status: 'not_locked' } });
+    // The unlock queued identity.sync_ban, which holds the account while any test's worker runs it (409).
+    let again = await operator.browser.call('POST', path, { reason: 'otra vez' });
+    for (let tries = 0; again.status === 409 && tries < 50; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      again = await operator.browser.call('POST', path, { reason: 'otra vez' });
+    }
+    expect(again).toMatchObject({ status: 200, body: { status: 'not_locked' } });
 
     expect(await userStatus(user.id)).toBe('active');
     expect(await banned(user.id)).toBe(false);
     expect(await accountFailures(user.email)).toBe(0);
-    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({
+    // The platform event is recorded by identity.pending_events (IDN-D10).
+    const unlocked = await h.runJobs(async () => {
+      for (let tries = 0; tries < 200; tries++) {
+        const found = (await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked');
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no unlock event');
+    });
+    expect(unlocked).toMatchObject({
       action: 'identity.account.unlocked',
       actor_user_id: operator.id,
       actor_role: 'operator',
       reason: 'Llamada verificada del usuario',
+      old_values: { status: 'locked' },
+      new_values: { status: 'active' },
     });
-    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_verify');
-  }, 20_000);
+    // A sync_ban still running in some test's worker holds the account: the login answers the
+    // generic refusal of a busy account (IDN-D12) until it ends.
+    let state: unknown;
+    for (let tries = 0; tries < 30 && state !== 'mfa_verify'; tries++) {
+      if (tries > 0) {
+        await elapseDelay(user.email);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      state = (await login(browser(h.app), user.email, user.password)).body?.state;
+    }
+    expect(state).toBe('mfa_verify');
+  }, 30_000);
 
   it('removes a lost TOTP factor with a reason: every session ends and the next login enrolls again', async () => {
     const user = await enrolledUser(h);
@@ -156,9 +187,69 @@ describe('the operator', () => {
     const path = `/api/ops/identity/users/${user.id}/mfa/reset`;
     expect(await operator.browser.call('POST', path, { reason: 'Móvil perdido, petición del administrador' })).toMatchObject({ status: 200, body: { status: 'reset' } });
     expect((await user.browser.call('GET', '/api/auth/session')).status).toBe(401);
-    expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_enroll');
     expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.mfa.reset', new_values: { factors: 1 }, actor_role: 'operator' });
+    // Knowing the password is not enough to enroll a new factor: that needs the link mailed to the user (IDN-D14).
+    const intruder = browser(h.app);
+    expect((await login(intruder, user.email, user.password)).body?.state).toBe('mfa_enroll');
+    expect(await intruder.call('POST', '/api/auth/mfa/enroll')).toMatchObject({ status: 403, body: { error: 'mailbox_proof_required' } });
   });
+});
+
+describe('an id in capitals', () => {
+  it('is recorded under the account’s own id, as Postgres writes it', async () => {
+    const user = await enrolledUser(h);
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      if (attempt > 1) await elapseDelay(user.email);
+      await login(browser(h.app), user.email, `wrong password ${attempt}`);
+    }
+    const operator = await enrolledUser(h);
+    await makeOperator(operator.id);
+    const path = `/api/ops/identity/users/${user.id.toUpperCase()}/unlock`;
+    let answer = await operator.browser.call('POST', path, { reason: 'Verificado' });
+    for (let tries = 0; answer.status === 409 && tries < 50; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      answer = await operator.browser.call('POST', path, { reason: 'Verificado' });
+    }
+    expect(answer).toMatchObject({ status: 200, body: { status: 'unlocked' } });
+    const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
+    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: operator.id, attempt: 1, token: crypto.randomUUID() }, new AbortController().signal);
+    expect((await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked')).toMatchObject({ object_id: user.id });
+  }, 30_000);
+});
+describe('granting the operator role', () => {
+  it('makes an account an operator once, recorded, and only from a role that may write the operator list', async () => {
+    const ctx = { ip: null, requestId: null };
+    const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 2 });
+    try {
+      // What pnpm ops:grant-operator runs, with the migration owner's connection.
+      const asOwner = createIdentity({ pool: ownerPool, auth, publicOrigin: ORIGIN });
+      const email = `t-${crypto.randomUUID()}@example.test`;
+      const granted = await asOwner.grantOperator({ email, displayName: 'Olga Operadora', locale: 'es' }, ctx);
+      expect(granted.status).toBe('granted');
+      expect(await h.identity.isOperator(granted.userId)).toBe(true);
+      expect(await asOwner.grantOperator({ email: email.toUpperCase(), displayName: 'Olga', locale: 'es' }, ctx)).toEqual({ status: 'already_operator', userId: granted.userId });
+      const actions = (await platformEventsAbout(granted.userId)).map((e) => e.action);
+      expect(actions).toEqual(['identity.user.created', 'identity.password.recovery_requested', 'identity.operator.granted']);
+      // The new operator chooses a password from the recovery mail.
+      expect((await mailsToSoon(email)).subject).toBe('Restablece tu contraseña de Mezq');
+
+      const someone = await enrolledUser(h);
+      await expect(h.identity.grantOperator({ email: someone.email, displayName: 'X', locale: 'es' }, ctx)).rejects.toMatchObject({ code: '42501' });
+      expect(await h.identity.isOperator(someone.id)).toBe(false);
+    } finally {
+      await ownerPool.end();
+    }
+  }, 30_000);
+
+  const mailsToSoon = (email: string) =>
+    h.runJobs(async () => {
+      for (let tries = 0; tries < 100; tries++) {
+        const [mail] = await mailsTo(email);
+        if (mail) return mail;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('no mail');
+    });
 });
 
 describe('the reason of an operator command', () => {
