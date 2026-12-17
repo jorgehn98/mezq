@@ -43,7 +43,8 @@ export async function startClamd(): Promise<() => void> {
   const running = docker('inspect', '--format', '{{.State.Running}} {{index .Config.Labels "mezq.clamd-conf"}}', NAME);
   let stop = () => undefined;
   if (running.out !== `true ${confHash}`) {
-    if (running.ok) docker('rm', '--force', NAME);
+    // Also waits until a container of a previous run, stopped or still being removed, is gone.
+    docker('rm', '--force', NAME);
     const image = /^FROM\s+(\S+)/m.exec(readFileSync(dockerfile, 'utf8'))?.[1];
     if (!image) throw new Error('no FROM in infra/clamav/Dockerfile');
     const started = docker(
@@ -54,7 +55,8 @@ export async function startClamd(): Promise<() => void> {
       image,
     );
     if (!started.ok) throw new Error('could not start the ClamAV container');
-    stop = () => void docker('stop', NAME);
+    // Removed at once and synchronously, so the next run can reuse the name.
+    stop = () => void docker('rm', '--force', NAME);
   }
   // Loading the signatures takes about 20 s.
   for (const deadline = Date.now() + 180_000; Date.now() < deadline; await sleep(1_000)) {
