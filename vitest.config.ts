@@ -21,6 +21,10 @@ export default defineConfig({
       {
         test: { name: 'guardians', include: ['tools/guardians/**/*.test.ts'] },
       },
+      {
+        // Reads apps/web/dist: run after `pnpm build`.
+        test: { name: 'dist', include: ['apps/web/test/**/*.test.ts'] },
+      },
     ],
   },
 });

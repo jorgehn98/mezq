@@ -1,0 +1,162 @@
+# Sistema de diseño de Mezq
+
+Fuente de verdad del diseño de `apps/web`. Si el código y este documento discrepan, se actualizan los dos en el mismo cambio. Los valores viven en un único fichero de tokens (`apps/web/src/styles/tokens.css`); aquí se explica qué significan y cómo se usan.
+
+## 1. Principios
+
+Mezq es soporte a la decisión para QA farmacéutico: lee desviaciones, investigaciones y CAPA ya redactadas y señala huecos, contradicciones y evidencias ausentes. Quien decide y firma es siempre una persona de QA. La interfaz tiene que transmitirlo sin decirlo a gritos.
+
+- **Rigurosa.** Cada dato tiene su origen visible: identificadores, versiones y citas en monoespaciada, siempre cerca de lo que afirman.
+- **Tranquila.** Superficies cálidas y de bajo contraste entre sí, contraste alto en el texto, pocos colores a la vez. Pensada para sesiones largas de revisión.
+- **Inspeccionable.** Densidad informativa sin ruido: filas y separadores antes que tarjetas, jerarquía por tipografía y espacio antes que por color.
+- **La decisión es humana.** Los estados de decisión son explícitos y prominentes. Nada en la interfaz sugiere que Mezq aprueba, cierra o firma.
+- **El color nunca va solo.** Estado, severidad y selección se expresan con texto (y a veces forma); el color solo lo refuerza.
+
+### Evitar
+
+Cruces médicas, píldoras, moléculas, escudos, logos con check, "sparkles" de IA, neón, glassmorphism, degradados genéricos azul/morado de SaaS, fotografía de stock e ilustraciones decorativas. Tampoco lenguaje de aprobación automática ("Mezq valida", "aprobado por IA").
+
+## 2. Marca
+
+El logo es el wordmark en minúsculas `mezq`:
+
+- `m`, `e` y `q` en IBM Plex Sans Medium, un solo color; la `z` en IBM Plex Mono Medium, en latón apagado. Es la única letra diferenciada.
+- No se alteran los contornos, no se recolocan letras a ojo, no se añaden nodos ni se convierte la `z` en molécula o diagrama.
+- Espacio libre: al menos la altura de las mayúsculas alrededor. Ancho mínimo digital: 88 px.
+- En la interfaz se dibuja con `<Wordmark>` (`src/components/wordmark.tsx`), que usa los contornos canónicos: `m e q` toman el color del texto y la `z` el token `--brand`, así sigue al tema.
+- Ficheros canónicos en `apps/web/public/brand/`: `mezq-wordmark-dark.svg` (sobre fondo claro), `mezq-wordmark-light.svg` (sobre fondo oscuro) y `mezq-mark.svg` (la `z`, usada como favicon; no sustituye al wordmark donde cabe).
+- El latón es de marca: la `z`, pequeñas marcas editoriales (guiones, numeración de pasos, etiquetas superiores). Nunca indica estado ni aviso.
+
+## 3. Color
+
+Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` (claro) y `.dark`, y expuestos a Tailwind con el mismo nombre (`bg-background`, `text-muted-foreground`, `bg-warning-surface`...). Ningún componente ni página usa valores de color literales.
+
+| Token | Claro | Oscuro | Uso |
+|---|---|---|---|
+| `background` | `#f6f4ef` hueso | `#0f1614` | Lienzo de página |
+| `foreground` | `#16201e` tinta | `#e9e7e0` | Texto principal |
+| `card` / `popover` | `#fcfbf9` papel | `#151e1c` / `#1b2624` | Paneles, barra lateral, menús |
+| `muted` | `#eeebe4` | `#1b2523` | Pozos, filas de metadatos, esqueletos |
+| `muted-foreground` | `#535e5a` | `#a2aca8` | Texto secundario (sigue siendo AA) |
+| `primary` | `#123b35` petróleo | `#9ccfc2` mineral claro | Acción principal, una por vista |
+| `accent` | `#e3eae7` | `#22302d` | Hover, elemento activo de navegación, opción resaltada |
+| `border` | `#dcd8ce` | `#2b3734` | Separadores y contornos de panel |
+| `input` | `#8f897c` | `#6f7b77` | Contorno de controles (≥3:1 con el lienzo) |
+| `ring` / `link` | `#2c6a61` | `#8fc7ba` | Foco y enlaces |
+| `brand` | `#b4864b` latón | `#c79a5b` | La `z` y marcas editoriales |
+| `brand-foreground` | `#7d5a26` | `#d4a868` | Texto en latón (etiquetas), AA |
+| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón) |
+
+Estados: cada uno tiene texto, superficie y borde (`success`, `warning`, `danger`, `info`, `neutral` + `-surface` y `-border`). Tonos apagados, sin saturación de alarma. Todos los pares de texto superan 4.5:1 en ambos temas (medido: el más bajo es `muted-foreground` sobre `muted`, 5.7:1 en claro).
+
+Uso de estados en el dominio:
+
+| Estado | Ejemplos |
+|---|---|
+| `info` | En revisión, evidencia ausente |
+| `warning` | Hueco, plazo próximo |
+| `danger` | Contradicción, bloqueado, error |
+| `success` | Aceptado, completado |
+| `neutral` | Pendiente de decisión, borrador |
+| `outline` | Metadatos y avisos menores ("Vista previa", "Próximamente") |
+
+## 4. Temas
+
+- Claro y oscuro con el mismo contrato de tokens; nunca se duplica un estilo por tema. La variante `dark:` de Tailwind se activa con la clase `.dark` en `<html>`.
+- La elección explícita se guarda en `localStorage` (`mezq.theme`); sin elección se sigue `prefers-color-scheme` y sus cambios.
+- Un script en `<head>` (`THEME_SCRIPT` en `src/lib/theme.ts`) aplica la clase antes del primer pintado. El servidor lo permite por hash en la CSP, como el resto de scripts en línea.
+- `color-scheme` se fija por tema para que los controles nativos coincidan.
+- El conmutador (`<ThemeToggle>`) es un botón con nombre de acción ("Activar tema oscuro"); el icono se decide por CSS, así es correcto antes de hidratar.
+
+## 5. Tipografía
+
+IBM Plex autoalojada (SIL OFL 1.1; procedencia en `src/styles/fonts/SOURCE.txt`): Sans 400/500/600 y Mono 400/500. Se precargan Sans 400 y 500.
+
+| Clase | Tamaño / interlineado | Uso |
+|---|---|---|
+| `text-xs` | 13/18 | Metadatos, identificadores, etiquetas de estado. Mínimo absoluto. |
+| `text-sm` | 14/22 | Texto por defecto de la app: controles, tablas, descripciones |
+| `text-base` | 16/26 | Prosa de lectura, textos de sección |
+| `text-lg` | 18/28 | Entradillas, títulos de bloque |
+| `text-xl`–`text-2xl` | 21/30 – 26/34 | Títulos de página de la app (`text-2xl`) |
+| `text-3xl` | 32/40 | Títulos de sección pública |
+| `text-4xl`–`text-5xl` | 42/50 – 54/62 | Solo el `h1` de la portada |
+
+- Títulos en peso 500 con `tracking-tight` (o `tracking-tighter` a partir de 4xl); 600 solo para encabezados pequeños de bloque.
+- Monoespaciada para identificadores (`DEV-2026-0142`), citas (`INV-0142 §4.2`), versiones y hashes.
+- `.eyebrow`: etiqueta en mono, mayúsculas, `tracking-label` y color `brand-foreground`, encima de un título. Es el único uso permitido de mayúsculas sostenidas.
+- Mayúscula solo inicial en títulos y botones. Medida de lectura: 55–70 caracteres (`max-w-[34rem]`–`[38rem]`). `text-balance` en títulos.
+
+## 6. Espaciado y retícula
+
+- Escala de 4 px de Tailwind (`--spacing: 0.25rem`); no se inventan medidas sueltas salvo anchos de retícula.
+- **Sitio público:** contenedor `max-w-[75rem]` (1200 px) con `px-5` / `sm:px-8`; retícula de 12 columnas desde `lg` (1024 px) que colapsa a una columna, nunca se estrecha. Secciones `py-20` y `lg:py-28`, separadas por un filete.
+- **App:** barra lateral de `16rem` desde `lg`; barra superior `h-14`; contenido `max-w-[72rem]` con `px-4 / sm:px-6 / lg:px-8` y `py-8 / lg:py-10`. En móvil la barra lateral se convierte en cabecera + navegación horizontal.
+- Cada página de la app empieza con un único `h1` y una línea que dice qué contiene, separados del contenido por un filete.
+
+## 7. Forma y elevación
+
+- Radios: `rounded-sm` 4 px (chips de estado), `rounded-md` 6 px (controles), `rounded-lg` 8 px (paneles), `rounded-xl` 10 px (superficies grandes). Nada de píldoras salvo avatares.
+- Bordes y superficies tonales antes que sombras. `shadow-overlay` es la única sombra: menús, diálogos y una única vista previa dominante.
+- No se anidan tarjetas: dentro de un panel se usan filas y separadores.
+
+## 8. Componentes
+
+Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/web/src/components/ui` y adaptada a estos tokens. Solo existen los que se usan.
+
+| Componente | Dónde | Reglas |
+|---|---|---|
+| `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. |
+| `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
+| `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. |
+| `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
+| `Wordmark` | `components/wordmark.tsx` | El logo; ver §2. |
+| `ThemeToggle` | `components/theme-toggle.tsx` | Ver §4. |
+| `SkipLink` | `components/skip-link.tsx` | Primer elemento enfocable de cada página; apunta a `#main`. |
+| `EmptyState` | `components/empty-state.tsx` | Ver §9. |
+| `PageSkeleton` | `components/page-skeleton.tsx` | Carga inicial de la app (`HydrateFallback`). |
+| `StatusPage` | `components/status-page.tsx` | 404 y errores de página. |
+
+Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/web`, comprobar que importa `cn` de `~/lib/utils` (la CLI puede reescribirlo mal e instalar un paquete `cn` que no es el nuestro), quitar `"use client"`, adaptar colores, radios y foco a estos tokens y registrarlo en esta tabla. Sin uso real, no se añade.
+
+## 9. Estados
+
+- **Carga:** esqueleto con la forma del contenido final, dentro de `role="status"` con texto oculto ("Cargando…"). Nada de spinners a pantalla completa. Si la espera supera unos segundos, se dice qué se está haciendo.
+- **Vacío:** `EmptyState` con tres partes: qué falta, por qué o cuándo aparecerá y, si existe, el siguiente paso (un único botón secundario). Tono informativo, nunca de error.
+- **Error de página:** `StatusPage` con código, título claro, qué hacer y una salida ("Reintentar" para errores, "Ir al inicio" para 404). Sin detalles técnicos ni identificadores internos.
+- **Errores en línea** (formularios, acciones): texto `danger` junto al control afectado, con `aria-describedby`; se describe qué pasó y cómo resolverlo.
+- **Estados de dominio:** `Badge` según la tabla de §3. Las decisiones humanas ("Decisión de QA: pendiente") se muestran siempre con etiqueta y valor.
+
+## 10. Movimiento
+
+- Funcional y corto: 120 ms por defecto (`--default-transition-duration`), curva `cubic-bezier(0.2, 0, 0, 1)`; menús con aparición de 100 ms.
+- Nada se anima para decorar. Con `prefers-reduced-motion` las duraciones se anulan globalmente (`app.css`).
+
+## 11. Accesibilidad
+
+- Objetivo WCAG 2.2 AA en ambos temas: texto ≥4.5:1, contornos de control y foco ≥3:1.
+- Foco visible siempre: anillo sólido de 2 px en `ring` con 2 px de separación (componentes) o `outline` equivalente (resto). Nunca `outline: none` sin sustituto.
+- Enlace "Saltar al contenido", landmarks (`header`, `nav` con nombre, `main`, `footer`) y un único `h1` por página.
+- `lang` correcto en `<html>` y en los textos en otro idioma (el enlace de cambio de idioma lleva `lang` y `hrefLang`).
+- Navegación activa marcada con `aria-current` y, visualmente, con peso, fondo y una barra; no solo con color.
+- Todo control con nombre accesible; los botones solo-icono llevan `aria-label` y `title`.
+- Objetivos táctiles: 36 px en controles de escritorio, 44 px en llamadas a la acción de página; nunca menos de 24 px.
+- Menús y diálogos de Base UI: navegación por teclado y gestión del foco incluidas; no se sustituyen por `div` con `onClick`.
+
+## 12. Idioma y tono
+
+- Español por defecto (España, tuteo sobrio) e inglés británico (la audiencia es la UE: `organisation`, `judgement`). Los textos viven en `apps/web/src/i18n/es.ts` y `en.ts`; `en` debe tener exactamente la forma de `es` y el compilador lo comprueba. Ningún texto visible va escrito en un componente.
+- En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es una preferencia del usuario (`mezq.locale` hasta que existan cuentas).
+- Frases cortas, verbos concretos, sin exclamaciones ni superlativos. Se describe lo que hace el producto, no lo que promete.
+- Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".
+- Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así).
+- La portada actual es provisional (E0): su texto y las afirmaciones sobre datos en la UE están pendientes de revisión del propietario, y las páginas legales llegan en E6.
+
+## 13. Dónde vive cada cosa
+
+- Tokens (color, tipografía, radios, sombra, movimiento): `apps/web/src/styles/tokens.css`.
+- Fuentes: `apps/web/src/styles/fonts.css` y `fonts/` (con `OFL.txt` y `SOURCE.txt`).
+- Estilos base y utilidades propias (`.eyebrow`): `apps/web/src/styles/app.css`.
+- Componentes: `apps/web/src/components` (`ui/` para los de shadcn).
+- Textos: `apps/web/src/i18n`.
+- Marca: `apps/web/public/brand`.

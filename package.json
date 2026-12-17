@@ -7,18 +7,20 @@
     "node": "24.x"
   },
   "scripts": {
-    "dev": "pnpm --filter @mezq/server dev",
+    "dev": "pnpm --parallel --filter @mezq/server --filter @mezq/web dev",
+    "start": "pnpm --filter @mezq/server start",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present typecheck",
     "test": "vitest run --project unit",
     "test:db": "vitest run --project db",
+    "test:dist": "vitest run --project dist",
     "guardians": "vitest run --project guardians",
     "db:start": "node scripts/db.mjs start",
     "db:reset": "node scripts/db.mjs reset",
     "db:types": "node scripts/db.mjs types",
     "db:types:check": "node scripts/db.mjs types:check",
     "build": "pnpm -r --if-present build",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm guardians && pnpm db:types:check && pnpm test:db && pnpm build"
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm guardians && pnpm db:types:check && pnpm test:db && pnpm build && pnpm test:dist"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
