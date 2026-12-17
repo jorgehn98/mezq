@@ -36,7 +36,7 @@ import {
   type Period,
 } from '../audit/index.ts';
 import { reasonText } from '@mezq/contracts/auth';
-import { ACCESS_EVENT_JOB, lockOperatorRole, userIdByEmail, userNames, userProfiles, type RequestContext } from '../identity/index.ts';
+import { ACCESS_EVENT_JOB, lockOperatorRole, userAccounts, userIdByEmail, userProfiles, type RequestContext } from '../identity/index.ts';
 import { actions } from './actions.ts';
 import { invitationMail, lockNoticeMail } from './mail.ts';
 
@@ -369,7 +369,7 @@ export function createOrganizations(options: OrganizationsOptions) {
         .where('status', '=', 'active')
         .where(sql<boolean>`'org_admin' = any(roles)`)
         .execute();
-      const names = await userNames(ops, admins.map((a) => a.user_id));
+      const names = await userAccounts(ops, admins.map((a) => a.user_id));
       const invitations = await ops
         .selectFrom('invitations')
         .select(['id', 'email', 'roles', 'status', 'expires_at', 'created_at'])
@@ -390,7 +390,7 @@ export function createOrganizations(options: OrganizationsOptions) {
         activeMembers: counts?.members ?? 0,
         activeAdmins: counts?.admins ?? 0,
         admins: [...names.values()]
-          .map((n) => ({ userId: n.id, displayName: n.displayName, email: n.email }))
+          .map((n) => ({ userId: n.id, displayName: n.displayName, email: n.email, accountStatus: n.status }))
           .sort((a, b) => (a.email < b.email ? -1 : 1)),
         invitations: invitations.map((i) => ({
           id: i.id,

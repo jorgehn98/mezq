@@ -185,7 +185,8 @@ export type OperatorOrganization = {
 };
 
 export type OperatorOrganizationDetail = OperatorOrganization & {
-  admins: { userId: string; displayName: string; email: string }[];
+  /** `accountStatus` tells the operator whether the unlock command applies (IDN-D15). */
+  admins: { userId: string; displayName: string; email: string; accountStatus: MemberView['accountStatus'] }[];
   invitations: { id: string; email: string; roles: Role[]; status: InvitationStatus; expiresAt: string | null; createdAt: string }[];
 };
 

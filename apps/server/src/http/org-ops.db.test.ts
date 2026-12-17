@@ -7,7 +7,7 @@ import { holdAccount, lockWaiters } from '../cores/identity/testing.ts';
 import { addPendingInvitation, ageInvitation, invitationRow, organizationState } from '../cores/organizations/testing.ts';
 import { auth, urls } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, ORIGIN, PASSWORD } from './auth-testing.ts';
-import { acceptAsNewUser, invitationTokenFor, newEmail, newSlug, operator, organizationWithAdmin, pendingOrganization } from './org-testing.ts';
+import { acceptAsNewUser, invitationTokenFor, lockAccount, newEmail, newSlug, operator, organizationWithAdmin, pendingOrganization } from './org-testing.ts';
 
 // The operator console and the invitation flow over HTTP, on the local stack (SC-05).
 
@@ -70,7 +70,7 @@ describe('the operator console', () => {
     expect(events[2]?.new_values).toMatchObject({ user_id: admin.id, roles: ['org_admin'], status: 'active' });
   }, 60_000);
 
-  it('answers with organization metadata and users’ names and emails only', async () => {
+  it('answers with organization metadata and users’ names, emails and account status only', async () => {
     const op = await operator(h);
     const { id } = await organizationWithAdmin(h, op);
     const listed = await op.browser.call('GET', '/api/ops/organizations?limit=200');
@@ -79,10 +79,18 @@ describe('the operator console', () => {
     }
     const detail = (await op.browser.call('GET', `/api/ops/organizations/${id}`)).body as Record<string, unknown> & { admins: object[]; invitations: object[] };
     expect(Object.keys(detail).sort()).toEqual(['activeAdmins', 'activeMembers', 'admins', 'createdAt', 'defaultLocale', 'id', 'invitations', 'name', 'slug', 'status']);
-    expect(Object.keys(detail.admins[0] ?? {}).sort()).toEqual(['displayName', 'email', 'userId']);
+    expect(Object.keys(detail.admins[0] ?? {}).sort()).toEqual(['accountStatus', 'displayName', 'email', 'userId']);
     expect(Object.keys(detail.invitations[0] ?? {}).sort()).toEqual(['createdAt', 'email', 'expiresAt', 'id', 'roles', 'status']);
     expect((await op.browser.call('GET', `/api/ops/organizations/${crypto.randomUUID()}`)).status).toBe(404);
   }, 30_000);
+
+  it('tells the operator when an administrator’s account is locked', async () => {
+    const op = await operator(h);
+    const { id, admin } = await organizationWithAdmin(h, op);
+    expect((await op.browser.call('GET', `/api/ops/organizations/${id}`)).body).toMatchObject({ admins: [{ userId: admin.id, accountStatus: 'active' }] });
+    await lockAccount(h, admin);
+    expect((await op.browser.call('GET', `/api/ops/organizations/${id}`)).body).toMatchObject({ admins: [{ userId: admin.id, accountStatus: 'locked' }] });
+  }, 60_000);
 
   it('suspends an organization with a reason, cutting its members off, and reactivates it', async () => {
     const op = await operator(h);
