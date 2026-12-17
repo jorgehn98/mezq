@@ -1,0 +1,131 @@
+// Live check of the AI gateway against OpenRouter's EU API (stage E2, risk 1): that the routing
+// fields are accepted, that `dimensions` reaches the embeddings provider (1024-long vectors) and
+// that every answer's route (provider, model, region) can be verified through /generation.
+//
+//   OPENROUTER_API_KEY=… pnpm ai:smoke [--record]
+//
+// Manual, never in CI, and only with the owner's authorization: it spends real credit (well under
+// one cent) and sends nothing but the synthetic texts below. It runs on the local stack
+// (pnpm db:start) as mezq_app, in the platform scope, after setting the local platform budget to
+// 0.10 USD. With --record it rewrites the fake's fixture with the live answers (vectors emptied).
+// Prints identifiers, routes and costs only. Exit codes: 0 every profile passed, 1 one failed, 2 usage.
+import { writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { AiError, createAi, PROFILES, setMonthlyBudget } from '../apps/server/src/cores/ai/index.ts';
+import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
+import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
+
+const FIXTURE = new URL('../apps/server/src/cores/ai/testing/openrouter-fixture.json', import.meta.url);
+const TEXT = 'Synthetic smoke test: a temperature excursion of 2 °C during 30 minutes in a cold room.';
+
+function fail(message) {
+  console.error(`ai-smoke: ${message}`);
+  process.exit(2);
+}
+
+let options;
+try {
+  ({ values: options } = parseArgs({ options: { record: { type: 'boolean' } } }));
+} catch {
+  fail('usage: pnpm ai:smoke [--record]');
+}
+const apiKey = process.env.OPENROUTER_API_KEY;
+if (!apiKey) fail('set OPENROUTER_API_KEY (live call: only with the owner\'s authorization)');
+
+// The answers, kept for --record. Bodies of synthetic requests only.
+const answers = {};
+async function recordingFetch(input, init) {
+  const response = await fetch(input, init);
+  const path = new URL(input).pathname;
+  if (response.status === 200) answers[path] ??= await response.clone().json().catch(() => undefined);
+  return response;
+}
+
+const pool = createPool(localUrls().app);
+const db = schemaDb(pool, 'ai');
+const ai = createAi({ pool, apiKey, fetch: recordingFetch });
+let failed = false;
+
+async function row(callId) {
+  return db
+    .selectFrom('calls')
+    .select(['status', 'error_code', 'provider', 'model', 'data_region', 'cost_micro_usd', 'prompt_tokens', 'completion_tokens'])
+    .where('id', '=', callId)
+    .executeTakeFirst();
+}
+
+async function check(profileId, run) {
+  try {
+    const { callId, detail } = await run();
+    console.log(`${profileId} ok call=${callId} ${detail} ${JSON.stringify(await row(callId))}`);
+  } catch (error) {
+    failed = true;
+    if (!(error instanceof AiError)) throw error;
+    console.log(`${profileId} ${error.code} call=${error.callId ?? '-'} ${error.callId ? JSON.stringify(await row(error.callId)) : ''}`);
+  }
+}
+
+try {
+  await db.transaction().execute((trx) =>
+    setMonthlyBudget(trx, {
+      organizationId: null,
+      monthlyLimitMicroUsd: 100_000,
+      actor: { userId: null, name: 'ai:smoke', email: null, role: 'system' },
+      reason: 'pnpm ai:smoke on the local stack',
+    }),
+  );
+  for (const profile of Object.values(PROFILES)) {
+    if (profile.kind === 'embedding') {
+      await check(profile.id, async () => {
+        const result = await ai.embed({ organizationId: null, profile: profile.id, purpose: 'document', texts: [TEXT, TEXT.toUpperCase()], consumer: 'ops.smoke' });
+        return { callId: result.callId, detail: `vectors=${result.vectors.length}x${result.vectors[0]?.length}` };
+      });
+    } else {
+      await check(profile.id, async () => {
+        const result = await ai.complete({
+          organizationId: null,
+          profile: profile.id,
+          consumer: 'ops.smoke',
+          promptVersion: 'smoke-1',
+          messages: [
+            { role: 'system', content: 'Answer only with the JSON object requested.' },
+            { role: 'user', content: `Is this a temperature excursion? ${TEXT}` },
+          ],
+          output: { name: 'smoke', schema: { type: 'object', properties: { excursion: { type: 'boolean' } }, required: ['excursion'], additionalProperties: false } },
+          parse: (value) => {
+            if (typeof value?.excursion !== 'boolean') throw new Error('excursion must be a boolean');
+            return value;
+          },
+        });
+        return { callId: result.callId, detail: `excursion=${result.value.excursion}` };
+      });
+    }
+  }
+  if (options.record) {
+    const embeddings = answers['/api/v1/embeddings'];
+    const chatCompletion = answers['/api/v1/chat/completions'];
+    const generation = answers['/api/v1/generation'];
+    if (!embeddings || !chatCompletion || !generation) {
+      console.log('not recorded: some endpoint gave no answer');
+      failed = true;
+    } else {
+      for (const item of embeddings.data ?? []) item.embedding = [];
+      const fixture = {
+        $comment:
+          'Answers of OpenRouter that the fake (fake-openrouter.ts) copies and fills in. `pnpm ai:smoke --record` replaces this file with the live answers to its synthetic requests (vectors emptied, nothing else changed); until it runs, `source` says where the shapes come from.',
+        source: `recorded live by pnpm ai:smoke on ${new Date().toISOString().slice(0, 10)}`,
+        embeddings,
+        chatCompletion,
+        generation,
+      };
+      writeFileSync(FIXTURE, `${JSON.stringify(fixture, null, 2)}\n`);
+      console.log('fixture recorded');
+    }
+  }
+} catch (error) {
+  failed = true;
+  console.error(`ai-smoke: failed${error?.code ? ` (code ${error.code})` : ''}`);
+} finally {
+  await pool.end();
+}
+process.exit(failed ? 1 : 0);
