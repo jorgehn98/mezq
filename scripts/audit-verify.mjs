@@ -57,7 +57,9 @@ try {
     );
   }
   await pool.end();
-  process.exit(reports.some((r) => r.broken) ? 1 : 0);
+  // Not process.exit(): writes to a pipe are asynchronous, so exiting at once cuts a long report
+  // short, and its last line (platform, sorted after every organization id) would go missing.
+  process.exitCode = reports.some((r) => r.broken) ? 1 : 0;
 } catch (error) {
   await pool?.end().catch(() => undefined);
   // Only our own messages and database error codes: anything else could quote a URL or a value.

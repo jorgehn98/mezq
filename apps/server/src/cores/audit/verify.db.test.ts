@@ -10,7 +10,7 @@ import { chainedFields, chainHash } from './chain.ts';
 import { record } from './record.ts';
 import type { AuditEvent } from './record.ts';
 import { actor, changed, pools, Rollback, write } from './testing.ts';
-import { assertReadsEveryStream, verifyStream, type StreamReport } from './verify.ts';
+import { assertReadsEveryStream, listStreams, verifyStream, type StreamReport } from './verify.ts';
 
 const { app, owner, end } = pools();
 afterAll(end);
@@ -161,7 +161,8 @@ describe('pnpm audit:verify', () => {
   // point at a real database.
   const env = { MEZQ_AUDIT_VERIFY_DATABASE_URL: assertLocalDatabaseUrl(urls.admin) };
   const run = (...args: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
+    // The local database keeps every stream earlier runs wrote, so --all grows past spawnSync's 1 MiB default.
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024 });
     return { status, stdout, stderr };
   };
 
@@ -187,6 +188,30 @@ describe('pnpm audit:verify', () => {
     expect(all.status).toBe(0);
     expect(all.stdout).toContain(`${org} ok events=2`);
     expect(all.stdout).toMatch(/^platform ok /m);
+  });
+
+  it('prints every stream when the report outgrows a pipe buffer', async () => {
+    // A pipe holds 64 KiB and each line takes about 120 bytes, so 1000 streams overflow it.
+    const known = await owner.transaction().execute((trx) => listStreams(trx));
+    const missing = Math.max(0, 1000 - known.length);
+    for (let i = 0; i < missing; i += 20) {
+      await Promise.all(Array.from({ length: Math.min(20, missing - i) }, () => stream(1)));
+    }
+    await app.transaction().execute((trx) =>
+      record(trx, { organizationId: null, actor: { ...actor, role: 'system' }, action: changed, object: { type: 'session', id: null } }),
+    );
+    // A reader that pauses for 2 s after the first line leaves the pipe full while the script ends: a
+    // script that exits with output still queued loses its tail, one that waits for the pipe is read whole.
+    const slowReader = 'set -o pipefail; "$0" "$1" --all | { IFS= read -r first; sleep 2; printf "%s\\n" "$first"; cat; }';
+    const { status, stdout } = spawnSync('bash', ['-c', slowReader, process.execPath, script], {
+      encoding: 'utf8',
+      env: { ...env, PATH: process.env.PATH },
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    expect(status).toBe(0);
+    expect(stdout.length).toBeGreaterThan(64 * 1024);
+    // platform sorts after every organization id: the last line.
+    expect(stdout).toMatch(/\nplatform ok events=\d+ head=[0-9a-f]{64}\n$/);
   });
 
   it('exits 1 with the first broken event', async () => {
