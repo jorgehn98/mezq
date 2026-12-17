@@ -1,7 +1,9 @@
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { MAX_ZIP_ENTRY_BYTES, openZip, sniff, ZipError, type ZipLimits } from './files.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_NESTING, MAX_ZIP_TOTAL_BYTES, openZip, sniff, ZipError, type ZipLimits } from './files.ts';
 import { buildZip, CENTRAL, headerAt, LOCAL } from './testing/zip.ts';
 
 const limits: ZipLimits = { maxEntries: 10, maxEntryBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
@@ -54,12 +56,12 @@ describe('openZip', () => {
   it('lists and reads stored and deflated entries, with or without a data descriptor', () => {
     const xml = '<w:document>'.padEnd(5000, 'x');
     const zip = openZip(
-      buildZip([{ name: 'word/document.xml', data: xml }, { name: 'mimetype', data: 'text', method: 'store' }, { name: 'docProps/app.xml', data: '<a/>', descriptor: true }]),
+      buildZip([{ name: 'word/document.xml', data: xml }, { name: 'word/styles.xml', data: '<s/>', method: 'store' }, { name: 'docProps/app.xml', data: '<a/>', descriptor: true }]),
       limits,
     );
     expect(zip.entries).toEqual([
       { name: 'word/document.xml', size: 5000 },
-      { name: 'mimetype', size: 4 },
+      { name: 'word/styles.xml', size: 4 },
       { name: 'docProps/app.xml', size: 4 },
     ]);
     expect(zip.read('word/document.xml').toString()).toBe(xml);
@@ -82,18 +84,87 @@ describe('openZip', () => {
     expect(codeOf(() => openZip(buildZip(many), limits))).toBe('zip_too_large');
   });
 
-  it('keeps its entry limit within what clamd scans whole (MaxFileSize)', () => {
+  it('keeps its limits within what clamd scans whole', () => {
     const conf = readFileSync(new URL('../../../../infra/clamav/clamd.conf', import.meta.url), 'utf8');
-    const maxFileSize = Number(/^MaxFileSize (\d+)M$/m.exec(conf)?.[1]) * 1024 * 1024;
-    expect(MAX_ZIP_ENTRY_BYTES).toBeLessThanOrEqual(maxFileSize);
-    expect(() => openZip(two(), { ...limits, maxEntryBytes: MAX_ZIP_ENTRY_BYTES + 1 })).toThrow(TypeError);
+    const mib = (directive: string) => Number(new RegExp(`^${directive} (\\d+)M$`, 'm').exec(conf)?.[1]) * 1024 * 1024;
+    expect(MAX_ZIP_ENTRY_BYTES).toBeLessThanOrEqual(mib('MaxFileSize'));
+    expect(MAX_ZIP_TOTAL_BYTES).toBeLessThanOrEqual(mib('MaxScanSize'));
+    expect(MAX_ZIP_ENTRIES).toBeLessThanOrEqual(Number(/^MaxFiles (\d+)$/m.exec(conf)?.[1]));
+    expect(MAX_ZIP_NESTING).toBeLessThan(Number(/^MaxRecursion (\d+)$/m.exec(conf)?.[1]));
+    for (const above of [{ maxEntryBytes: MAX_ZIP_ENTRY_BYTES + 1 }, { maxTotalBytes: MAX_ZIP_TOTAL_BYTES + 1 }, { maxEntries: MAX_ZIP_ENTRIES + 1 }]) {
+      expect(() => openZip(two(), { ...limits, ...above })).toThrow(TypeError);
+    }
   });
 
-  it.each([
-    ['a ZIP', buildZip([{ name: 'inner.txt', data: 'x' }])],
-    ['an OLE2 file', Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)])],
-  ])('refuses an entry that is itself %s', (_name, inner) => {
-    expect(codeOf(() => openZip(buildZip([entry(), { name: 'word/embeddings/object.bin', data: inner }]), limits))).toBe('zip_nested');
+  // Synthetic OOXML: the parts Word writes, with the first bytes that identify each type.
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
+  const emf = Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(36), Buffer.from(' EMF'), Buffer.alloc(40)]);
+  const ole2 = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)]);
+  const xlsx = () =>
+    buildZip([
+      { name: '[Content_Types].xml', data: '<?xml version="1.0"?><Types/>' },
+      { name: 'xl/workbook.xml', data: '<workbook/>' },
+      { name: 'xl/worksheets/sheet1.xml', data: '<worksheet/>' },
+    ]);
+  const docx = (...extra: { name: string; data: Buffer | string; method?: 'store' }[]) =>
+    buildZip([
+      { name: '[Content_Types].xml', data: '\ufeff<?xml version="1.0"?><Types/>' },
+      { name: 'word/document.xml', data: '<w:document/>' },
+      { name: 'word/', data: '', method: 'store' },
+      ...extra,
+    ]);
+
+  it('accepts a DOCX with a chart, whose workbook it verifies as a nested archive', () => {
+    const open = () => openZip(
+      docx(
+        { name: 'word/charts/chart1.xml', data: '<c:chartSpace/>' },
+        { name: 'word/embeddings/Microsoft_Excel_Worksheet.xlsx', data: xlsx(), method: 'store' },
+        { name: 'word/media/image1.png', data: png },
+        { name: 'word/media/image2.emf', data: emf },
+        { name: 'word/fonts/font1.odttf', data: Buffer.alloc(64, 0x5a) },
+      ),
+      { ...limits, maxEntries: 11 }, // the workbook's 3 entries count with the document's 8
+    );
+    expect(codeOf(open)).toBe('ok');
+    expect(open().entries.map((e) => e.name)).toContain('word/embeddings/Microsoft_Excel_Worksheet.xlsx');
+  });
+
+  it('accepts a DOCX with an embedded OLE2 object, which clamd scans whole', () => {
+    expect(codeOf(() => openZip(docx({ name: 'word/embeddings/oleObject1.bin', data: ole2 }), limits))).toBe('ok');
+  });
+
+  it.each<[string, Buffer]>([
+    ['gzip', Buffer.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0])],
+    ['bzip2', Buffer.from('BZh91AY&SY')],
+    ['xz', Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])],
+    ['7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])],
+    ['RAR', Buffer.from('Rar!\u001a\u0007\u0000')],
+    ['CAB', Buffer.from('MSCF\u0000\u0000\u0000\u0000')],
+    ['a ZIP with bytes before it', Buffer.concat([Buffer.from('MZ'), buildZip([{ name: 'a.xml', data: '<a/>' }])])],
+    ['an unknown binary', Buffer.from([0x00, 0x13, 0x37, 0x42, 0x99])],
+    ['plain text', Buffer.from('not markup')],
+  ])('refuses a part that is %s', (_name, data) => {
+    expect(codeOf(() => openZip(docx({ name: 'word/embeddings/object.bin', data }), limits))).toBe('zip_part_refused');
+  });
+
+  it('refuses archives nested deeper than MAX_ZIP_NESTING', () => {
+    let nested = xlsx();
+    for (let depth = 0; depth < MAX_ZIP_NESTING; depth++) nested = buildZip([{ name: `level${depth}.xlsx`, data: nested, method: 'store' }]);
+    expect(codeOf(() => openZip(docx({ name: 'word/embeddings/deep.zip', data: nested, method: 'store' }), limits))).toBe('zip_nested');
+  });
+
+  it('spends one budget across every nested level', () => {
+    // Each level fits on its own; together they pass maxTotalBytes.
+    const big = '<x/>'.padEnd(700 * 1024, ' ');
+    const inner = buildZip([{ name: 'xl/sheet1.xml', data: big }, { name: 'xl/sheet2.xml', data: big }]);
+    const outer = docx({ name: 'word/document2.xml', data: big }, { name: 'word/embeddings/book.xlsx', data: inner });
+    expect(codeOf(() => openZip(outer, limits))).toBe('zip_too_large');
+  });
+
+  it('applies every structural check to a nested archive', () => {
+    const inner = xlsx();
+    inner.writeUInt16LE(0, headerAt(inner, 0x04034b50) + LOCAL.method); // local method disagrees
+    expect(codeOf(() => openZip(docx({ name: 'word/embeddings/book.xlsx', data: inner, method: 'store' }), limits))).toBe('zip_malformed');
   });
 
   // Each part of an entry must say the same in the central directory and in the local header (or
@@ -185,5 +256,16 @@ describe('openZip', () => {
     patch(bzip2, centralAt(bzip2) + CENTRAL.method, 12, 2);
     patch(bzip2, localAt(bzip2) + LOCAL.method, 12, 2);
     expect(codeOf(() => openZip(bzip2, limits))).toBe('zip_unsupported');
+  });
+});
+
+describe('where openZip runs', () => {
+  it('only inside isolated tasks, since it inflates synchronously', () => {
+    // Lexical and cheap: production modules that import openZip must be isolatedTask modules.
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const callers = readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && file !== join('kernel', 'files.ts'))
+      .filter((file) => /import\s*\{[^}]*\bopenZip\b[^}]*\}\s*from/.test(readFileSync(join(root, file), 'utf8')));
+    for (const file of callers) expect(readFileSync(join(root, file), 'utf8'), file).toMatch(/\bisolatedTask\(/);
   });
 });

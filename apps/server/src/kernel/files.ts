@@ -44,8 +44,10 @@ export type ZipErrorCode =
   | 'zip_encrypted'
   /** More entries, or larger ones, than the limits allow. */
   | 'zip_too_large'
-  /** An entry that is itself an archive or an OLE2 file, whose own members clamd may not scan whole. */
-  | 'zip_nested';
+  /** Archives nested deeper than MAX_ZIP_NESTING. */
+  | 'zip_nested'
+  /** A part of a type outside the allowed list (another compressor, an archive with bytes before it…). */
+  | 'zip_part_refused';
 
 export class ZipError extends Error {
   readonly code: ZipErrorCode;
@@ -58,17 +60,22 @@ export class ZipError extends Error {
 }
 
 /**
- * The largest entry openZip accepts: clamd's MaxFileSize (infra/clamav/clamd.conf). ClamAV trims a
- * larger archive member to that size and scans only its head without alerting, so nothing larger
- * may pass.
+ * The ceilings of ZipLimits, from infra/clamav/clamd.conf, so that clamd scans whole whatever
+ * openZip accepts. MaxFileSize: ClamAV trims a larger archive member and scans only its head
+ * without alerting. MaxScanSize and MaxFiles: the totals across every nested level.
  */
 export const MAX_ZIP_ENTRY_BYTES = 100 * 1024 * 1024;
+export const MAX_ZIP_TOTAL_BYTES = 400 * 1024 * 1024;
+export const MAX_ZIP_ENTRIES = 10_000;
+/** How deep archives may nest inside the uploaded one: a chart's workbook inside a DOCX is 1. */
+export const MAX_ZIP_NESTING = 2;
 
 export interface ZipLimits {
+  /** Entries across every nested level; at most MAX_ZIP_ENTRIES. */
   maxEntries: number;
-  /** Largest uncompressed size of one entry; at most MAX_ZIP_ENTRY_BYTES. */
+  /** Largest uncompressed size of one entry, at any level; at most MAX_ZIP_ENTRY_BYTES. */
   maxEntryBytes: number;
-  /** Largest sum of the uncompressed sizes of every entry. */
+  /** Largest sum of the uncompressed sizes of every entry, at every level; at most MAX_ZIP_TOTAL_BYTES. */
   maxTotalBytes: number;
 }
 
@@ -103,22 +110,67 @@ const MAX32 = 0xffffffff;
 const ENCRYPTED = 0x2041;
 const HAS_DESCRIPTOR = 0x0008;
 const ZIP64_EXTRA = 0x0001;
-const OLE2 = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-const NESTED_ZIP = [0x04034b50, EOCD, DESCRIPTOR];
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+type Part = 'zip' | 'ole2' | 'xml' | 'image' | 'font';
+const starts = (data: Buffer, at: number, bytes: number[]) => data.length >= at + bytes.length && bytes.every((b, i) => data[at + i] === b);
+const PART_TYPES: [Part, (data: Buffer, name: string) => boolean][] = [
+  // An archive counts only with its first local header at byte 0; one with bytes before is refused.
+  ['zip', (d) => starts(d, 0, [0x50, 0x4b, 0x03, 0x04])],
+  ['ole2', (d) => starts(d, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])],
+  // UTF-8 XML: an optional byte order mark and white space, then '<'.
+  ['xml', (d) => /^(?:\xef\xbb\xbf)?[ \t\r\n]*</.test(d.subarray(0, 64).toString('latin1'))],
+  ['image', (d) => starts(d, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], // PNG
+  ['image', (d) => starts(d, 0, [0xff, 0xd8, 0xff])], // JPEG
+  ['image', (d) => starts(d, 0, [0x47, 0x49, 0x46, 0x38])], // GIF
+  ['image', (d) => starts(d, 0, [1, 0, 0, 0]) && starts(d, 40, [0x20, 0x45, 0x4d, 0x46])], // EMF
+  ['image', (d) => starts(d, 0, [0xd7, 0xcd, 0xc6, 0x9a]) || starts(d, 0, [1, 0, 9, 0]) || starts(d, 0, [2, 0, 9, 0])], // WMF
+  ['font', (d) => starts(d, 0, [0, 1, 0, 0]) || starts(d, 0, [0x4f, 0x54, 0x54, 0x4f]) || starts(d, 0, [0x74, 0x74, 0x63, 0x66])], // TrueType, OpenType, collection
+  // Word obfuscates embedded fonts (ECMA-376 Part 2): their first 32 bytes are scrambled.
+  ['font', (_d, name) => name.toLowerCase().endsWith('.odttf')],
+];
+const partOf = (data: Buffer, name: string): Part | undefined => PART_TYPES.find(([, test]) => test(data, name))?.[0];
+
+/** What every level of one openZip call may still use. */
+interface Budget {
+  entries: number;
+  bytes: number;
+}
+
 /**
- * Reads `bytes` as a ZIP archive and verifies all of it before anything reads an entry: one end
- * record, a central directory consumed exactly, and entries laid end to end from the first byte to
- * the directory (no bytes outside them, no overlaps), each agreeing with its local header or data
- * descriptor on name, method, encryption, CRC and sizes. Then every entry is inflated, bounded by
- * its declared size, and checked against its CRC; one that is itself an archive or OLE2 file is
- * refused. Anything ambiguous, ZIP64 or past `limits` is refused too: different parsers must not
- * be able to see different contents.
+ * Reads `bytes` as a ZIP archive (DOCX and other OOXML) and verifies all of it before anything
+ * reads an entry: one end record, a central directory consumed exactly, and entries laid end to end
+ * from the first byte to the directory (no bytes outside them, no overlaps), each agreeing with its
+ * local header or data descriptor on name, method, encryption, CRC and sizes. Then every entry is
+ * inflated, bounded by its declared size, checked against its CRC and sniffed: XML, PNG, JPEG, GIF,
+ * EMF, WMF, fonts, OLE2 (which clamd scans whole, flagging macros) and nested ZIP/OOXML (a chart's
+ * workbook), which is verified the same way down to MAX_ZIP_NESTING with the same budget. Anything
+ * else (another compressor, an archive with bytes before it, an unknown binary), anything ambiguous,
+ * ZIP64 or past `limits` is refused: different parsers must not see different contents, and clamd
+ * must be able to scan every byte whole.
+ *
+ * Inflation is synchronous and can take seconds on a large archive: call it only inside a task of
+ * runIsolated() (isolate.ts), never on the server's event loop.
  */
 export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
-  if (limits.maxEntryBytes > MAX_ZIP_ENTRY_BYTES) throw new TypeError('maxEntryBytes is above MAX_ZIP_ENTRY_BYTES');
-  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (limits.maxEntryBytes > MAX_ZIP_ENTRY_BYTES || limits.maxTotalBytes > MAX_ZIP_TOTAL_BYTES || limits.maxEntries > MAX_ZIP_ENTRIES) {
+    throw new TypeError('ZipLimits above what clamd scans whole');
+  }
+  const budget: Budget = { entries: limits.maxEntries, bytes: limits.maxTotalBytes };
+  const { entries, inflate } = verify(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length), limits.maxEntryBytes, budget, 0);
+  const located = new Map(entries.map((e) => [e.name, e]));
+  return {
+    entries: entries.map(({ name, size }) => ({ name, size })),
+    read(name) {
+      const entry = located.get(name);
+      if (!entry) throw new TypeError('no such entry');
+      return inflate(entry);
+    },
+  };
+}
+
+/** Verifies one archive and the archives nested in it, spending `budget`. */
+function verify(buf: Buffer, maxEntryBytes: number, budget: Budget, depth: number): { entries: Located[]; inflate: (entry: Located) => Buffer } {
   const malformed = () => new ZipError('zip_malformed');
   const u16 = (at: number) => {
     if (at < 0 || at + 2 > buf.length) throw malformed();
@@ -151,12 +203,12 @@ export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
   const directoryOffset = u32(end + 16);
   if (u16(end + 4) !== 0 || u16(end + 6) !== 0 || u16(end + 8) !== count) throw new ZipError('zip_unsupported');
   if (count === MAX16 || directorySize === MAX32 || directoryOffset === MAX32) throw new ZipError('zip_unsupported');
-  if (count > limits.maxEntries) throw new ZipError('zip_too_large');
+  if (count > budget.entries) throw new ZipError('zip_too_large');
+  budget.entries -= count;
   if (directoryOffset + directorySize !== end) throw malformed();
 
   const entries: Located[] = [];
   const names = new Set<string>();
-  let total = 0;
   let at = directoryOffset;
   for (let i = 0; i < count; i++) {
     if (u32(at) !== CENTRAL) throw malformed();
@@ -186,9 +238,8 @@ export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
     const key = name.toLowerCase();
     if (name === '' || names.has(key)) throw malformed();
     names.add(key);
-    if (size > limits.maxEntryBytes) throw new ZipError('zip_too_large');
-    total += size;
-    if (total > limits.maxTotalBytes) throw new ZipError('zip_too_large');
+    if (size > maxEntryBytes || size > budget.bytes) throw new ZipError('zip_too_large');
+    budget.bytes -= size;
 
     // The local header says the same as the directory; with a descriptor, its sizes may be zero.
     if (u32(headerOffset) !== LOCAL) throw malformed();
@@ -237,17 +288,15 @@ export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
     return out;
   };
   for (const entry of entries) {
-    const head = inflate(entry).subarray(0, 8);
-    if ((head.length >= 4 && NESTED_ZIP.includes(head.readUInt32LE(0))) || head.equals(OLE2)) throw new ZipError('zip_nested');
+    // Empty entries: folders, and parts with nothing in them.
+    if (entry.size === 0) continue;
+    const data = inflate(entry);
+    const part = partOf(data, entry.name);
+    if (part === undefined) throw new ZipError('zip_part_refused');
+    if (part === 'zip') {
+      if (depth >= MAX_ZIP_NESTING) throw new ZipError('zip_nested');
+      verify(data, maxEntryBytes, budget, depth + 1);
+    }
   }
-
-  const located = new Map(entries.map((e) => [e.name, e]));
-  return {
-    entries: entries.map(({ name, size }) => ({ name, size })),
-    read(name) {
-      const entry = located.get(name);
-      if (!entry) throw new TypeError('no such entry');
-      return inflate(entry);
-    },
-  };
+  return { entries, inflate };
 }
