@@ -8,6 +8,7 @@ import { Input } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
+import { announceSessionChange } from '../session.ts';
 import { passwordFits, validate } from '../forms.ts';
 import { AuthPage } from './auth-page.tsx';
 import { useLinkFragment } from './link-fragment.ts';
@@ -78,7 +79,11 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
   const t = m.auth.recover;
   const [values, setValues] = useState({ password: '', repeat: '', code: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
-  const confirm = useMutation({ mutationFn: (body: RecoveryConfirmRequest) => api('/api/auth/recovery/confirm', { method: 'POST', body }) });
+  const confirm = useMutation({
+    mutationFn: (body: RecoveryConfirmRequest) => api('/api/auth/recovery/confirm', { method: 'POST', body }),
+    // Every session of the account ended, this browser's cookie too: other tabs must notice now.
+    onSuccess: () => announceSessionChange(),
+  });
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

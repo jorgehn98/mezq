@@ -9,7 +9,7 @@ import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { announceSessionChange, useSession } from '../session.ts';
+import { announceSessionChange, useSession, useSessionChanges } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { TotpField } from './totp-field.tsx';
 import { afterStep, readFlow } from './flow.ts';
@@ -21,6 +21,8 @@ export default function Verify() {
   const flow = readFlow(useLocation().state);
   const queryClient = useQueryClient();
   const session = useSession();
+  // Another tab may finish (or replace) this pending sign-in; this page follows it.
+  useSessionChanges();
   const [code, setCode] = useState('');
   const [invalid, setInvalid] = useState(false);
 

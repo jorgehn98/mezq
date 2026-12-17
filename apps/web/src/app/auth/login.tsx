@@ -29,7 +29,9 @@ export default function Login() {
     onSuccess: ({ state }) => {
       // Another account may have been signed in here: nothing of it stays in the cache.
       queryClient.clear();
-      if (state === 'active') announceSessionChange();
+      // The cookie changed already (the previous session ended), whatever step comes next: other tabs
+      // must stop showing the previous account's data now, not once the TOTP is done.
+      announceSessionChange();
       void navigate(afterStep(state, flow.next), { state: { next: flow.next } });
     },
     onError: () => setValues((v) => ({ ...v, password: '' })),

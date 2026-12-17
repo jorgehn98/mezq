@@ -75,7 +75,9 @@ export default function AppLayout() {
   return (
     <AccountContext value={user}>
       <SkipLink />
-      <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
+      {/* Keyed by account: a sign-in as someone else in another tab remounts every page, so nothing typed
+          for one account (a password, a TOTP code, a reason) is left in a form for the next. */}
+      <div key={user.id} className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card lg:flex">
           <div className="flex h-14 items-center border-b px-5">
             <Link to="/app" aria-label={m.app.nav.myWork} className="-m-1 rounded-sm p-1">
@@ -128,7 +130,7 @@ export default function AppLayout() {
           </main>
         </div>
       </div>
-      <InactivityWarning session={session} signOut={signOut} />
+      <InactivityWarning key={user.id} session={session} signOut={signOut} />
     </AccountContext>
   );
 }

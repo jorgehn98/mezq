@@ -10,7 +10,7 @@ import { fill, useMessages } from '~/i18n';
 import { api, ApiError, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { announceSessionChange, useSession } from '../session.ts';
+import { announceSessionChange, useSession, useSessionChanges } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
 import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
@@ -36,6 +36,8 @@ function EnrollFlow({ token }: { token: string | undefined }) {
   const flow = readFlow(location.state);
 
   const session = useSession();
+  // Another tab may finish (or replace) this pending sign-in; this page follows it.
+  useSessionChanges();
   const [code, setCode] = useState('');
   const [invalidCode, setInvalidCode] = useState(false);
 
