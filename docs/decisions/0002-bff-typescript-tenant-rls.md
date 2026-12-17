@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 0013
 date: 2026-12-17
 decision-makers: [Propietario]
 revisit-if: el pooler de Supabase no admite set_config local o roles propios en la prueba de la etapa 0.

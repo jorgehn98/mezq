@@ -1,5 +1,5 @@
 {
-  "$comment": "Who owns what (docs/decisions/0011). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level, paths and schemas.",
+  "$comment": "Who owns what (docs/decisions/0012). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level, paths and schemas.",
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
   "owners": {

@@ -37,7 +37,7 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La con
 
 ## Propietarios y guardianes
 
-`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0011). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.
+`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0012). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.
 
 ## Base de datos
 
