@@ -1,0 +1,83 @@
+import { z } from 'zod';
+
+// Schemas of the /api/auth and /api/ops/identity routes (decision 0013, docs/decisions/identity.md).
+// The server validates every body with them; the web uses the inferred types.
+
+/** Mezq's password policy (IDN-D6): at least 12 characters, at most 72 bytes (the bcrypt limit of Supabase Auth). */
+export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_MAX_BYTES = 72;
+
+/**
+ * A request carrying this header with value `1` is polling (the session countdown, a status
+ * refresh): it is answered as usual but does not count as activity, so it never extends the session.
+ */
+export const POLL_HEADER = 'x-mezq-poll';
+
+const email = z.string().trim().pipe(z.email().max(254));
+/** Only the length is checked here; the server applies the full policy when a password is set. */
+const anyPassword = z.string().min(1).max(1024);
+const newPassword = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_BYTES);
+const totpCode = z.string().regex(/^\d{6}$/);
+
+export const loginRequest = z.strictObject({ email, password: anyPassword });
+export type LoginRequest = z.infer<typeof loginRequest>;
+
+export const mfaVerifyRequest = z.strictObject({ code: totpCode });
+export type MfaVerifyRequest = z.infer<typeof mfaVerifyRequest>;
+
+export const recoveryRequest = z.strictObject({ email });
+export type RecoveryRequest = z.infer<typeof recoveryRequest>;
+
+/** `token` comes from the fragment of the recovery link; `code` is required when the account has TOTP. */
+export const recoveryConfirmRequest = z.strictObject({
+  token: z.string().regex(/^[0-9a-f]{20,128}$/),
+  password: newPassword,
+  code: totpCode.optional(),
+});
+export type RecoveryConfirmRequest = z.infer<typeof recoveryConfirmRequest>;
+
+export const passwordChangeRequest = z.strictObject({ currentPassword: anyPassword, newPassword, code: totpCode });
+export type PasswordChangeRequest = z.infer<typeof passwordChangeRequest>;
+
+/** Body of the operator's unlock and MFA reset commands: the reason is mandatory and audited. */
+export const reasonRequest = z.strictObject({ reason: z.string().trim().min(1).max(500) });
+export type ReasonRequest = z.infer<typeof reasonRequest>;
+
+/** `mfa_enroll` and `mfa_verify` are pending: only the MFA routes answer them. */
+export type SessionState = 'mfa_enroll' | 'mfa_verify' | 'active';
+
+/** Body of a successful login step. */
+export type AuthStepResponse = { state: SessionState };
+
+/** Body of `POST /api/auth/mfa/enroll`: the QR code as an SVG data URI, and the secret for manual entry. */
+export type MfaEnrollResponse = { qrCode: string; secret: string; uri: string };
+
+/** Body of `GET /api/auth/session`. Times are ISO 8601 UTC. */
+export type SessionResponse = {
+  state: SessionState;
+  user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };
+  /** When the session ends without activity. */
+  idleExpiresAt: string;
+  /** When the session ends regardless of activity. */
+  expiresAt: string;
+};
+
+/** Body of a successful operator command on an account. */
+export type OperatorCommandResponse = { status: 'unlocked' | 'not_locked' | 'reset' };
+
+/**
+ * Error bodies. Login, MFA, recovery and password answers are generic on purpose: they never
+ * say whether an account exists, is locked or which factor failed.
+ */
+export type AuthErrorCode =
+  | 'invalid_request'
+  | 'invalid_credentials'
+  | 'too_many_attempts'
+  | 'invalid_recovery'
+  | 'weak_password'
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'not_found'
+  | 'auth_unavailable'
+  | 'internal';
+export type AuthErrorResponse = { error: AuthErrorCode };

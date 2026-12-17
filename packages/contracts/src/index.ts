@@ -5,3 +5,5 @@ export type HealthResponse = { status: 'ok' };
 export type ReadinessResponse = { status: 'ok' | 'unavailable' };
 
 export * from './locale.ts';
+// The auth schemas carry zod, so they live behind their own entry (`@mezq/contracts/auth`) and stay
+// out of the public pages' bundle.

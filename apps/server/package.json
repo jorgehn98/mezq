@@ -10,6 +10,7 @@
   "dependencies": {
     "@hono/node-server": "2.1.13",
     "@mezq/contracts": "workspace:*",
+    "@supabase/supabase-js": "2.120.1",
     "hono": "5.0.3",
     "kysely": "0.29.10",
     "pg": "8.23.1"

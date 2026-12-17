@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import pg from 'pg';
 import type { DB as AuditDB } from '../../kernel/db/types/audit.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -39,3 +40,27 @@ export function write(
 
 /** Thrown to roll back a transaction on purpose. */
 export class Rollback extends Error {}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The platform events whose actor or object is the UUID `id` (or, for any other value, that carry
+ * it as `email_hash`), oldest first, read as the owner: the application cannot read the platform
+ * stream (AUD-D3). For the tests of cores that record access events.
+ */
+export async function platformEventsAbout(id: string) {
+  const owner = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  try {
+    return await schemaDb<AuditDB>(owner, 'audit')
+      .selectFrom('events')
+      .select(['action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'new_values', 'reason', 'ip', 'session_ref'])
+      .where('stream_id', '=', 'platform')
+      .where((w) =>
+        UUID.test(id) ? w.or([w('actor_user_id', '=', id), w('object_id', '=', id)]) : w(sql<string>`new_values ->> 'email_hash'`, '=', id),
+      )
+      .orderBy('seq')
+      .execute();
+  } finally {
+    await owner.end();
+  }
+}

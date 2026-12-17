@@ -71,6 +71,43 @@
         }
       }
     },
+    "identity": {
+      "kind": "core",
+      "level": 2,
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator.",
+      "paths": ["apps/server/src/cores/identity"],
+      "schemas": ["identity"],
+      "grants": {
+        "mezq_app": {
+          "schema identity": ["usage"],
+          "identity.users": ["select", "insert", "update"],
+          "identity.sessions": ["select", "insert", "update"],
+          "identity.login_guards": ["select", "insert", "update"],
+          "identity.totp_uses": ["select", "insert", "update"],
+          "identity.platform_operators": ["select"]
+        }
+      },
+      "policies": {
+        "identity.totp_uses": {
+          "totp_uses_self": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "identity.platform_operators": {
+          "platform_operators_self": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+            "check": null
+          }
+        }
+      }
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",
