@@ -23,6 +23,7 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 | `MEZQ_CLIENT_IP_HEADER` | `x-real-ip`: la cabecera con la IP del cliente que el borde de Railway sobrescribe. La usan las guardas de login y el reenvío a Auth (IDN-D1, IDN-D5). |
 | `SUPABASE_URL` | URL del proyecto (`https://<project-ref>.supabase.co`). |
 | `SUPABASE_SECRET_KEY` | Una clave secreta (`sb_secret_…`) del proyecto. Solo la usa el core `identity` y nunca se registra en logs. |
+| `MEZQ_LOGIN_FLOOR_MS` | Duración mínima, en milisegundos enteros (0 a 10000), de una negativa del login, para que una respuesta sin llamar a Auth no sea más rápida que una con Auth. Por defecto 400; con un valor no válido el servidor no arranca. **Pendiente (E7):** medir el p95 de Auth alojado (`/token` y MFA) y fijarlo por encima ([IDN-D5](../decisions/identity.md)). |
 | `MEZQ_MAIL_FROM` | Remitente de los correos, en un dominio verificado en Scaleway Transactional Email. |
 | `SCW_SECRET_KEY`, `SCW_PROJECT_ID` | Credenciales de Scaleway Transactional Email (decisión 0009). |
 
