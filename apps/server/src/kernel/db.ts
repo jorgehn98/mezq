@@ -1,9 +1,16 @@
 import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 
-/** The process-wide pool for the `mezq_app` role. Close it with `pool.end()`. */
-export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString });
+/**
+ * The process-wide pool for the `mezq_app` role. Close it with `pool.end()`. A database that
+ * accepts connections but never answers fails a connection attempt after 5 s instead of holding a
+ * pool slot, and the waiters queued behind it, forever.
+ */
+export function createPool(
+  connectionString: string,
+  options: Pick<pg.PoolConfig, 'connectionTimeoutMillis'> = {},
+): pg.Pool {
+  return new pg.Pool({ connectionString, connectionTimeoutMillis: 5_000, ...options });
 }
 
 /**

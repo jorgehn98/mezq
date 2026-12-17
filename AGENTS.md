@@ -8,19 +8,28 @@ Mezq is a multi-tenant decision-support SaaS for EU pharmaceutical QA. It review
 
 Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 
-- `pnpm dev`: server on port 3000 (`PORT` overrides it).
+- `pnpm dev`: web (Vite) on http://localhost:5173 with `/api` forwarded to the server on port 3000 (`PORT` overrides it).
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
+- `pnpm start`: serves the build (web and API, one origin) on port 3000; `pnpm test:dist` checks that build (no /app code on the public pages, no secrets).
 - `pnpm db:start` (idempotent, keeps data) and `pnpm db:reset` (rebuilds only the local database) manage the local Supabase stack; `pnpm test:db` and `pnpm db:types:check` need it running.
 - `pnpm db:types` regenerates the committed per-schema Kysely types after a migration.
 - `pnpm guardians`: the boundary checks described below.
-- `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests and build. It must pass before a PR is marked Ready.
+- `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests, build and the build checks. It must pass before a PR is marked Ready.
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.
+
+## Deploy and CI
+
+- Railway services `app` (`Dockerfile`, `railway.json`) and `clamav` (`infra/clamav/`); read [docs/guides/deploy.md](docs/guides/deploy.md) before changing them. Base images and GitHub Actions are pinned by digest or SHA; update the pin and its version comment together.
+- Migrations are an explicit `supabase db push` before deploying, never applied at app start.
+- `.github/workflows/ci.yml` runs `pnpm check` in one job without secrets; do not add jobs or triggers without the owner's approval.
 
 ## Code
 
 - Workspace: `apps/server` (Hono on `@hono/node-server`), `apps/web`, `packages/contracts`.
 - The server runs TypeScript through Node type stripping: only erasable syntax, relative imports with the `.ts` extension.
+- `apps/web`: React Router framework mode with `ssr: false`; `/es` and `/en` are prerendered, `/app` is a SPA. Read [DESIGN.md](DESIGN.md) before any UI change: tokens, components and copy rules live there. UI text goes in the typed catalogs (`apps/web/src/i18n`), never in components.
+- Security headers live only in `apps/server/src/http/security.ts`. The CSP allows inline scripts by hash, computed from the built HTML; never add `'unsafe-inline'` for scripts.
 - Organize by domain (`kernel`, `cores/<core>`, `http` composition). Do not create empty folders.
 
 ## Boundaries

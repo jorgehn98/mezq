@@ -7,7 +7,7 @@ import { urls } from '../testing/db.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ColumnNode, type KyselyPlugin, type RootOperationNode } from 'kysely';
 import { claim, enqueue, heartbeat, type ClaimedJob } from './queue.ts';
-import { JobError, runWorker } from './worker.ts';
+import { JobError, runWorker, type StopOutcome } from './worker.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
 const admin = new pg.Pool({ connectionString: urls.admin });
@@ -215,6 +215,53 @@ describe('runWorker', () => {
     expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
   });
 
+  it('releases the job when stop() gives up on a handler that ignores its signal', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: async () => {
+          started();
+          await finishP;
+        },
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    await startedP;
+    expect(await worker.stop(100)).toBe('released');
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown_timeout', due: true });
+    // The abandoned handler ends later and the worker tries to complete the job: its claim lost the
+    // token, so the release stands.
+    finish();
+    expect(await worker.stop()).toBe('stopped');
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown_timeout', due: true });
+  });
+
+  it('resolves stop(timeoutMs) with stopped when the job in flight finishes in time', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: async () => {
+          started();
+          await sleep(50);
+        },
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    await startedP;
+    expect(await worker.stop(5_000)).toBe('stopped');
+    expect(await jobRow(id)).toMatchObject({ state: 'succeeded' });
+  });
+
   it('aborts the handler once no heartbeat has succeeded for longer than the lease', async () => {
     const kind = newKind();
     await enqueueOne(kind);
@@ -349,7 +396,7 @@ describe('runWorker', () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
     let handled = false;
-    let stopped: Promise<void> | undefined;
+    let stopped: Promise<StopOutcome> | undefined;
     const worker = runWorker(
       kernel.withPlugin(slowHeartbeats(100, () => {
         stopped ??= worker.stop();
@@ -386,7 +433,7 @@ describe('runWorker', () => {
   it('records a definitive failure even when stop() arrives while a heartbeat is in flight', async () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
-    let stopped: Promise<void> | undefined;
+    let stopped: Promise<StopOutcome> | undefined;
     const worker = runWorker(
       kernel.withPlugin(slowHeartbeats(150)),
       {
@@ -404,4 +451,143 @@ describe('runWorker', () => {
     await stopped;
     expect(await jobRow(id)).toEqual({ state: 'failed', last_error_code: 'unsupported_format' });
   });
+  // stop(50) expires while the handler's result waits for a heartbeat that answers 300 ms late.
+  it.each([
+    ['success', () => Promise.resolve(), { state: 'succeeded', last_error_code: null }],
+    [
+      'definitive failure',
+      () => Promise.reject(new JobError('unsupported_format', false)),
+      { state: 'failed', last_error_code: 'unsupported_format' },
+    ],
+  ] as const)('writes a %s that is known before stop(timeoutMs) expires, never releasing it', async (_name, end, row) => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let stopped: Promise<StopOutcome> | undefined;
+    const worker = runWorker(
+      kernel.withPlugin(slowHeartbeats(300)),
+      {
+        [kind]: async () => {
+          await sleep(60); // a heartbeat sent meanwhile answers 300 ms later
+          stopped = new Promise((resolve) => setTimeout(() => resolve(worker.stop(50)), 20));
+          return end();
+        },
+      },
+      { idleMs: 10, leaseMs: 60_000, heartbeatMs: 20, onError: failOnError },
+    );
+    await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: 5_000, interval: 10 });
+    expect(await stopped).toBe('stopped');
+    expect(await jobRow(id)).toEqual(row);
+  });
+
+  it('reports release_lost when another claim owns the job at the deadline', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: async () => {
+          // Another claim took over: this worker's token is stale.
+          await admin.query('update kernel.jobs set claim_token = gen_random_uuid() where id = $1', [id]);
+          started();
+          await finishP; // ignores its signal
+        },
+      },
+      { idleMs: 10, onError: () => undefined },
+    );
+    await startedP;
+    expect(await worker.stop(100)).toBe('release_lost');
+    expect(await jobRow(id)).toMatchObject({ state: 'running', last_error_code: null });
+    finish();
+    await worker.stop();
+  });
+
+  it('reports release_failed and the error when the release cannot be written', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    // release() is the only write that sets both attempts and run_after.
+    const failRelease: KyselyPlugin = {
+      transformQuery: (args) => {
+        const node: RootOperationNode = args.node;
+        const set =
+          node.kind === 'UpdateQueryNode'
+            ? (node.updates ?? []).map((u) => (ColumnNode.is(u.column) ? u.column.column.name : ''))
+            : [];
+        if (set.includes('attempts') && set.includes('run_after')) throw new Error('database unavailable');
+        return args.node;
+      },
+      transformResult: (args) => Promise.resolve(args.result),
+    };
+    const errors: unknown[] = [];
+    const worker = runWorker(
+      kernel.withPlugin(failRelease),
+      {
+        [kind]: async () => {
+          started();
+          await finishP;
+        },
+      },
+      { idleMs: 10, onError: (error) => errors.push(error) },
+    );
+    await startedP;
+    expect(await worker.stop(100)).toBe('release_failed');
+    expect(errors).toHaveLength(1);
+    expect(await jobRow(id)).toMatchObject({ state: 'running' });
+    finish();
+    await worker.stop();
+  });
+  it('stops renewing the lease of an abandoned handler even when its release fails', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    // release() is the only write that sets both attempts and run_after.
+    const failRelease: KyselyPlugin = {
+      transformQuery: (args) => {
+        const node: RootOperationNode = args.node;
+        const set =
+          node.kind === 'UpdateQueryNode'
+            ? (node.updates ?? []).map((u) => (ColumnNode.is(u.column) ? u.column.column.name : ''))
+            : [];
+        if (set.includes('attempts') && set.includes('run_after')) throw new Error('database unavailable');
+        return args.node;
+      },
+      transformResult: (args) => Promise.resolve(args.result),
+    };
+    const worker = runWorker(
+      kernel.withPlugin(failRelease),
+      {
+        [kind]: async () => {
+          started();
+          await finishP; // ignores its signal and stays blocked
+        },
+      },
+      { idleMs: 10, leaseMs: 400, heartbeatMs: 50, onError: () => undefined },
+    );
+    try {
+      await startedP;
+      expect(await worker.stop(100)).toBe('release_failed');
+      // Without heartbeats the 400 ms lease runs out, so another worker could claim the job.
+      await sleep(700);
+      const { rows } = await admin.query<{ expired: boolean }>(
+        'select lease_until < clock_timestamp() as expired from kernel.jobs where id = $1',
+        [id],
+      );
+      expect(rows[0]?.expired).toBe(true);
+    } finally {
+      finish();
+      await worker.stop();
+    }
+  });
 });
+
+

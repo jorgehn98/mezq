@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
@@ -205,6 +205,7 @@ function bindingsOf(source: ts.SourceFile) {
 export function scanFiles(root: string, files: string[]): FileFacts[] {
   const optionsCache = new Map<string, ts.CompilerOptions>();
   const packages = workspacePackages(root);
+  const realRoot = realpathSync(root);
   return files
     .filter((f) => CODE.test(f))
     .map((file) => {
@@ -227,6 +228,26 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
 
       const addImport = (usage: ts.StringLiteralLike) => {
         const specifier = usage.text;
+        // A Vite asset import (`./app.css?url`) names a file, not a module, so TypeScript cannot resolve
+        // it. A relative one is checked here: the file must exist, and its real path (through any
+        // symlink) decides the owner it counts as an import of. A file outside the repository is not
+        // ours to own, so it fails like any unresolved internal import. Through an alias an asset
+        // stays unresolved, so asset imports have to be relative.
+        const asset = /^(\.{1,2}\/[^?]+)\?[\w&=]*$/.exec(specifier);
+        if (asset?.[1]) {
+          let real: string;
+          try {
+            real = realpathSync(join(dirname(abs), asset[1]));
+          } catch {
+            facts.unresolved.push(specifier);
+            return;
+          }
+          const rel = toPosix(relative(realRoot, real));
+          if (rel.startsWith('..') || isAbsolute(rel)) facts.unresolved.push(specifier);
+          else if (rel.split('/').includes('node_modules')) facts.imports.push({ external: true });
+          else facts.imports.push({ external: false, target: rel });
+          return;
+        }
         const mode = ts.getModeForUsageLocation(source, usage, options);
         const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys, undefined, undefined, mode).resolvedModule;
         if (!resolved) {

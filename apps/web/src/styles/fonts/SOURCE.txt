@@ -1,0 +1,5 @@
+IBM Plex
+Source: https://github.com/IBM/plex
+Commit: bf260093582f04622aacc1e9f9ca604d7ccd0c42
+Files: IBM Plex Sans Regular/Medium/SemiBold and IBM Plex Mono Regular/Medium
+License: SIL Open Font License 1.1 (OFL.txt)

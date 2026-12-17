@@ -1,4 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import type pg from 'pg';
+import { schemaDb } from '../db.ts';
+import type { DB as KernelDB } from '../db/types/kernel.ts';
 import {
   claim,
   complete,
@@ -26,6 +29,11 @@ export class JobError extends Error {
 /**
  * `signal` aborts when the lease is lost or may be lost, or when the worker stops. A handler that
  * honours it must throw (not return), so the job is retried or, on shutdown, handed back.
+ *
+ * A handler that ignores it past `stop(timeoutMs)` is abandoned: its job is released and may run
+ * elsewhere, but nothing can stop the handler itself, which may keep running until the process
+ * exits. Its external effects (storage, e-mail, model calls) must therefore be idempotent, and it
+ * cannot count on its own result being recorded.
  */
 export type JobHandler = (job: ClaimedJob, signal: AbortSignal) => Promise<void>;
 
@@ -38,13 +46,41 @@ export interface WorkerOptions {
   onError?: (error: unknown) => void;
 }
 
+/**
+ * How `stop()` ended: `stopped` when nothing was left running and every known result was written;
+ * otherwise the outcome of releasing the job whose handler was still running at the deadline
+ * (`released`; `release_lost` when this claim no longer owned it; `release_failed` when the release
+ * itself failed, and the job then waits for its lease to expire).
+ */
+export type StopOutcome = 'stopped' | 'released' | 'release_lost' | 'release_failed';
+
 export interface Worker {
   /**
    * Stops claiming, aborts the signal of the job in flight and waits for it. A job whose handler
    * throws while stopping goes back to the queue without spending an attempt.
+   *
+   * With `timeoutMs`, a handler still running at the deadline is abandoned and its job released
+   * (code `shutdown_timeout`), so it is due again at once instead of after its lease expires; the
+   * claim's token is gone, so nothing written for it later can land. A handler that already
+   * finished is never released: its result is written, even past the deadline.
    */
-  stop(): Promise<void>;
+  stop(timeoutMs?: number): Promise<StopOutcome>;
 }
+
+/**
+ * One claimed job inside the worker. `starting` until the first heartbeat confirms the lease,
+ * `running` while the handler runs, `persisting` once its result is known, and `abandoned` when
+ * stop() gave up on it and released the job.
+ */
+interface Run {
+  job: ClaimedJob;
+  phase: 'starting' | 'running' | 'persisting' | 'abandoned';
+  /** Ends the heartbeats of the running handler; a no-op until they start. */
+  stopHeartbeats: () => void;
+}
+
+// stop() changes the phase while execute() awaits, which TypeScript's narrowing cannot see.
+const abandoned = (run: Run): boolean => run.phase === 'abandoned';
 
 // Logs a code only: driver messages can quote row values.
 const logError = (error: unknown) => {
@@ -63,8 +99,11 @@ export function runWorker(
   const idleMs = options.idleMs ?? 1_000;
   const onError = options.onError ?? logError;
   const stopping = new AbortController();
+  // The job execute() is working on, for a stop() that gives up waiting on it.
+  let current: Run | undefined;
 
-  async function execute(job: ClaimedJob, handler: JobHandler): Promise<void> {
+  async function execute(run: Run, handler: JobHandler): Promise<void> {
+    const { job } = run;
     // The lease is known to be ours until this local, monotonic deadline: `leaseMs` after sending the
     // last heartbeat the database accepted. Past it, another worker may hold the job.
     let deadline = 0;
@@ -77,7 +116,9 @@ export function runWorker(
     // The lease from claim() may have ended before the worker saw it (a lock wait, a pause): a first
     // heartbeat confirms it. stop() may have arrived meanwhile: then the job goes straight back.
     await renew();
+    if (abandoned(run)) return;
     if (stopping.signal.aborted) {
+      run.phase = 'persisting';
       await release(db, job, 'shutdown');
       return;
     }
@@ -93,9 +134,11 @@ export function runWorker(
       if (performance.now() >= deadline) abortJob();
       else inFlight ??= renew().then((owned) => owned || abortJob(), onError).finally(() => (inFlight = undefined));
     }, heartbeatMs);
+    run.stopHeartbeats = () => clearInterval(beat);
 
     let failure: Failure | undefined;
     let shutdown = false;
+    run.phase = 'running';
     try {
       await handler(job, jobAbort.signal);
     } catch (error) {
@@ -109,6 +152,10 @@ export function runWorker(
       clearInterval(beat);
       stopping.signal.removeEventListener('abort', abortJob);
     }
+    // stop() released the job before this result was known: the late result is dropped.
+    if (abandoned(run)) return;
+    // From here the result is known, and stop() waits for it to be written instead of releasing.
+    run.phase = 'persisting';
     // No heartbeat of this claim may reach the database after its final write.
     await inFlight;
     // A false result means another claim owns the job now; its outcome is the one that counts.
@@ -126,7 +173,13 @@ export function runWorker(
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
-          await execute(job, handler);
+          const run: Run = { job, phase: 'starting', stopHeartbeats: () => undefined };
+          current = run;
+          try {
+            await execute(run, handler);
+          } finally {
+            current = undefined;
+          }
         }
       } catch (error) {
         onError(error);
@@ -136,11 +189,41 @@ export function runWorker(
     }
   }
 
-  const done = loop();
+  const done = loop().then(() => 'stopped' as const);
   return {
-    stop() {
+    async stop(timeoutMs) {
       stopping.abort();
-      return done;
+      if (timeoutMs === undefined) return done;
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<'expired'>((resolve) => {
+        timer = setTimeout(() => resolve('expired'), timeoutMs);
+      });
+      const first = await Promise.race([done, expired]);
+      clearTimeout(timer);
+      if (first !== 'expired') return first;
+      // Decided synchronously with the phase, so a handler that finishes from here on sees
+      // `abandoned` and drops its result. A known result (persisting) is never released.
+      const run = current;
+      if (run?.phase !== 'starting' && run?.phase !== 'running') return done;
+      run.phase = 'abandoned';
+      // Whatever release() returns, this worker no longer renews the lease: if the release fails,
+      // the lease must still run out so another worker can recover the job.
+      run.stopHeartbeats();
+      try {
+        return (await release(db, run.job, 'shutdown_timeout')) ? 'released' : 'release_lost';
+      } catch (error) {
+        onError(error);
+        return 'release_failed';
+      }
     },
   };
+}
+
+/** Starts the worker on the process-wide pool; callers outside the kernel never name its schema. */
+export function startJobWorker(
+  pool: pg.Pool,
+  handlers: Record<string, JobHandler>,
+  options?: WorkerOptions,
+): Worker {
+  return runWorker(schemaDb<KernelDB>(pool, 'kernel'), handlers, options);
 }
