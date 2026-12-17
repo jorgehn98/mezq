@@ -198,7 +198,14 @@ export function runWorker(
               current = undefined;
             }
           }
-          if (typeof entry !== 'function' && !stopping.signal.aborted && (await reconcileFailures(db, kind, entry.onFailure)) > 0) worked = true;
+          // Each kind's reconciliation on its own: a failing one never holds up the next kind.
+          if (typeof entry !== 'function' && !stopping.signal.aborted) {
+            try {
+              if ((await reconcileFailures(db, kind, entry.onFailure, onError)) > 0) worked = true;
+            } catch (error) {
+              onError(error);
+            }
+          }
         }
       } catch (error) {
         onError(error);

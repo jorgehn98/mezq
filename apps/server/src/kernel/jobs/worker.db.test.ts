@@ -670,4 +670,47 @@ describe('runWorker with a failure handler', () => {
     expect(calls).toBe(2);
     expect(errors).toHaveLength(1);
   });
+
+  it('keeps handing on other kinds, and other jobs of the same kind, while one failure handler keeps failing', async () => {
+    const broken = newKind();
+    const healthy = newKind();
+    const fails = async (kind: string) => {
+      const ids: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const { id } = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${i}`, subjectId }));
+        await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unsupported_format' where id = $1", [id]);
+        ids.push(id);
+      }
+      return ids;
+    };
+    const brokenIds = await fails(broken);
+    const healthyIds = await fails(healthy);
+    const tried: string[] = [];
+    const handled: string[] = [];
+    const errors: unknown[] = [];
+    const worker = runWorker(
+      kernel,
+      {
+        // The broken kind comes first, so a pass that stopped at its error would never reach the other.
+        [broken]: { run: () => Promise.resolve(), onFailure: (job) => Promise.reject(new Error(`cannot record ${tried.push(job.id)}`)) },
+        [healthy]: { run: () => Promise.resolve(), onFailure: (job) => Promise.resolve(void handled.push(job.id)) },
+      },
+      { idleMs: 10, onError: (error) => void errors.push(error) },
+    );
+    try {
+      await vi.waitFor(() => expect(handled.sort()).toEqual([...healthyIds].sort()), { timeout: 5_000, interval: 20 });
+    } finally {
+      await worker.stop();
+    }
+    expect(new Set(tried)).toEqual(new Set(brokenIds));
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+    const { rows } = await admin.query<{ handled: boolean; postponed: boolean; attempts: number }>(
+      'select failure_handled_at is not null as handled, failure_retry_after > clock_timestamp() as postponed, failure_attempts as attempts from kernel.jobs where id = any($1)',
+      [brokenIds],
+    );
+    expect(rows).toEqual([
+      { handled: false, postponed: true, attempts: 1 },
+      { handled: false, postponed: true, attempts: 1 },
+    ]);
+  });
 });

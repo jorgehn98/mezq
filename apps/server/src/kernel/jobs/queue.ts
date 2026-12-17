@@ -249,44 +249,61 @@ export interface FailedJob {
  * Hands each job of `kind` that ended failed or dead, and whose failure was not handled yet, to
  * `handle` (the core records the failure on its own records), then marks it handled; at most
  * `limit` per call. The job stays locked while `handle` runs, so two workers never handle it at
- * once. Delivery is at least once: if `handle` throws, or the mark is lost, the job comes back, so
- * `handle` must be idempotent. Returns how many were handled.
+ * once; `handle` must therefore never touch that job's row itself (it would wait on the lock until
+ * lock_timeout). Delivery is at least once, so `handle` must be idempotent. A `handle` that throws
+ * postpones that job alone, with exponential backoff capped at 15 minutes, and its error goes to
+ * `onError`; the other jobs go on. Returns how many were handled.
  */
 export async function reconcileFailures(
   db: KernelDb,
   kind: string,
   handle: (job: FailedJob) => Promise<void>,
+  onError: (error: unknown) => void,
   limit = 20,
 ): Promise<number> {
   let handled = 0;
-  while (handled < limit) {
-    const found = await db.transaction().execute(async (trx) => {
+  for (let tried = 0; tried < limit; tried++) {
+    const outcome = await db.transaction().execute(async (trx) => {
+      // A lock held elsewhere fails this pass instead of stalling the worker.
+      await sql`set local lock_timeout = '5s'`.execute(trx);
       const row = await trx
         .selectFrom('jobs')
-        .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'last_error_code'])
+        .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'last_error_code', 'failure_attempts'])
         .where('kind', '=', kind)
         .where('state', 'in', ['failed', 'dead'])
         .where('failure_handled_at', 'is', null)
+        .where((w) => w.or([w('failure_retry_after', 'is', null), w('failure_retry_after', '<=', clock)]))
         .orderBy('updated_at')
         .orderBy('id')
         .limit(1)
         .forUpdate()
         .skipLocked()
         .executeTakeFirst();
-      if (!row) return false;
-      await handle({
-        id: row.id,
-        kind: row.kind,
-        organizationId: row.organization_id,
-        subjectId: row.subject_id,
-        state: row.state as FailedJob['state'],
-        code: row.last_error_code ?? 'unexpected',
-      });
+      if (!row) return 'none';
+      try {
+        await handle({
+          id: row.id,
+          kind: row.kind,
+          organizationId: row.organization_id,
+          subjectId: row.subject_id,
+          state: row.state as FailedJob['state'],
+          code: row.last_error_code ?? 'unexpected',
+        });
+      } catch (error) {
+        onError(error);
+        const backoffMs = Math.min(1000 * 2 ** row.failure_attempts, 15 * 60 * 1000);
+        await trx
+          .updateTable('jobs')
+          .set((eb) => ({ failure_attempts: eb('failure_attempts', '+', 1), failure_retry_after: clockPlus(backoffMs) }))
+          .where('id', '=', row.id)
+          .execute();
+        return 'postponed';
+      }
       await trx.updateTable('jobs').set({ failure_handled_at: sql`now()` }).where('id', '=', row.id).execute();
-      return true;
+      return 'handled';
     });
-    if (!found) break;
-    handled++;
+    if (outcome === 'none') break;
+    if (outcome === 'handled') handled++;
   }
   return handled;
 }

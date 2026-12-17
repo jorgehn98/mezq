@@ -214,6 +214,10 @@ describe('fail', () => {
 });
 
 describe('reconcileFailures', () => {
+  const failOnError = (error: unknown) => {
+    throw error;
+  };
+
   it('hands each failure to one reconciler at a time, even when several run at once', async () => {
     const kind = newKind();
     for (let i = 0; i < 6; i++) {
@@ -225,11 +229,11 @@ describe('reconcileFailures', () => {
       seen.push(job.id);
       await sleep(30);
     };
-    const counts = await Promise.all([reconcileFailures(kernel, kind, slowly), reconcileFailures(otherKernel, kind, slowly)]);
+    const counts = await Promise.all([reconcileFailures(kernel, kind, slowly, failOnError), reconcileFailures(otherKernel, kind, slowly, failOnError)]);
     expect(counts[0] + counts[1]).toBe(6);
     expect(new Set(seen).size).toBe(6);
     expect(seen).toHaveLength(6);
-    expect(await reconcileFailures(kernel, kind, slowly)).toBe(0);
+    expect(await reconcileFailures(kernel, kind, slowly, failOnError)).toBe(0);
   });
 
   it('leaves jobs that are queued, running or succeeded alone', async () => {
@@ -237,6 +241,6 @@ describe('reconcileFailures', () => {
     for (let i = 0; i < 3; i++) await enqueueOne(kind);
     expect(await complete(kernel, (await claim(kernel, kind, 60_000)) as ClaimedJob)).toBe(true);
     expect(await claim(kernel, kind, 60_000)).toBeDefined(); // running; the third stays queued
-    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')))).toBe(0);
+    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError)).toBe(0);
   });
 });
