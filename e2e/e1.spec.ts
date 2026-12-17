@@ -449,36 +449,67 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await first.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
     await first.getByRole('button', { name: t.auth.signIn.submit }).click();
     await expect(first.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
-    await first.goto(await mailedLink(people.admin.email, '/app/enroll'));
-    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
 
-    let enrollments = 0;
-    second.on('request', (r) => {
-      if (r.url().endsWith('/api/auth/mfa/enroll')) enrollments += 1;
+    // The first tab opens the mailed link and takes the lock; its proof answer is held back.
+    let openProof = () => {};
+    const proofHeld = new Promise<void>((resolve) => {
+      openProof = resolve;
     });
+    await first.route('**/api/auth/mfa/proof', async (route) => {
+      await proofHeld;
+      await route.continue();
+    });
+    const counter = (page: Page, path: string) => {
+      const seen = { count: 0 };
+      page.on('request', (r) => {
+        if (r.url().endsWith(path)) seen.count += 1;
+      });
+      return seen;
+    };
+    const firstEnrollments = counter(first, '/api/auth/mfa/enroll');
+    const firstProofs = counter(first, '/api/auth/mfa/proof');
+    const secondEnrollments = counter(second, '/api/auth/mfa/enroll');
+    const proofAsked = first.waitForRequest((r) => r.url().endsWith('/api/auth/mfa/proof'));
+    await first.goto(await mailedLink(people.admin.email, '/app/enroll'));
+    await proofAsked;
+
+    // A second tab waits for the lock instead of enrolling on opening.
     await second.goto('/app/enroll');
     await expect(second.getByText(t.auth.enroll.otherTab)).toBeVisible();
-    expect(enrollments).toBe(0);
-    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+    expect(secondEnrollments.count).toBe(0);
+    // It takes the lock while the first tab's proof is on its way (and, the mailbox not proved yet,
+    // is asked for the mailed link).
+    await second.getByRole('button', { name: t.auth.enroll.newCode }).click();
+    await expect(second.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
+    await expect(first.getByText(t.auth.enroll.replaced)).toBeVisible();
+    // The proof arrives: the first tab's operation is stale, and it enrolls nothing.
+    const proofAnswered = first.waitForResponse((r) => r.url().endsWith('/api/auth/mfa/proof'));
+    // A stale operation would ask to enroll right after the answer: give it two seconds to (not) do so.
+    const staleEnrollment = first.waitForRequest((r) => r.url().endsWith('/api/auth/mfa/enroll'), { timeout: 2_000 }).then(
+      () => 'asked',
+      () => 'none',
+    );
+    openProof();
+    expect((await proofAnswered).status()).toBe(204);
+    expect(await staleEnrollment).toBe('none');
+    expect(firstEnrollments.count).toBe(0);
+    await first.unroute('**/api/auth/mfa/proof');
 
+    // A new code in the first tab: its token was spent, so only the enrollment is asked for.
+    await first.getByRole('button', { name: t.auth.enroll.newCode }).click();
+    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+    expect(firstProofs.count).toBe(1);
+    expect(firstEnrollments.count).toBe(1);
+
+    // A new code in the second tab drops the QR code and key the first one shows.
+    await second.goto('/app/enroll');
+    await expect(second.getByText(t.auth.enroll.otherTab)).toBeVisible();
     await second.getByRole('button', { name: t.auth.enroll.newCode }).click();
     await expect(second.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
-    // The first tab drops the QR code and key it showed: they no longer work.
     await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toHaveCount(0);
     await expect(first.locator('code')).toHaveCount(0);
     await expect(first.getByText(t.auth.enroll.replaced)).toBeVisible();
     await capture(first, 'enroll-replaced');
-
-    // The first tab proved the mailbox with the link; a new code there does not send its token again.
-    let proofs = 0;
-    first.on('request', (r) => {
-      if (r.url().endsWith('/api/auth/mfa/proof')) proofs += 1;
-    });
-    await first.getByRole('button', { name: t.auth.enroll.newCode }).click();
-    await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
-    expect(proofs).toBe(0);
-    await expect(second.getByRole('img', { name: t.auth.enroll.qrAlt })).toHaveCount(0);
-    await expect(second.getByText(t.auth.enroll.replaced)).toBeVisible();
 
     // Two tabs opened at once: one enrolls, the other offers a new code (the lock, not a race).
     await Promise.all([first.close(), second.close()]);

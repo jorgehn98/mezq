@@ -17,6 +17,9 @@ import { takeEnrollLock } from './enroll-lock.ts';
 import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
 import { TotpField } from './totp-field.tsx';
 
+/** An enrollment whose lock request is no longer the current one: it stops before enrolling. */
+class StaleOperation extends Error {}
+
 /**
  * TOTP enrollment (IDN-D14). The session must first prove it reads the account's mailbox: the
  * invitation already did, or the link mailed at sign-in (`/app/enroll#token=…`) does it here.
@@ -66,7 +69,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
   // the previous unverified factor, so it runs once, and again only on request.
   // Its variable is the lock request it runs for (`operation`).
   const prepare = useMutation<MfaEnrollResponse, Error, number>({
-    mutationFn: async () => {
+    mutationFn: async (id) => {
       const pending = proofToken.current;
       if (pending !== undefined) {
         const proof = validate(mailboxProofRequest, { token: pending });
@@ -75,6 +78,8 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
         proofToken.current = undefined;
         releaseLink('/app/enroll');
         onProved();
+        // Another tab may have taken the lock, or the page left, while the proof was on its way.
+        if (!mounted.current || operation.current !== id) throw new StaleOperation();
       }
       return api<MfaEnrollResponse>('/api/auth/mfa/enroll', { method: 'POST' });
     },
