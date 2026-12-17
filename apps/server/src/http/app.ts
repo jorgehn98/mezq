@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
+import { HTTPException } from 'hono/http-exception';
 import type pg from 'pg';
 import type { Identity } from '../cores/identity/index.ts';
 import { authRoutes } from './auth.ts';
@@ -32,6 +33,7 @@ export function createApp({ web, pool, identity, origins = DEV_ORIGINS, clientIp
   app.use(compress());
   // Driver and library messages can quote values (emails, content): log the error code only.
   app.onError((error, c) => {
+    if (error instanceof HTTPException) return error.getResponse();
     console.error(`request error code=${'code' in error ? String(error.code) : error.name}`);
     const unavailable = 'code' in error && error.code === 'auth_unavailable';
     return c.json({ error: unavailable ? 'auth_unavailable' : 'internal' }, unavailable ? 503 : 500);

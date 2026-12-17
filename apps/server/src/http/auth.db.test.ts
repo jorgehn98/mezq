@@ -106,6 +106,11 @@ describe('CSRF', () => {
     expect(h.authCalls()).toBe(before);
     expect((await login({ origin: ORIGIN })).status).toBe(401);
   });
+
+  it('refuses a body over 16 KiB before reading it', async () => {
+    const big = await browser(h.app).call('POST', '/api/auth/login', { email: 'a@example.test', password: 'x'.repeat(17 * 1024) });
+    expect(big).toMatchObject({ status: 413, body: { error: 'invalid_request' } });
+  });
 });
 describe('session lifetime', () => {
   it('ends an active session after 15 minutes without activity and records it', async () => {

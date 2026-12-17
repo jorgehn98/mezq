@@ -125,12 +125,14 @@ export function createIdentity(options: IdentityOptions) {
    */
   async function refuse(trx: Trx, guards: Guard[], user: UserRow | undefined, email: string, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<Refusal> {
     const at = now();
+    // The account row is locked, so its count cannot move under us. The ban (a call to Auth) goes
+    // before countFailure, which locks the IP row other attempts from the same network share.
+    const locking = user?.status === 'active' && (guards[0] as Guard).failures + 1 >= LOCK_AFTER;
+    if (locking) await auth.setBanned(user.id, true);
     const failures = await countFailure(trx, guards, at);
-    const locking = user?.status === 'active' && failures >= LOCK_AFTER;
     if (locking) {
       await trx.updateTable('users').set({ status: 'locked', updated_at: at }).where('id', '=', user.id).execute();
       await endOpenSessions(trx, user.id, 'revoked', at);
-      await auth.setBanned(user.id, true);
       await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id });
     }
     await audit(trx, ctx, {
@@ -494,7 +496,8 @@ export function createIdentity(options: IdentityOptions) {
     async provisionUser(input: { email: string; password: string; displayName: string; locale: Locale }, ctx: RequestContext) {
       const email = normalizeEmail(input.email);
       const displayName = input.displayName.trim();
-      if (displayName === '' || /[\p{Cc}]/u.test(displayName)) throw new IdentityError('state_conflict', 'invalid display name');
+      // Callers validate input against the contracts; this is the last guard for the mail header.
+      if (displayName === '' || /[\p{Cc}]/u.test(displayName)) throw new TypeError('displayName must be one non-empty line');
       if (!passwordAllowed(input.password)) return { ok: false as const, error: 'weak_password' as const };
       const created = await auth.createUser(email, input.password);
       if ('refused' in created) return { ok: false as const, error: created.refused };
