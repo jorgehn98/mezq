@@ -166,6 +166,20 @@ export const takeLease = (userId: string, expired = false) =>
     return token;
   });
 
+/** Milliseconds the account's lease still has, by the database clock. */
+export const leaseRemainingMs = (userId: string) =>
+  asOwner(async (db) =>
+    Number(
+      (
+        await db
+          .selectFrom('users')
+          .select(sql<string>`extract(epoch from lease_until - clock_timestamp()) * 1000`.as('ms'))
+          .where('id', '=', userId)
+          .executeTakeFirstOrThrow()
+      ).ms,
+    ),
+  );
+
 /** Lets the account lease run out while its holder still works (token unchanged). */
 export const expireLease = (userId: string) =>
   asOwner((db) => db.updateTable('users').set({ lease_until: sql<Date>`now() - interval '1 second'` }).where('id', '=', userId).where('lease_token', 'is not', null).execute());

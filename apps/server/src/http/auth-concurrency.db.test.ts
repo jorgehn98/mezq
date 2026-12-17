@@ -179,6 +179,47 @@ describe('the account lease', () => {
   });
 });
 
+describe('refused re-authentications', () => {
+  const ctx = { ip: null, requestId: null };
+  const lastReauth = async (userId: string) => (await platformEventsAbout(userId)).filter((e) => e.action === 'identity.reauth.failed').at(-1);
+
+  it('records a busy account, without counting a wrong secret', async () => {
+    const user = await enrolledUser(h);
+    await takeLease(user.id);
+    await expect(h.identity.verifyCredentials(user.id, user.password, '123456', ctx)).rejects.toMatchObject({ code: 'state_conflict' });
+    expect(await lastReauth(user.id)).toMatchObject({ new_values: { stage: 'busy' } });
+    expect(await accountFailures(user.email)).toBe(0);
+  });
+
+  it('records an outcome discarded by the lease, without counting a wrong secret', async () => {
+    const slow = slowAuth((path) => path.endsWith('/token'));
+    try {
+      const user = await enrolledUser(h);
+      const check = slow.identity.verifyCredentials(user.id, user.password, await user.code(), ctx);
+      await slow.reached;
+      await takeLease(user.id);
+      slow.open();
+      expect(await check).toEqual({ ok: false, error: 'invalid_credentials' });
+      expect(await lastReauth(user.id)).toMatchObject({ new_values: { stage: 'fenced' } });
+      expect(await accountFailures(user.email)).toBe(0);
+    } finally {
+      await slow.end();
+    }
+  });
+
+  it('records an Auth incident, without counting a wrong secret', async () => {
+    const down = harness({ fault: (path) => (path.endsWith('/token') ? new Response('{}', { status: 503 }) : undefined) });
+    try {
+      const user = await enrolledUser(h);
+      await expect(down.identity.verifyCredentials(user.id, user.password, await user.code(), ctx)).rejects.toMatchObject({ code: 'auth_unavailable' });
+      expect(await lastReauth(user.id)).toMatchObject({ new_values: { stage: 'unavailable' } });
+      expect(await accountFailures(user.email)).toBe(0);
+    } finally {
+      await down.end();
+    }
+  });
+});
+
 describe('locking under concurrency', () => {
   it('counts every refusal from one network, even when they arrive together', async () => {
     const ip = randomIp();

@@ -33,10 +33,12 @@ const MAX_FACTORS = 10;
 const LEASE_MARGIN_MS = 5_000;
 /**
  * Calls to Auth each step makes while it holds the account lease, for its TTL (IDN-D12). `upgrade`
- * is the TOTP challenge, its verification and the token check of getClaims (one JWKS or getUser
- * call); `enroll` lists, deletes up to MAX_FACTORS leftovers and enrolls.
+ * is the TOTP challenge, its verification and the token check of getClaims, which may fetch the
+ * JWKS and, when that yields no key, call getUser too (auth-js fetchJwk); `enroll` lists, deletes
+ * up to MAX_FACTORS leftovers and enrolls. The sessions involved are fresh, so auth-js never
+ * refreshes one on the way.
  */
-const CALLS = { signIn: 1, upgrade: 3, setPassword: 1, setBanned: 1, enroll: MAX_FACTORS + 2, deleteFactors: MAX_FACTORS + 1 } as const;
+const CALLS = { signIn: 1, upgrade: 4, setPassword: 1, setBanned: 1, enroll: MAX_FACTORS + 2, deleteFactors: MAX_FACTORS + 1 } as const;
 /** With the worker's backoff (capped at 15 minutes) this keeps retrying a ban for about half a day. */
 const SYNC_BAN_ATTEMPTS = 60;
 
@@ -350,7 +352,16 @@ export function createIdentity(options: IdentityOptions) {
    */
   async function checkSecrets(lease: Lease, password: string, code: string, ctx: RequestContext): Promise<AuthSession | 'refused'> {
     const { user } = lease;
-    const opened = user.status === 'active' ? await auth.signInWithPassword(user.email, password, ctx.ip) : null;
+    // An Auth incident is a recorded refusal, never a wrong secret.
+    const viaAuth = async <T>(call: () => Promise<T>): Promise<T> => {
+      try {
+        return await call();
+      } catch (error) {
+        await recordRefusal(user, user.email, ctx, 'unavailable', actions.reauthFailed);
+        throw error;
+      }
+    };
+    const opened = user.status === 'active' ? await viaAuth(() => auth.signInWithPassword(user.email, password, ctx.ip)) : null;
     if (opened === 'banned') {
       await recordRefusal(user, user.email, ctx, 'ban_out_of_sync', actions.reauthFailed);
       await scheduleBanSync(db, user.id, String(Math.floor(now().getTime() / 60_000)));
@@ -362,7 +373,7 @@ export function createIdentity(options: IdentityOptions) {
       return 'refused';
     }
     const factor = opened.totpFactorId;
-    const upgraded = factor !== null && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code));
+    const upgraded = factor !== null && (await spendCode(user.id, code)) && (await viaAuth(() => opened.upgrade(factor, code)));
     if (!upgraded) {
       await confirmWrongSecret(lease, ctx, actions.reauthFailed, 'totp');
       await bestEffort('auth_sign_out_failed', ctx, user.id, () => opened.signOut('local'));
@@ -748,7 +759,10 @@ export function createIdentity(options: IdentityOptions) {
             },
             false,
           );
-          if (!revoked) return INVALID;
+          if (!revoked) {
+            await recordRefusal(user, user.email, ctx, 'fenced', actions.reauthFailed);
+            return INVALID;
+          }
           await renew(lease, CALLS.setPassword);
           const changed = await checked.setPassword(newPassword);
           if (changed !== 'ok') return { ok: false, error: changed };
@@ -758,7 +772,10 @@ export function createIdentity(options: IdentityOptions) {
         await db.transaction().execute((trx) => audit(trx, ctx, { actor: actorOf(user), action: actions.passwordChanged, object: { type: 'user', id: user.id } }));
         return { ok: true };
       });
-      if (outcome === 'busy') throw busy();
+      if (outcome === 'busy') {
+        await recordRefusal(user, user.email, ctx, 'busy', actions.reauthFailed);
+        throw busy();
+      }
       if (!outcome.ok && outcome.error === 'invalid_credentials') return refused(started, user.email, ctx);
       return outcome;
     },
@@ -785,10 +802,14 @@ export function createIdentity(options: IdentityOptions) {
           },
           false,
         );
+        if (!settled) await recordRefusal(user, user.email, ctx, 'fenced', actions.reauthFailed);
         await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
         return settled;
       });
-      if (outcome === 'busy') throw busy();
+      if (outcome === 'busy') {
+        await recordRefusal(user, user.email, ctx, 'busy', actions.reauthFailed);
+        throw busy();
+      }
       return outcome ? { ok: true } : refused(started, user.email, ctx);
     },
 
