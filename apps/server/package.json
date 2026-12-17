@@ -1,0 +1,15 @@
+{
+  "name": "@mezq/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.13",
+    "@mezq/contracts": "workspace:*",
+    "hono": "5.0.3"
+  }
+}
