@@ -248,9 +248,10 @@ export interface FailedJob {
 /**
  * Hands each job of `kind` that ended failed or dead, and whose failure was not handled yet, to
  * `handle` (the core records the failure on its own records), then marks it handled; at most
- * `limit` per call. The job stays locked while `handle` runs, so two workers never handle it at
- * once; `handle` must therefore never touch that job's row itself (it would wait on the lock until
- * lock_timeout). Delivery is at least once, so `handle` must be idempotent. A `handle` that throws
+ * `limit` per call. The job's row stays locked by this transaction while `handle` runs, so two
+ * workers never handle it at once. `handle` runs on other connections, so it must never write that
+ * row itself: the write would wait for this transaction, which waits for `handle`. Delivery is at
+ * least once, so `handle` must be idempotent. A `handle` that throws
  * postpones that job alone, with exponential backoff capped at 15 minutes, and its error goes to
  * `onError`; the other jobs go on. Returns how many were handled.
  */
@@ -264,8 +265,6 @@ export async function reconcileFailures(
   let handled = 0;
   for (let tried = 0; tried < limit; tried++) {
     const outcome = await db.transaction().execute(async (trx) => {
-      // A lock held elsewhere fails this pass instead of stalling the worker.
-      await sql`set local lock_timeout = '5s'`.execute(trx);
       const row = await trx
         .selectFrom('jobs')
         .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'last_error_code', 'failure_attempts'])
