@@ -44,9 +44,15 @@ describe("an administrator's unlock", () => {
     const actor = { userId: admin.id, name: 'Admin Prueba', email: admin.email, role: 'org_admin' };
     // An address the audit trail refuses makes the organization's event fail after the unlock.
     const ctx = { ip: 'not-an-ip', requestId: null };
-    await expect(
-      h.organizations.unlockMember(actor, id, member.id, 'Verificado', ctx, (trx) => h.identity.unlockAccountIn(trx, actor, member.id, 'Verificado', ctx)),
-    ).rejects.toMatchObject({ code: 'audit_invalid_event' });
+    // The lock queued identity.sync_ban, which holds the account's lease while a worker of any test
+    // runs it: meanwhile the unlock answers busy (IDN-D12), as unlockMember in org-testing.ts handles.
+    const attempt = () => h.organizations.unlockMember(actor, id, member.id, 'Verificado', ctx, (trx) => h.identity.unlockAccountIn(trx, actor, member.id, 'Verificado', ctx));
+    let outcome = attempt();
+    for (let tries = 0; tries < 50 && (await outcome.catch(() => undefined)) === 'busy'; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      outcome = attempt();
+    }
+    await expect(outcome).rejects.toMatchObject({ code: 'audit_invalid_event' });
     expect(await userStatus(member.id)).toBe('locked');
     expect((await streamEvents(id)).map((e) => e.action)).not.toContain('organizations.membership.account_unlocked');
   }, 60_000);
