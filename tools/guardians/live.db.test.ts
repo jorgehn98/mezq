@@ -69,6 +69,13 @@ const cases: (Violation & { setup: string })[] = [
   { rule: 'live-platform-grant', setup: 'grant create on schema extensions to mezq_app', from: 'mezq_app', to: 'schema extensions create' },
   { rule: 'live-platform-grant', setup: 'grant usage on schema storage to mezq_operator', from: 'mezq_operator', to: 'schema storage usage' },
   {
+    rule: 'live-grantable-privilege',
+    setup: 'grant usage on schema extensions to mezq_app with grant option',
+    from: 'mezq_app',
+    to: 'schema extensions usage',
+  },
+  { rule: 'live-unlisted-extension', setup: 'create extension hstore with schema extensions', from: '-', to: 'hstore' },
+  {
     rule: 'live-default-privilege',
     setup: 'alter default privileges in schema kernel grant select on tables to mezq_operator',
     from: 'mezq_operator',

@@ -3,6 +3,7 @@
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
   "migrator": "postgres",
+  "extensions": ["pg_stat_statements", "pgcrypto", "uuid-ossp", "vector"],
   "owners": {
     "kernel": {
       "kind": "platform",
