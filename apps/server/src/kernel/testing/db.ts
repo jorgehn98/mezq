@@ -1,19 +1,8 @@
 import type { Generated } from 'kysely';
+import { localUrls } from './local-db.ts';
 
-// Connection strings for the local Supabase stack used by the database tests. The defaults are the
-// local-only values that `pnpm db:start` sets; never point these at a hosted project.
-export const urls = {
-  admin: process.env.SUPABASE_DB_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres',
-  app:
-    process.env.MEZQ_APP_DATABASE_URL ??
-    'postgresql://mezq_app:mezq_app_local@127.0.0.1:54322/postgres',
-  appPooler:
-    process.env.MEZQ_APP_POOLER_URL ??
-    'postgresql://mezq_app.pooler-dev:mezq_app_local@127.0.0.1:54329/postgres',
-  operator:
-    process.env.MEZQ_OPERATOR_DATABASE_URL ??
-    'postgresql://mezq_operator:mezq_operator_local@127.0.0.1:54322/postgres',
-};
+/** Connection strings of the local stack for the database tests; any non-local URL aborts the run. */
+export const urls = localUrls();
 
 /** Shape of the test-only `probe.items` table that db-global-setup creates. */
 export interface ProbeDB {

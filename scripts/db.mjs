@@ -1,59 +1,66 @@
-// Local Supabase helpers. Every command targets only the local stack described by
-// supabase/config.jsonc; none of them accepts a remote target.
+// Local Supabase helpers. They only ever target the local stack of supabase/config.jsonc:
+// `supabase start` is local-only, the other CLI calls pass `--local`, and every database URL is
+// checked by assertLocalDatabaseUrl before anything connects.
 //
 //   node scripts/db.mjs start         start the stack and apply pending migrations (keeps data)
 //   node scripts/db.mjs reset         rebuild the local database from migrations (destroys local data)
 //   node scripts/db.mjs types         regenerate the per-schema Kysely types
 //   node scripts/db.mjs types:check   fail if the committed types differ from the database
-import { execFileSync } from 'node:child_process';
+//
+// Credentials never travel in argv or in error messages: SQL with passwords goes through stdin and
+// the codegen URL through the environment, and failures report only the step and exit code.
+import { spawnSync } from 'node:child_process';
+import { localPasswords, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 // Generated types are committed per schema; add a schema here when its core is born.
 const SCHEMAS = ['kernel'];
 const TYPES_DIR = 'apps/server/src/kernel/db/types';
-const ADMIN_URL =
-  process.env.SUPABASE_DB_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
-// Local-only defaults, documented in .env.example. Hosted environments set their own.
-const PASSWORDS = {
-  mezq_app: process.env.MEZQ_APP_DB_PASSWORD ?? 'mezq_app_local',
-  mezq_operator: process.env.MEZQ_OPERATOR_DB_PASSWORD ?? 'mezq_operator_local',
-};
 
-function run(command, args) {
-  execFileSync(command, args, { stdio: 'inherit' });
+class StepError extends Error {}
+
+/** Runs one step. `quiet` discards the child's output, which could echo its stdin. */
+function run(label, command, args, { input, env, quiet = false } = {}) {
+  const result = spawnSync(command, args, {
+    input,
+    env: env ? { ...process.env, ...env } : process.env,
+    stdio: [input === undefined ? 'inherit' : 'pipe', quiet ? 'ignore' : 'inherit', quiet ? 'ignore' : 'inherit'],
+  });
+  if (result.error) throw new StepError(`${label}: could not run ${command}`);
+  if (result.status !== 0) throw new StepError(`${label}: failed with exit code ${result.status ?? 'none'}`);
 }
 
 function setLocalPasswords() {
-  for (const [role, password] of Object.entries(PASSWORDS)) {
-    if (!/^[A-Za-z0-9_]+$/.test(password)) throw new Error(`${role} password must match [A-Za-z0-9_]+`);
-    // `supabase db query` accepts one statement per call. Its output is discarded so the
-    // password is never echoed.
-    execFileSync('supabase', ['db', 'query', `alter role ${role} password '${password}'`], {
-      stdio: 'ignore',
+  for (const [role, password] of Object.entries(localPasswords())) {
+    // One statement per call: `supabase db query` rejects several.
+    run(`set the ${role} password`, 'supabase', ['db', 'query', '--local'], {
+      input: `alter role ${role} password '${password}'`,
+      quiet: true,
     });
   }
 }
 
 function codegen(schema, extra) {
-  run('pnpm', [
+  const { admin } = localUrls();
+  run(`generate ${schema} types`, 'pnpm', [
     'exec',
     'kysely-codegen',
     '--dialect=postgres',
-    `--url=${ADMIN_URL}`,
+    '--url=env(MEZQ_LOCAL_ADMIN_DB_URL)',
     `--include-pattern=${schema}.*`,
     `--default-schema=${schema}`,
     `--out-file=${TYPES_DIR}/${schema}.ts`,
     ...extra,
-  ]);
+  ], { env: { MEZQ_LOCAL_ADMIN_DB_URL: admin } });
 }
 
 const commands = {
   start() {
-    run('supabase', ['start']);
-    run('supabase', ['migration', 'up']);
+    run('start the stack', 'supabase', ['start']);
+    run('apply migrations', 'supabase', ['migration', 'up', '--local']);
     setLocalPasswords();
   },
   reset() {
-    run('supabase', ['db', 'reset']);
+    run('reset the database', 'supabase', ['db', 'reset', '--local']);
     setLocalPasswords();
   },
   types() {
@@ -69,4 +76,12 @@ if (!command) {
   console.error(`usage: node scripts/db.mjs <${Object.keys(commands).join('|')}>`);
   process.exit(2);
 }
-command();
+try {
+  command();
+} catch (error) {
+  // Only our own messages reach the terminal; anything else could quote a credential.
+  console.error(error instanceof StepError || /^refusing|password must match/.test(error?.message ?? '')
+    ? `db.mjs: ${error.message}`
+    : 'db.mjs: unexpected error');
+  process.exit(1);
+}
