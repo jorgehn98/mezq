@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @mezq/server --filter @mezq/web dev",
     "start": "pnpm --filter @mezq/server start",
-    "lint": "eslint .",
+    "lint": "pnpm --filter @mezq/web typegen && eslint .",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present typecheck",
     "test": "vitest run --project unit",
     "test:db": "vitest run --project db",
