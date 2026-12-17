@@ -105,6 +105,7 @@ export default function OperatorOrganization() {
       onDone: (result) => {
         const status = (result as OperatorCommandResponse).status;
         setNotice({ text: status === 'unlocked' ? 'unlocked' : status === 'not_locked' ? 'notLocked' : 'mfaWasReset' });
+        refresh();
       },
     };
   }
@@ -172,14 +173,20 @@ export default function OperatorOrganization() {
             {org.admins.map((admin) => (
               <li key={admin.userId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
                 <span>
-                  <span className="block font-medium">{admin.displayName}</span>
+                  <span className="flex flex-wrap items-center gap-2 font-medium">
+                    {admin.displayName}
+                    {admin.accountStatus !== 'active' && <Badge variant={admin.accountStatus === 'locked' ? 'danger' : 'neutral'}>{m.app.members.accountStatus[admin.accountStatus]}</Badge>}
+                  </span>
                   <span className="block text-xs break-all text-muted-foreground">{admin.email}</span>
                 </span>
                 <span className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" aria-label={`${t.unlock}: ${admin.displayName}`} onClick={() => setPending({ kind: 'unlock', admin })}>
-                    {t.unlock}
-                  </Button>
-                  <Button variant="destructive" size="sm" aria-label={`${t.resetMfa}: ${admin.displayName}`} onClick={() => setPending({ kind: 'resetMfa', admin })}>
+                  {/* Unlocking applies to a locked account only; resetting MFA is the rarer, secondary step. */}
+                  {admin.accountStatus === 'locked' && (
+                    <Button variant="outline" size="sm" aria-label={`${t.unlock}: ${admin.displayName}`} onClick={() => setPending({ kind: 'unlock', admin })}>
+                      {t.unlock}
+                    </Button>
+                  )}
+                  <Button variant="outline" size="sm" aria-label={`${t.resetMfa}: ${admin.displayName}`} onClick={() => setPending({ kind: 'resetMfa', admin })}>
                     {t.resetMfa}
                   </Button>
                 </span>
