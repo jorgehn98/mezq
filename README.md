@@ -13,13 +13,28 @@ El contexto del producto y las decisiones técnicas están en [docs/decisions/](
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev          # API en http://localhost:3000 (GET /api/health)
+pnpm db:start        # Supabase local (Docker); aplica migraciones pendientes sin borrar datos
+pnpm dev             # API en http://localhost:3000 (GET /api/health)
 pnpm lint
 pnpm typecheck
-pnpm test
+pnpm test            # tests unitarios
+pnpm test:db         # tests contra el Postgres local (necesita pnpm db:start)
+pnpm db:types        # regenera los tipos de Kysely por esquema
+pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
+pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
 pnpm build
-pnpm check        # lint + typecheck + test + build
+pnpm check           # lint + typecheck + test + db:types:check + test:db + build
 ```
+
+`supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
+
+## Base de datos
+
+- Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
+- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` solo para esa transacción; sin él, las políticas no devuelven filas. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
+- Las contraseñas locales de esos roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican.
+- El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
+- La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
 
 ## Estructura
 

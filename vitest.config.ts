@@ -2,6 +2,22 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['apps/*/src/**/*.test.ts', 'packages/*/src/**/*.test.ts'],
+    projects: [
+      {
+        test: {
+          name: 'unit',
+          include: ['apps/*/src/**/*.test.ts', 'packages/*/src/**/*.test.ts'],
+          exclude: ['**/*.db.test.ts', '**/node_modules/**'],
+        },
+      },
+      {
+        // Needs the local Supabase stack: `pnpm db:start`.
+        test: {
+          name: 'db',
+          include: ['apps/*/src/**/*.db.test.ts'],
+          globalSetup: ['apps/server/src/kernel/testing/db-global-setup.ts'],
+        },
+      },
+    ],
   },
 });

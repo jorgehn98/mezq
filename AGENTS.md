@@ -10,7 +10,9 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 
 - `pnpm dev`: server on port 3000 (`PORT` overrides it).
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
-- `pnpm check`: the local aggregate of the above. It must pass before a PR is marked Ready.
+- `pnpm db:start` (idempotent, keeps data) and `pnpm db:reset` (rebuilds only the local database) manage the local Supabase stack; `pnpm test:db` and `pnpm db:types:check` need it running.
+- `pnpm db:types` regenerates the committed per-schema Kysely types after a migration.
+- `pnpm check`: lint, typecheck, unit tests, type drift, database tests and build. It must pass before a PR is marked Ready.
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.
 
@@ -21,6 +23,10 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 - Organize by domain (`kernel`, `cores/<core>`, `http` composition). Do not create empty folders.
 
 ## Security
+
+- The server connects as `mezq_app` (no BYPASSRLS). Every query on organization data runs inside `withTenant`; never call `set_config` with `is_local = false`: through the transaction pooler a session-level value reaches other clients.
+- Migrations never grant access on Mezq schemas to `anon` or `authenticated`; the Data API exposes no Mezq schema.
+- Job rows and error codes hold identifiers only.
 
 - Real customer data exists only in production. Development and tests use synthetic data.
 - Secrets live only on the server and in the environment; never commit them. `.env.example` lists names with example values.
