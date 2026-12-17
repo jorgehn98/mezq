@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { POLL_HEADER } from '@mezq/contracts/auth';
 import type { DocumentDetail, VersionView } from '@mezq/contracts/documents';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { DOCUMENTS_BUCKET, EXTRACT_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../cores/documents/testing/fixtures.ts';
@@ -28,6 +28,10 @@ const store: ObjectStore = {
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
+// Every test here uploads, scans with the real clamd and runs the worker: under the full suite's load
+// that takes longer than the default 5 s.
+vi.setConfig({ testTimeout: 60_000 });
+
 // One clamd config object: a test points it away and back to make scans fail and succeed.
 const clamd = { ...localClamd() };
 const h = harness({ jobs: 'organizations', documents: { clamd, store, scanAttempts: 1 } });
@@ -434,7 +438,7 @@ describe('the intent’s time', () => {
     } finally {
       await quick.end();
     }
-  }, 60_000);
+  });
 
   it('fails an open upload when the expiry itself fails for good (onFailure)', async () => {
     const { orgId, slug, reviewer } = await lab();
