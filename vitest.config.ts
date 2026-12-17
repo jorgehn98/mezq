@@ -22,7 +22,8 @@ export default defineConfig({
         test: { name: 'guardians', include: ['tools/guardians/**/*.test.ts'] },
       },
       {
-        // Reads apps/web/dist: run after `pnpm build`.
+        // What the web delivers: the build in apps/web/dist (run after `pnpm build`) and the contrast of
+        // the design tokens.
         test: { name: 'dist', include: ['apps/web/test/**/*.test.ts'] },
       },
     ],

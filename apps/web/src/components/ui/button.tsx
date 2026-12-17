@@ -10,7 +10,7 @@ const buttonVariants = cva(
         // Each variant sets its own border colour, so buttonVariants() works on links without cn().
         default: "border-transparent bg-primary text-primary-foreground hover:bg-primary/90",
         outline:
-          "border-input/70 bg-card hover:bg-accent hover:text-accent-foreground aria-expanded:bg-accent aria-expanded:text-accent-foreground",
+          "border-input bg-card hover:bg-accent hover:text-accent-foreground aria-expanded:bg-accent aria-expanded:text-accent-foreground",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:

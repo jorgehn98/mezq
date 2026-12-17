@@ -106,9 +106,9 @@ Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/we
 
 | Componente | Dónde | Reglas |
 |---|---|---|
-| `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. |
+| `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. El borde de `outline` usa `input` sin transparencia (≥3:1 con el lienzo). |
 | `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
-| `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. |
+| `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. La opción con foco de teclado lleva un contorno sólido `ring` de 2 px por dentro, además del fondo `accent`, que por sí solo no llega a 3:1. |
 | `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
 | `Wordmark` | `components/wordmark.tsx` | El logo; ver §2. |
 | `ThemeToggle` | `components/theme-toggle.tsx` | Ver §4. |
