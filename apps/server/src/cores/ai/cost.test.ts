@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { microUsdFromUsd, monthStart, worstCaseMicroUsd } from './cost.ts';
+import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
 
 describe('AI money in whole micro-USD (AI-D4)', () => {
@@ -28,6 +29,10 @@ describe('AI money in whole micro-USD (AI-D4)', () => {
   it('adds max_tokens of answer at the completion price for a generation', () => {
     // (500 + 16) × 2 200 000 / 1e6 = 1135.2, plus 8192 × 11 000 000 / 1e6 = 90 112: 91 247.2 → 91 248.
     expect(worstCaseMicroUsd(PROFILES['completion-sonnet-5-5'], 500, 1)).toBe(91_248);
+  });
+
+  it('refuses, as an invalid request, a request too large to price exactly', () => {
+    expect(() => worstCaseMicroUsd(PROFILES['completion-sonnet-5-5'], Number.MAX_SAFE_INTEGER, 1)).toThrow(AiError);
   });
 
   it('counts the budget by UTC calendar month', () => {

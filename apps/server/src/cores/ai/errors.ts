@@ -19,6 +19,8 @@ export class AiError extends Error {
     | 'invalid_output'
     /** The profile registered under this id has another hash: profiles change under a new id (AI-D1). */
     | 'profile_mismatch'
+    /** The attempt's row could not be settled: its outcome is not recorded and its reservation stays counted (AI-D3). */
+    | 'record_failed'
     | 'invalid_request';
   readonly callId: string | null;
   constructor(code: AiError['code'], detail: string, callId: string | null = null) {

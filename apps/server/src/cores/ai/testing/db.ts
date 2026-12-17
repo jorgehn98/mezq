@@ -14,8 +14,8 @@ export function aiPools(max = 4) {
 }
 
 /** A gateway on the fake, with no waits between attempts. */
-export function fakeAi(pool: pg.Pool, options: Partial<AiOptions> = {}) {
-  const fake = fakeOpenRouter();
+export function fakeAi(pool: pg.Pool, options: Partial<AiOptions> = {}, fakeOptions: Parameters<typeof fakeOpenRouter>[0] = {}) {
+  const fake = fakeOpenRouter(fakeOptions);
   const ai = createAi({ pool, apiKey: 'sk-or-test', fetch: fake.fetch, retryDelayMs: 0, lookupAttempts: 2, lookupDelayMs: 0, ...options });
   return { fake, ai };
 }
@@ -44,6 +44,7 @@ export interface CallRow {
   input_items: number;
   input_bytes: number;
   output_hash: string | null;
+  generation_id: string | null;
   prompt_version: string | null;
   consumer: string;
 }

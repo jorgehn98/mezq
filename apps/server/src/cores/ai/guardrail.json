@@ -1,5 +1,5 @@
 {
-  "$comment": "The OpenRouter Guardrail assigned to the deployment's API key (decision 0006, AI-D7). pnpm ai:guardrail:verify compares it with the live one: every field below must match exactly, limit_usd must be a positive number (the owner sets the monthly figure) and the key named by MEZQ_OPENROUTER_KEY_NAME must be assigned to it. Changing it is a controlled change, like a profile.",
+  "$comment": "The OpenRouter Guardrail assigned to the deployment's API key (decision 0006, AI-D7). pnpm ai:guardrail:verify compares it with the live one: every field below must match exactly, limit_usd must be a positive number (the owner sets the monthly figure) and the key whose hash is MEZQ_OPENROUTER_KEY_HASH must be assigned to it. Changing it is a controlled change, like a profile.",
   "fields": {
     "allowed_data_regions": ["europe"],
     "allowed_providers": ["amazon-bedrock", "azure", "mistral"],

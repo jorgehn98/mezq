@@ -1,6 +1,6 @@
 // The AI core's channels (decision 0006, docs/decisions/ai.md). Other cores and the composition
 // layer import from here only.
-export { setMonthlyBudget, type BudgetChange } from './calls.ts';
+export { setMonthlyBudget, staleReservations, type BudgetChange, type StaleReservation } from './calls.ts';
 export { AiError } from './errors.ts';
 export {
   createAi,
@@ -13,7 +13,7 @@ export {
   type Embedding,
   type Message,
 } from './gateway.ts';
-export { guardrailDrift, loadGuardrailSpec, type GuardrailSpec } from './guardrail.ts';
+export { guardrailDrift, keyAssigned, loadGuardrailSpec, type GuardrailSpec } from './guardrail.ts';
 export { OPENROUTER_BASE_URL, type Fetch } from './openrouter.ts';
 export { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile, type ProfileId } from './profiles.ts';
 export { identityPseudonymizer, type Pseudonymizer } from './pseudonymize.ts';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardrailDrift, loadGuardrailSpec } from './guardrail.ts';
+import { guardrailDrift, keyAssigned, loadGuardrailSpec } from './guardrail.ts';
 import { PROFILES } from './profiles.ts';
 
 const spec = loadGuardrailSpec();
@@ -39,5 +39,23 @@ describe('guardrailDrift', () => {
     const drifted: Record<string, unknown> = { ...live(), allowed_data_regions: ['europe', 'global'], allow_safety_retention_other: true, limit_usd: null };
     delete drifted.enforce_zdr_xai;
     expect(guardrailDrift(spec, drifted)).toEqual(['allowed_data_regions', 'enforce_zdr_xai', 'allow_safety_retention_other', 'limit_usd']);
+  });
+});
+describe('keyAssigned', () => {
+  const hash = (n: number) => n.toString(16).padStart(64, '0');
+  // 230 assignments in pages of at most 100, the deployment key the last one.
+  const pages = (offset: number) => {
+    const data = Array.from({ length: Math.min(100, 230 - offset) }, (_, i) => ({ id: `a-${offset + i}`, key_hash: hash(offset + i + 1) }));
+    return Promise.resolve({ data, total_count: 230 });
+  };
+
+  it('finds the key by its hash on any page', async () => {
+    expect(await keyAssigned(hash(230), pages)).toBe(true);
+  });
+
+  it('answers no once every page has been read', async () => {
+    const asked: number[] = [];
+    expect(await keyAssigned(hash(999), (offset) => (asked.push(offset), pages(offset)))).toBe(false);
+    expect(asked).toEqual([0, 100, 200]);
   });
 });

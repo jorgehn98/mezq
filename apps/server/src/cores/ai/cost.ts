@@ -1,3 +1,4 @@
+import { AiError } from './errors.ts';
 import type { Profile } from './profiles.ts';
 
 // Money in the AI core is whole micro-USD (AI-D4): integers hash and add exactly, and a month of a
@@ -20,7 +21,7 @@ export function worstCaseMicroUsd(profile: Profile, bodyBytes: number, items: nu
   const promptTokens = bodyBytes + items * TOKENS_PER_ITEM;
   const completionTokens = profile.kind === 'completion' ? profile.maxTokens : 0;
   const scaled = promptTokens * profile.maxPrice.prompt + completionTokens * profile.maxPrice.completion;
-  if (!Number.isSafeInteger(scaled)) throw new RangeError('request too large to price');
+  if (!Number.isSafeInteger(scaled)) throw new AiError('invalid_request', 'request too large to price');
   return Math.ceil(scaled / 1_000_000);
 }
 

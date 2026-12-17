@@ -29,3 +29,22 @@ export function guardrailDrift(spec: GuardrailSpec, live: Record<string, unknown
   if (typeof limit !== 'number' || !(limit > 0)) drift.push('limit_usd');
   return drift;
 }
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether the key whose hash is `keyHash` (OpenRouter's stable id of a key) is assigned to the
+ * Guardrail, reading every page of its key assignments: `page(offset)` returns one page of
+ * `GET /guardrails/{id}/assignments/keys`, at most 100 assignments each.
+ */
+export async function keyAssigned(keyHash: string, page: (offset: number) => Promise<unknown>): Promise<boolean> {
+  for (let offset = 0; ; ) {
+    const body = await page(offset);
+    const data = isObject(body) && Array.isArray(body.data) ? (body.data as unknown[]) : [];
+    if (data.some((a) => isObject(a) && a.key_hash === keyHash)) return true;
+    offset += data.length;
+    const total = isObject(body) && typeof body.total_count === 'number' ? body.total_count : 0;
+    if (data.length === 0 || offset >= total) return false;
+  }
+}

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { AiError } from './errors.ts';
-import { OPENROUTER_BASE_URL } from './openrouter.ts';
+import { createAi } from './gateway.ts';
 import { PROFILES } from './profiles.ts';
 import type { Pseudonymizer } from './pseudonymize.ts';
 import type { fakeOpenRouter } from './testing/fake-openrouter.ts';
@@ -13,6 +13,8 @@ import { aiPools, budget, callsOf, fakeAi } from './testing/db.ts';
 const pools = aiPools(10);
 afterAll(() => pools.end());
 
+/** Written out on purpose: the base must not follow the constant if someone edits it. */
+const EU_BASE = 'https://eu.openrouter.ai/api/v1/';
 const EMBED = 'embedding-titan-v2-1024' as const;
 const COMPLETE = 'completion-sonnet-5-5' as const;
 const GENEROUS = 10_000_000; // 10 USD
@@ -20,13 +22,15 @@ const DEFAULT_COST_MICRO = 123; // DEFAULT_COST of the fake, 0.000123 USD
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-// Every request any test sends must have left for the EU base with the routing pinned (AI-D2).
+// Every request any test sends must have left for the EU base, with the key, refusing redirects,
+// under a timeout, with the routing pinned (AI-D2), and every body it got must have been read or
+// released.
 const fakes: ReturnType<typeof fakeOpenRouter>[] = [];
 afterEach(() => {
   for (const fake of fakes.splice(0)) {
     for (const r of fake.received) {
-      expect(r.url.startsWith(`${OPENROUTER_BASE_URL}/`)).toBe(true);
-      expect(r.hadKey).toBe(true);
+      expect(r.url.startsWith(EU_BASE)).toBe(true);
+      expect([r.hadKey, r.redirect, r.hasSignal]).toEqual([true, 'error', true]);
     }
     for (const { body } of fake.inferences()) {
       const profile = Object.values(PROFILES).find((p) => p.model === body?.model);
@@ -40,11 +44,16 @@ afterEach(() => {
         max_price: { prompt: (profile?.maxPrice.prompt ?? 0) / 1e6, completion: (profile?.maxPrice.completion ?? 0) / 1e6 },
       });
     }
+    expect(fake.openBodies()).toBe(0);
   }
 });
 
-function gateway(options: Parameters<typeof fakeAi>[1] = {}) {
-  const made = fakeAi(pools.app, options);
+/**
+ * A gateway on the fake. Its embeddings have generation records unless `records` is false: the
+ * conservative default of the fake, until the live smoke shows how embeddings are verified.
+ */
+function gateway(options: Parameters<typeof fakeAi>[1] = {}, records = true) {
+  const made = fakeAi(pools.app, options, { embeddingRecords: records });
   fakes.push(made.fake);
   return made;
 }
@@ -63,7 +72,10 @@ const embedOf = (organizationId: string | null, texts = ['Desviación 12: temper
   consumer: 'documents.index',
 });
 
-const completionOf = (organizationId: string | null, extra: Partial<{ pseudonymizer: Pseudonymizer; parse: (v: unknown) => unknown }> = {}) => ({
+const completionOf = (
+  organizationId: string | null,
+  extra: Partial<{ pseudonymizer: Pseudonymizer; parse: (v: unknown) => unknown }> = {},
+) => ({
   organizationId,
   profile: COMPLETE,
   consumer: 'evaluations.run',
@@ -86,7 +98,21 @@ async function refusal(promise: Promise<unknown>): Promise<AiError> {
   return error as AiError;
 }
 
+/** The whole row as JSON text, to look for anything that should not be there. */
+async function rowText(id: string): Promise<string> {
+  const { rows } = await pools.owner.query<{ row: string }>('select row_to_json(c)::text as row from ai.calls c where id = $1', [id]);
+  return rows[0]?.row ?? '';
+}
+
 describe('embed()', () => {
+  it('fails closed while embeddings have no generation record, as the docs show them (embd- ids)', async () => {
+    const id = await org();
+    const { ai, fake } = gateway({}, false);
+    const error = await refusal(ai.embed(embedOf(id)));
+    expect([error.code, error.message]).toEqual(['rejected_route', 'rejected_route: route_unverified']);
+    expect(fake.inferences()).toHaveLength(1);
+  });
+
   it('sends the profile with its dimensions to the EU base and returns one vector per text, in order', async () => {
     const id = await org();
     const { ai, fake } = gateway();
@@ -97,11 +123,11 @@ describe('embed()', () => {
     // The fake's vector i starts at (i + 1) / 1e6: the order of the answer is kept.
     expect(result.vectors.map((v) => v[0])).toEqual([1e-6, 2e-6, 3e-6]);
     const [sent] = fake.inferences();
-    expect(sent?.url).toBe(`${OPENROUTER_BASE_URL}/embeddings`);
+    expect(sent?.url).toBe(`${EU_BASE}embeddings`);
     expect(sent?.body).toMatchObject({ model: 'amazon/titan-embed-text-v2', input: ['uno', 'dos', 'tres'], dimensions: 1024 });
     expect(sent?.body).not.toHaveProperty('input_type');
     // The route is verified against OpenRouter's generation record, on the same base.
-    expect(fake.received.filter((r) => r.method === 'GET').map((r) => new URL(r.url).pathname)).toEqual(['/api/v1/generation']);
+    expect(fake.lookups().map((r) => new URL(r.url).pathname)).toEqual(['/api/v1/generation']);
   });
 
   it('records the attempt with hashes, counts, route and cost, and never the text', async () => {
@@ -127,8 +153,7 @@ describe('embed()', () => {
     expect(row?.input_hash).toBe(sha256(sent));
     expect(row?.input_bytes).toBe(Buffer.byteLength(sent));
     expect(row?.output_hash).toBe(sha256(JSON.stringify(result.vectors)));
-    const { rows } = await pools.owner.query<{ row: string }>('select row_to_json(c)::text as row from ai.calls c where id = $1', [result.callId]);
-    expect(rows[0]?.row).not.toContain(marker);
+    expect(await rowText(result.callId)).not.toContain(marker);
   });
 
   it.each([
@@ -149,10 +174,28 @@ describe('embed()', () => {
     expect(error.callId).toBe(rows[0]?.id);
   });
 
-  it('retries after a 429, a refused connection, a timeout and a cut body, recording each attempt', async () => {
+  it.each([
+    ['of another generation', { generation: { id: 'gen-another-call' } }],
+    ['of another operation', { generation: { api_type: 'completions' } }],
+  ])('takes no generation record %s as evidence: it keeps looking, then rejects the route', async (_case, answer) => {
     const id = await org();
-    const { ai, fake } = gateway({ attempts: 5, timeoutMs: 200 });
-    fake.next({ status: 429 }, { connectError: true }, { hang: true }, { raw: '{"id":"gen-emb-1","model":"amazon/titan-embed-text-v2","data":[{"ind' });
+    const { ai, fake } = gateway({ lookupAttempts: 3 });
+    fake.next(answer);
+    const error = await refusal(ai.embed(embedOf(id)));
+    expect(error.message).toBe('rejected_route: route_unverified');
+    expect(fake.lookups()).toHaveLength(3);
+  });
+
+  it('retries after a 429, a refused connection, a timeout, a cut body and a 200 that carries an error, recording each attempt', async () => {
+    const id = await org();
+    const { ai, fake } = gateway({ attempts: 6, timeoutMs: 200 });
+    fake.next(
+      { status: 429 },
+      { connectError: true },
+      { hang: true },
+      { raw: '{"id":"gen-emb-1","model":"amazon/titan-embed-text-v2","data":[{"ind' },
+      { raw: '{"error":{"code":502,"message":"Provider returned error"}}' },
+    );
     const result = await ai.embed(embedOf(id));
 
     expect(result.vectors).toHaveLength(1);
@@ -163,10 +206,11 @@ describe('embed()', () => {
       // Sent and unanswered: it may have been charged, so its reservation stays counted.
       [3, 'outcome_unknown', 'timeout', null],
       [4, 'outcome_unknown', 'invalid_response', null],
-      [5, 'succeeded', null, String(DEFAULT_COST_MICRO)],
+      [5, 'outcome_unknown', 'invalid_response', null],
+      [6, 'succeeded', null, String(DEFAULT_COST_MICRO)],
     ]);
     expect(new Set(rows.map((r) => r.request_id)).size).toBe(1);
-    expect(fake.inferences()).toHaveLength(5);
+    expect(fake.inferences()).toHaveLength(6);
   });
 
   it('gives up as unavailable when every attempt is rate limited', async () => {
@@ -188,6 +232,46 @@ describe('embed()', () => {
   });
 });
 
+describe('the generation lookup (AI-D2)', () => {
+  it('waits for a record that appears on a later try, and for its provider and region to be filled in', async () => {
+    const id = await org();
+    const { ai, fake } = gateway({ lookupAttempts: 4 });
+    fake.next({ content: '{"ok":true}', generationMissingFor: 1, generationPendingFor: 2 });
+    expect((await ai.complete(completionOf(id))).value).toEqual({ ok: true });
+    expect(fake.lookups()).toHaveLength(4);
+    expect((await callsOf(pools.owner, id))[0]).toMatchObject({ provider: 'Amazon Bedrock', data_region: 'europe' });
+  });
+
+  it('gives each try a short timeout of its own', async () => {
+    const id = await org();
+    const { ai, fake } = gateway({ timeoutMs: 60_000, lookupTimeoutMs: 50, lookupAttempts: 2 });
+    fake.next({ content: '{"ok":true}', generationHang: true });
+    const started = performance.now();
+    expect((await refusal(ai.complete(completionOf(id)))).message).toBe('rejected_route: route_unverified');
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it.each([
+    ['generation id', { id: 'gen-<b>MARKER</b>' }, 'route_unverified', 'generation_id'],
+    ['generation id longer than 128 characters', { id: `gen-${'x'.repeat(130)}MARKER` }, 'route_unverified', 'generation_id'],
+    ['model', { model: 'anthropic/MARKER <script>' }, 'model_not_accepted', 'model'],
+    ['provider name', { provider: 'Amazon Bedrock\nMARKER' }, 'provider_not_accepted', 'provider'],
+    ['data region', { region: 'europe MARKER' }, 'region_not_accepted', 'data_region'],
+  ])('keeps an odd %s out of the URLs and the row, stored as invalid', async (_case, answer, code, column) => {
+    const id = await org();
+    const marker = randomUUID();
+    const { ai, fake } = gateway();
+    const scripted = Object.fromEntries(Object.entries(answer).map(([k, v]) => [k, v.replace('MARKER', marker)]));
+    fake.next({ ...scripted, content: '{"ok":true}' });
+    const error = await refusal(ai.complete(completionOf(id)));
+    expect(error.message).toBe(`rejected_route: ${code}`);
+    expect(fake.received.some((r) => r.url.includes(marker))).toBe(false);
+    const [row] = await callsOf(pools.owner, id);
+    expect(row?.[column as 'model']).toBe('invalid');
+    expect(await rowText(row?.id ?? '')).not.toContain(marker);
+  });
+});
+
 describe('complete()', () => {
   it('sends a strict JSON schema, parses the answer and records the prompt version', async () => {
     const id = await org();
@@ -197,7 +281,7 @@ describe('complete()', () => {
 
     expect(result.value).toEqual({ ok: true });
     const [sent] = fake.inferences();
-    expect(sent?.url).toBe(`${OPENROUTER_BASE_URL}/chat/completions`);
+    expect(sent?.url).toBe(`${EU_BASE}chat/completions`);
     expect(sent?.body).toMatchObject({
       model: 'anthropic/claude-sonnet-5.5',
       temperature: 0,
@@ -218,8 +302,11 @@ describe('complete()', () => {
 
   it.each([
     ['a timeout', { hang: true }, 'timeout'],
+    ['a timeout while reading the body', { stallBody: true }, 'timeout'],
     ['a cut body', { raw: '{"id":"gen-1","model":"anthropic/claude-sonnet-5.5","choices":[{"message":{"content":"{\\"ok' }, 'invalid_response'],
+    ['a 200 that carries an error', { raw: '{"error":{"code":502,"message":"Provider returned error"}}' }, 'invalid_response'],
     ['a server error', { status: 502 }, 'server_error'],
+    ['a 408', { status: 408 }, 'request_timeout'],
   ])('leaves the outcome unknown after %s, without retrying, and keeps the reservation counted', async (_case, answer, code) => {
     const id = await org();
     const { ai, fake } = gateway({ timeoutMs: 200 });
@@ -255,24 +342,46 @@ describe('complete()', () => {
     expect([row?.status, row?.cost_micro_usd]).toEqual(['failed', String(DEFAULT_COST_MICRO)]);
   });
 
-  it("refuses an answer the caller's validator rejects", async () => {
-    const id = await org();
-    const { ai, fake } = gateway();
-    fake.next({ content: '{"ok":"yes"}' });
-    const parse = (v: unknown) => {
-      if (typeof (v as { ok?: unknown }).ok !== 'boolean') throw new Error('ok must be a boolean');
+  it.each([
+    ['throws', (marker: string) => (v: unknown) => {
+      if (typeof (v as { ok?: unknown }).ok !== 'boolean') throw new Error(`ok must be a boolean, not ${marker}`);
       return v;
-    };
-    expect((await refusal(ai.complete(completionOf(id, { parse })))).message).toBe('invalid_output: schema_mismatch');
+    }],
+    ['rejects later', (marker: string) => async (v: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (typeof (v as { ok?: unknown }).ok !== 'boolean') throw new Error(`ok must be a boolean, not ${marker}`);
+      return v;
+    }],
+  ])("refuses an answer the caller's validator %s, without its message, and never settles it as succeeded", async (_case, validator) => {
+    const id = await org();
+    const marker = randomUUID();
+    const { ai, fake } = gateway();
+    fake.next({ content: `{"ok":"${marker}"}` });
+    const error = await refusal(ai.complete(completionOf(id, { parse: validator(marker) })));
+    expect(error.message).toBe('invalid_output: schema_mismatch');
+    expect(error.message).not.toContain(marker);
+    expect((await callsOf(pools.owner, id)).map((r) => [r.status, r.error_code])).toEqual([['failed', 'schema_mismatch']]);
   });
 
-  it('refuses without retrying when OpenRouter has no route (4xx)', async () => {
+  it('awaits an asynchronous validator and returns its value', async () => {
     const id = await org();
     const { ai, fake } = gateway();
-    fake.next({ status: 404 });
+    fake.next({ content: '{"ok":true}' });
+    const result = await ai.complete(completionOf(id, { parse: (v: unknown) => Promise.resolve({ checked: v }) }));
+    expect(result.value).toEqual({ checked: { ok: true } });
+  });
+
+  it.each([
+    ['a 4xx', 404, 'http_404'],
+    ['a 503: no provider meets the routing requirements', 503, 'no_route'],
+  ])('refuses without retrying after %s', async (_case, status, code) => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    fake.next({ status });
     const error = await refusal(ai.complete(completionOf(id)));
-    expect([error.code, error.message]).toEqual(['refused', 'refused: http_404']);
+    expect([error.code, error.message]).toEqual(['refused', `refused: ${code}`]);
     expect(fake.inferences()).toHaveLength(1);
+    expect((await callsOf(pools.owner, id)).map((r) => [r.status, r.cost_micro_usd])).toEqual([['failed', '0']]);
   });
 
   it('sends the pseudonymized messages and restores the terms in the answer', async () => {
@@ -288,6 +397,28 @@ describe('complete()', () => {
     const sent = fake.inferences()[0]?.text ?? '';
     expect(sent).toContain('[PERSONA-1]');
     expect(sent).not.toContain('operario');
+  });
+
+  it('reports a result whose row could not be settled as record_failed, with the call id, instead of returning it', async () => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    fake.next({ gate, content: '{"ok":true}' });
+    const call = ai.complete(completionOf(id));
+    await expect.poll(async () => (await callsOf(pools.owner, id)).length).toBe(1);
+    // Something else settles the row while the answer is on its way.
+    await pools.owner.query(`update ai.calls set status = 'failed', error_code = 'test', finished_at = now() where organization_id = $1`, [id]);
+    open();
+    const error = await refusal(call);
+    const [row] = await callsOf(pools.owner, id);
+    expect([error.code, error.callId]).toEqual(['record_failed', row?.id]);
+  });
+});
+
+describe('settings', () => {
+  it.each([[0], [11], [2.5]])('refuses %d attempts per call before any call', (attempts) => {
+    expect(() => createAi({ pool: pools.app, apiKey: 'k', attempts })).toThrow(AiError);
   });
 });
 

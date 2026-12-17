@@ -19,8 +19,8 @@ interface ProfileBase {
   /** The model id sent to OpenRouter. */
   model: string;
   /**
-   * `provider.only`: a provider slug, or a regional endpoint tag (`amazon-bedrock/eu-west-1`). On
-   * eu.openrouter.ai a bare slug still only reaches that provider's EU endpoints (in-region routing).
+   * `provider.only`: the regional endpoint tag (`amazon-bedrock/eu-west-1`). On eu.openrouter.ai a
+   * bare slug would also stay in the EU (in-region routing), but the tag pins one endpoint.
    */
   endpoint: string;
   /** `provider_name` values the generation record may report for this profile. */
@@ -28,6 +28,8 @@ interface ProfileBase {
   /** Model ids the response and the generation record may report (OpenRouter may answer with a dated id). */
   acceptedModels: readonly string[];
   maxPrice: MaxPrice;
+  /** Per request: past it the attempt's outcome is unknown (AI-D5). */
+  timeoutMs: number;
 }
 
 export interface EmbeddingProfile extends ProfileBase {
@@ -64,6 +66,7 @@ export const PROFILES = {
     acceptedModels: ['amazon/titan-embed-text-v2'],
     // List price $0.02 per million tokens; the cap leaves room for the EU endpoint's surcharge.
     maxPrice: { prompt: 100_000, completion: 0 },
+    timeoutMs: 60_000,
     dimensions: 1024,
     inputTypes: null,
   },
@@ -71,11 +74,13 @@ export const PROFILES = {
     id: 'completion-sonnet-5-5',
     kind: 'completion',
     model: 'anthropic/claude-sonnet-5.5',
-    endpoint: 'amazon-bedrock',
+    // The EU endpoint listed for this model on openrouter.ai/anthropic/claude-sonnet-5.5 (2026-12-17).
+    endpoint: 'amazon-bedrock/eu-west-1',
     acceptedProviders: ['Amazon Bedrock'],
     acceptedModels: ['anthropic/claude-sonnet-5.5'],
     // EU prices on 2026-12-17: $2.20 input and $11.00 output per million tokens.
     maxPrice: { prompt: 2_200_000, completion: 11_000_000 },
+    timeoutMs: 180_000,
     temperatureMilli: 0,
     maxTokens: 8_192,
   },

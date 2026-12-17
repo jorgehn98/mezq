@@ -8,7 +8,7 @@ import { sha256Hex } from '../../kernel/hash.ts';
 import { reserve, settle, type Settlement } from './calls.ts';
 import { microUsdFromUsd, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
-import { openRouterClient, routeProblem, routing, type Fetch } from './openrouter.ts';
+import { openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
 import { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
 import { identityPseudonymizer, type Pseudonymizer } from './pseudonymize.ts';
 
@@ -22,15 +22,16 @@ export interface AiOptions {
   apiKey: string;
   /** Carries every request; the URL is always OPENROUTER_BASE_URL. Tests pass the fake's. */
   fetch?: Fetch;
-  /** Per request; past it the attempt's outcome is unknown. Default 120 s. */
+  /** Per request, instead of the profile's timeout; past it the attempt's outcome is unknown. */
   timeoutMs?: number;
-  /** Attempts per call, the first included (AI-D5). Default 3. */
+  /** Attempts per call, the first included, 1 to 10 (AI-D5). Default 3. */
   attempts?: number;
   /** Wait before the second attempt, doubled for each next one. Default 1 s. */
   retryDelayMs?: number;
-  /** Tries of the generation lookup that verifies the route, and the wait between them. Default 5 and 500 ms. */
+  /** Tries of the generation lookup that verifies the route, the wait between them and each try's timeout. Default 5, 500 ms and 10 s. */
   lookupAttempts?: number;
   lookupDelayMs?: number;
+  lookupTimeoutMs?: number;
 }
 
 export interface EmbedRequest {
@@ -68,10 +69,11 @@ export interface CompleteRequest<T> {
   /** JSON Schema of the answer, sent as a strict `response_format`. */
   output: { name: string; schema: Record<string, unknown> };
   /**
-   * Validates the parsed answer and returns it typed; it throws when the answer does not match.
-   * Providers do not all enforce a schema exactly, so the caller always checks.
+   * Validates the parsed answer and returns it typed; it throws (or rejects) when the answer does not
+   * match. Providers do not all enforce a schema exactly, so the caller always checks. It is awaited
+   * before the attempt is settled, so a late rejection never leaves a call `succeeded`.
    */
-  parse: (value: unknown) => T;
+  parse: (value: unknown) => T | Promise<T>;
   pseudonymizer?: Pseudonymizer;
 }
 
@@ -95,7 +97,7 @@ interface CallSpec {
   consumer: string;
   promptVersion: string | null;
   items: number;
-  path: '/embeddings' | '/chat/completions';
+  operation: Operation;
   body: string;
   /**
    * Whether an attempt whose outcome is unknown is retried (AI-D5): embeddings are idempotent and
@@ -125,14 +127,16 @@ export function createAi(options: AiOptions): Ai {
   const client = openRouterClient({
     apiKey: options.apiKey,
     fetch: options.fetch ?? ((input, init) => fetch(input, init)),
-    timeoutMs: options.timeoutMs ?? 120_000,
     lookupAttempts: options.lookupAttempts ?? 5,
     lookupDelayMs: options.lookupDelayMs ?? 500,
+    lookupTimeoutMs: options.lookupTimeoutMs ?? 10_000,
   });
   const attempts = options.attempts ?? 3;
+  // ai.calls.attempt is 1 to 10: a setting outside that would only fail once a call is under way.
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10) throw new AiError('invalid_request', 'attempts is a whole number from 1 to 10');
   const retryDelayMs = options.retryDelayMs ?? 1_000;
 
-  async function run<T>(spec: CallSpec, interpret: (body: Record<string, unknown>) => Interpreted<T>) {
+  async function run<T>(spec: CallSpec, interpret: (body: Record<string, unknown>) => Promise<Interpreted<T>>) {
     if (!CONSUMER.test(spec.consumer)) throw new AiError('invalid_request', 'consumer is a lowercase dotted identifier');
     const requestId = randomUUID();
     const inputBytes = Buffer.byteLength(spec.body, 'utf8');
@@ -157,9 +161,16 @@ export function createAi(options: AiOptions): Ai {
         createdAt: now(),
       });
       const started = performance.now();
-      const outcome = await client.send(spec.path, spec.body);
-      const finish = (s: Omit<Settlement, 'latencyMs' | 'finishedAt'>) =>
-        settle(db, spec.organizationId, callId, { ...s, latencyMs: performance.now() - started, finishedAt: now() });
+      const outcome = await client.send(spec.operation, spec.body, options.timeoutMs ?? spec.profile.timeoutMs);
+      // Settles the attempt's row, exactly one; when that fails the outcome is not recorded, which
+      // the caller learns with the row's id instead of the result (AI-D3).
+      const finish = async (s: Omit<Settlement, 'latencyMs' | 'finishedAt'>) => {
+        try {
+          await settle(db, spec.organizationId, callId, { ...s, latencyMs: performance.now() - started, finishedAt: now() });
+        } catch {
+          throw new AiError('record_failed', 'the attempt could not be settled', callId);
+        }
+      };
 
       if (outcome.kind === 'not_sent') {
         await finish({ status: 'failed', errorCode: outcome.code, costMicroUsd: 0 });
@@ -178,7 +189,7 @@ export function createAi(options: AiOptions): Ai {
         continue;
       }
 
-      const generation = await client.generation(outcome.id);
+      const generation = await client.generation(outcome.id, spec.operation);
       const usage = isObject(outcome.body.usage) ? outcome.body.usage : {};
       const route = {
         generationId: outcome.id,
@@ -195,7 +206,7 @@ export function createAi(options: AiOptions): Ai {
         await finish({ status: 'rejected_route', errorCode: problem, ...route });
         throw new AiError('rejected_route', problem, callId);
       }
-      const result = interpret(outcome.body);
+      const result = await interpret(outcome.body);
       if (!result.ok) {
         await finish({ status: 'failed', errorCode: result.code, ...route });
         throw new AiError('invalid_output', result.code, callId);
@@ -221,8 +232,8 @@ export function createAi(options: AiOptions): Ai {
         provider: routing(profile),
       });
       const { callId, value } = await run(
-        { organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, path: '/embeddings', body, retryUnknown: true },
-        (answer) => vectorsOf(answer, texts.length, profile.dimensions),
+        { organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, operation: 'embeddings', body, retryUnknown: true },
+        (answer) => Promise.resolve(vectorsOf(answer, texts.length, profile.dimensions)),
       );
       return { callId, profileId: profile.id, profileHash: profileHash(profile), vectors: value };
     },
@@ -247,7 +258,7 @@ export function createAi(options: AiOptions): Ai {
           consumer: request.consumer,
           promptVersion: request.promptVersion,
           items: request.messages.length,
-          path: '/chat/completions',
+          operation: 'completions',
           body,
           retryUnknown: false,
         },
@@ -278,7 +289,7 @@ function vectorsOf(answer: Record<string, unknown>, expected: number, dimensions
 }
 
 /** The parsed and validated answer of a completion; anything short of a finished JSON answer is refused. */
-function outputOf<T>(answer: Record<string, unknown>, pseudonymizer: Pseudonymizer, parse: (value: unknown) => T): Interpreted<T> {
+async function outputOf<T>(answer: Record<string, unknown>, pseudonymizer: Pseudonymizer, parse: (value: unknown) => T | Promise<T>): Promise<Interpreted<T>> {
   const choice: unknown = Array.isArray(answer.choices) ? answer.choices[0] : undefined;
   if (!isObject(choice) || !isObject(choice.message) || typeof choice.message.content !== 'string') return { ok: false, code: 'invalid_output' };
   // `length` means max_tokens cut the answer: never parse a partial one.
@@ -291,7 +302,9 @@ function outputOf<T>(answer: Record<string, unknown>, pseudonymizer: Pseudonymiz
     return { ok: false, code: 'invalid_json' };
   }
   try {
-    return { ok: true, value: parse(parsed), outputHash: sha256Hex(raw) };
+    // Awaited here, so a validator's rejection is caught like a throw; its message, which may quote
+    // the answer, is dropped.
+    return { ok: true, value: await parse(parsed), outputHash: sha256Hex(raw) };
   } catch {
     return { ok: false, code: 'schema_mismatch' };
   }
