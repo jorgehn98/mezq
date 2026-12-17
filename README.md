@@ -1,0 +1,54 @@
+# Mezq
+
+Soporte a la decisión para QA farmacéutico en la UE: revisa desviaciones, investigaciones y CAPA ya redactadas y señala huecos, contradicciones y evidencias ausentes con citas verificables. La decisión y la firma son siempre humanas.
+
+El contexto del producto y las decisiones técnicas están en [docs/decisions/](docs/decisions/README.md).
+
+## Requisitos
+
+- Node 24.x (`.nvmrc`) y pnpm 10.33.0 (`packageManager`).
+- Docker y Supabase CLI 3.6 para la base de datos local.
+
+## Comandos
+
+```sh
+pnpm install --frozen-lockfile
+pnpm db:start        # Supabase local (Docker); aplica migraciones pendientes sin borrar datos
+pnpm dev             # API en http://localhost:3000 (GET /api/health)
+pnpm lint
+pnpm typecheck
+pnpm test            # tests unitarios
+pnpm test:db         # tests contra el Postgres local (necesita pnpm db:start)
+pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
+pnpm db:types        # regenera los tipos de Kysely por esquema
+pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
+pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
+pnpm build
+pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build
+```
+
+`supabase stop` para el stack local; los datos se conservan hasta el siguiente `pnpm db:reset`.
+
+## Propietarios y guardianes
+
+`owners.json` declara el dueño de cada carpeta, esquema, rol y migración (decisión 0011). Los guardianes de `tools/guardians` leen los imports del árbol sintáctico de TypeScript (alias y paquetes del workspace incluidos), el SQL del código y las migraciones, y fallan ante cualquier cruce de límites o elemento sin dueño. Las excepciones conocidas viven solo en `ratchet.json`, que empieza vacío y solo puede encoger.
+
+## Base de datos
+
+- Migraciones SQL en `supabase/migrations`, con nombre `<timestamp>_<owner>__<desc>.sql`. Cada core tiene su esquema.
+- El servidor se conecta con el rol `mezq_app` (sin `BYPASSRLS`). Toda consulta de datos de una organización pasa por `withTenant` (`apps/server/src/kernel/tenant.ts`), que fija `app.org_id` solo para esa transacción; sin él, las políticas no devuelven filas. El operador usa `mezq_operator`, sin permisos sobre datos de clientes.
+- `scripts/db.mjs` y los tests de base de datos solo aceptan el stack local: sus variables llevan el prefijo `MEZQ_LOCAL_` y cualquier URL que no apunte a 127.0.0.1/localhost/::1 en los puertos 54322 o 54329 aborta antes de conectar. Las contraseñas locales de los roles son valores fijos de desarrollo (ver `.env.example`); `pnpm db:start` y `pnpm db:reset` las aplican por stdin, nunca como argumento.
+- El pooler local (Supavisor, modo transacción) escucha en el puerto 54329 y los tests de aislamiento se ejecutan también a través de él.
+- La cola de trabajos del kernel (`kernel.jobs`) solo guarda identificadores y códigos de error, nunca contenido.
+
+## Estructura
+
+- `apps/server`: servicio Node (Hono sobre `@hono/node-server`). Sirve la API en `/api/*`.
+- `apps/web`: frontend (esqueleto; se completa en la etapa E0, T04).
+- `packages/contracts`: tipos compartidos entre web y servidor.
+
+## Notas de toolchain
+
+- El servidor ejecuta TypeScript directamente con el type stripping de Node 24, sin paso de compilación: su «build» es el typecheck (`pnpm typecheck`), y `pnpm build` no compila nada del servidor (construirá la web cuando exista). Por eso `tsconfig.base.json` exige `erasableSyntaxOnly` (nada de `enum`, `namespace` ni parameter properties) e imports relativos con extensión `.ts`.
+- TypeScript está fijado en 6.0.3 y no en 7.x: typescript-eslint 8.76 declara `typescript >=4.8.4 <6.1.0`. Revisar cuando typescript-eslint admita TypeScript 7.
+- Node 24 está en LTS de mantenimiento hasta 04-2028. Mejora pendiente: pasar a Node 26 (LTS activo) cuando esté instalado en el equipo del propietario, actualizando `engines`, `.nvmrc` y la imagen Docker a la vez.

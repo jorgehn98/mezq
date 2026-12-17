@@ -1,0 +1,31 @@
+{
+  "$comment": "Who owns what (docs/decisions/0011). tools/guardians enforces it; the only exceptions live in ratchet.json. Register a core here when it is born, with its level, paths and schemas.",
+  "generatedTypes": "apps/server/src/kernel/db/types",
+  "tenantScope": "apps/server/src/kernel/tenant.ts",
+  "owners": {
+    "kernel": {
+      "kind": "platform",
+      "description": "Level 0: connection, withTenant, jobs and the generated per-schema types. probe is the test-only tenant table that the database test setup creates.",
+      "paths": ["apps/server/src/kernel"],
+      "schemas": ["kernel", "probe"],
+      "roles": ["mezq_app", "mezq_operator"]
+    },
+    "contracts": {
+      "kind": "platform",
+      "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",
+      "paths": ["packages/contracts/src"],
+      "imports": []
+    },
+    "http": {
+      "kind": "composition",
+      "description": "Server routes and the process entry point.",
+      "paths": ["apps/server/src/http", "apps/server/src/main.ts"]
+    },
+    "web": {
+      "kind": "composition",
+      "description": "Screens. Runs in the browser and reaches the server only through contracts and HTTP.",
+      "paths": ["apps/web"],
+      "imports": ["contracts"]
+    }
+  }
+}

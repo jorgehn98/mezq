@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { KyselyPlugin } from 'kysely';
+import pg from 'pg';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { DB as KernelDB } from '../db/types/kernel.ts';
+import { schemaDb } from '../db.ts';
+import { withTenant } from '../tenant.ts';
+import { urls, type ProbeDB } from '../testing/db.ts';
+import { claim, complete, enqueue, fail, heartbeat, release, type ClaimedJob } from './queue.ts';
+
+const pool = new pg.Pool({ connectionString: urls.app });
+const otherPool = new pg.Pool({ connectionString: urls.app });
+const admin = new pg.Pool({ connectionString: urls.admin });
+const kernel = schemaDb<KernelDB>(pool, 'kernel');
+const otherKernel = schemaDb<KernelDB>(otherPool, 'kernel');
+const probe = schemaDb<ProbeDB>(pool, 'probe');
+
+afterAll(() => Promise.all([pool.end(), otherPool.end(), admin.end()]));
+
+// Each test uses its own kind, so tests running in parallel never claim each other's jobs.
+const newKind = () => `test.${randomUUID().replaceAll('-', '')}`;
+
+const jobRow = async (id: string) => {
+  const { rows } = await admin.query<{ state: string; attempts: number; last_error_code: string | null }>(
+    'select state, attempts, last_error_code from kernel.jobs where id = $1',
+    [id],
+  );
+  return rows[0];
+};
+
+const enqueueOne = (kind: string, extra: { maxAttempts?: number } = {}) =>
+  kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, ...extra }));
+
+describe('enqueue', () => {
+  it('returns the existing job for a repeated idempotency key', async () => {
+    const kind = newKind();
+    const key = `${kind}:subject`;
+    const first = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: key }));
+    const second = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: key }));
+    expect(first.created).toBe(true);
+    expect(second).toEqual({ id: first.id, created: false });
+    const { rows } = await admin.query('select id from kernel.jobs where idempotency_key = $1', [key]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('refuses a repeated key that describes a different job', async () => {
+    const kind = newKind();
+    const key = `${kind}:shared`;
+    const org = randomUUID();
+    const first = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: key, organizationId: org }));
+    expect(first.created).toBe(true);
+    for (const other of [
+      { kind, organizationId: randomUUID() },
+      { kind: newKind(), organizationId: org },
+      { kind, organizationId: org, subjectId: randomUUID() },
+    ]) {
+      const again = kernel.transaction().execute((trx) => enqueue(trx, { idempotencyKey: key, ...other }));
+      await expect(again).rejects.toThrow(/different job/);
+    }
+  });
+
+  it('commits or rolls back with the domain transaction of another schema', async () => {
+    const kind = newKind();
+    const org = randomUUID();
+    const committed = await withTenant(probe, org, async (trx) => {
+      await trx.insertInto('items').values({ organization_id: org, label: 'x' }).execute();
+      return enqueue(trx, { kind, idempotencyKey: `${kind}:kept`, organizationId: org });
+    });
+    const rolledBack = withTenant(probe, org, async (trx) => {
+      await enqueue(trx, { kind, idempotencyKey: `${kind}:dropped`, organizationId: org });
+      throw new Error('domain rule failed');
+    });
+    await expect(rolledBack).rejects.toThrow('domain rule failed');
+    const { rows } = await admin.query<{ idempotency_key: string }>(
+      'select idempotency_key from kernel.jobs where kind = $1',
+      [kind],
+    );
+    expect(rows.map((r) => r.idempotency_key)).toEqual([`${kind}:kept`]);
+    expect(await jobRow(committed.id)).toMatchObject({ state: 'queued', attempts: 0 });
+  });
+});
+
+describe('claim', () => {
+  it('never hands the same job to two concurrent workers', async () => {
+    const kind = newKind();
+    const ids = new Set<string>();
+    for (let i = 0; i < 20; i++) ids.add((await enqueueOne(kind)).id);
+
+    const drain = async (db: typeof kernel) => {
+      const got: string[] = [];
+      for (let job = await claim(db, kind, 60_000); job; job = await claim(db, kind, 60_000)) got.push(job.id);
+      return got;
+    };
+    const [a, b] = await Promise.all([drain(kernel), drain(otherKernel)]);
+    const all = [...a, ...b];
+    expect(all).toHaveLength(20);
+    expect(new Set(all)).toEqual(ids);
+  });
+
+  it('hands out an expired lease again with one more attempt and fences the old claim', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const first = (await claim(kernel, kind, 100)) as ClaimedJob;
+    expect(first).toMatchObject({ id, attempt: 1 });
+    expect(await claim(otherKernel, kind, 100)).toBeUndefined();
+
+    await sleep(200);
+    const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
+    expect(second).toMatchObject({ id, attempt: 2 });
+
+    expect(await heartbeat(kernel, first, 60_000)).toBe(false);
+    expect(await complete(kernel, first)).toBe(false);
+    expect(await complete(otherKernel, second)).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ state: 'succeeded', attempts: 2 });
+  });
+
+  it('gives each claim a new owner token, so a released claim can never write again', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const first = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    expect(await release(kernel, first, 'shutdown')).toBe(true);
+    const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
+    expect(second.id).toBe(id);
+    // Every write of the first owner arrives late and must be refused, a heartbeat included.
+    expect(await heartbeat(kernel, first, 60_000)).toBe(false);
+    expect(await complete(kernel, first)).toBe(false);
+    expect(await fail(kernel, first, { code: 'too_late', retryable: false })).toBe(false);
+    expect(await release(kernel, first, 'too_late')).toBe(false);
+    expect(await complete(otherKernel, second)).toBe(true);
+    expect(await jobRow(id)).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('refuses heartbeat, complete and fail once the lease expired, even before another claim', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const job = (await claim(kernel, kind, 100)) as ClaimedJob;
+    await sleep(200);
+    expect(await heartbeat(kernel, job, 60_000)).toBe(false);
+    expect(await complete(kernel, job)).toBe(false);
+    expect(await fail(kernel, job, { code: 'too_late', retryable: false })).toBe(false);
+    expect(await jobRow(id)).toMatchObject({ state: 'running', attempts: 1, last_error_code: null });
+  });
+
+  it('never claims past max_attempts when the last lease ends between the two statements of claim()', async () => {
+    const kind = newKind();
+    const { rows } = await admin.query<{ id: string }>(
+      `insert into kernel.jobs (kind, idempotency_key, state, attempts, max_attempts, lease_until, claim_token)
+       values ($1, $2, 'running', 1, 1, clock_timestamp() + interval '200 milliseconds', gen_random_uuid())
+       returning id`,
+      [kind, `${kind}:1`],
+    );
+    // claim() first ends expired last attempts; this lease is still live then and ends before the
+    // selection runs, because the first statement answers 400 ms late.
+    let first = true;
+    const slowCleanup: KyselyPlugin = {
+      transformQuery: (args) => args.node,
+      transformResult: async (args) => {
+        if (first) {
+          first = false;
+          await sleep(400);
+        }
+        return args.result;
+      },
+    };
+    expect(await claim(kernel.withPlugin(slowCleanup), kind, 60_000)).toBeUndefined();
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    expect(await jobRow(rows[0]?.id as string)).toEqual({ state: 'dead', attempts: 1, last_error_code: 'lease_expired' });
+  });
+
+  it('marks a job dead when its lease expires on the last attempt', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind, { maxAttempts: 1 });
+    expect(await claim(kernel, kind, 50)).toMatchObject({ id, attempt: 1 });
+    await sleep(150);
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    expect(await jobRow(id)).toEqual({ state: 'dead', attempts: 1, last_error_code: 'lease_expired' });
+  });
+});
+
+describe('fail', () => {
+  it('requeues a retryable failure after the backoff and ends dead when attempts run out', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind, { maxAttempts: 2 });
+
+    const first = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    expect(await fail(kernel, first, { code: 'provider_timeout', retryable: true, backoffMs: 60_000 })).toBe(true);
+    expect(await jobRow(id)).toEqual({ state: 'queued', attempts: 1, last_error_code: 'provider_timeout' });
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+
+    await admin.query('update kernel.jobs set run_after = now() where id = $1', [id]);
+    const second = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    expect(second.attempt).toBe(2);
+    await fail(kernel, second, { code: 'provider_timeout', retryable: true, backoffMs: 0 });
+    expect(await jobRow(id)).toMatchObject({ state: 'dead', attempts: 2 });
+  });
+
+  it('ends a non-retryable failure as failed', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    const job = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    await fail(kernel, job, { code: 'unsupported_format', retryable: false });
+    expect(await jobRow(id)).toEqual({ state: 'failed', attempts: 1, last_error_code: 'unsupported_format' });
+  });
+
+  it('refuses free-text error messages', async () => {
+    const kind = newKind();
+    await enqueueOne(kind);
+    const job = (await claim(kernel, kind, 60_000)) as ClaimedJob;
+    await expect(fail(kernel, job, { code: 'Patient John Doe not found', retryable: false })).rejects.toMatchObject({
+      code: '23514',
+    });
+  });
+});
