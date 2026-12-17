@@ -12,6 +12,8 @@ worktrees
 coverage
 docs
 infra
+# The clamav service builds from this same root context (infra/clamav/Dockerfile).
+!infra/clamav/clamd.conf
 scripts
 supabase
 tools
