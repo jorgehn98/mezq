@@ -18,11 +18,15 @@ const ATTACHED_DDL = new RegExp(
   'g',
 );
 const GRANT = /\b(grant|revoke)\s+([^;]*?)\s+on\s+([^;]*?)\s+(?:to|from)\s+([^;]*)/g;
+/** `grant <role>[, …] to <role>[, …]`: a role membership grant (it has no `on`). */
+const MEMBERSHIP = /\bgrant\s+([^;]*?)\s+to\s+([^;]*)/g;
+const SET_SCHEMA =
+  /\balter\s+(?:table|view|materialized\s+view|function|procedure|type|sequence|domain|aggregate)\b[^;]*?\bset\s+schema\s+([a-z_][a-z0-9_]*)/g;
 const DEFAULT_PRIVILEGES = /\balter\s+default\s+privileges\b([^;]*)/g;
 const ROLE_DDL = /\b(?:create|alter|drop)\s+role\s+(?:if\s+(?:not\s+)?exists\s+)?([a-z_][a-z0-9_]*)/g;
 const REFERENCE = /\b([a-z_][a-z0-9_]*)\s*\.\s*([a-z_][a-z0-9_]*)/g;
 const CLIENT_ROLES = /\b(?:anon|authenticated|public)\b/;
-const WRITE_PRIVILEGES = /\b(?:insert|update|delete|truncate|all)\b/;
+const CLIENT_ROLE = /^(?:anon|authenticated|public)$/;
 
 const list = (text: string) =>
   text
@@ -33,8 +37,10 @@ const list = (text: string) =>
 /**
  * Each migration belongs to the owner its name declares and touches only that owner's schemas and
  * roles: it never creates, alters, drops or grants on another schema's objects, never references
- * another owner's schema and never grants write access to the roles clients use directly
- * (`anon`, `authenticated`, `public`). Object names must be schema-qualified. This is a lexical
+ * another owner's schema, never moves an object into another schema, grants only memberships between
+ * its own roles, and never grants anything (not even `usage` or `select`, nor a role) to the roles
+ * clients use directly (`anon`, `authenticated`, `public`): the Data API exposes no Mezq schema.
+ * Object names must be schema-qualified. This is a lexical
  * check over comment- and string-free SQL, not a parser: SQL built at runtime (`execute format`)
  * escapes it and is covered by the database tests.
  */
@@ -76,7 +82,7 @@ export function checkMigrations(root: string, map: OwnerMap, files: string[]): V
       target(name as string);
     }
     for (const [, name] of sql.matchAll(ATTACHED_DDL)) target(name as string);
-    for (const [, verb, privileges, on, grantees] of sql.matchAll(GRANT)) {
+    for (const [, verb, , on, grantees] of sql.matchAll(GRANT)) {
       const subject = (on as string).replace(/\([^)]*\)/g, '').trim();
       const inSchema = /^all\s+(?:tables|sequences|functions|procedures|routines)\s+in\s+schema\s+(.+)$/.exec(subject);
       const typed = /^(schema|table|sequence|function|procedure|routine|type|domain)\s+(.+)$/.exec(subject);
@@ -85,14 +91,23 @@ export function checkMigrations(root: string, map: OwnerMap, files: string[]): V
       } else if (inSchema) list(inSchema[1] as string).forEach(schemaTarget);
       else if (typed?.[1] === 'schema') list(typed[2] as string).forEach(schemaTarget);
       else list(typed ? (typed[2] as string) : subject).forEach(target);
-      if (verb === 'grant' && CLIENT_ROLES.test(grantees as string) && WRITE_PRIVILEGES.test(privileges as string)) {
-        report('migration-client-write-grant', subject);
-      }
+      if (verb === 'grant' && CLIENT_ROLES.test(grantees as string)) report('migration-client-grant', subject);
     }
     for (const [, rest] of sql.matchAll(DEFAULT_PRIVILEGES)) {
       const inSchema = /\bin\s+schema\s+([a-z0-9_,\s]+?)\s+(?:grant|revoke)\b/.exec(rest as string);
       if (inSchema) list(inSchema[1] as string).forEach(schemaTarget);
       else report('migration-foreign-object', 'default privileges');
+    }
+    for (const [, schema] of sql.matchAll(SET_SCHEMA)) schemaTarget(schema as string);
+    for (const [, granted, grantees] of sql.matchAll(MEMBERSHIP)) {
+      if (/\bon\b/.test(granted as string)) continue; // a privilege grant, checked above
+      for (const role of list(granted as string)) {
+        if (!roles.has(role)) report('migration-foreign-role', role);
+      }
+      for (const grantee of list((grantees as string).split(/\s+(?:with|granted)\b/)[0] as string)) {
+        if (CLIENT_ROLE.test(grantee)) report('migration-client-grant', grantee);
+        else if (!roles.has(grantee)) report('migration-foreign-role', grantee);
+      }
     }
     for (const [, role] of sql.matchAll(ROLE_DDL)) {
       if (!roles.has(role as string)) report('migration-foreign-role', role as string);

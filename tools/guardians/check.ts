@@ -25,7 +25,7 @@ export const RULES = [
   'migration-foreign-object',
   'migration-unqualified',
   'migration-foreign-reference',
-  'migration-client-write-grant',
+  'migration-client-grant',
   'migration-foreign-role',
   'unowned-file',
   'multiple-owners',
