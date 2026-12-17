@@ -22,6 +22,20 @@ export interface Owner {
    * `<schema>.<function>(<argument types>)`. The live guardian compares them exactly with the database.
    */
   grants?: Record<string, Record<string, string[]>>;
+  /**
+   * Every row level security policy on this owner's tables: `<schema>.<table>` → policy name →
+   * definition. `using` and `check` are the predicates exactly as `pg_get_expr` prints them (copy
+   * them from the database, never reformat), or null. The live guardian compares them exactly.
+   */
+  policies?: Record<string, Record<string, PolicyDeclaration>>;
+}
+
+export interface PolicyDeclaration {
+  command: 'select' | 'insert' | 'update' | 'delete' | 'all';
+  roles: string[];
+  permissive: boolean;
+  using: string | null;
+  check: string | null;
 }
 
 export interface OwnerMap {
@@ -54,6 +68,20 @@ export interface RatchetEntry extends Violation {
 
 /** What a role may be granted on a declared schema; TRUNCATE skips row triggers, and the rest is DDL. */
 const GRANTABLE = new Set(['select', 'insert', 'update', 'delete', 'usage', 'execute']);
+const COMMANDS = new Set(['select', 'insert', 'update', 'delete', 'all']);
+
+function validPolicy(p: PolicyDeclaration, roles: Set<string>): boolean {
+  const predicate = (q: unknown) => q === null || (typeof q === 'string' && q !== '');
+  return (
+    COMMANDS.has(p.command) &&
+    Array.isArray(p.roles) &&
+    p.roles.length > 0 &&
+    p.roles.every((r) => roles.has(r)) &&
+    typeof p.permissive === 'boolean' &&
+    predicate(p.using) &&
+    predicate(p.check)
+  );
+}
 
 /** The schema a grants key names: `schema x`, `x.table`, `x.table.column` or `x.fn(...)`. */
 export const schemaOfObject = (object: string) =>
@@ -83,6 +111,14 @@ export function loadOwnerMap(root: string): OwnerMap {
           throw new Error(`${where}: grants on ${object} outside its schemas`);
         }
         for (const p of privileges) if (!GRANTABLE.has(p)) throw new Error(`${where}: ${p} on ${object} is not grantable`);
+      }
+    }
+    for (const [table, policies] of Object.entries(owner.policies ?? {})) {
+      if (!(owner.schemas ?? []).includes(schemaOfObject(table))) {
+        throw new Error(`${where}: policies on ${table} outside its schemas`);
+      }
+      for (const [name, policy] of Object.entries(policies)) {
+        if (!validPolicy(policy, roles)) throw new Error(`${where}: policy ${name} on ${table} is invalid`);
       }
     }
   }

@@ -17,6 +17,17 @@
           "schema probe": ["usage"],
           "probe.items": ["select", "insert", "update", "delete"]
         }
+      },
+      "policies": {
+        "probe.items": {
+          "items_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
       }
     },
     "audit": {
@@ -30,6 +41,33 @@
           "schema audit": ["usage"],
           "audit.events": ["select", "insert"],
           "audit.chain_heads": ["select", "insert", "update"]
+        }
+      },
+      "policies": {
+        "audit.events": {
+          "events_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": null
+          },
+          "events_append": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))"
+          }
+        },
+        "audit.chain_heads": {
+          "chain_heads_scope": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))",
+            "check": "((organization_id IS NULL) OR (organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid))"
+          }
         }
       }
     },

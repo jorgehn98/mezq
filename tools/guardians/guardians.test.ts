@@ -4,7 +4,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RULES, runGuardians } from './check.ts';
-import type { OwnerMap, RatchetEntry, Violation } from './map.ts';
+import type { Owner, OwnerMap, RatchetEntry, Violation } from './map.ts';
+
+const policy = (patch: Record<string, unknown> = {}) => ({
+  command: 'select',
+  roles: ['mezq_app'],
+  permissive: true,
+  using: "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+  check: null,
+  ...patch,
+});
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -786,6 +795,17 @@ describe('owner map validation', () => {
   ])('refuses grants on %s', (_name, grants, message) => {
     const patch = (m: OwnerMap) => {
       if (m.owners.identity) m.owners.identity.grants = grants;
+    };
+    expect(() => runGuardians(fixture({}, patch))).toThrow(message);
+  });
+
+  it.each<[string, Record<string, Record<string, unknown>>, RegExp]>([
+    ['on another owner schema', { 'organizations.members': { p: policy() } }, /outside its schemas/],
+    ['for a role no owner declares', { 'identity.users': { p: policy({ roles: ['public'] }) } }, /invalid/],
+    ['with an unknown command', { 'identity.users': { p: policy({ command: 'merge' }) } }, /invalid/],
+  ])('refuses a policy %s', (_name, policies, message) => {
+    const patch = (m: OwnerMap) => {
+      if (m.owners.identity) m.owners.identity.policies = policies as Owner['policies'];
     };
     expect(() => runGuardians(fixture({}, patch))).toThrow(message);
   });

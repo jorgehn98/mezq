@@ -90,22 +90,36 @@ const cases: (Violation & { setup: string })[] = [
     to: 'audit.loose',
   },
   {
-    // An extra permissive policy widens every other one on its table.
-    rule: 'live-policy',
+    rule: 'live-grantable-privilege',
+    setup: 'grant select on audit.events to mezq_app with grant option',
+    from: 'mezq_app',
+    to: 'audit.events select',
+  },
+  // Policies are compared with owners.json exactly, as pg_get_expr prints their predicates.
+  {
+    // Names the scope, yet lets every organization through.
+    rule: 'live-undeclared-policy',
     setup:
       'create table audit.probe_p (organization_id uuid); alter table audit.probe_p enable row level security;' +
-      ' create policy probe_open on audit.probe_p for select to mezq_app using (true)',
+      " create policy probe_any on audit.probe_p for select to mezq_app using (current_setting('app.org_id', true) is not null or true)",
     from: 'audit',
-    to: 'audit.probe_p probe_open',
+    to: 'audit.probe_p probe_any',
   },
   {
-    rule: 'live-policy',
+    rule: 'live-policy-mismatch',
     setup:
-      'create table audit.probe_p (organization_id uuid); alter table audit.probe_p enable row level security;' +
-      " create policy probe_public on audit.probe_p for insert with check (organization_id = nullif(current_setting('app.org_id', true), '')::uuid)",
+      'alter policy events_read on audit.events' +
+      " using (organization_id is not null or current_setting('app.org_id', true) is not null)",
     from: 'audit',
-    to: 'audit.probe_p probe_public',
+    to: 'audit.events events_read',
   },
+  {
+    rule: 'live-policy-mismatch',
+    setup: 'alter policy events_read on audit.events to mezq_app, mezq_operator',
+    from: 'audit',
+    to: 'audit.events events_read',
+  },
+  { rule: 'live-missing-policy', setup: 'drop policy events_read on audit.events', from: 'audit', to: 'audit.events events_read' },
   {
     rule: 'live-foreign-owner',
     setup:
