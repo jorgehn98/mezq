@@ -20,13 +20,14 @@ export class ApiError extends Error {
 }
 
 interface Options {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PATCH';
   body?: unknown;
   /** Polling (the session countdown): answered as usual, but not counted as activity. */
   poll?: boolean;
 }
 
-export async function api<T = void>(path: string, { method = 'GET', body, poll = false }: Options = {}): Promise<T> {
+/** The answer of a request that succeeded; any other status throws an ApiError with the contract's code. */
+async function request(path: string, { method = 'GET', body, poll = false }: Options = {}): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (method !== 'GET') headers['content-type'] = 'application/json';
   if (poll) headers[POLL_HEADER] = '1';
@@ -36,19 +37,48 @@ export async function api<T = void>(path: string, { method = 'GET', body, poll =
     credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    let code = 'internal';
-    try {
-      const parsed = (await res.json()) as { error?: unknown };
-      if (typeof parsed.error === 'string') code = parsed.error;
-    } catch {
-      // Not JSON (a proxy's page): the generic code stands.
-    }
-    const retry = Number(res.headers.get('retry-after'));
-    throw new ApiError(res.status, code, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+  if (res.ok) return res;
+  let code = 'internal';
+  try {
+    const parsed = (await res.json()) as { error?: unknown };
+    if (typeof parsed.error === 'string') code = parsed.error;
+  } catch {
+    // Not JSON (a proxy's page): the generic code stands.
   }
+  const retry = Number(res.headers.get('retry-after'));
+  throw new ApiError(res.status, code, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+}
+
+export async function api<T = void>(path: string, options: Options = {}): Promise<T> {
+  const res = await request(path, options);
   if (res.status === 202 || res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** The file name a Content-Disposition header offers (`attachment; filename="x.csv"`), if any. */
+export function filenameFrom(disposition: string | null): string | undefined {
+  const name = disposition?.match(/filename="([^"\\/]+)"/)?.[1] ?? disposition?.match(/filename=([^;\s"\\/]+)/)?.[1];
+  return name || undefined;
+}
+
+/**
+ * Downloads a file the API answers as an attachment (an export, a report). Fetched first, so a
+ * refusal stays on the page as an ApiError instead of replacing it with an error document.
+ */
+export async function download(path: string, fallbackName: string): Promise<void> {
+  const res = await request(path, { method: 'GET' });
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filenameFrom(res.headers.get('content-disposition')) ?? fallbackName;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } finally {
+    // The click has handed the file to the browser; the URL is no longer needed.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 /** A query string from the set values only; undefined and empty strings are left out. */
