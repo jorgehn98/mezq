@@ -543,5 +543,51 @@ describe('runWorker', () => {
     finish();
     await worker.stop();
   });
+  it('stops renewing the lease of an abandoned handler even when its release fails', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    let finish!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const finishP = new Promise<void>((r) => (finish = r));
+    // release() is the only write that sets both attempts and run_after.
+    const failRelease: KyselyPlugin = {
+      transformQuery: (args) => {
+        const node: RootOperationNode = args.node;
+        const set =
+          node.kind === 'UpdateQueryNode'
+            ? (node.updates ?? []).map((u) => (ColumnNode.is(u.column) ? u.column.column.name : ''))
+            : [];
+        if (set.includes('attempts') && set.includes('run_after')) throw new Error('database unavailable');
+        return args.node;
+      },
+      transformResult: (args) => Promise.resolve(args.result),
+    };
+    const worker = runWorker(
+      kernel.withPlugin(failRelease),
+      {
+        [kind]: async () => {
+          started();
+          await finishP; // ignores its signal and stays blocked
+        },
+      },
+      { idleMs: 10, leaseMs: 400, heartbeatMs: 50, onError: () => undefined },
+    );
+    try {
+      await startedP;
+      expect(await worker.stop(100)).toBe('release_failed');
+      // Without heartbeats the 400 ms lease runs out, so another worker could claim the job.
+      await sleep(700);
+      const { rows } = await admin.query<{ expired: boolean }>(
+        'select lease_until < clock_timestamp() as expired from kernel.jobs where id = $1',
+        [id],
+      );
+      expect(rows[0]?.expired).toBe(true);
+    } finally {
+      finish();
+      await worker.stop();
+    }
+  });
 });
+
 

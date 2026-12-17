@@ -75,6 +75,8 @@ export interface Worker {
 interface Run {
   job: ClaimedJob;
   phase: 'starting' | 'running' | 'persisting' | 'abandoned';
+  /** Ends the heartbeats of the running handler; a no-op until they start. */
+  stopHeartbeats: () => void;
 }
 
 // stop() changes the phase while execute() awaits, which TypeScript's narrowing cannot see.
@@ -132,6 +134,7 @@ export function runWorker(
       if (performance.now() >= deadline) abortJob();
       else inFlight ??= renew().then((owned) => owned || abortJob(), onError).finally(() => (inFlight = undefined));
     }, heartbeatMs);
+    run.stopHeartbeats = () => clearInterval(beat);
 
     let failure: Failure | undefined;
     let shutdown = false;
@@ -170,7 +173,7 @@ export function runWorker(
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
-          const run: Run = { job, phase: 'starting' };
+          const run: Run = { job, phase: 'starting', stopHeartbeats: () => undefined };
           current = run;
           try {
             await execute(run, handler);
@@ -203,6 +206,9 @@ export function runWorker(
       const run = current;
       if (run?.phase !== 'starting' && run?.phase !== 'running') return done;
       run.phase = 'abandoned';
+      // Whatever release() returns, this worker no longer renews the lease: if the release fails,
+      // the lease must still run out so another worker can recover the job.
+      run.stopHeartbeats();
       try {
         return (await release(db, run.job, 'shutdown_timeout')) ? 'released' : 'release_lost';
       } catch (error) {
