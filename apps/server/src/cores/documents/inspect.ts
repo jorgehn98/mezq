@@ -144,7 +144,7 @@ function lexer(text: string, start: number, limit: number) {
 /** One value of a dictionary as its tokens: a name, a number, a reference `n g R`, a string, an array or a dictionary. */
 function readValue(lx: ReturnType<typeof lexer>, first: Token): Token[] {
   if (first.kind === '<<' || first.kind === '[') {
-    const tokens = [first];
+    const tokens: Token[] = [first];
     let depth = 1;
     while (depth > 0) {
       const t = lx.next();
