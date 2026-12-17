@@ -1,5 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { claim, complete, fail, heartbeat, type ClaimedJob, type Failure, type KernelDb } from './queue.ts';
+import {
+  claim,
+  complete,
+  fail,
+  heartbeat,
+  release,
+  type ClaimedJob,
+  type Failure,
+  type KernelDb,
+} from './queue.ts';
 
 /** Throw it from a handler to choose the stored error code and whether the job is retried. */
 export class JobError extends Error {
@@ -14,7 +23,10 @@ export class JobError extends Error {
   }
 }
 
-/** `signal` aborts when the lease is lost or the worker stops; long handlers should honour it. */
+/**
+ * `signal` aborts when the lease is lost or may be lost, or when the worker stops. A handler that
+ * honours it must throw (not return), so the job is retried or, on shutdown, handed back.
+ */
 export type JobHandler = (job: ClaimedJob, signal: AbortSignal) => Promise<void>;
 
 export interface WorkerOptions {
@@ -27,7 +39,10 @@ export interface WorkerOptions {
 }
 
 export interface Worker {
-  /** Stops claiming, waits for the job in flight to finish and resolves. */
+  /**
+   * Stops claiming, aborts the signal of the job in flight and waits for it. A job whose handler
+   * throws while stopping goes back to the queue without spending an attempt.
+   */
   stop(): Promise<void>;
 }
 
@@ -49,12 +64,23 @@ export function runWorker(
   const onError = options.onError ?? logError;
   const stopping = new AbortController();
 
-  async function execute(job: ClaimedJob, handler: JobHandler): Promise<void> {
+  async function execute(job: ClaimedJob, handler: JobHandler, claimedAt: number): Promise<void> {
     const jobAbort = new AbortController();
     const abortJob = () => jobAbort.abort();
     stopping.signal.addEventListener('abort', abortJob, { once: true });
+    // The lease is only known to be ours until `leaseMs` after the last heartbeat the database
+    // accepted (measured from when it was sent). Past that, another worker may hold the job.
+    let confirmedAt = claimedAt;
     const beat = setInterval(() => {
-      heartbeat(db, job, leaseMs).then((owned) => owned || abortJob(), onError);
+      if (performance.now() - confirmedAt > leaseMs) {
+        abortJob();
+        return;
+      }
+      const sentAt = performance.now();
+      heartbeat(db, job, leaseMs).then((owned) => {
+        if (owned) confirmedAt = sentAt;
+        else abortJob();
+      }, onError);
     }, heartbeatMs);
 
     let failure: Failure | undefined;
@@ -70,7 +96,8 @@ export function runWorker(
       stopping.signal.removeEventListener('abort', abortJob);
     }
     // A false result means another claim owns the job now; its outcome is the one that counts.
-    if (failure) await fail(db, job, failure);
+    if (failure && stopping.signal.aborted) await release(db, job, 'shutdown');
+    else if (failure) await fail(db, job, failure);
     else await complete(db, job);
   }
 
@@ -80,10 +107,16 @@ export function runWorker(
       try {
         for (const [kind, handler] of Object.entries(handlers)) {
           if (stopping.signal.aborted) break;
+          const claimedAt = performance.now();
           const job = await claim(db, kind, leaseMs);
           if (!job) continue;
           worked = true;
-          await execute(job, handler);
+          // stop() may have arrived while claim() was in flight: hand the job straight back.
+          if (stopping.signal.aborted) {
+            await release(db, job, 'shutdown');
+            break;
+          }
+          await execute(job, handler, claimedAt);
         }
       } catch (error) {
         onError(error);

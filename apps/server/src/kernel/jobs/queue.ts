@@ -154,6 +154,30 @@ export async function complete(db: KernelDb, job: ClaimedJob): Promise<boolean> 
   return res.numUpdatedRows === 1n;
 }
 
+/**
+ * Hands the job back without counting this attempt, due at once: for a worker that is shutting down.
+ * The next claim reuses this attempt number, which is safe because the releasing worker writes
+ * nothing more for its claim. Returns false when this claim no longer owns the job.
+ */
+export async function release(db: KernelDb, job: ClaimedJob, code: string): Promise<boolean> {
+  const res = await db
+    .updateTable('jobs')
+    .set((eb) => ({
+      state: 'queued',
+      attempts: eb('attempts', '-', 1),
+      run_after: sql<Date>`now()`,
+      lease_until: null,
+      last_error_code: code,
+      updated_at: sql`now()`,
+    }))
+    .where('id', '=', job.id)
+    .where('state', '=', 'running')
+    .where('attempts', '=', job.attempt)
+    .where('lease_until', '>', sql<Date>`now()`)
+    .executeTakeFirst();
+  return res.numUpdatedRows === 1n;
+}
+
 export interface Failure {
   /** Safe code (`[a-z][a-z0-9_]*`), never a message: messages can carry customer content. */
   code: string;

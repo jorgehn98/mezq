@@ -24,6 +24,13 @@ const jobRow = async (id: string) =>
       [id],
     )
   ).rows[0];
+const attemptsRow = async (id: string) =>
+  (
+    await admin.query<{ state: string; attempts: number; last_error_code: string | null; due: boolean }>(
+      'select state, attempts, last_error_code, run_after <= now() as due from kernel.jobs where id = $1',
+      [id],
+    )
+  ).rows[0];
 const settles = (id: string, expected: object) =>
   vi.waitFor(async () => expect(await jobRow(id)).toMatchObject(expected), { timeout: 5_000, interval: 20 });
 const failOnError = (error: unknown) => {
@@ -107,5 +114,100 @@ describe('runWorker', () => {
     await worker.stop();
     // The stale claim must not overwrite the state that now belongs to the other claim.
     expect(await jobRow(id)).toMatchObject({ state: 'running', last_error_code: null });
+  });
+
+  it('releases a job it claimed after stop() without running it or spending an attempt', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    // A job on its last attempt with an expired lease: claim() first ends such jobs, so it waits
+    // while the test holds this row. stop() lands during that wait.
+    const { rows } = await admin.query<{ id: string }>(
+      `insert into kernel.jobs (kind, idempotency_key, state, attempts, max_attempts, lease_until)
+       values ($1, $2, 'running', 1, 1, now() - interval '1 second') returning id`,
+      [kind, `${kind}:blocker`],
+    );
+    const lock = await admin.connect();
+    let handled = false;
+    try {
+      await lock.query('begin');
+      await lock.query('select 1 from kernel.jobs where id = $1 for update', [rows[0]?.id]);
+      const worker = runWorker(kernel, { [kind]: () => Promise.resolve(void (handled = true)) }, { idleMs: 10, onError: failOnError });
+      await vi.waitFor(
+        async () => {
+          const waiting = await admin.query<{ n: number }>(
+            "select count(*)::int as n from pg_stat_activity where usename = 'mezq_app' and wait_event_type = 'Lock'",
+          );
+          expect(waiting.rows[0]?.n).toBeGreaterThan(0);
+        },
+        { timeout: 5_000, interval: 20 },
+      );
+      const stopped = worker.stop();
+      await lock.query('commit');
+      await stopped;
+    } finally {
+      lock.release();
+    }
+    expect(handled).toBe(false);
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
+  });
+
+  it('releases the job without backoff or a spent attempt when stop() interrupts a handler that honours its signal', async () => {
+    const kind = newKind();
+    const { id } = await enqueueOne(kind);
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const worker = runWorker(
+      kernel,
+      {
+        [kind]: (_job, signal) =>
+          new Promise<void>((_resolve, reject) => {
+            started();
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          }),
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    await startedP;
+    await worker.stop();
+    expect(await attemptsRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: 'shutdown', due: true });
+  });
+
+  it('aborts the handler once no heartbeat has succeeded for longer than the lease', async () => {
+    const kind = newKind();
+    await enqueueOne(kind);
+    const ownPool = new pg.Pool({ connectionString: urls.app });
+    const errors: unknown[] = [];
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    let cutAt = 0;
+    let abortedAfter: number | undefined;
+    const worker = runWorker(
+      schemaDb<KernelDB>(ownPool, 'kernel'),
+      {
+        [kind]: (_job, signal) =>
+          new Promise<void>((_resolve, reject) => {
+            started();
+            signal.addEventListener(
+              'abort',
+              () => {
+                abortedAfter = performance.now() - cutAt;
+                reject(new Error('aborted'));
+              },
+              { once: true },
+            );
+          }),
+      },
+      { idleMs: 10, leaseMs: 300, heartbeatMs: 50, onError: (error) => void errors.push(error) },
+    );
+    try {
+      await startedP;
+      cutAt = performance.now();
+      await ownPool.end(); // from here on every heartbeat fails
+      await vi.waitFor(() => expect(abortedAfter).toBeDefined(), { timeout: 3_000, interval: 20 });
+      expect(abortedAfter).toBeGreaterThanOrEqual(200);
+      expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      await worker.stop();
+    }
   });
 });
