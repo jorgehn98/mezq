@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { afterStep, fragment, readFlow } from './flow.ts';
+import { isLinkFragment } from './link-fragment.ts';
 
 describe('afterStep', () => {
   it('sends a pending session to its TOTP step', () => {
@@ -23,6 +24,14 @@ describe('readFlow', () => {
   it('drops a destination outside the app and an unknown notice', () => {
     expect(readFlow({ next: 'https://evil.example', notice: 'pwned' })).toEqual({ next: undefined, notice: undefined });
     expect(readFlow(null)).toEqual({ next: undefined, notice: undefined });
+  });
+});
+
+describe('isLinkFragment', () => {
+  it('takes a mailed link and leaves the skip link and other fragments alone', () => {
+    expect(isLinkFragment('#token=abc&totp=1')).toBe(true);
+    expect(isLinkFragment('#main')).toBe(false);
+    expect(isLinkFragment('')).toBe(false);
   });
 });
 

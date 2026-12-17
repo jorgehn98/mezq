@@ -3,16 +3,19 @@ import { safeNext } from '../forms.ts';
 
 /**
  * What travels between the sign-in steps in the history state (never in the URL): where to go once
- * signed in (an enrollment or invitation link keeps its fragment here) and a notice for the login page.
+ * signed in and a notice for the login page. A mailed link's token never goes here (link-fragment.ts).
  */
 export interface AuthFlow {
   next?: string;
-  notice?: 'ended' | 'signedOut' | 'invite';
+  notice?: Notice;
 }
+
+const NOTICES = ['ended', 'signedOut', 'invite', 'passwordChanged', 'passwordUnchanged'] as const;
+type Notice = (typeof NOTICES)[number];
 
 export function readFlow(state: unknown): AuthFlow {
   const raw = (state ?? {}) as Record<string, unknown>;
-  const notice = raw.notice === 'ended' || raw.notice === 'signedOut' || raw.notice === 'invite' ? raw.notice : undefined;
+  const notice = NOTICES.find((n) => n === raw.notice);
   return { next: safeNext(raw.next), notice };
 }
 
