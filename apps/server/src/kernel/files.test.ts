@@ -154,6 +154,36 @@ describe('openZip', () => {
     expect(codeOf(() => openZip(docx({ name, data }), limits))).toBe(code);
   });
 
+  describe('the font table’s keys', () => {
+    const table = (attributes: string) => ({ name: 'word/fontTable.xml', data: `<w:fonts><w:font><w:embedRegular ${attributes}/></w:font></w:fonts>` });
+    const font = (data: Buffer) => ({ name: 'word/fonts/font1.odttf', data });
+    const open = (...extra: BuiltEntry[]) => codeOf(() => openZip(docx(...extra), { ...limits, maxEntries: 20 }));
+
+    it.each([
+      ['single quotes', `w:fontKey='{${FONT_KEY}}'`],
+      ['spaces around =', `w:fontKey = "{${FONT_KEY}}"`],
+      ['another namespace prefix', `ns0:fontKey="{${FONT_KEY}}"`],
+      ['no braces and lowercase', `w:fontKey="${FONT_KEY.toLowerCase()}"`],
+    ])('reads a key written with %s', (_name, attributes) => {
+      expect(open(table(attributes), font(obfuscate(TRUETYPE, FONT_KEY)))).toBe('ok');
+    });
+
+    it('ignores a key that is not a whole GUID', () => {
+      // A short "key" of 4 bytes, the rest zero: a font that only such a key would reveal stays refused.
+      const partial = Buffer.from(TRUETYPE);
+      const short = Buffer.from('11223344', 'hex').reverse();
+      for (let i = 0; i < 32; i++) partial[i] = (partial[i] as number) ^ (i % 16 < 4 ? (short[i % 16] as number) : 0);
+      expect(open(table('w:fontKey="11223344"'), font(partial))).toBe('zip_part_refused');
+    });
+
+    it('counts a repeated key once, and refuses a table with more than 64 keys', () => {
+      const repeated = Array.from({ length: 100 }, () => `w:fontKey="{${FONT_KEY}}"`).join(' ');
+      expect(open(table(repeated), font(obfuscate(TRUETYPE, FONT_KEY)))).toBe('ok');
+      const many = Array.from({ length: 65 }, (_, i) => `w:fontKey="{${i.toString(16).padStart(8, '0')}-0000-0000-0000-000000000000}"`).join(' ');
+      expect(open(table(many), font(obfuscate(TRUETYPE, FONT_KEY)))).toBe('zip_too_large');
+    });
+  });
+
   it.each<[string, Buffer]>([
     ['binary bytes after the first <', Buffer.concat([Buffer.from('<a>'), Buffer.from([0x00, 0xff, 0xfe, 0x01])])],
     ['a control character', Buffer.from('<a>\u001b[31m</a>')],

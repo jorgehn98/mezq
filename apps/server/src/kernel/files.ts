@@ -115,7 +115,27 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 type Part = 'zip' | 'ole2' | 'xml' | 'image' | 'font';
 const starts = (data: Buffer, at: number, bytes: number[]) => data.length >= at + bytes.length && bytes.every((b, i) => data[at + i] === b);
 const isFont = (d: Buffer) => starts(d, 0, [0, 1, 0, 0]) || starts(d, 0, [0x4f, 0x54, 0x54, 0x4f]) || starts(d, 0, [0x74, 0x72, 0x75, 0x65]) || starts(d, 0, [0x74, 0x74, 0x63, 0x66]); // TrueType, OpenType, Apple TrueType, collection
-const GUID = /\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?/gi;
+const GUID = /\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?/gi;
+const WHOLE_GUID = /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i;
+// A fontKey attribute under any namespace prefix, in single or double quotes, spaces around '='.
+const FONT_KEY = /[\s<](?:[A-Za-z_][\w.-]*:)?fontKey\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+/** Most distinct keys an archive's font tables may hold: each is tried on every obfuscated font. */
+const MAX_FONT_KEYS = 64;
+/** A GUID as the 16 bytes of its key: its 32 hex digits, without braces or dashes. */
+const keyHex = (guid: string) => guid.replace(/[{}-]/g, '').toLowerCase();
+
+/** The distinct, whole-GUID font keys of `tables` (fontTable.xml parts); past MAX_FONT_KEYS, zip_too_large. */
+function fontKeysIn(tables: readonly string[]): string[] {
+  const keys = new Set<string>();
+  for (const xml of tables) {
+    for (const m of xml.matchAll(FONT_KEY)) {
+      const value = (m[1] ?? m[2] ?? '').trim();
+      if (WHOLE_GUID.test(value)) keys.add(keyHex(value));
+    }
+  }
+  if (keys.size > MAX_FONT_KEYS) throw new ZipError('zip_too_large');
+  return [...keys];
+}
 
 /**
  * Whether an obfuscated font (.odttf, ECMA-376 Part 1, 17.8.1) is one: its first 32 bytes XOR the
@@ -125,9 +145,9 @@ const GUID = /\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-
  */
 function isObfuscatedFont(data: Buffer, name: string, fontKeys: readonly string[]): boolean {
   if (data.length < 32) return false;
-  const keys = [...[...name.matchAll(GUID)].map((m) => m[0]), ...fontKeys];
-  return keys.some((guid) => {
-    const key = Buffer.from(guid.replace(/[{}-]/g, ''), 'hex').reverse();
+  const keys = new Set([...[...name.matchAll(GUID)].map((m) => keyHex(m[0])), ...fontKeys]);
+  return [...keys].some((hex) => {
+    const key = Buffer.from(hex, 'hex').reverse();
     const head = Buffer.from(data.subarray(0, 32));
     for (let i = 0; i < 32; i++) head[i] = (head[i] as number) ^ (key[i % 16] as number);
     return isFont(head);
@@ -318,9 +338,7 @@ function verify(buf: Buffer, maxEntryBytes: number, budget: Budget, depth: numbe
     return out;
   };
   // Word keeps the keys of obfuscated fonts in its font table (w:fontKey).
-  const fontKeys = entries
-    .filter((e) => e.name.toLowerCase().endsWith('fonttable.xml'))
-    .flatMap((e) => [...inflate(e).toString('utf8').matchAll(/w:fontKey="([^"]*)"/g)].map((m) => m[1] as string));
+  const fontKeys = fontKeysIn(entries.filter((e) => e.name.toLowerCase().endsWith('fonttable.xml')).map((e) => inflate(e).toString('utf8')));
   for (const entry of entries) {
     // Every entry is inflated and checked, also one declared empty; only a truly empty one has no type.
     const data = inflate(entry);
