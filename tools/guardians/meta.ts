@@ -21,6 +21,7 @@ export function checkMeta(root: string, map: OwnerMap, sources: string[], migrat
     out.push({ rule: 'unowned-file', from: file, to: '-' });
   }
 
+  if (!existsSync(join(root, map.tenantScope))) out.push({ rule: 'dead-path', from: 'tenantScope', to: map.tenantScope });
   for (const [name, owner] of Object.entries(map.owners)) {
     for (const path of owner.paths) {
       if (!existsSync(join(root, path))) out.push({ rule: 'dead-path', from: name, to: path });

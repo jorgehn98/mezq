@@ -3,6 +3,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import ts from 'typescript';
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
+const SET_CONFIG = /\bset_config\b/i;
 
 export interface ImportFact {
   /** Repo-relative target, or undefined when it resolves outside the repo or not at all. */
@@ -19,6 +20,8 @@ export interface FileFacts {
   sqlTexts: string[];
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
   schemaArgs: (string | null)[];
+  /** Whether any string or template literal names `set_config` (SQL text, `.query()`, `sql`, `fn('set_config')`). */
+  setConfig: boolean;
 }
 
 const toPosix = (p: string) => p.split(sep).join('/');
@@ -86,7 +89,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       const abs = join(root, file);
       const source = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true);
       const options = compilerOptionsFor(root, file, optionsCache);
-      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [] };
+      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], setConfig: false };
 
       const addImport = (specifier: string) => {
         const resolved = ts.resolveModuleName(specifier, abs, options, ts.sys).resolvedModule;
@@ -99,6 +102,12 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       };
 
       const visit = (node: ts.Node): void => {
+        if (
+          (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateLiteralToken(node)) &&
+          SET_CONFIG.test(node.text)
+        ) {
+          facts.setConfig = true;
+        }
         if (
           (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
           node.moduleSpecifier &&

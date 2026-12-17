@@ -23,6 +23,7 @@ describe('the repository', () => {
 // A small repository with every kind of owner and no violation. Each case adds what breaks one rule.
 const baseMap = (): OwnerMap => ({
   generatedTypes: 'apps/server/src/kernel/db/types',
+  tenantScope: 'apps/server/src/kernel/tenant.ts',
   owners: {
     kernel: { kind: 'platform', paths: ['apps/server/src/kernel'], schemas: ['kernel'], roles: ['mezq_app'] },
     contracts: { kind: 'platform', paths: ['packages/contracts/src'] },
@@ -54,6 +55,11 @@ const baseFiles: Record<string, string> = {
     },
   }),
   'apps/server/src/kernel/db.ts': 'export const kernel = 1;\n',
+  'apps/server/src/kernel/tenant.ts':
+    'declare const sql: (s: TemplateStringsArray, ...v: unknown[]) => unknown;\n' +
+    "export const scope = (org: string) => sql`select set_config('app.org_id', ${org}, true)`;\n",
+  'apps/server/src/kernel/tenant.db.test.ts':
+    "declare const client: { query(text: string): unknown };\nclient.query(\"select set_config('app.org_id', '', true)\");\n",
   'apps/server/src/kernel/db/types/identity.ts': 'export interface DB { users: { id: string } }\n',
   'apps/server/src/kernel/db/types/organizations.ts': 'export interface DB { members: { id: string } }\n',
   'packages/contracts/src/index.ts': "export type Health = { status: 'ok' };\n",
@@ -221,6 +227,35 @@ const cases: Case[] = [
     },
     from: `${id}/dyn-schema.ts`,
     to: '<dynamic>',
+  },
+  {
+    rule: 'set-config-outside-tenant',
+    files: {
+      [`${id}/scope.ts`]:
+        'declare const sql: (s: TemplateStringsArray, ...v: unknown[]) => unknown;\n' +
+        "export const q = (org: string) => sql`select set_config('app.org_id', ${org}, false)`;\n",
+    },
+    from: `${id}/scope.ts`,
+    to: 'set_config',
+  },
+  {
+    rule: 'set-config-outside-tenant',
+    files: {
+      'apps/server/src/kernel/session.ts':
+        "declare const client: { query(text: string, values: unknown[]): unknown };\n" +
+        "export const q = (org: string) => client.query('SELECT SET_CONFIG($1, $2, false)', ['app.org_id', org]);\n",
+    },
+    from: 'apps/server/src/kernel/session.ts',
+    to: 'set_config',
+  },
+  {
+    rule: 'set-config-outside-tenant',
+    files: {
+      'apps/server/src/kernel/tenant-helper.ts':
+        "declare const eb: { fn(name: string, args: unknown[]): unknown };\nexport const q = eb.fn('set_config', []);\n",
+    },
+    from: 'apps/server/src/kernel/tenant-helper.ts',
+    to: 'set_config',
   },
   // Migrations.
   {

@@ -21,6 +21,11 @@ export interface Owner {
 export interface OwnerMap {
   /** Folder of the generated per-schema Kysely types: `<folder>/<schema>.ts`. */
   generatedTypes: string;
+  /**
+   * The only module (with its own tests) allowed to call `set_config`: through the transaction
+   * pooler a session-level value reaches other clients, so tenant scope is set in one place.
+   */
+  tenantScope: string;
   owners: Record<string, Owner>;
 }
 
@@ -45,6 +50,7 @@ function readJson(path: string): unknown {
 export function loadOwnerMap(root: string): OwnerMap {
   const map = readJson(join(root, 'owners.json')) as OwnerMap;
   if (typeof map.generatedTypes !== 'string') throw new Error('owners.json: generatedTypes is required');
+  if (typeof map.tenantScope !== 'string') throw new Error('owners.json: tenantScope is required');
   for (const [name, owner] of Object.entries(map.owners)) {
     const where = `owners.json: ${name}`;
     if (!['platform', 'core', 'composition'].includes(owner.kind)) throw new Error(`${where}: unknown kind`);
