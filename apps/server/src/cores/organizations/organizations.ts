@@ -212,14 +212,23 @@ export function createOrganizations(options: OrganizationsOptions) {
    * runs: what is already copied is skipped, and a later deactivation or reactivation changes nothing.
    */
   async function copyAccessEventsOf(userId: string): Promise<void> {
-    const rows = await withUser(db, userId, (trx) =>
-      trx.selectFrom('membership_periods').select(['organization_id', 'started_at', 'ended_at']).where('user_id', '=', userId).execute(),
+    const organizations = await withUser(db, userId, (trx) =>
+      trx.selectFrom('membership_periods').select('organization_id').distinct().where('user_id', '=', userId).execute(),
     );
-    const periods = new Map<string, Period[]>();
-    for (const r of rows) periods.set(r.organization_id, [...(periods.get(r.organization_id) ?? []), { from: r.started_at, to: r.ended_at }]);
-    for (const [organizationId, ranges] of periods) {
+    for (const { organization_id: organizationId } of organizations) {
       for (;;) {
         const copied = await withTenant(db, organizationId, userId, async (trx) => {
+          // Read the periods here, holding the membership row before the stream's head: a
+          // deactivation or reactivation under way commits first, and its period is the one used.
+          await trx.selectFrom('memberships').select('id').where('organization_id', '=', organizationId).where('user_id', '=', userId).forShare().executeTakeFirst();
+          const ranges: Period[] = (
+            await trx
+              .selectFrom('membership_periods')
+              .select(['started_at', 'ended_at'])
+              .where('organization_id', '=', organizationId)
+              .where('user_id', '=', userId)
+              .execute()
+          ).map((r) => ({ from: r.started_at, to: r.ended_at }));
           const events = await copyAccessEvents(trx, organizationId, userId, ranges);
           for (const event of events.filter((e) => e.action === 'identity.account.locked')) {
             await enqueue(trx, { kind: LOCK_NOTICE_JOB, idempotencyKey: `${LOCK_NOTICE_JOB}:${event.id}`, organizationId, subjectId: userId });
@@ -500,12 +509,16 @@ export function createOrganizations(options: OrganizationsOptions) {
       });
     },
 
-    /** Sends a pending invitation again with a new token and 72 hours more; the old link stops working. */
-    async resendInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'forbidden'>> {
+    /**
+     * Sends a pending invitation again with a new token and 72 hours more; the old link stops
+     * working. The operator, only while the organization waits for its first administrator (ORG-D8).
+     */
+    async resendInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'organization_active' | 'forbidden'>> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const org = await authorize(trx, organizationId, actor);
         if (typeof org === 'string') return org;
         if (org.status === 'suspended') return 'organization_suspended';
+        if (actor.role === 'operator' && org.status !== 'pending_admin') return 'organization_active';
         const resent = await trx
           .updateTable('invitations')
           .set({ token_hash: null, expires_at: null, updated_at: new Date() })
@@ -521,11 +534,12 @@ export function createOrganizations(options: OrganizationsOptions) {
       });
     },
 
-    /** Revokes a pending invitation: its link stops working at once. */
-    async revokeInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'forbidden'>> {
+    /** Revokes a pending invitation: its link stops working at once. The operator, only before activation (ORG-D8). */
+    async revokeInvitation(actor: Actor, organizationId: string, invitationId: string, ctx: RequestContext): Promise<Outcome<'not_found' | 'organization_suspended' | 'organization_active' | 'forbidden'>> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const org = await authorize(trx, organizationId, actor);
         if (typeof org === 'string') return org;
+        if (actor.role === 'operator' && org.status === 'active') return 'organization_active';
         const revoked = await trx
           .updateTable('invitations')
           .set({ status: 'revoked', token_hash: null, expires_at: null, updated_at: new Date() })
@@ -655,6 +669,7 @@ export function createOrganizations(options: OrganizationsOptions) {
               .set({ status: 'revoked', token_hash: null, expires_at: null, updated_at: at })
               .where('organization_id', '=', org.id)
               .where('status', '=', 'pending')
+              .where(sql<boolean>`'org_admin' = any(roles)`)
               .returning('id')
               .execute()
           ).map((r) => r.id);
@@ -767,11 +782,12 @@ export function createOrganizations(options: OrganizationsOptions) {
     },
 
     /**
-     * An administrator unlocks the account of an active member, with a reason: authorized under the
-     * organization lock like every command (ORG-D3), `unlock` (identity's unlockAccount) runs while
-     * the lock is held, and the unlock is recorded on this organization's stream, the one where it
-     * was done (ORG-D6). identity's own event stays on the platform stream and is never copied to
-     * other organizations (AUD-D3).
+     * An administrator unlocks the account of an active member, with a reason, in one transaction
+     * (ORG-D6): authorized under the organization lock like every command (ORG-D3), then `unlockIn`
+     * (identity's unlockAccountIn) locks the account row and unlocks it in this same transaction,
+     * then the unlock is recorded on this organization's stream. Either all of it commits or none
+     * does; nothing here calls Auth, whose ban the caller lifts after the commit. identity's
+     * platform event follows through its job and is never copied to other organizations (AUD-D3).
      */
     async unlockMember(
       actor: Actor,
@@ -779,7 +795,7 @@ export function createOrganizations(options: OrganizationsOptions) {
       userId: string,
       reason: string,
       ctx: RequestContext,
-      unlock: () => Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'>,
+      unlockIn: (trx: Trx) => Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'>,
     ): Promise<Outcome<'unchanged' | 'not_found' | 'invalid_reason' | 'busy' | 'organization_suspended' | 'forbidden'>> {
       const valid = reasonText.safeParse(reason);
       if (!valid.success) return 'invalid_reason';
@@ -788,7 +804,7 @@ export function createOrganizations(options: OrganizationsOptions) {
         if (typeof org === 'string') return org;
         const member = await activeMember(trx, organizationId, userId);
         if (!member) return 'not_found';
-        const status = await unlock();
+        const status = await unlockIn(trx);
         if (status === 'not_locked') return 'unchanged';
         if (status !== 'unlocked') return status;
         await audit(trx, organizationId, ctx, {
@@ -802,7 +818,6 @@ export function createOrganizations(options: OrganizationsOptions) {
         return 'done';
       });
     },
-
     // ----- The organization's audit trail -----
 
     /** One page of the organization's audit stream (AUD-D5); `invalid` for a malformed query. */

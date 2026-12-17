@@ -113,8 +113,9 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     return commandAnswer(c, await organizations.deactivateMember(actorOf(c), scope(c).orgId, target, body.reason, c.get('ctx')));
   });
 
-  // An administrator unlocks the account of an active member of their organization (IDN-D10): the
-  // organization authorizes and records it on its stream, identity's unlockAccount does it (ORG-D6).
+  // An administrator unlocks the account of an active member of their organization (IDN-D10, ORG-D6):
+  // one transaction authorizes under the organization lock, unlocks (identity's unlockAccountIn) and
+  // records the organization's event; Auth's ban is lifted after the commit.
   org.post('/:slug/members/:userId/unlock', allow(ADMIN), async (c) => {
     const body = await readBody(c, reasonRequest);
     const target = userParam(c);
@@ -122,7 +123,9 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     if (!target) return failOrg(c, 'not_found', 404);
     const actor = actorOf(c);
     const ctx = c.get('ctx');
-    const outcome = await organizations.unlockMember(actor, scope(c).orgId, target, body.reason, ctx, () => identity.unlockAccount(actor, target, body.reason, ctx));
+    const outcome = await organizations.unlockMember(actor, scope(c).orgId, target, body.reason, ctx, (trx) => identity.unlockAccountIn(trx, actor, target, body.reason, ctx));
+    // After the commit, holding nothing: the queued sync_ban covers a failure here.
+    if (outcome === 'done') await identity.liftBan(target, ctx);
     return commandAnswer(c, outcome);
   });
 

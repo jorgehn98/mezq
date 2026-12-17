@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { makeOperator, totpCodes } from '../cores/identity/testing.ts';
+import { elapseDelay, makeOperator, totpCodes } from '../cores/identity/testing.ts';
 import { browser, enrolledUser, mailsTo, PASSWORD, type Browser, type harness } from './auth-testing.ts';
 
 // Helpers for the HTTP tests of the organizations routes: an operator, organizations with their
@@ -84,6 +84,14 @@ export async function organizationWithAdmin(h: Harness, op: Member | Awaited<Ret
   if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
   const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email), 'Admin Prueba');
   return { id, slug, admin };
+}
+
+/** Locks a member's account with five wrong passwords (IDN-D5). */
+export async function lockAccount(h: Harness, member: Member) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    if (attempt > 1) await elapseDelay(member.email);
+    await browser(h.app).call('POST', '/api/auth/login', { email: member.email, password: `wrong password ${attempt}` });
+  }
 }
 
 /**

@@ -1,6 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
-import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
+import { elapseDelay, lockWaiters, userStatus } from '../cores/identity/testing.ts';
+import { holdMembershipEnd } from '../cores/organizations/testing.ts';
+import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
+import { mailpitMailer } from '../kernel/mail/mailpit.ts';
+import { mailpitUrl } from '../kernel/testing/db.ts';
 import { browser, harness, signIn } from './auth-testing.ts';
 import { inviteExisting, inviteMember, operator, organizationWithAdmin, unlockMember, type Member } from './org-testing.ts';
 
@@ -39,6 +43,11 @@ describe('access events in organization streams', () => {
     await inviteExisting(h, b.admin, b.slug, y, ['qa_reviewer']);
     await lock(y);
     expect(await unlockMember(x, a.slug, y.id, 'Llamada verificada')).toMatchObject({ status: 200 });
+    // identity's platform event of the unlock is recorded by its job (IDN-D10): run it now, so the
+    // copies below would include it if it followed X or Y to other organizations.
+    const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
+    await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: x.id, attempt: 1, token: crypto.randomUUID() }, new AbortController().signal);
+    expect((await platformEventsAbout(y.id)).map((e) => e.action)).toContain('identity.account.unlocked');
     // Later events of both, whose copies show that every earlier one was handled.
     await signIn(y, browser(h.app));
     await x.browser.call('POST', '/api/auth/logout');
@@ -81,4 +90,19 @@ describe('access events in organization streams', () => {
     expect(copied).toContain(logins[0]);
     expect(copied).not.toContain(logins[1]);
   }, 90_000);
-});
+  it('reads the membership periods again when it copies, after a deactivation that was under way', async () => {
+    const { id, slug, admin } = await organizationWithAdmin(h, await op);
+    const member = await inviteMember(h, admin, slug, ['qa_reviewer'], 'Dora Desfase');
+    // The deactivation has closed the period but not committed yet.
+    const held = await holdMembershipEnd(id, member.id);
+    await new Promise((r) => setTimeout(r, 10));
+    await browser(h.app).call('POST', '/api/auth/login', { email: member.email, password: 'wrong password!!' });
+    const after = (await platformEventsAbout(member.id)).at(-1)?.id;
+    const copy = h.organizations.copyAccessEventsOf(member.id);
+    await lockWaiters(1);
+    await held.end();
+    await copy;
+    const copied = (await streamEvents(id)).map((e) => e.source_event_id);
+    expect(copied).not.toContain(after);
+    expect(copied.some((source) => source !== null)).toBe(true);
+  }, 60_000);});

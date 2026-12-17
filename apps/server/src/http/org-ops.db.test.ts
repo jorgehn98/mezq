@@ -3,7 +3,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { createIdentity } from '../cores/identity/index.ts';
 import { hasActiveMemberships } from '../cores/organizations/index.ts';
-import { ageInvitation, invitationRow, organizationState } from '../cores/organizations/testing.ts';
+import { holdAccount, lockWaiters } from '../cores/identity/testing.ts';
+import { addPendingInvitation, ageInvitation, invitationRow, organizationState } from '../cores/organizations/testing.ts';
 import { auth, urls } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, ORIGIN, PASSWORD } from './auth-testing.ts';
 import { acceptAsNewUser, invitationTokenFor, newEmail, newSlug, operator, organizationWithAdmin, pendingOrganization } from './org-testing.ts';
@@ -134,6 +135,54 @@ describe('the operator and memberships', () => {
   }, 60_000);
 });
 
+describe('the operator in an active organization (ORG-D8)', () => {
+  it('neither resends nor revokes there, and activation voids only the administrator invitations', async () => {
+    const opr = await operator(h);
+    const { id, slug } = await pendingOrganization(opr);
+    // A pending invitation that is not for an administrator (no route creates one before activation).
+    const other = await addPendingInvitation(id, newEmail(), ['qa_reviewer'], opr.id);
+    const email = newEmail();
+    expect((await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email })).status).toBe(201);
+    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email), 'Admin Activa');
+    expect(await invitationRow(other)).toMatchObject({ status: 'pending' });
+
+    const pending = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
+    for (const command of ['resend', 'revoke']) {
+      expect(await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations/${pending}/${command}`, {})).toMatchObject({
+        status: 409,
+        body: { error: 'organization_active' },
+      });
+    }
+    expect(await invitationRow(pending)).toMatchObject({ status: 'pending' });
+  }, 60_000);
+
+  it('never lets a grant of the operator role and an acceptance by the same account both commit', async () => {
+    const opr = await operator(h);
+    const { id } = await pendingOrganization(opr);
+    const user = await enrolledUser(h);
+    await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: user.email });
+    const token = await invitationTokenFor(h, user.email);
+    const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 2 });
+    try {
+      const asOwner = createIdentity({ pool: ownerPool, auth, publicOrigin: ORIGIN });
+      // Both reach the account row while another transaction holds it, then race for it.
+      const held = await holdAccount(user.id);
+      const acceptance = user.browser.call('POST', '/api/invitations/accept', { token });
+      const grant = asOwner.grantOperator({ email: user.email, displayName: 'X', locale: 'es' }, { ip: null, requestId: null }, { refuseIf: hasActiveMemberships });
+      await lockWaiters(2, ['mezq_app', 'postgres']);
+      await held.end();
+      const [accepted, granted] = await Promise.all([acceptance, grant]);
+      if (accepted.status === 200) expect(granted.status).toBe('refused');
+      else {
+        expect(accepted).toMatchObject({ status: 403, body: { error: 'operator_account' } });
+        expect(granted.status).toBe('granted');
+      }
+      expect((await organizationState(id)).activeAdmins.includes(user.id)).toBe(!(await h.identity.isOperator(user.id)));
+    } finally {
+      await ownerPool.end();
+    }
+  }, 60_000);
+});
 describe('invitations', () => {
   it('let an existing account join only from an active session of that same account', async () => {
     const op = await operator(h);

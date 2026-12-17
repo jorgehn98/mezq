@@ -43,6 +43,35 @@ export async function holdOrganization(organizationId: string, change: { userId:
   };
 }
 
+/**
+ * Deactivates a membership as a concurrent command would (status and open period closed now) in a
+ * transaction left open until `end()` commits it.
+ */
+export async function holdMembershipEnd(organizationId: string, userId: string) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  await client.query('begin');
+  await client.query("update organizations.memberships set status = 'deactivated' where organization_id = $1 and user_id = $2", [organizationId, userId]);
+  await client.query('update organizations.membership_periods set ended_at = clock_timestamp() where organization_id = $1 and user_id = $2 and ended_at is null', [
+    organizationId,
+    userId,
+  ]);
+  return {
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
+}
+
+/** A pending invitation written directly, without mail, as no route can create it in that state. */
+export const addPendingInvitation = (organizationId: string, email: string, roles: string[], invitedBy: string) =>
+  asOwner(async (db) => {
+    const id = crypto.randomUUID();
+    await db.insertInto('invitations').values({ id, organization_id: organizationId, email, roles, locale: 'es', invited_by: invitedBy }).execute();
+    return id;
+  });
+
 /** Adds `count` memberships of users without an account, whose ids sort before any random one. */
 export const addPlaceholderMembers = (organizationId: string, count: number) =>
   asOwner((db) =>
