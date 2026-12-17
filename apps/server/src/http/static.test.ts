@@ -108,6 +108,17 @@ describe('revalidation', () => {
     expect(again.headers.get('cache-control')).toBe('no-cache');
   });
 
+  it.each(['/es', '/app/cases/42', '/brand/mezq-mark.svg'])('%s sends the same Vary on a 304 as on the 200', async (path) => {
+    const gzip = { 'Accept-Encoding': 'gzip' };
+    const ok = await get(path, gzip);
+    expect(ok.headers.get('content-encoding')).toBe('gzip');
+    expect(ok.headers.get('vary')).toBe('Accept-Encoding');
+    const etag = ok.headers.get('etag') ?? '';
+    const notModified = await get(path, { ...gzip, 'If-None-Match': etag });
+    expect(notModified.status).toBe(304);
+    expect(notModified.headers.get('vary')).toBe(ok.headers.get('vary'));
+  });
+
   it('keeps the CSP on a 304 of an HTML page', async () => {
     const etag = (await get('/es')).headers.get('etag') ?? '';
     expect((await get('/es', { 'If-None-Match': etag })).headers.get('content-security-policy')).toContain(BOOT_HASH);

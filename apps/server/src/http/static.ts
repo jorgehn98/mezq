@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
 import { DEFAULT_LOCALE, LOCALES } from '@mezq/contracts';
 import { Hono } from 'hono';
+import { COMPRESSIBLE_CONTENT_TYPE_REGEX } from 'hono/compress';
 import { languageDetector } from 'hono/language';
 import { documentCsp } from './security.ts';
 
@@ -49,6 +50,9 @@ function webFile(root: string, path: string): WebFile {
   };
   // Files revalidated on every visit (the HTML above all) get an ETag so the answer can be a 304.
   // Weak, because compression serves the same content with different bytes.
+  // compress() varies these by Accept-Encoding; declared here, a 304 (no body, no Content-Type, so
+  // compress() skips it) carries the same Vary as the 200 it stands for.
+  if (COMPRESSIBLE_CONTENT_TYPE_REGEX.test(headers['Content-Type'] ?? '')) headers.Vary = 'Accept-Encoding';
   if (!immutable) headers.ETag = `W/"${createHash('sha256').update(body).digest('base64url')}"`;
   if (ext === '.html') headers['Content-Security-Policy'] = documentCsp(new TextDecoder().decode(body));
   return { body, headers };
