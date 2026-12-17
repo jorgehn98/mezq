@@ -65,15 +65,31 @@ describe('web pages', () => {
     expect((await get('/es/?ref=mail&x=1')).headers.get('location')).toBe('/es?ref=mail&x=1');
   });
 
-  it.each(['//evil.com/', '///evil.com/', '/\\evil.com/', '//evil.com//'])(
-    'never redirects %s to another host',
-    async (path) => {
-      const res = await get(path);
-      const location = res.headers.get('location') ?? '';
-      expect(location).not.toMatch(/^[/\\]{2}/);
-      expect(new URL(location || '/', 'https://mezq.test').host).toBe('mezq.test');
-    },
-  );
+  // The browser parses Location like WHATWG URL: it drops tabs and newlines and reads \ as /.
+  it.each([
+    '//evil.com/',
+    '///evil.com/',
+    '/\\evil.com/',
+    '//evil.com//',
+    '/%09/evil.com/',
+    '/%0A/evil.com/',
+    '/%0D/evil.com/',
+    '/%5C/evil.com/',
+    '/%5C%5Cevil.com/',
+    '//%09/evil.com/',
+    '/%09%0A/%5Cevil.com/',
+    '//%5C/evil.com/',
+    '/%2F/evil.com/',
+  ])('never redirects %s to another host', async (path) => {
+    const res = await get(path);
+    const location = res.headers.get('location');
+    if (location === null) {
+      expect(res.status).toBe(404);
+      return;
+    }
+    expect(res.status).toBe(308);
+    expect(new URL(location, 'https://mezq.test/').host).toBe('mezq.test');
+  });
 
   it('does not serve dot folders of the build', async () => {
     expect((await get('/.vite/manifest.json')).status).toBe(404);

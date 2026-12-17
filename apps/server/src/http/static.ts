@@ -95,10 +95,14 @@ export function webRoutes(build: WebBuild): Hono {
   web.get('*', (c) => {
     const { path } = c.req;
     if (path.length > 1 && path.endsWith('/')) {
-      // Leading slashes collapse to one: `//evil.com/` must not become the protocol-relative
-      // `//evil.com`, which a browser follows to another host.
-      const target = `/${path.replace(/^[/\\]+/, '').replace(/\/+$/, '')}`;
-      return c.redirect(target + new URL(c.req.url).search, 308);
+      // Built from the encoded pathname: `c.req.path` is decoded, and a decoded tab, newline or
+      // backslash (`/%09/evil.com/`) is dropped or turned into a slash when the browser reads
+      // Location, which would make it protocol-relative. Leading slashes collapse to one for the
+      // same reason (`//evil.com/`), and a target that still resolves elsewhere is not followed.
+      const url = new URL(c.req.url);
+      const location = `/${url.pathname.replace(/^[/\\]+/, '').replace(/\/+$/, '')}${url.search}`;
+      if (new URL(location, url).origin !== url.origin) return c.body(build.fallback.body, 404, build.fallback.headers);
+      return c.redirect(location, 308);
     }
     // The authenticated app is a SPA: any path under /app hydrates from the fallback.
     const file =
