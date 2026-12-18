@@ -64,6 +64,10 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
   - Las reglas se ejecutan con el `submitted_at` ya guardado, truncado a milisegundos (Postgres guarda microsegundos; `Date` y el hash de la entrada, milisegundos), así que volver a ejecutarlas con la fila guardada da el mismo `input_sha256`.
   - La ejecución conserva lo que las reglas vieron de cada versión vinculada (rol, documento, versión, estado y `latestVersionId`), no solo su hash: esos datos cambian después en `documents` y sin ellos no se podría explicar ni repetir el resultado.
 
+- **Para T19** (interfaz):
+  - El editor hace que el usuario fije el `status` de cada acción CAPA: el contenido no le da valor por defecto, y una acción sin estado bloquea el envío (`capa_action_complete`).
+  - Los textos de `market_action` en los catálogos de i18n dicen «valorar una acción de mercado» («assess a market action»), nunca «retirada» ni «recall»: la regla pide la valoración y su decisión, no presupone la retirada.
+
 ## CAS-D7. Fechas y reloj de las reglas
 
 - «Ahora» es `submitted_at`, nunca la hora del sistema.
