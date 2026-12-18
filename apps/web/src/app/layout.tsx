@@ -31,7 +31,7 @@ import { AccountContext } from './account.ts';
 import { InactivityWarning } from './inactivity.tsx';
 import { useIsOperator, useMyOrganizations } from './queries.ts';
 import { useSaveLocale, useSession, useSessionChanges, useSignOut } from './session.ts';
-import { unsavedChanges, UnsavedChangesContext } from './unsaved.ts';
+import { signOutOrAsk, unsavedChanges, UnsavedChangesContext } from './unsaved.ts';
 
 // The authenticated app shell (SPA): only an active session gets past it.
 export default function AppLayout() {
@@ -77,8 +77,10 @@ export default function AppLayout() {
     setPreferredLocale(locale);
     saveLocale.mutate(locale, { onError: () => setPreferredLocale(saved) });
   }
-  // Asked before the session is revoked: once it is, the forced redirect to the login holds nothing back.
-  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: () => (unsaved.get() ? setConfirmSignOut(true) : signOut.mutate()) };
+  // Every sign-out the user asks for, asked before the session is revoked when something is unsaved:
+  // once it is, the forced redirect to the login holds nothing back.
+  const requestSignOut = () => signOutOrAsk(unsaved, () => setConfirmSignOut(true), () => signOut.mutate());
+  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: requestSignOut };
 
   return (
     // Keyed by account, once for the whole tree: a sign-in as someone else in another tab remounts
@@ -129,7 +131,7 @@ export default function AppLayout() {
                 <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
                   <span>{signOut.isError ? m.app.user.signOutFailed : m.app.user.localeFailed}</span>
                   {signOut.isError && (
-                    <Button variant="outline" size="sm" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+                    <Button variant="outline" size="sm" disabled={signOut.isPending} onClick={requestSignOut}>
                       {m.app.retry}
                     </Button>
                   )}
@@ -140,7 +142,7 @@ export default function AppLayout() {
           </main>
         </div>
       </div>
-      <InactivityWarning session={session} signOut={signOut} />
+      <InactivityWarning session={session} signOut={signOut} onSignOut={requestSignOut} />
       <Dialog open={confirmSignOut} onOpenChange={setConfirmSignOut}>
         <DialogContent>
           <DialogTitle>{m.app.user.unsavedTitle}</DialogTitle>

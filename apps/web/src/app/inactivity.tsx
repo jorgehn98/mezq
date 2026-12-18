@@ -23,9 +23,13 @@ const RECHECK_MS = 15_000;
 export function InactivityWarning({
   session,
   signOut,
+  onSignOut,
 }: {
   session: UseQueryResult<SessionResponse | null>;
+  /** The sign-out's state, shown here. */
   signOut: UseMutationResult<void, Error, void>;
+  /** Signs out the way every sign-out does: asking first when something is unsaved (signOutOrAsk). */
+  onSignOut: () => void;
 }) {
   const m = useMessages();
   const t = m.app.idle;
@@ -65,7 +69,7 @@ export function InactivityWarning({
         {stay.isError && <FormMessage tone="error">{t.stayFailed}</FormMessage>}
         {signOut.isError && <FormMessage tone="error">{m.app.user.signOutFailed}</FormMessage>}
         <DialogFooter>
-          <Button variant="outline" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+          <Button variant="outline" disabled={signOut.isPending} onClick={onSignOut}>
             {t.signOut}
           </Button>
           <Button ref={stayButton} onClick={() => stay.mutate()} disabled={stay.isPending}>

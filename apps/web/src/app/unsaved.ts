@@ -29,3 +29,12 @@ export function useReportUnsaved(dirty: boolean): UnsavedChanges {
  * are forced: no page's unsaved changes hold them back, so a page asks before signing out instead.
  */
 export const isAuthPath = (pathname: string) => /^\/app\/(login|verify|enroll|recover|invite)(\/|$)/.test(pathname);
+
+/**
+ * Every sign-out the user asks for goes through here (the user menu, the inactivity warning, «Retry»
+ * after a failed one): with unsaved changes it asks first, before anything is revoked.
+ */
+export function signOutOrAsk(holder: UnsavedChanges, ask: () => void, signOut: () => void): void {
+  if (holder.get()) ask();
+  else signOut();
+}
