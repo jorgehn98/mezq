@@ -17,6 +17,7 @@ export interface Documents {
   created_at: Generated<Timestamp>;
   created_by: string;
   id: string;
+  kind: Generated<string>;
   name: string;
   organization_id: string;
   updated_at: Generated<Timestamp>;

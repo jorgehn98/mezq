@@ -5,6 +5,7 @@ import {
   MAX_UPLOAD_BYTES,
   type DocumentDetail,
   type DocumentFormat,
+  type DocumentKind,
   type DocumentSummary,
   type VersionState,
   type VersionView,
@@ -704,6 +705,30 @@ export function createDocuments(options: DocumentsOptions) {
       });
     },
 
+    /**
+     * Marks a document as an SOP of the organization or as any other document (DOC-D10), audited with
+     * the old and new kind. The same kind again changes nothing and records nothing.
+     */
+    async setKind(actor: Actor, organizationId: string, documentId: string, kind: DocumentKind, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const doc = await trx.selectFrom('documents').select('kind').where('id', '=', documentId).forUpdate().executeTakeFirst();
+        if (!doc) return 'not_found';
+        if (doc.kind === kind) return 'unchanged';
+        await trx.updateTable('documents').set({ kind, updated_at: sql<Date>`now()` }).where('id', '=', documentId).execute();
+        await record(trx, {
+          organizationId,
+          actor,
+          action: actions.documentKindChanged,
+          object: { type: 'document', id: documentId },
+          oldValues: { kind: doc.kind },
+          newValues: { kind },
+          ip: ctx.ip,
+          requestId: ctx.requestId,
+        });
+        return 'done';
+      });
+    },
+
     // ----- Reads -----
 
     /**
@@ -746,7 +771,7 @@ export function createDocuments(options: DocumentsOptions) {
         let matching = trx.selectFrom('documents');
         if (filters.q) matching = matching.where(sql<string>`lower(name)`, 'like', `%${filters.q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
         const { total } = await matching.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
-        let rows = matching.select(['id', 'name', 'created_at', 'updated_at']);
+        let rows = matching.select(['id', 'name', 'kind', 'created_at', 'updated_at']);
         if (after) {
           const at = new Date(Number(after[1]));
           rows = rows.where((w) => w.or([w('created_at', '<', at), w.and([w('created_at', '=', at), w('id', '<', after[2] as string)])]));
@@ -761,7 +786,7 @@ export function createDocuments(options: DocumentsOptions) {
         const items: DocumentSummary[] = shown.flatMap((d) => {
           const version = latest.find((v) => v.document_id === d.id);
           const versions = Number(counts.find((c) => c.document_id === d.id)?.n ?? 0);
-          return version ? [{ id: d.id, name: d.name, createdAt: d.created_at.toISOString(), updatedAt: d.updated_at.toISOString(), versions, latest: versionView(version, names) }] : [];
+          return version ? [{ id: d.id, name: d.name, kind: d.kind as DocumentKind, createdAt: d.created_at.toISOString(), updatedAt: d.updated_at.toISOString(), versions, latest: versionView(version, names) }] : [];
         });
         return { items, total: Number(total), nextCursor: docs.length > limit && shown.length > 0 ? cursorOf(shown.at(-1) as { created_at: Date; id: string }) : null };
       });
@@ -770,11 +795,11 @@ export function createDocuments(options: DocumentsOptions) {
     /** One document with every version, newest first; undefined when it is not this organization's. */
     async documentDetail(organizationId: string, userId: string, documentId: string): Promise<DocumentDetail | undefined> {
       return withTenant(db, organizationId, userId, async (trx) => {
-        const doc = await trx.selectFrom('documents').select(['id', 'name', 'created_at', 'updated_at']).where('id', '=', documentId).executeTakeFirst();
+        const doc = await trx.selectFrom('documents').select(['id', 'name', 'kind', 'created_at', 'updated_at']).where('id', '=', documentId).executeTakeFirst();
         if (!doc) return undefined;
         const versions = await trx.selectFrom('versions').selectAll().where('document_id', '=', documentId).orderBy('number', 'desc').execute();
         const names = await namesOf(trx, versions);
-        return { id: doc.id, name: doc.name, createdAt: doc.created_at.toISOString(), updatedAt: doc.updated_at.toISOString(), versions: versions.map((v) => versionView(v, names)) };
+        return { id: doc.id, name: doc.name, kind: doc.kind as DocumentKind, createdAt: doc.created_at.toISOString(), updatedAt: doc.updated_at.toISOString(), versions: versions.map((v) => versionView(v, names)) };
       });
     },
 

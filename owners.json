@@ -417,7 +417,7 @@
     "documents": {
       "kind": "core",
       "level": 5,
-      "description": "The organization's library (decisions 0005 and 0014, docs/decisions/documents.md): documents with immutable versions and their SHA-256, the two-step upload into the quarantine bucket, the scan job (hash, clamd, structural check, promotion to the documents bucket) and the job chain with visible states and audited retry. Owns the buckets quarantine and documents. Channels: createUpload, receiveUpload, retryVersion, openVersion, listDocuments, documentDetail and its job kinds.",
+      "description": "The organization's library (decisions 0005 and 0014, docs/decisions/documents.md): documents with immutable versions and their SHA-256, the two-step upload into the quarantine bucket, the scan job (hash, clamd, structural check, promotion to the documents bucket) and the job chain with visible states and audited retry. Owns the buckets quarantine and documents. Channels: createUpload, receiveUpload, retryVersion, setKind (sop or other, DOC-D10), openVersion, listDocuments, documentDetail and its job kinds; for cases and E4, versionsForCase and currentSops.",
       "paths": ["apps/server/src/cores/documents"],
       "schemas": ["documents"],
       "grants": {
@@ -425,6 +425,7 @@
           "schema documents": ["usage"],
           "documents.documents": ["select", "insert"],
           "documents.documents.updated_at": ["update"],
+          "documents.documents.kind": ["update"],
           "documents.versions": ["select", "insert"],
           "documents.versions.state": ["update"],
           "documents.versions.sha256": ["update"],

@@ -1,4 +1,5 @@
-// The documents core's channels (docs/decisions/documents.md). The composition layer imports from here only.
+// The documents core's channels (docs/decisions/documents.md). Other cores and the composition layer import from here only.
+export { currentSops, versionsForCase, type CaseVersion, type CurrentSop } from './channels.ts';
 export {
   createDocuments,
   DOCUMENTS_BUCKET,
