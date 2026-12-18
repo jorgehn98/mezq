@@ -364,6 +364,7 @@ export const en: Messages = {
       uploadsTitle: 'Uploads',
       cancelUpload: 'Cancel upload',
       cancelled: 'Upload cancelled.',
+      stopped: 'The upload of {name} was stopped; its status will show here.',
       states: {
         uploading: 'Uploading',
         receiving: 'Receiving',

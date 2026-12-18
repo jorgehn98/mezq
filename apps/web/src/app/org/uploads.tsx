@@ -1,39 +1,19 @@
-import { MAX_UPLOAD_BYTES, uploadIntentRequest, type UploadIntentResponse, type VersionView } from '@mezq/contracts/documents';
+import type { VersionView } from '@mezq/contracts/documents';
 import { useQueryClient } from '@tanstack/react-query';
 import { Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
-import { api, ApiError, upload } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes } from '../format.ts';
-import { validate } from '../forms.ts';
+import { runUpload, type UploadItem } from './upload-flow.ts';
 import { versionReason, VersionBadge } from './version-status.tsx';
-
-/** One upload of this page: its bytes on their way, then the version it became, refused or cancelled. */
-export interface UploadItem {
-  key: number;
-  name: string;
-  sent: number;
-  total: number;
-  status: 'sending' | 'sent' | 'failed' | 'cancelled';
-  versionId?: string;
-  error?: unknown;
-  cancel?: () => void;
-}
-
-/** Why a file is refused before anything is sent, with the contract's own rules. */
-function refusal(file: File, documentId: string | undefined): string | undefined {
-  if (file.name.normalize('NFC').trim().length > 255) return 'file_name_too_long';
-  if (file.size > MAX_UPLOAD_BYTES) return 'file_too_large';
-  return validate(uploadIntentRequest, { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) }).ok ? undefined : 'unsupported_format';
-}
 
 /**
  * The uploads started from a page (DOC-D2): the intent, then the bytes with their progress, which
- * the user may cancel. While one is on its way, leaving the page asks first. When one ends, the
- * organization's documents are read again, so its version's state shows.
+ * the user may cancel (upload-flow.ts). While one is on its way, leaving the page asks first. When
+ * one ends, the organization's documents are read again, so its version's state shows.
  */
 export function useUploads(slug: string) {
   const queryClient = useQueryClient();
@@ -52,32 +32,11 @@ export function useUploads(slug: string) {
 
   async function start(file: File, documentId?: string) {
     const key = next.current++;
-    const abort = new AbortController();
-    let versionId: string | undefined;
-    // The server learns of a cancellation before the connection closes, so the version says
-    // «cancelled» rather than «cut»; the bytes stop either way.
-    const cancelOnServer = () =>
-      versionId ? api(`/api/orgs/${slug}/documents/uploads/${versionId}/cancel`, { method: 'POST', body: {} }).catch(() => undefined) : Promise.resolve(undefined);
-    const cancel = () => void cancelOnServer().finally(() => abort.abort());
-    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending', cancel }, ...all]);
-    const refused = refusal(file, documentId);
-    if (refused) return update(key, { status: 'failed', error: new ApiError(400, refused), cancel: undefined });
-    try {
-      const intent = await api<UploadIntentResponse>(`/api/orgs/${slug}/documents/uploads`, {
-        method: 'POST',
-        body: { fileName: file.name, size: file.size, ...(documentId ? { documentId } : {}) },
-      });
-      versionId = intent.versionId;
-      update(key, { versionId });
-      // Cancelled while the intent was on its way: it is closed on the server, and nothing is sent.
-      if (abort.signal.aborted) await cancelOnServer();
-      await upload(intent.uploadUrl, file, (sent, total) => update(key, { sent, total }), abort.signal);
-      update(key, { status: 'sent', sent: file.size, cancel: undefined });
-    } catch (error) {
-      update(key, abort.signal.aborted ? { status: 'cancelled', cancel: undefined } : { status: 'failed', error, cancel: undefined });
-    } finally {
-      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', slug, 'documents'] });
-    }
+    // The item exists before the upload reports anything: a refusal is reported at once.
+    setItems((all) => [{ key, name: file.name, sent: 0, total: file.size, status: 'sending', cancel: () => run.cancel() }, ...all]);
+    const run = runUpload(slug, file, documentId, (change) => update(key, change));
+    await run.done;
+    void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', slug, 'documents'] });
   }
 
   return { items, start, dismiss: (key: number) => setItems((all) => all.filter((i) => i.key !== key)) };
@@ -148,9 +107,9 @@ export function UploadList({ items, versions, onDismiss }: { items: UploadItem[]
                   <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
                 </div>
               )}
-              {item.status === 'sent' && (
+              {(item.status === 'sent' || item.status === 'stopped') && (
                 <div role="status" className="flex flex-wrap items-center gap-2">
-                  {version ? <VersionBadge state={version.state} /> : <span>{fill(t.sent, { name: item.name })}</span>}
+                  {version ? <VersionBadge state={version.state} /> : <span>{fill(item.status === 'sent' ? t.sent : t.stopped, { name: item.name })}</span>}
                   {reason && <span className="text-danger">{reason}</span>}
                 </div>
               )}

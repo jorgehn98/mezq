@@ -363,6 +363,7 @@ export const es = {
       uploadsTitle: 'Subidas',
       cancelUpload: 'Cancelar subida',
       cancelled: 'Subida cancelada.',
+      stopped: 'La subida de {name} se ha detenido; su estado aparecerá aquí.',
       states: {
         uploading: 'Subiendo',
         receiving: 'Recibiendo',
