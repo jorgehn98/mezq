@@ -29,28 +29,57 @@ function pdfOf(objects: PdfObject[]): Buffer {
   return Buffer.concat(parts);
 }
 
+/** A page of textPdf: body lines, and optionally a header and a footer in the margins and an image. */
+export interface PdfPage {
+  lines: string[];
+  /** Drawn at y = 800 of 842, in the top margin. */
+  header?: string;
+  /** Drawn at y = 40, in the bottom margin. */
+  footer?: string;
+  /** Draws a one-pixel image in the body, as a scanned page has. */
+  image?: boolean;
+}
+
 /**
- * A PDF with one page per entry, each line written in Helvetica (one of the standard fonts pdf.js
- * reads from its own files) 16 points below the last; an empty line leaves a paragraph gap.
- * `catalogExtra` and `pageExtra` add keys to the catalog and to every page.
+ * A PDF with one page per entry, each body line written in Helvetica (one of the standard fonts
+ * pdf.js reads from its own files) 16 points below the last from y = 740; an empty line leaves a
+ * paragraph gap. `catalogExtra` and `pageExtra` add keys to the catalog and to every page;
+ * `outline` adds bookmarks with those titles, all pointing at the first page.
  */
-export function textPdf(pages: string[][], { catalogExtra = '', pageExtra = '' }: { catalogExtra?: string; pageExtra?: string } = {}): Buffer {
+export function textPdf(
+  pages: (string[] | PdfPage)[],
+  { catalogExtra = '', pageExtra = '', outline = [] }: { catalogExtra?: string; pageExtra?: string; outline?: string[] } = {},
+): Buffer {
+  const outlinesAt = 4 + 2 * pages.length;
   const objects: PdfObject[] = [
-    { body: `<< /Type /Catalog /Pages 2 0 R ${catalogExtra}>>` },
+    { body: `<< /Type /Catalog /Pages 2 0 R ${outline.length > 0 ? `/Outlines ${outlinesAt} 0 R ` : ''}${catalogExtra}>>` },
     { body: `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ')}] /Count ${pages.length} >>` },
     { body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
   ];
-  pages.forEach((lines, i) => {
-    let y = 780;
-    const ops = lines.map((line) => {
-      const op = line === '' ? '' : `BT /F1 11 Tf 72 ${y} Td (${escape(line)}) Tj ET\n`;
+  const text = (line: string, y: number) => `BT /F1 11 Tf 72 ${y} Td (${escape(line)}) Tj ET\n`;
+  pages.forEach((entry, i) => {
+    const page: PdfPage = Array.isArray(entry) ? { lines: entry } : entry;
+    let y = 740;
+    const ops = page.lines.map((line) => {
+      const op = line === '' ? '' : text(line, y);
       y -= 16;
       return op;
     });
+    if (page.header) ops.unshift(text(page.header, 800));
+    if (page.footer) ops.push(text(page.footer, 40));
+    if (page.image) ops.push('q 200 0 0 200 72 300 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n');
     const content = Buffer.from(ops.join(''), 'latin1');
     objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R ${pageExtra}>>` });
     objects.push({ body: `<< /Length ${content.length} >>`, stream: content });
   });
+  if (outline.length > 0) {
+    const first = outlinesAt + 1;
+    objects.push({ body: `<< /Type /Outlines /First ${first} 0 R /Last ${first + outline.length - 1} 0 R /Count ${outline.length} >>` });
+    outline.forEach((title, i) => {
+      const links = `${i > 0 ? `/Prev ${first + i - 1} 0 R ` : ''}${i < outline.length - 1 ? `/Next ${first + i + 1} 0 R ` : ''}`;
+      objects.push({ body: `<< /Title (${escape(title)}) /Parent ${outlinesAt} 0 R ${links}/Dest [4 0 R /XYZ 0 842 0] >>` });
+    });
+  }
   return pdfOf(objects);
 }
 

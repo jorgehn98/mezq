@@ -10,10 +10,11 @@ import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, Te
  * child process refuses code generation from strings anyway. It runs only in runInProcess(), under a
  * memory ceiling, because pdf.js inflates streams outside the JavaScript heap.
  *
- * Text comes page by page in reading order as pdf.js lays it out. Lines repeated at the top or the
- * bottom of most pages (running headers and footers, page numbers) are left out of the canonical
- * text. Headings are the document's bookmarks when it has them, else lines numbered as the anchor
- * profile says. Each page records its printed label (PageLabels) and its span of the text.
+ * Text comes page by page in reading order as pdf.js lays it out. Lines repeated in the top or
+ * bottom tenth of most pages (running headers and footers, page numbers) are left out of the
+ * canonical text, unless they are headings. Headings are the document's bookmarks when it has them,
+ * else lines numbered as the anchor profile says. Each page records its printed label (PageLabels) and its span of the text. A page
+ * left with no line once its running header and footer are gone counts as a page without text.
  */
 
 const pdfjsRoot = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
@@ -61,16 +62,41 @@ function linesOf(items: readonly unknown[]): Line[] {
   return lines.filter((line) => line.text.trim() !== '');
 }
 
-/** Lines that repeat at the top or the bottom of most pages, by their words with digits ignored. */
-function runningLines(pages: readonly Line[][]): Set<string> {
+/** A page's lines and the vertical extent of its page box, in the coordinates of the text items. */
+interface PageLines {
+  lines: Line[];
+  bottom: number;
+  top: number;
+}
+
+/** The share of the page's height, at the top and at the bottom, where running headers and footers live. */
+const MARGIN = 0.1;
+const inMargin = (line: Line, page: PageLines) => {
+  const band = (page.top - page.bottom) * MARGIN;
+  return line.y >= page.top - band || line.y <= page.bottom + band;
+};
+
+/**
+ * A line as running headers and footers are compared: its words, with the numbers of pagination
+ * alone ignored (a line that is only a page number, `3/10` or `- 3 -`, and `Página 3 de 10` or
+ * `Page 3 of 10` anywhere in it). Every other figure counts: «Temperatura: 4 °C» and «9 °C» differ.
+ */
+function runningKey(text: string): string {
+  const key = lineKey(text);
+  if (/^(?:[-–—]\s*)?\d{1,4}(?:\s*\/\s*\d{1,4})?(?:\s*[-–—])?$/u.test(key)) return key.replace(/\d+/g, '#');
+  return key.replace(/\b(?:p[áa]gina|p[áa]g\.|page)\s*\d{1,4}(?:\s*(?:de|of|\/)\s*\d{1,4})?/giu, (m) => m.replace(/\d+/g, '#'));
+}
+
+/** Keys of the lines in the margins of most pages (three pages or more, and at least three of them). */
+function runningLines(pages: readonly PageLines[]): Set<string> {
+  if (pages.length < 3) return new Set();
   const counts = new Map<string, number>();
-  for (const lines of pages) {
-    const edges = new Set([...lines.slice(0, 2), ...lines.slice(-2)].map((l) => lineKey(l.text).replace(/\d+/g, '#')));
-    for (const key of edges) counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const page of pages) {
+    const keys = new Set(page.lines.filter((l) => inMargin(l, page)).map((l) => runningKey(l.text)));
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  // With three pages or more, a line on most of them (at least three) is a running header or footer.
   const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
-  return new Set(pages.length < 3 ? [] : [...counts].filter(([, n]) => n >= threshold).map(([key]) => key));
+  return new Set([...counts].filter(([, n]) => n >= threshold).map(([key]) => key));
 }
 
 /** Titles of the bookmarks, by key, with their depth (1 is the top). */
@@ -135,27 +161,31 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     const labels = await doc.getPageLabels();
     const titles = await bookmarks(doc);
 
-    const pageLines: Line[][] = [];
-    const withoutText: number[] = [];
+    const pageLines: PageLines[] = [];
     let characters = 0;
     for (let number = 1; number <= doc.numPages; number++) {
       const page = await doc.getPage(number);
       await refuseActivePage(page);
       const lines = linesOf((await page.getTextContent()).items);
+      const [, y0 = 0, , y1 = 0] = page.view;
       page.cleanup();
       characters += lines.reduce((n, l) => n + l.text.length, 0);
       // The canonical text's cap, checked as pages arrive so a huge document stops early.
       if (characters > MAX_CHARS) throw new ExtractionError('extraction_limits');
-      if (lines.length === 0) withoutText.push(number);
-      pageLines.push(lines);
+      pageLines.push({ lines, bottom: Math.min(y0, y1), top: Math.max(y0, y1) });
     }
 
+    // A heading is never a running header, even when it repeats in the margins.
+    const headingOf = (line: Line) => (titles.size > 0 ? titles.get(lineKey(line.text)) : headingLevel(clean(line.text), profile));
     const running = runningLines(pageLines);
+    // Counted on what is left: a page with only its header and footer (a scan between them) has no text.
+    const withoutText: number[] = [];
     const builder = new TextBuilder();
     const pages: Page[] = [];
-    pageLines.forEach((all, index) => {
+    pageLines.forEach((page, index) => {
       const number = index + 1;
-      const lines = all.filter((line, i) => !((i < 2 || i >= all.length - 2) && running.has(lineKey(line.text).replace(/\d+/g, '#'))));
+      const lines = page.lines.filter((line) => !(inMargin(line, page) && running.has(runningKey(line.text)) && headingOf(line) === undefined));
+      if (lines.length === 0) withoutText.push(number);
       const start = builder.text === '' ? 0 : builder.text.length + 2;
       let paragraph: string[] = [];
       let previous: Line | undefined;
@@ -164,8 +194,7 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
         paragraph = [];
       };
       for (const line of lines) {
-        const key = lineKey(line.text);
-        const level = titles.size > 0 ? titles.get(key) : headingLevel(clean(line.text), profile);
+        const level = headingOf(line);
         if (level !== undefined) {
           flush();
           builder.add(line.text, { kind: 'heading', level, page: number });

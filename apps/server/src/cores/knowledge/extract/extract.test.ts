@@ -61,6 +61,29 @@ describe('PDF', () => {
     expect(x.pages).toEqual([{ number: 1, label: null, start: 0, end: x.text.length }]);
   });
 
+  it('keeps a line at the top of every page whose figures change from page to page', async () => {
+    const pages = [4, 9, 6].map((v, i) => ({ header: `Temperatura: ${v} °C`, lines: [`Lectura ${i + 1} de la cámara.`] }));
+    const x = await extract(textPdf(pages), 'pdf', 'document');
+    expect(x.text).toBe('Temperatura: 4 °C\n\nLectura 1 de la cámara.\n\nTemperatura: 9 °C\n\nLectura 2 de la cámara.\n\nTemperatura: 6 °C\n\nLectura 3 de la cámara.');
+  });
+
+  it('drops a running header and a paginated footer, and counts a page left with nothing else as without text', async () => {
+    const page = (n: number, lines: string[], image = false) => ({ header: 'PNT-QA-014 · Uso interno', footer: `Página ${n} de 3`, lines, image });
+    const x = await extract(textPdf([page(1, ['Primera página.']), page(2, ['Segunda página.']), page(3, [], true)]), 'pdf', 'document');
+    expect(x.text).toBe('Primera página.\n\nSegunda página.');
+    expect([x.status, x.pagesWithoutText]).toEqual(['with_gaps', [3]]);
+  });
+
+  it('drops only lines in the page’s margins, and never one that is a bookmarked heading', async () => {
+    const page = (lines: string[]) => ({ header: 'Procedimiento de limpieza', lines });
+    // The same words in every top margin, but bookmarked: a heading on each page, not a header.
+    const bookmarked = await extract(textPdf([page(['Uno.']), page(['Dos.']), page(['Tres.'])], { outline: ['Procedimiento de limpieza'] }), 'pdf', 'document');
+    expect(outline(bookmarked).filter((b) => b.startsWith('heading'))).toEqual(['heading1@1 Procedimiento de limpieza', 'heading1@2 Procedimiento de limpieza', 'heading1@3 Procedimiento de limpieza']);
+    // The same line in the body of every page is text, not a header.
+    const inBody = await extract(textPdf([['Intro.', 'Nota fija.'], ['Otra.', 'Nota fija.'], ['Más.', 'Nota fija.']].map((lines) => ({ lines }))), 'pdf', 'document');
+    expect(inBody.text.match(/Nota fija/g)).toHaveLength(3);
+  });
+
   it('reads the corpus’ numbering with its own anchor profile', async () => {
     const pdf = textPdf([['CHAPTER IV', 'Article 46', 'The holder of a manufacturing authorisation shall comply.']]);
     expect(outline(await extract(pdf, 'pdf', 'eurlex-articles'))).toEqual([
