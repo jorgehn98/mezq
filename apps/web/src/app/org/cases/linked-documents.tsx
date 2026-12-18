@@ -138,6 +138,8 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // The dialog is portalled out of the editor's form, but React still bubbles its submit there.
+    event.stopPropagation();
     const candidate = { role, evidenceKind: role === 'evidence' ? kind || null : null, versionId: chosenVersion };
     const next =
       role === 'evidence' && !kind ? 'kind'

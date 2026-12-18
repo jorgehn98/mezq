@@ -130,7 +130,8 @@ export default function CaseContent() {
       dirty={editable && dirty}
       lastRun={detail.lastRuleRun}
       documentName={documentName}
-      submit={detail.permissions.submit ? { onSubmit: () => submit.mutate(), pending: submit.isPending, notice: submitNotice, error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined } : undefined}
+      notice={submitNotice}
+      submit={detail.permissions.submit ? { onSubmit: () => submit.mutate(), pending: submit.isPending, error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined } : undefined}
     />
   );
 

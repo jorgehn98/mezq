@@ -15,7 +15,7 @@ describe('paths of the content', () => {
   it('name a field with its row, as QA reads it', () => {
     expect(pathLabel(t, 'capa.actions[1].dueOn')).toBe('Acción CAPA 2 · Fecha límite');
     expect(pathLabel(t, 'product.batches[0]')).toBe('Lote 1');
-    expect(pathLabel(t, 'event.description')).toBe('Descripción');
+    expect(pathLabel(t, 'event.description')).toBe('Descripción del suceso');
     expect(pathLabel(t, 'impact.patient')).toBe('Impacto en el paciente');
     expect(pathLabel(t, 'submittedOn')).toBe('Fecha de envío');
     expect(pathLabel(t, 'something.else')).toBe('something.else');

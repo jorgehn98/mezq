@@ -20,7 +20,10 @@ interface Props {
   dirty: boolean;
   lastRun: RuleRunView | null;
   documentName: (versionId: string) => string;
-  submit?: { onSubmit: () => void; pending: boolean; notice?: 'submitted' | 'blockedNotice'; error?: unknown };
+  /** The submit button, when the API says the user may submit. */
+  submit?: { onSubmit: () => void; pending: boolean; error?: unknown };
+  /** The outcome of the last submission from this page: it stays after the case leaves draft and the button goes. */
+  notice?: 'submitted' | 'blockedNotice';
 }
 
 /**
@@ -28,7 +31,7 @@ interface Props {
  * failures prevent the submission (SC-10); the other failures are findings for the evaluation, where
  * QA decides. Every text comes from the catalogs; the results carry identifiers only.
  */
-export function ReadinessPanel({ run, error, number, dirty, lastRun, documentName, submit }: Props) {
+export function ReadinessPanel({ run, error, number, dirty, lastRun, documentName, submit, notice }: Props) {
   const m = useMessages();
   const t = m.app.cases.readiness;
   const locale = useLocale();
@@ -111,9 +114,9 @@ export function ReadinessPanel({ run, error, number, dirty, lastRun, documentNam
           {fill(t.lastRun, { date: formatDateTime(locale, lastRun.submittedAt), outcome: lastRun.passed ? t.outcomes.passed : t.outcomes.blocked })}
         </p>
       )}
+      {notice && <FormMessage tone={notice === 'submitted' ? 'success' : 'error'}>{t[notice]}</FormMessage>}
       {submit && (
         <div className="grid gap-2 border-t pt-4">
-          {submit.notice && <FormMessage tone={submit.notice === 'submitted' ? 'success' : 'error'}>{t[submit.notice]}</FormMessage>}
           {submit.error !== undefined && <FormMessage tone="error">{errorText(m, submit.error)}</FormMessage>}
           <Button variant="outline" disabled={dirty || submit.pending} onClick={submit.onSubmit}>
             <Send aria-hidden data-icon="inline-start" />

@@ -570,7 +570,7 @@ export const en: Messages = {
         'event.recordedOn': 'Date recorded',
         'event.detectionMethod': 'Detection method',
         'event.areaOrProcess': 'Area or process',
-        'event.description': 'Description',
+        'event.description': 'Event description',
         'event.immediateActions': 'Immediate actions',
         'event.immediateActions[]': 'Immediate action',
         'event.immediateActions[].description': 'Description',

@@ -1,6 +1,6 @@
 # Decisiones del core `cases`
 
-Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0015-e3-cases-rules.md) y el diseño de la etapa E3. El código cita estas entradas por su número. T17 implementa los contratos (CAS-D2, CAS-D5) y las reglas (CAS-D6, CAS-D7); T18, el esquema, los comandos, las lecturas y los canales (CAS-D3, CAS-D4, CAS-D8, CAS-D9); T19, las rutas y las pantallas.
+Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0015-e3-cases-rules.md) y el diseño de la etapa E3. El código cita estas entradas por su número. T17 implementa los contratos (CAS-D2, CAS-D5) y las reglas (CAS-D6, CAS-D7); T18, el esquema, los comandos, las lecturas y los canales (CAS-D3, CAS-D4, CAS-D8, CAS-D9); T19, las rutas y las pantallas (CAS-D10).
 
 ## CAS-D1. Qué es suyo y quién lo lee
 
@@ -100,3 +100,15 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 - **Canales para E4 y E5**, dentro de la transacción de quien llama:
   - `revisionSnapshot(trx, orgId, revisionId)`: contenido, `content_sha256` verificado, vínculos con el hash de cada versión, y la última ejecución aprobada de esa revisión, con la versión y el hash del ruleset.
   - `beginEvaluation(trx, orgId, caseId, revisionId)`: bloquea el expediente, exige `ready_for_evaluation` con esa revisión enviada (`stale` si no) y sin otra evaluación, marca `evaluation_started_at` y devuelve la instantánea. Mientras está marcada no se guarda, reabre, reenvía ni retira. El canal que la termina, y los estados que añada, los define E4.
+
+## CAS-D10. Rutas y pantallas (T19)
+
+- **Rutas** bajo `/api/orgs/:slug/cases` (`http/cases.ts`), con los esquemas de `@mezq/contracts/cases` (`casesQuery`, `createCaseRequest`, `saveRevisionRequest`, `submitCaseRequest`, `reassignCaseRequest`). Las lecturas (lista, detalle, `readiness`, revisiones, una revisión y la pista del expediente) exigen `CASE_READERS`; los comandos, `CASE_WRITERS`, y el core decide el resto (CAS-D8). La administración recibe 403 en todas.
+- **Rechazos del core como HTTP**: `not_found` 404; `forbidden` 403; `stale`, `withdrawn`, `evaluation_in_progress`, `already_submitted` y `not_submitted` 409; `reason_required`, `invalid_content`, `invalid_documents`, `document_not_found`, `document_not_ready`, `invalid_reviewer`, `invalid_approver` y `same_person` 422; un cuerpo o un motivo inválidos, 400. Un envío bloqueado responde 200 con `outcome: 'blocked'` y su ejecución: no es un error, es el resultado de las reglas.
+- **Cuerpos grandes.** El contenido de una revisión supera los 16 KiB de las rutas de organización: crear y guardar admiten hasta 4 MiB (`CASE_BODY_LIMIT`), suficiente para cualquier contenido que acepte `caseContentV1`.
+- **Permisos en el detalle.** `caseDetail` devuelve `permissions` (editar, si guardar necesita motivo, enviar, reabrir, retirar, reasignar), calculados con la misma regla que los comandos (`isEditor`, `reassigns`) sin bloquear nada. La web solo ofrece lo que dicen; cada comando vuelve a comprobarlo bajo sus bloqueos. El aprobador asignado y el auditor ven el expediente en solo lectura.
+- **Asignables**: `GET …/cases/assignees` (solo escritores) lista los miembros activos con un rol de escritura y cuenta no desactivada, con nombre y roles; el core valida de nuevo al reasignar.
+- **Pista del expediente**: `GET …/cases/:caseId/audit` es la de la organización filtrada por objeto `case` y su id, tras comprobar que el expediente es de la organización.
+- **Editor.** Guarda sobre la cabeza que cargó (`expectedHeadRevisionId`); un 409 `stale` se muestra como conflicto con los cambios aún en pantalla y «Recargar la última revisión», nunca se fusiona. Valida con `caseContentV1` y exige el estado de cada acción CAPA antes de enviar nada. Con `saveNeedsReason` pide el motivo en un diálogo; un 422 `reason_required` también lo abre.
+- **Textos de reglas** por regla y resultado en los catálogos (`app.cases.rules`), con los parámetros en palabras y el destino nombrado por su campo o su documento. `market_action` dice «valorar una acción de mercado» / «assess a market action» (test).
+- **E2E** (`e2e/e3.spec.ts`): sin clave de OpenRouter la indexación falla de forma visible, y `documents_ready` bloquea el envío. Para cubrir el envío aprobado, el test marca `indexed` la versión del registro en la base local, como haría una indexación correcta: es el único paso que no pasa por la aplicación.

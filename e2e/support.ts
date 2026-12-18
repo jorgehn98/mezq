@@ -2,10 +2,53 @@
 import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { totpCodes } from '../apps/server/src/cores/identity/testing.ts';
+import { es } from '../apps/web/src/i18n/es.ts';
 import { grantOperatorEnv } from './grant-operator.ts';
 
-// Helpers of the end-to-end flow: the local Mailpit, a console watch and optional screenshots.
+// Helpers of the end-to-end flows: the local Mailpit, accounts that enroll and sign in with TOTP, a
+// console watch and optional screenshots.
+
+export const PASSWORD = 'una frase de paso larga 1';
+
+/** Fresh TOTP codes of each account a spec enrolled, by email. */
+const codes = new Map<string, () => Promise<string>>();
+export const code = (email: string) => (codes.get(email) as () => Promise<string>)();
+
+/** A browser context of its own, with its page and the errors the page logs. */
+export async function newPage(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  return { context, page, errors: watchConsole(page) };
+}
+
+/** Reads the TOTP secret on the enrollment page, enters a code computed from it and lands signed in. */
+export async function enrollTotp(page: Page, email: string) {
+  const t = es;
+  await expect(page.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+  const secret = (await page.locator('code').innerText()).replace(/\s/g, '');
+  codes.set(email, totpCodes(secret));
+  await page.getByLabel(t.auth.enroll.code, { exact: true }).fill(await code(email));
+  await page.getByRole('button', { name: t.auth.enroll.submit }).click();
+}
+
+/**
+ * Signs in with password and TOTP. `retry`: right after an unlock, Auth may still hold the ban
+ * until identity.sync_ban lifts it (IDN-D5), and the login answers the generic refusal meanwhile.
+ */
+export async function signIn(page: Page, email: string, password = PASSWORD, retry = false) {
+  const t = es;
+  await page.goto('/app/login');
+  await expect(async () => {
+    await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(email);
+    await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(password);
+    await page.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(page.getByRole('heading', { name: t.auth.verify.title })).toBeVisible({ timeout: 4_000 });
+  }).toPass({ timeout: retry ? 60_000 : 15_000, intervals: [1_000, 2_000, 4_000] });
+  await page.getByLabel(t.auth.verify.code, { exact: true }).fill(await code(email));
+  await page.getByRole('button', { name: t.auth.verify.submit }).click();
+}
 
 const MAILPIT = process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.1:54324';
 

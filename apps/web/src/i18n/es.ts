@@ -569,7 +569,7 @@ export const es = {
         'event.recordedOn': 'Fecha de registro',
         'event.detectionMethod': 'Método de detección',
         'event.areaOrProcess': 'Área o proceso',
-        'event.description': 'Descripción',
+        'event.description': 'Descripción del suceso',
         'event.immediateActions': 'Acciones inmediatas',
         'event.immediateActions[]': 'Acción inmediata',
         'event.immediateActions[].description': 'Descripción',
