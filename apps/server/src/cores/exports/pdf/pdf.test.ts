@@ -67,7 +67,7 @@ describe('the PDF writer', () => {
     const { pages } = await pdfText(bytes);
     expect(pages.join('')).toContain(text);
     expect(pages.join('')).toContain(GREEK);
-    expect([font.missing, font.spans]).toEqual([0, 0]);
+    expect([font.missing, font.formats, font.rightToLeft]).toEqual([0, 0, 0]);
   });
 
   it('draws characters without a glyph with the font’s visible U+FFFD glyph, never .notdef, extracts them exactly, counts them and keeps the string whole in ActualText', async () => {
@@ -84,11 +84,12 @@ describe('the PDF writer', () => {
   // What extraction does not keep (EXP-D2): pdf.js drops format characters (Cf), even those with a
   // glyph, and gives right-to-left text in its visual order. The original is whole in ActualText.
   it.each([
-    ['a zero width joiner', 'A\u200DB', 'AB'],
-    ['a soft hyphen', 'soft\u00ADhyphen', 'softhyphen'],
-    ['right-to-left text', 'Lote שלום עולם 5', '5 םלוע םולש Lote'],
-  ])('keeps %s whole in ActualText, and extraction gives it as pdf.js reads it', async (_, text, extracted) => {
-    const { bytes } = draw([text]);
+    ['a zero width joiner', 'A\u200DB', 'AB', [1, 0]],
+    ['a soft hyphen', 'soft\u00ADhyphen', 'softhyphen', [1, 0]],
+    ['right-to-left text', 'Lote שלום עולם 5', '5 םלוע םולש Lote', [0, 8]],
+  ])('keeps %s whole in ActualText, counts it, and extraction gives it as pdf.js reads it', async (_, text, extracted, counts) => {
+    const { bytes, font } = draw([text]);
+    expect([font.formats, font.rightToLeft]).toEqual(counts);
     expect((await pdfText(bytes)).pages.join('').trim()).toBe(extracted);
     expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
   });
@@ -158,6 +159,12 @@ describe('the PDF writer', () => {
     // Eight lines a page: three one-line paragraphs, then six lines that must stay together.
     const { bytes } = draw(['a', 'b', 'c', ...quoted], { ...linesFrame(8), bottom: 60 + 8 * 18 + 1 });
     expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a b c', 'q1 q2 q3 ancla atribución nota']);
+  });
+
+  it('moves such a group whole when it fits on an empty page exactly, the space before it dropped there', async () => {
+    // The group is 96 pt without its 4 pt before (a 42 pt quote, three 18 pt notes): exactly the page's body.
+    const { bytes } = draw(['a', ...quoted], { ...FRAME, firstTop: 60, top: 60, bottom: 60 + 3 * 14 + 3 * 18 });
+    expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a', 'q1 q2 q3 ancla atribución nota']);
   });
 
   it('splits such a group only when it does not fit on an empty page, keeping together the most of its end that does', async () => {

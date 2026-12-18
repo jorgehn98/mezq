@@ -30,8 +30,10 @@ export class FontUse {
   missing = 0;
   /** Of those, occurrences past MAX_DISTINCT_MISSING, extracted as U+FFFD. */
   substituted = 0;
-  /** Strings shown inside an ActualText span. */
-  spans = 0;
+  /** Occurrences of format characters (Cf), which text extractors may drop. */
+  formats = 0;
+  /** Occurrences of right-to-left characters, which text extractors may give in visual order. */
+  rightToLeft = 0;
   readonly #cidOf = new Map<string, number>();
   readonly #textOf = new Map<number, string>();
   readonly #glyphOf = new Map<number, number>();
@@ -63,10 +65,13 @@ export class FontUse {
     for (const char of text) {
       const gid = this.font.glyphOf(char.codePointAt(0) as number);
       if (gid === 0) this.missing++;
-      if (gid === 0 || FORMAT.test(char) || RIGHT_TO_LEFT.test(char)) special = true;
+      const format = FORMAT.test(char);
+      const rtl = RIGHT_TO_LEFT.test(char);
+      if (format) this.formats++;
+      if (rtl) this.rightToLeft++;
+      if (gid === 0 || format || rtl) special = true;
       hex += this.#cid(char, gid).toString(16).toUpperCase().padStart(4, '0');
     }
-    if (special) this.spans++;
     return { hex, actualText: special ? text : null };
   }
 

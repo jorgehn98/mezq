@@ -234,7 +234,8 @@ export function layOut(blocks: Block[], frame: Frame, decorate: (page: Page, num
       j++;
       chain += (items[j] as Item).before + (items[j] as Item).height;
     }
-    const fitsAnEmptyPage = chain <= frame.bottom - frame.top;
+    // On a new page the item's space before is dropped: the group fits there if it fits without it.
+    const fitsAnEmptyPage = chain - (atTop ? 0 : item.before) <= frame.bottom - frame.top;
     if (!atTop && (fitsAnEmptyPage ? y + chain > frame.bottom : y + item.before + item.height > frame.bottom)) {
       pages.push(new Page(frame.height));
       top = frame.top;

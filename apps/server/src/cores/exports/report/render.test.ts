@@ -10,6 +10,7 @@ import {
   CLASSIFICATIONS,
   DETECTION_METHODS,
   EVIDENCE_KINDS,
+  IMPACT_AREAS,
   INVESTIGATION_METHODS,
   ROOT_CAUSE_CATEGORIES,
   RULE_IDS,
@@ -27,6 +28,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../../../kernel/hash.ts';
 import { buildReportModel } from '../model.ts';
 import { flat, pdfStreams, pdfText } from '../pdf/testing.ts';
+import { MAX_DISTINCT_MISSING } from '../pdf/text.ts';
 import { DOWNGRADED, MANUAL, MODEL_FINDING, richInput, RULE_FINDING, worstInput, worstStatement } from '../testing.ts';
 import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './render.ts';
 
@@ -38,8 +40,8 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: '61292ac20c232b7cca4a427154b55390f0f00feec44eb83a6a66d52615648c25', en: '6fdf523ea1b75f22e94c998643d838352a01ae4f228fafb20bafda9a9c8f9da9' },
-    catalog: '32af74ed49f88e81802bca76eb1baf597514dc5f6ed359c1f64b0c56038a6ec9',
+    files: { es: 'e54bc01603dd439d49cbb03fd1bd47e2117ecccc889705702ff7c760edea6364', en: 'abd2d617393220ab9b84aaf3e0f193efd476f6859315eb3ef5969e56b31da284' },
+    catalog: '690daf60809017bd8391183347d564bc24fd90ae39c6c37870db51e54b824b6a',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -75,11 +77,18 @@ function sequenceOf(model: ReportModelV1): string[] {
     model.auditHead.eventId,
     ...[review, approval].flatMap((s) => [s.signerName, instant(s.signedAt), s.meaningText, s.recordSha256, s.manifestSha256, s.previousSignatureSha256]),
     ...model.submissions.flatMap((s) => [s.submittedBy.name, instant(s.submittedAt), s.recordSha256, s.returned?.by.name, s.returned && instant(s.returned.at), s.returned?.reason]),
-    ...[c.header.title, c.header.externalReference, c.event.occurredOn, c.event.areaOrProcess, c.event.description],
+    // Every text and date field of the content, in the order the snapshot prints it.
+    ...[c.header.title, c.header.externalReference, c.event.occurredOn, c.event.detectedOn, c.event.recordedOn, c.event.areaOrProcess, c.event.description],
     ...c.event.immediateActions.flatMap((a) => [a.description, a.takenOn]),
+    c.event.immediateActionsNotApplicable,
     c.product.nameOrCode,
     ...c.product.batches.map((b) => b.lot),
-    ...c.capa.actions.flatMap((a) => [a.description, a.ownerFunction, a.dueOn]),
+    c.product.marketActionAssessment,
+    c.classification.justification,
+    ...IMPACT_AREAS.map((area) => c.impact[area].notes),
+    ...[c.investigation.rootCauseStatement, c.investigation.systemicCausesExcluded, c.investigation.closedOn],
+    ...c.capa.actions.flatMap((a) => [a.description, a.ownerFunction, a.dueOn, a.completedOn]),
+    ...[c.capa.effectiveness.criterion, c.capa.effectiveness.method, c.capa.effectiveness.plannedOn, c.capa.effectiveness.notNeededJustification, c.capa.notApplicable],
     ...model.revision.documents.flatMap((d) => [d.name, d.sha256]),
     model.ruleRun.rulesetSha256,
     model.ruleRun.inputSha256,
@@ -190,7 +199,7 @@ describe('the report PDF', () => {
     const first = flat(TEXT[locale].bodies[0] as string);
     expect(first).toContain(`${t.decided.findings} ${fill(t.decided.findingsValue, { total: 4, model: 2, rule: 1, manual: 1 })}`);
     expect(first).toContain(`${t.decided.decisions} ${fill(t.decided.decisionsValue, { accepted: 1, rejected: 1, corrected: 1 })}`);
-    const recommendation = fill(t.decided.recommendationCorrected, { value: t.proposals.values.needs_more_information, decision: t.decisions.values.corrected, corrected: t.proposals.values.complete_for_qa_decision });
+    const recommendation = fill(t.decided.recommendationCorrected, { value: t.proposals.values.needs_more_information, corrected: t.proposals.values.complete_for_qa_decision });
     expect(first).toContain(`${t.decided.recommendation} ${t.marks.ai} · ${recommendation}`);
   });
 
@@ -214,7 +223,9 @@ describe('the report PDF', () => {
     expect(text).toContain(heading(2, t.marks.ai));
     expect(text).toContain(heading(3, t.marks.ai));
     expect(text).toContain(heading(4, t.marks.manual));
-    expect(occurrences(text, t.aiContent)).toBe(3);
+    // The fixed AI notes: «what is marked AI» over proposals and findings, plain «AI-generated» over the model's questions.
+    expect(occurrences(text, t.aiMarked)).toBe(2);
+    expect(occurrences(text, t.aiContent)).toBe(1);
     expect(occurrences(text, t.findings.insufficient)).toBe(1);
     expect(text).toContain(`${t.findings.statementOriginal} ${MODEL.findings[1]?.statement}`);
     expect(text).toContain(`${t.marks.ai} · ${MODEL.questions[0]}`);
@@ -224,12 +235,37 @@ describe('the report PDF', () => {
     expect(MODEL.findings.map((f) => f.id)).toEqual([RULE_FINDING, MODEL_FINDING, DOWNGRADED, MANUAL]);
   });
 
-  it.each(LOCALES)('counts the characters without a glyph and says on every page what extraction keeps (%s)', (locale) => {
+  it.each(LOCALES)('counts the characters without a glyph and says on every page that copied text keeps the original (%s)', (locale) => {
     const t = REPORT_CATALOGS[locale];
     expect(RENDERED[locale].missingGlyphs).toBe(2);
-    const warning = flat(`${fill(t.notice.missing.other, { count: 2 })} ${t.notice.extraction}`);
-    expect(TEXT[locale].pages.every((page) => flat(page).includes(warning))).toBe(true);
+    const notice = flat(`${t.notice.label} ${fill(t.notice.missing.other, { count: 2 })} ${t.notice.copied}`);
+    expect(TEXT[locale].pages.every((page) => flat(page).includes(notice))).toBe(true);
     expect(body(locale)).toContain('漢字');
+  });
+
+  /** The rich model with one statement of the model replaced, and no other character without a glyph. */
+  const withStatement = (statement: string) => {
+    const input = richInput();
+    return buildReportModel({
+      ...input,
+      submissions: input.submissions.map((s) => (s.returned ? { ...s, returned: { ...s.returned, reason: 'Falta la etiqueta del lote.' } } : s)),
+      evaluation: { ...input.evaluation, findings: input.evaluation.findings.map((f) => (f.id === MODEL_FINDING ? { ...f, statement } : f)) },
+    });
+  };
+
+  it('has no notice when there is nothing to warn about', async () => {
+    const { pages } = await pdfText(renderReport(withStatement('Sin caracteres raros.'), 'es').bytes);
+    expect(pages.filter((page) => page.includes(REPORT_CATALOGS.es.notice.label))).toEqual([]);
+  });
+
+  it('names only the exceptions the report has: format characters, right-to-left order and characters copied as U+FFFD', async () => {
+    // 4 096 distinct characters without a glyph get their own CID; the four Hebrew letters after them are substituted.
+    const cjk = Array.from({ length: MAX_DISTINCT_MISSING }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+    const t = REPORT_CATALOGS.es;
+    const { pages } = await pdfText(renderReport(withStatement(`${cjk} A\u200DB שלום`), 'es').bytes);
+    const exceptions = `${fill(t.notice.formats.one, { count: 1 })}, ${t.notice.rightToLeft}${t.notice.and}${fill(t.notice.substituted.other, { count: 4 })}`;
+    const notice = flat(`${t.notice.label} ${fill(t.notice.missing.other, { count: MAX_DISTINCT_MISSING + 4 })} ${fill(t.notice.copiedExcept, { exceptions })}`);
+    expect(pages.every((page) => flat(page).includes(notice))).toBe(true);
   });
 
   it('fails rather than print a rule text without a parameter it names', () => {

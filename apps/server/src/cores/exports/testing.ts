@@ -286,6 +286,12 @@ export function richInput(): ReportInput {
       immediateActions: [{ description: 'Cuarentena del lote L-2026-0042.', takenOn: '2026-12-01' }],
     },
     product: { nameOrCode: 'Vacuna X 10 µg/0,5 ml', batches: [{ lot: 'L-2026-0042', status: 'quarantine' }], affected: 'unknown' },
+    classification: { proposed: 'major', justification: 'Excursión de temperatura > 1 h en producto termolábil; posible impacto en la potencia.' },
+    impact: {
+      quality: { answer: 'unknown', notes: 'Pendiente del estudio de estabilidad del lote (≥ 3 meses).' },
+      patient: { answer: 'no', notes: 'Lote en cuarentena: no ha llegado a pacientes.' },
+    },
+    investigation: { method: 'five_whys', rootCauseCategory: 'equipment', rootCauseStatement: 'La sonda T-3 perdió la calibración tras el mantenimiento del 2026-11-20.' },
     capa: { actions: [{ type: 'corrective', description: 'Sustituir la sonda y recalibrar ≥ 2 puntos.', ownerFunction: 'Mantenimiento', dueOn: '2027-01-15', status: 'planned' }] },
   });
   return {

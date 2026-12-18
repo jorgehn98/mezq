@@ -153,11 +153,19 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
 const plural = (forms: { one: string; other: string }, count: number) => fill(count === 1 ? forms.one : forms.other, { count });
 
-/** What the header warns about, or null: characters without a glyph, those extracted as U+FFFD, and what extraction does not keep. */
+/**
+ * What the header warns about, in plain words, or null when there is nothing to say: characters
+ * without a glyph, and what copied text keeps. The exceptions (format characters, right-to-left
+ * order, characters copied as U+FFFD) are named only when the report has them.
+ */
 function noticeOf(t: ReportCatalog, fonts: FontUse[]): string | null {
-  const [missing, substituted, spans] = ['missing', 'substituted', 'spans'].map((k) => fonts.reduce((n, f) => n + f[k as 'missing' | 'substituted' | 'spans'], 0)) as [number, number, number];
-  const parts = [...(missing ? [plural(t.notice.missing, missing)] : []), ...(substituted ? [plural(t.notice.substituted, substituted)] : []), ...(spans ? [t.notice.extraction] : [])];
-  return parts.length ? parts.join(' ') : null;
+  const sum = (key: 'missing' | 'substituted' | 'formats' | 'rightToLeft') => fonts.reduce((n, f) => n + f[key], 0);
+  const [missing, substituted, formats, rightToLeft] = [sum('missing'), sum('substituted'), sum('formats'), sum('rightToLeft')];
+  const n = t.notice;
+  const exceptions = [...(formats ? [plural(n.formats, formats)] : []), ...(rightToLeft ? [n.rightToLeft] : []), ...(substituted ? [plural(n.substituted, substituted)] : [])];
+  if (!missing && !exceptions.length) return null;
+  const list = exceptions.length > 1 ? `${exceptions.slice(0, -1).join(', ')}${n.and}${exceptions.at(-1)}` : exceptions[0];
+  return [n.label, ...(missing ? [plural(n.missing, missing)] : []), list === undefined ? n.copied : fill(n.copiedExcept, { exceptions: list })].join(' ');
 }
 
 /** The report laid out on pages with fresh fonts (each render registers its own glyphs), the header's notice drawn when given. */
@@ -276,7 +284,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
           run(
             recommendation.decision.correctedValue === null
               ? fill(dd.recommendationValue, { value: proposalValue(recommendation.aiValue), decision: t.decisions.values[recommendation.decision.decision] })
-              : fill(dd.recommendationCorrected, { value: proposalValue(recommendation.aiValue), decision: t.decisions.values[recommendation.decision.decision], corrected: proposalValue(recommendation.decision.correctedValue) }),
+              : fill(dd.recommendationCorrected, { value: proposalValue(recommendation.aiValue), corrected: proposalValue(recommendation.decision.correctedValue) }),
           ),
         ]
       : none,
@@ -414,7 +422,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
 
   // ----- 5. Section proposals -----
   h1(t.sections.proposals);
-  note(t.aiContent, true);
+  note(t.aiMarked, true);
   const d = t.decisions;
   if (!model.proposals.length) p(t.proposals.none);
   for (const proposal of model.proposals) {
@@ -429,7 +437,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
 
   // ----- 6. Findings -----
   h1(t.sections.findings);
-  note(t.aiContent, true);
+  note(t.aiMarked, true);
   const f = t.findings;
   if (!model.findings.length) p(f.none);
   model.findings.forEach((finding: ReportFinding, i) => {
@@ -451,7 +459,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
       const dec = finding.decision;
       kv(d.decision, [run(d.values[dec.decision], S.strong)]);
       if (dec.correctedStatement !== null) kv(f.correctedStatement, dec.correctedStatement);
-      if (dec.correctedSeverity !== null) kv(f.correctedSeverity, `${f.severities[dec.correctedSeverity]} (${f.original}: ${f.severities[finding.severity]})`);
+      if (dec.correctedSeverity !== null) kv(f.correctedSeverity, `${f.severities[dec.correctedSeverity]} (${f.original}: ${f.severities[finding.severity].toLowerCase()})`);
       kv(d.comment, orNone(dec.comment));
       kv(d.decidedBy, personRole(dec.decidedBy, dec.decidedRole));
       kv(d.decidedAt, instant(dec.decidedAt));
