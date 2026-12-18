@@ -9,7 +9,7 @@ import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
-import { claimJob, completeParkedJob, jobsOf, makeDue } from '../../kernel/testing/jobs.ts';
+import { claimJob, completeParkedJob, expireLease, jobsOf, makeDue } from '../../kernel/testing/jobs.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
@@ -274,17 +274,24 @@ describe('rendering', () => {
     const [a, b] = [await claim(w, RENDER_JOB), await claim(w, RENDER_JOB)];
     // An uncommitted model of the approval holds both renders at their insert, after both read and built theirs.
     const holder = await owner.connect();
+    let runs: Promise<string>[] = [];
     try {
       await holder.query('begin');
       await holder.query("insert into exports.models (signature_id, organization_id, review_id, content_sha256, model) values ($1, $2, $3, repeat('0', 64), '{}')", [w.signatureId, w.org, w.reviewId]);
       const pid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
-      const runs = [a, b].map((job) => outcome((kinds[RENDER_JOB] as JobKind).run(job, new AbortController().signal)));
+      runs = [a, b].map((job) => outcome((kinds[RENDER_JOB] as JobKind).run(job, new AbortController().signal)));
       await blockedBy(pid, 2);
-      await holder.query('rollback');
-      expect(await Promise.all(runs)).toEqual(['done', 'done']);
     } finally {
-      holder.release();
+      // Rolled back whatever happened, which lets the renders it holds go on; both end before the
+      // connection goes back to the pool, and one whose rollback failed is discarded, not reused.
+      const failed = await holder.query('rollback').then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error : new Error('rollback failed')),
+      );
+      await Promise.allSettled(runs);
+      holder.release(failed);
     }
+    expect(await Promise.all(runs)).toEqual(['done', 'done']);
     for (const job of [a, b]) await completeParkedJob(app, job);
     const rows = await list(w);
     expect(rows.map((r) => r.state)).toEqual(['ready', 'ready']);
@@ -309,13 +316,13 @@ describe('rendering', () => {
       return real.put(...args);
     };
     try {
-      const a = await claim(w, RENDER_JOB, 4_000);
-      const claimedAt = Date.now();
+      const a = await claim(w, RENDER_JOB);
       // The other language's job out of the way, so the next claim is this one's.
       await completeParkedJob(app, await claim(w, RENDER_JOB));
       const running = outcome((kinds[RENDER_JOB] as JobKind).run(a, new AbortController().signal));
       await atPut;
-      await sleep(Math.max(0, claimedAt + 4_500 - Date.now()));
+      // Its holder stalled past its lease: another worker takes the job.
+      await expireLease(owner, a.id);
       const b = await claim(w, RENDER_JOB);
       expect(b.id).toBe(a.id);
       release();
@@ -345,12 +352,13 @@ describe('rendering', () => {
       return { body: new Response(bytes).body as ReadableStream<Uint8Array>, size: bytes.length };
     };
     try {
-      const a = await claim(w, RENDER_JOB, 2_000);
+      const a = await claim(w, RENDER_JOB);
       expect(await outcome((kinds[RENDER_JOB] as JobKind).run(a, new AbortController().signal))).toBe('storage_unavailable');
       expect(await reportRow(w, a.subjectId as string)).toMatchObject({ state: 'pending', file_sha256: null });
       expect(await events(w.org)).toEqual([]);
-      await sleep(2_100);
-      // Its lease ran out: the worker takes it again (its second attempt) and the other language.
+      // Its claim ends without a recorded result (as a worker that died): the worker takes it again
+      // (its second attempt) and the other language.
+      await expireLease(owner, a.id);
       const rows = await settle(w, (r) => r.every((x) => x.state === 'ready'));
       const report = rows.find((r) => r.id === a.subjectId) as ReportView;
       const stored = await real.get(EXPORTS_BUCKET, `${w.org}/${report.id}/${report.fileSha256}.pdf`);

@@ -93,10 +93,11 @@ export function createExports(options: ExportsOptions) {
     /**
      * A ready report's bytes for its case's readers (EXP-D6, as DOC-D4): audited before a byte leaves
      * (who, which report, its file_sha256, IP), then streamed and verified against its hash and size
-     * (DOC-D1). The reader's roles are checked again in the transaction that records the download. A
-     * stored copy of another size, or missing, is refused before anything is sent; one whose bytes do
-     * not give the hash is cut before its last chunk, once its audit event is written. Both are
-     * audited and logged by id; an audit that fails is logged by ids and code, never dropped.
+     * (DOC-D1). The reader's roles are checked again in the transaction that records the download, and
+     * the role found there is the one its event and a later mismatch's name. A stored copy of another
+     * size, or missing, is refused before anything is sent; one whose bytes do not give the hash is
+     * cut before its last chunk, once its audit event is written. Both are audited and logged by id;
+     * an audit that fails is logged by ids and code, never dropped.
      */
     async openReport(
       organizationId: string,
@@ -118,44 +119,49 @@ export function createExports(options: ExportsOptions) {
         if (row.state !== 'ready' || row.object_key === null || row.file_sha256 === null || row.size_bytes === null) return 'not_available' as const;
         const approval = await approvalOf(trx, organizationId, row.review_id);
         if (!approval) return 'not_available' as const;
-        return { row, role, fileName: fileName(reference, approval.revisionNumber, row.locale as Locale) };
+        return { row, fileName: fileName(reference, approval.revisionNumber, row.locale as Locale) };
       });
       if (typeof found === 'string') return found;
       const { row } = found;
       const size = Number(row.size_bytes);
       const sha256 = row.file_sha256 as string;
-      const mismatch = async () => {
+      /** Records a copy that does not match, for the reader `role` the delivery was authorized for; a failed record is logged by ids and code. */
+      const recordMismatch = async (role: Role) => {
         logIntegrity(organizationId, reportId);
         try {
-          await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, found.role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
+          await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
         } catch (error) {
           console.error(`report integrity_mismatch audit failed organization=${organizationId} report=${reportId} code=${codeOf(error)}`);
           throw error;
         }
       };
       const object = await store.get(EXPORTS_BUCKET, row.object_key as string);
-      if (!object || (object.size !== null && object.size !== size)) {
-        await object?.body.cancel().catch(() => undefined);
-        await mismatch();
-        return 'integrity_mismatch';
-      }
-      let allowed: boolean;
+      // A copy missing or of another size is refused before anything is sent.
+      const refused = !object || (object.size !== null && object.size !== size);
+      if (refused) await object?.body.cancel().catch(() => undefined);
+      // The definitive check: the reader's role read again in the transaction that records the delivery
+      // (or the refused copy), and that role is the one both events name.
+      let role: Role | null;
       try {
-        allowed = await withTenant(db, organizationId, actor.userId, async (trx) => {
-          const { role } = await readerRole(trx, row);
-          if (!role) return false;
-          await audit(trx, organizationId, actor, role, ctx, actions.downloaded, row, { new: { file_sha256: sha256, locale: row.locale } });
-          return true;
+        role = await withTenant(db, organizationId, actor.userId, async (trx) => {
+          const now = (await readerRole(trx, row)).role;
+          if (now && !refused) await audit(trx, organizationId, actor, now, ctx, actions.downloaded, row, { new: { file_sha256: sha256, locale: row.locale } });
+          return now;
         });
       } catch (error) {
-        await object.body.cancel().catch(() => undefined);
+        await object?.body.cancel().catch(() => undefined);
         throw error;
       }
-      if (!allowed) {
-        await object.body.cancel().catch(() => undefined);
+      if (!role) {
+        await object?.body.cancel().catch(() => undefined);
         return 'forbidden';
       }
-      return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, mismatch) };
+      if (refused || !object) {
+        await recordMismatch(role);
+        return 'integrity_mismatch';
+      }
+      const authorized = role;
+      return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, () => recordMismatch(authorized)) };
     },
 
     /** The job kinds of this core, each with its failure handler, so no report is left pending (EXP-D5). */
