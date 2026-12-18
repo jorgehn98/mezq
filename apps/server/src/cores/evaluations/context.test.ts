@@ -1,10 +1,11 @@
 import { caseContentV1, ruleResult } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../../kernel/hash.ts';
-import { identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
+import { createPseudonymizer, identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
+import { requestBytes } from './prompt.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
-import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, MAX_REQUEST_BYTES, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
+import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, REQUEST_BYTE_BUDGET, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 /** A chunk of about `tokens` estimated tokens (4 characters each), overhead aside. */
@@ -105,6 +106,7 @@ describe('buildContext', () => {
     expect(40 * 4_000).toBeGreaterThan(room);
     expect(ctx.contextTruncated).toBe(true);
     expect(ctx.partialDocuments).toEqual([uuid(2)]);
+    expect(ctx.omittedDocuments).toEqual([]);
     const fromBig = ctx.passages.filter((p) => p.sourceId === uuid(2));
     expect(fromBig.map((p) => p.ordinal)).toEqual([5, 6, 9]);
     expect(fromBig[0]!.provenance).toEqual([{ source: 'search', queryId: 'event', textRank: 1, vectorRank: 2, score: 0.03 }]);
@@ -121,13 +123,15 @@ describe('buildContext', () => {
     const ordinals = ctx.passages.filter((p) => p.kind === 'case_document').map((p) => p.ordinal);
     // About 30 chunks of 4 000 tokens fit, so all 10 + 10 hits enter.
     expect(ordinals).toEqual([...Array.from({ length: 10 }, (_, i) => i), ...Array.from({ length: 10 }, (_, i) => 30 + i)]);
-    // The report takes 19 chunks of 4 000 tokens (and their delimiters); what is left holds 10 more.
+    // The report takes 19 chunks of 4 000 tokens (and their delimiters); what is left holds 11 more.
     const room = CONTEXT_TOKEN_BUDGET - CONTEXT_LIMITS.instructionsTokens - CONTEXT_LIMITS.sopTokens - CONTEXT_LIMITS.corpusTokens - build().tokens.case;
-    const perChunk = 4_000 + CONTEXT_LIMITS.passageOverheadTokens;
-    expect(Math.floor((room - 19 * perChunk) / perChunk)).toBe(10);
+    // Each chunk costs its block as sent: 4 000 tokens of text plus its delimiters.
+    const perReport = build({ documents: [doc(1, 'deviation_report', [chunk(300, 0, 4_000)])] }).tokens.documents;
+    const perHit = build({ documents: [doc(2, 'investigation_report', [chunk(100, 0, 4_000)])] }).tokens.documents;
+    expect(Math.floor((room - 19 * perReport) / perHit)).toBe(11);
     const tight = build({ documents: [big, doc(1, 'deviation_report', Array.from({ length: 19 }, (_, i) => chunk(300 + i, i, 4_000)))], documentHits: [capa, event] });
-    // Taken event, capa, event, capa… : 5 each.
-    expect(tight.passages.filter((p) => p.sourceId === uuid(2)).map((p) => p.ordinal)).toEqual([0, 1, 2, 3, 4, 30, 31, 32, 33, 34]);
+    // Taken event, capa, event, capa…: 6 of event, 5 of capa.
+    expect(tight.passages.filter((p) => p.sourceId === uuid(2)).map((p) => p.ordinal)).toEqual([0, 1, 2, 3, 4, 5, 30, 31, 32, 33, 34]);
     expect(tight.tokens.total).toBeLessThanOrEqual(CONTEXT_TOKEN_BUDGET);
   });
 
@@ -211,11 +215,61 @@ describe('buildContext', () => {
     expect(buildContext(input({ content: fits, pseudonymizer: longer }))).toEqual({ ok: false, code: 'case_too_large' });
   });
 
-  it('refuses a body above MAX_REQUEST_BYTES when pseudonymized text grows in bytes, not characters', () => {
-    const report = doc(1, 'deviation_report', Array.from({ length: 50 }, (_, i) => chunk(i, i, 2_000)));
-    expect(build({ documents: [report] }).requestBytes).toBeLessThan(MAX_REQUEST_BYTES);
-    // Same length in UTF-16, three bytes each in UTF-8: the token budget holds, the body does not.
-    const euro: Pseudonymizer = { forward: (t) => t.replace(/[a-z]/g, '€'), reverse: (t) => t };
-    expect(buildContext(input({ documents: [report], pseudonymizer: euro }))).toEqual({ ok: false, code: 'context_too_large' });
+  it('separates documents that entered in part from those that did not enter at all', () => {
+    const big = (n: number) => doc(n, 'evidence', Array.from({ length: 40 }, (_, i) => chunk(n * 1_000 + i, i, 4_000)));
+    const ctx = build({ documents: [big(2), big(3)], documentHits: [{ queryId: 'event', hits: [hit(big(2).chunks[3]!, uuid(2), 0.5)] }] });
+    expect(ctx.contextTruncated).toBe(true);
+    expect(ctx.partialDocuments).toEqual([uuid(2)]);
+    expect(ctx.omittedDocuments).toEqual([uuid(3)]);
   });
-});
+
+  it('cuts text of two bytes per character by bytes instead of failing whole', () => {
+    // Greek: two UTF-8 bytes per letter. 25 chunks of 4 000 tokens fit the tokens left (about 120k)
+    // but are about 800 KB, over the ceiling: the report cannot go whole.
+    const greek = (n: number, ordinal: number): DocumentChunk => ({ ...chunk(n, ordinal, 4_000), content: text(4_000, 'ελληνικό') });
+    const report = doc(1, 'deviation_report', Array.from({ length: 25 }, (_, i) => greek(i, i)));
+    const ctx = build({ documents: [report], documentHits: [{ queryId: 'event', hits: report.chunks.slice(0, 10).map((c, i) => hit(c, uuid(1), 1 - i / 100)) }, { queryId: 'capa', hits: report.chunks.slice(20, 30).map((c, i) => hit(c, uuid(1), 1 - i / 100)) }] });
+    expect(ctx.partialDocuments).toEqual([uuid(1)]);
+    const entered = ctx.passages.filter((p) => p.kind === 'case_document').length;
+    // Tokens alone would have let all 20 hits in (about 80k tokens); bytes stop them earlier.
+    expect(entered).toBeGreaterThan(0);
+    expect(entered).toBeLessThan(20);
+    expect(ctx.requestBytes).toBeLessThanOrEqual(REQUEST_BYTE_BUDGET);
+    expect(ctx.tokens.total).toBeLessThan(CONTEXT_TOKEN_BUDGET);
+  });
+
+  it('measures the request it builds: the serialized messages and the wrapper', () => {
+    const ctx = build({ documents: [doc(1, 'deviation_report', [chunk(1, 0), chunk(2, 1)])] });
+    expect(ctx.requestBytes).toBe(requestBytes(ctx.messages));
+    expect(ctx.messages.map((m) => m.role)).toEqual(['system', 'user']);
+  });
+
+  it('fails with context_too_large when the case alone, as sent, passes the ceiling in bytes', () => {
+    // Each letter sent as a control character: one character, six bytes once escaped in JSON.
+    const escaped: Pseudonymizer = { forward: (t) => t.replace(/[a-z]/g, '\u0001'), reverse: (t) => t };
+    // About 35k tokens of case: under the 40k cap; about 760 KB once sent.
+    const words = (n: number) => 'abcdefghi '.repeat(n);
+    const big = caseContentV1.parse({ header: { language: 'es' }, event: { description: words(2_000) }, investigation: { rootCauseStatement: words(2_000) }, capa: { actions: Array.from({ length: 25 }, () => ({ description: words(400) })) } });
+    expect(buildContext(input({ content: big })).ok).toBe(true);
+    expect(buildContext(input({ content: big, pseudonymizer: escaped }))).toEqual({ ok: false, code: 'context_too_large' });
+  });
+
+  it('masks a term cut between two consecutive chunks, in both pieces, and never sends it in clear', () => {
+    const p = createPseudonymizer(['Acme Pharma']);
+    const report = doc(1, 'deviation_report', [
+      { ...chunk(1, 0), content: 'El informe del proveedor Acme' },
+      { ...chunk(2, 1), content: 'Pharma confirma la excursión de temperatura.' },
+    ]);
+    const sopA = { ...hit(chunk(3, 4), uuid(7), 0.03), content: 'Aprobado por Acme' };
+    const sopB = { ...hit(chunk(4, 5), uuid(7), 0.02), content: 'Pharma, director técnico.' };
+    const ctx = build({ documents: [report], sopHits: [{ queryId: 'event', hits: [sopB, sopA] }], pseudonymizer: p });
+    const sent = (chunkId: string) => ctx.passages.find((x) => x.chunkId === chunkId)!.sent;
+    expect(sent(uuid(10_001))).toBe('El informe del proveedor [[TERM-001]]');
+    expect(sent(uuid(10_002))).toBe('[[TERM-001]] confirma la excursión de temperatura.');
+    expect(sent(uuid(10_003))).toBe('Aprobado por [[TERM-001]]');
+    expect(sent(uuid(10_004))).toBe('[[TERM-001]], director técnico.');
+    // The stored copy stays in clear; nothing of the term reaches the messages.
+    expect(ctx.passages.find((x) => x.chunkId === uuid(10_001))!.content).toBe('El informe del proveedor Acme');
+    const all = ctx.messages.map((m) => m.content).join('\n');
+    expect(all).not.toMatch(/Acme|Pharma/);
+  });});

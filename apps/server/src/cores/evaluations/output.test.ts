@@ -25,7 +25,11 @@ describe('the output schema', () => {
   });
 
   it('parses a valid answer and throws on another', () => {
-    expect(parseEvaluationOutput(answer)).toEqual(answer);
-    expect(() => parseEvaluationOutput({ ...answer, sections: { ...answer.sections, recommendation: { ...empty, proposal: 'close' } } })).toThrow();
+    expect(parseEvaluationOutput(answer, 'es')).toEqual(answer);
+    expect(() => parseEvaluationOutput({ ...answer, sections: { ...answer.sections, recommendation: { ...empty, proposal: 'close' } } }, 'es')).toThrow();
+  });
+
+  it('refuses an answer in a language other than the case\'s, with its own code', () => {
+    expect(() => parseEvaluationOutput(answer, 'en')).toThrow(expect.objectContaining({ name: 'EvaluationOutputError', code: 'language_mismatch' }) as Error);
   });
 });

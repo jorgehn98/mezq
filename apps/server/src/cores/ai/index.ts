@@ -31,9 +31,11 @@ export { OPENROUTER_BASE_URL, type Fetch } from './openrouter.ts';
 export { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile, type ProfileId } from './profiles.ts';
 export {
   createPseudonymizer,
+  forwardSequence,
   identityPseudonymizer,
   PSEUDONYM_LIMITS,
   PSEUDONYM_SCHEME_VERSION,
+  TYPOGRAPHIC_EQUIVALENTS,
   validatePseudonymTerms,
   type Pseudonymizer,
   type PseudonymTermIssue,
