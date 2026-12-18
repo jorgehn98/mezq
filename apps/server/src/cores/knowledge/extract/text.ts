@@ -65,7 +65,15 @@ export class ExtractionError extends Error {
     this.name = 'ExtractionError';
     this.code = code;
   }
+
+  /** Whether the second structural layer refused active content (the scan's codes), not a document it cannot read. */
+  get activeContent(): boolean {
+    return ACTIVE_CONTENT.has(this.code);
+  }
 }
+
+/** The second structural layer's refusals: the same codes DOC-D8 gives at the scan. */
+const ACTIVE_CONTENT = new Set(['pdf_encrypted', 'pdf_javascript', 'pdf_launch', 'pdf_embedded_file', 'pdf_xfa', 'pdf_active_content']);
 
 /** Most pages of one PDF and characters of one canonical text: past them a document is refused, never cut. */
 export const MAX_PAGES = 2_000;

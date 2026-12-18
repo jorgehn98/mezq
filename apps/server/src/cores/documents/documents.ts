@@ -70,6 +70,8 @@ export interface DocumentsOptions {
    * indexing fails visibly as `indexing_unavailable`, and «Retry» indexes once it is there.
    */
   ai?: Pick<Ai, 'embed'>;
+  /** For tests: an extraction in place of knowledge's, for outcomes no file can be made to give. */
+  extraction?: (bytes: Uint8Array, format: DocumentFormat, signal: AbortSignal) => Promise<Extraction>;
   /** For tests: shorter waits, a smaller pipeline, fewer scan attempts. */
   uploadTtlMs?: number;
   receiveTimeoutMs?: number;
@@ -135,7 +137,8 @@ function versionView(v: VersionRow, names: ReadonlyMap<string, string>): Version
     uploadedBy: { userId: v.uploaded_by, displayName: names.get(v.uploaded_by) ?? null },
     createdAt: v.created_at.toISOString(),
     uploadedAt: iso(v.uploaded_at),
-    downloadable: v.promoted_at !== null,
+    // Promoted and not refused later by the extraction's structural check (DOC-D4, DOC-D9).
+    downloadable: v.promoted_at !== null && state !== 'rejected',
     retryable: retryable(v),
   };
 }
@@ -270,7 +273,8 @@ export function createDocuments(options: DocumentsOptions) {
   async function cleanUpIfDone(organizationId: string, versionId: string): Promise<void> {
     const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').select(['state', 'failed_stage', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    const done = version.state === 'failed' ? version.failed_stage === 'upload' : version.state === 'rejected' || version.promoted_at !== null;
+    // Promoted (whatever happened after), rejected, or failed before any byte was scanned.
+    const done = version.promoted_at !== null || version.state === 'rejected' || (version.state === 'failed' && version.failed_stage === 'upload');
     if (done) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
   }
 
@@ -301,9 +305,9 @@ export function createDocuments(options: DocumentsOptions) {
   async function runScan(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').selectAll().where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    // Settled already: only the quarantine copy may be left to remove (kept while failed, for «Retry»).
+    // Settled already: only the quarantine copy may be left to remove (kept only after a failed scan, for «Retry»).
     if (version.state !== 'scanning') {
-      if (version.state !== 'failed') await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId), { signal });
+      if (version.state !== 'failed' || version.promoted_at !== null) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId), { signal });
       return;
     }
     // Another job owns the version now (a «Retry» after this one failed): its outcome counts, not this one.
@@ -416,11 +420,11 @@ export function createDocuments(options: DocumentsOptions) {
    * A promoted version's bytes as stored in the documents bucket, verified against its hash and size
    * as they stream (DOC-D1). Shared by downloads and the extraction.
    */
-  async function promoted(organizationId: string, version: VersionRow): Promise<ReadableStream<Uint8Array> | 'not_available' | 'integrity_mismatch'> {
-    // Promoted means clean: a later stage may fail (extraction) without changing that.
-    if (version.promoted_at === null || version.sha256 === null) return 'not_available';
+  async function promoted(organizationId: string, version: VersionRow, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | 'not_available' | 'integrity_mismatch'> {
+    // Promoted means scanned clean: a later failure keeps it, a rejection by the extraction's structural check does not.
+    if (version.promoted_at === null || version.sha256 === null || version.state === 'rejected') return 'not_available';
     const size = Number(version.size_bytes);
-    const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, version.id));
+    const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, version.id), { signal });
     if (!object || (object.size !== null && object.size !== size)) {
       await object?.body.cancel().catch(() => undefined);
       await integrityFailed(organizationId, version.id);
@@ -446,20 +450,31 @@ export function createDocuments(options: DocumentsOptions) {
       const moved = await withTenant(db, organizationId, null, (trx) => transition(trx, versionId, 'clean', { state: 'extracting' }, { jobId }));
       if (!moved) return;
     }
-    const body = await promoted(organizationId, version);
-    if (body === 'not_available') throw new JobError('object_missing', false);
-    if (body === 'integrity_mismatch') throw new JobError('integrity_mismatch', false);
     let bytes: Buffer;
     try {
+      const body = await promoted(organizationId, version, signal);
+      if (body === 'not_available') throw new JobError('object_missing', false);
+      if (body === 'integrity_mismatch') throw new JobError('integrity_mismatch', false);
       bytes = Buffer.from(await new Response(body).arrayBuffer());
-    } catch {
-      throw new JobError('integrity_mismatch', false);
+    } catch (error) {
+      if (error instanceof JobError || signal.aborted) throw error;
+      // Only verifiedStream's verdict is a changed copy; a dropped connection or a Storage error is tried again.
+      if ((error as { code?: unknown } | null)?.code === 'integrity_mismatch') throw new JobError('integrity_mismatch', false);
+      throw new JobError('extraction_unavailable', true);
     }
 
     let extraction: Extraction;
     try {
-      extraction = await extractText(bytes, version.format as DocumentFormat, 'document', signal);
+      extraction = await (options.extraction ?? ((b, format, s) => extractText(b, format, 'document', s)))(bytes, version.format as DocumentFormat, signal);
     } catch (error) {
+      if (error instanceof ExtractionError && error.activeContent) {
+        // Active content the scan did not see: refused like the scan's refusals, and no longer downloadable (DOC-D9).
+        await withTenant(db, organizationId, null, async (trx) => {
+          const rejected = await transition(trx, versionId, 'extracting', { state: 'rejected', rejection_code: error.code }, { jobId });
+          if (rejected) await audit(trx, organizationId, null, SYSTEM, actions.versionExtracted, versionId, { old: { state: 'extracting' }, new: { state: 'rejected', code: error.code } });
+        });
+        return;
+      }
       if (error instanceof ExtractionError) {
         await failVersion(organizationId, versionId, 'extracting', 'extract', error.code, jobId);
         return;
@@ -510,7 +525,7 @@ export function createDocuments(options: DocumentsOptions) {
       signal.throwIfAborted();
       let vectors: number[][];
       try {
-        ({ vectors } = await options.ai.embed({ organizationId, profile: EMBEDDING_PROFILE, purpose: 'document', texts: pending.map((p) => p.text), consumer: 'documents.index' }));
+        ({ vectors } = await options.ai.embed({ organizationId, profile: EMBEDDING_PROFILE, purpose: 'document', texts: pending.map((p) => p.text), consumer: 'documents.index', signal }));
       } catch (error) {
         if (error instanceof AiError) throw indexFailure(error);
         throw error;
