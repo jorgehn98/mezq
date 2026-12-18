@@ -1,4 +1,4 @@
-import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
+import type { CaseAssignee, CaseDetail } from '../packages/contracts/src/cases.ts';
 import type { EvaluationDetail, EvaluationState, EvaluationView } from '../packages/contracts/src/evaluations.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { SYNTHETIC_CASES } from '../apps/server/src/cores/cases/rules/fixtures.ts';
@@ -41,7 +41,8 @@ const SOP = `SOP-QA-012 Gestión de desviaciones ${run}.txt`;
 /** What seedEvaluation cites in the linked report and in ICH Q9 (cores/evaluations/testing.ts). */
 const DOCUMENT_QUOTE = 'se detectan cajas con el lote ilegible en la línea 2';
 const CORPUS_QUOTE = 'should be commensurate with the level of risk';
-const ATTRIBUTION = 'ICH Q9(R1) Quality Risk Management, © ICH 2023 (modified)';
+/** ICH's attribution as CRP-D2 gives it. */
+const ATTRIBUTION = '© ICH. Text extracted and adapted by Mezq (modified) from the EU Step 5 edition published by the European Medicines Agency (© EMA)';
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 /**
  * seedEvaluation (cores/evaluations/testing.ts), loaded when the test runs: its imports reach the
@@ -70,6 +71,19 @@ async function organizationId(): Promise<string> {
   try {
     const { rows } = await pool.query<{ id: string }>('select id from organizations.organizations where slug = $1', [slug]);
     return rows[0]?.id as string;
+  } finally {
+    await pool.end();
+  }
+}
+
+/**
+ * The only step outside the app for a lost role: another administrator would change it; here the
+ * membership's roles are set on the local stack.
+ */
+async function setRoles(userId: string, roles: string[]) {
+  const pool = openPool(urls.admin, 1);
+  try {
+    await pool.query('update organizations.memberships set roles = $3 where organization_id = $1 and user_id = $2', [await organizationId(), userId, roles]);
   } finally {
     await pool.end();
   }
@@ -230,6 +244,8 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     // A downgraded claim shows as insufficient evidence, never its conclusion.
     const impact = section(page, v.sections.impact);
     await expect(impact.getByText(v.insufficientClaim)).toBeVisible();
+    // The section already says it: the claim under it does not repeat the chips.
+    await expect(impact.getByText(v.insufficient, { exact: true })).toHaveCount(1);
     await expect(page.getByText('El impacto en otros lotes no está descartado.')).toHaveCount(0);
     // The verified citation, between the language's quotes, with its note; unfolded, the passage with the quote highlighted.
     await expect(classification.getByText(fill(v.quoted, { text: QUOTE }))).toBeVisible();
@@ -257,6 +273,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(capa.getByText(`${v.anchorSop} · ${SOP} · ${fill(v.anchorVersion, { number: 1 })} · 5 Evaluación`)).toBeVisible();
     await expect(capa.getByText(fill(v.anchorCorpus, { code: 'ICH-Q9', title: 'Quality Risk Management', edition: 'R1 (2023)', state: t.corpus.regulatory.current }))).toBeVisible();
     await expect(capa.getByText(fill(v.attribution, { text: ATTRIBUTION }))).toBeVisible();
+    await expect(capa.getByText(v.adaptedExtract, { exact: true })).toBeVisible();
     await capa.getByRole('button', { name: v.showPassage }).last().click();
     await expect(capa.locator('mark')).toHaveText(CORPUS_QUOTE);
     await capa.scrollIntoViewIfNeeded();
@@ -297,9 +314,10 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
   });
 
-  await test.step('an evaluation asked for: 202, its progress, polling that stops when it ends and when the tab is left (simulated over HTTP)', async () => {
+  await test.step('an evaluation asked for: 202, the case being evaluated, its progress, polling that stops when it ends and when the tab is left (simulated over HTTP)', async () => {
     const { page } = reviewer;
     const base = `/api/orgs/${slug}/cases/${caseId}/evaluations`;
+    const casePath = `/api/orgs/${slug}/cases/${caseId}`;
     const history = (await (await page.request.get(`${base}?revisionId=${revisionId}`)).json()) as { items: EvaluationView[] };
     const done = history.items.find((e) => e.state === 'completed') as EvaluationView;
     const template = (await (await page.request.get(`${base}/${done.id}`)).json()) as EvaluationDetail;
@@ -307,34 +325,38 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     let state: EvaluationState = 'queued';
     let asked = false;
     let reads = 0;
+    const running = () => asked && !['completed', 'failed', 'outcome_unknown'].includes(state);
     const fakeView = (): EvaluationView => ({ ...done, id: FAKE, state, reason: 'Nueva evaluación de prueba', currentRun: { ...done.currentRun, state } });
-    const evaluations = (url: URL) => url.pathname.startsWith(base);
-    await page.route(
-      evaluations,
-      async (route) => {
-        const request = route.request();
-        const path = new URL(request.url()).pathname;
-        if (path === `${base}/estimate`) {
-          const real = await route.fetch();
-          return route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
-        }
-        if (path === base && request.method() === 'POST') {
-          asked = true;
-          return route.fulfill({ status: 202, json: { evaluationId: FAKE, created: true } });
-        }
-        if (path === base && asked) {
-          reads += 1;
-          const real = await route.fetch();
-          const body = (await real.json()) as { items: EvaluationView[] };
-          return route.fulfill({ response: real, json: { items: [fakeView(), ...body.items] } });
-        }
-        if (path === `${base}/${FAKE}`) {
-          reads += 1;
-          return route.fulfill({ json: { ...template, evaluation: fakeView(), runs: [{ ...template.runs[0], state }] } });
-        }
-        return route.continue();
-      },
-    );
+    const simulated = (url: URL) => url.pathname === casePath || url.pathname.startsWith(base);
+    await page.route(simulated, async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path === casePath) {
+        // The case as the server leaves it while its evaluation runs: marked, and nobody may ask for another.
+        const real = await route.fetch();
+        const body = (await real.json()) as CaseDetail;
+        return route.fulfill({ response: real, json: { ...body, evaluationInProgress: running(), permissions: { ...body.permissions, evaluate: body.permissions.evaluate && !running() } } });
+      }
+      if (path === `${base}/estimate`) {
+        const real = await route.fetch();
+        return route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
+      }
+      if (path === base && request.method() === 'POST') {
+        asked = true;
+        return route.fulfill({ status: 202, json: { evaluationId: FAKE, created: true } });
+      }
+      if (path === base && asked) {
+        reads += 1;
+        const real = await route.fetch();
+        const body = (await real.json()) as { items: EvaluationView[] };
+        return route.fulfill({ response: real, json: { items: [fakeView(), ...body.items] } });
+      }
+      if (path === `${base}/${FAKE}`) {
+        reads += 1;
+        return route.fulfill({ json: { ...template, evaluation: fakeView(), runs: [{ ...template.runs[0], state }] } });
+      }
+      return route.continue();
+    });
     await page.goto(tab);
     await page.getByRole('button', { name: v.launch }).click();
     const dialog = page.getByRole('dialog');
@@ -346,6 +368,9 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(progress).toBeFocused();
     await expect(progress.locator('[aria-current="step"]')).toContainText(v.step.queued);
     await expect(announced(page, v.announce.launched)).toHaveCount(1);
+    // The case says it is being evaluated, and nobody may ask for another meanwhile.
+    await expect(page.getByText(t.app.cases.evaluating, { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: v.launch })).toHaveCount(0);
     await capture(page, 'evaluation-progress-queued');
     state = 'dispatched';
     await expect(progress.locator('[aria-current="step"]')).toContainText(v.step.dispatched, { timeout: 10_000 });
@@ -359,15 +384,40 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
     await expect(progress).toBeVisible();
 
-    // Ended: announced once, the result shown, and nothing more is read.
+    // Ended while another evaluation is shown: announced, and the case and its permissions come back.
+    await showEvaluation(page, es, 'completed').click();
+    await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
     state = 'completed';
-    await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible({ timeout: 10_000 });
-    await expect(announced(page, v.announce.completed)).toHaveCount(1);
-    await expect(showEvaluation(page, es, 'outcome_unknown')).toBeVisible();
+    await expect(announced(page, v.announce.completed)).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.getByText(t.app.cases.evaluating, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: v.launch })).toBeEnabled();
     before = reads;
     await page.waitForTimeout(7_000);
     expect(reads).toBe(before);
-    await page.unroute(evaluations);
+    await page.unroute(simulated);
+  });
+
+  await test.step('a case that still says it is being evaluated after its history ended is read again once; a refresh that keeps failing is retried only by the user', async () => {
+    const { page } = reviewer;
+    const casePath = `/api/orgs/${slug}/cases/${caseId}`;
+    let caseReads = 0;
+    const theCase = (url: URL) => url.pathname === casePath;
+    await page.route(theCase, async (route) => {
+      caseReads += 1;
+      if (caseReads > 1) return route.fulfill({ status: 503, json: { error: 'internal' } });
+      const real = await route.fetch();
+      return route.fulfill({ response: real, json: { ...((await real.json()) as CaseDetail), evaluationInProgress: true } });
+    });
+    await page.goto(tab);
+    const failed = page.getByRole('alert').filter({ hasText: t.app.cases.refreshFailed });
+    await expect(failed).toBeVisible();
+    await page.waitForTimeout(5_000);
+    expect(caseReads).toBe(2);
+    await failed.getByRole('button', { name: t.app.retry }).click();
+    await expect.poll(() => caseReads).toBe(3);
+    await page.waitForTimeout(3_000);
+    expect(caseReads).toBe(3);
+    await page.unroute(theCase);
   });
 
   await test.step('a failed evaluation says what happened and what to do; «Run again» stays off without AI', async () => {
@@ -479,18 +529,33 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await speak(page, 'es');
   });
 
-  await test.step('an administrator who loses the role while the page is open: the change is refused and nothing of the terms stays on screen', async () => {
+  await test.step('an administrator who leaves the page, loses the role and comes back sees nothing of the terms, not even from the cache', async () => {
     const { page } = admin;
     const p = t.app.pseudonymTerms;
     const adminId = ((await (await page.request.get('/api/auth/session')).json()) as { user: { id: string } }).user.id;
     await expect(page.getByRole('list', { name: p.listLabel }).getByRole('listitem')).toHaveText([/Planta Norte/]);
-    // The only step outside the app: another administrator would change the role; here it is changed on the local stack.
-    const pool = openPool(urls.admin, 1);
-    try {
-      await pool.query("update organizations.memberships set roles = '{auditor}' where organization_id = $1 and user_id = $2", [orgId, adminId]);
-    } finally {
-      await pool.end();
-    }
+    await page.getByRole('link', { name: t.app.nav.myWork }).first().click();
+    await setRoles(adminId, ['auditor']);
+    // Back through the navigation, whose roles are still the cached ones; the read fails on the network first.
+    const termsApi = `**/api/orgs/${slug}/ai/pseudonym-terms`;
+    await page.route(termsApi, (route) => route.abort());
+    await page.getByRole('link', { name: t.app.nav.pseudonymTerms }).first().click();
+    await expect(page.getByRole('heading', { name: t.app.pageError.errorTitle })).toBeVisible();
+    await expect(page.getByText('Planta Norte')).toHaveCount(0);
+    await page.unroute(termsApi);
+    await page.getByRole('button', { name: t.app.pageError.retry }).click();
+    await expect(page.getByRole('heading', { name: t.app.pageError.forbiddenTitle })).toBeVisible();
+    await expect(page.getByText('Planta Norte')).toHaveCount(0);
+  });
+
+  await test.step('an administrator who loses the role while the page is open: the change is refused and nothing of the terms stays on screen', async () => {
+    const { page } = admin;
+    const p = t.app.pseudonymTerms;
+    const adminId = ((await (await page.request.get('/api/auth/session')).json()) as { user: { id: string } }).user.id;
+    await setRoles(adminId, ['org_admin']);
+    await page.goto(`/app/o/${slug}/pseudonym-terms`);
+    await expect(page.getByRole('list', { name: p.listLabel }).getByRole('listitem')).toHaveText([/Planta Norte/]);
+    await setRoles(adminId, ['auditor']);
     await page.getByRole('button', { name: fill(p.removeLabel, { term: 'Planta Norte' }) }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel(t.app.reason, { exact: true }).fill('Ya no hace falta');
