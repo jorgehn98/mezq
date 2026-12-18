@@ -2,7 +2,7 @@
 // evaluations core on the local stack (`pnpm db:start`), scored against rubric-v1, with a report in
 // JSON and Markdown and the recording of its answers.
 //
-//   pnpm evals --fake [--repeat N] [--adjudication <file>] [--out <dir>]
+//   pnpm evals --fake [--answers conservative] [--repeat N] [--adjudication <file>] [--out <dir>]
 //   pnpm evals --fake --write-reference   (replaces evals/reference/, the committed reference)
 //   pnpm evals --replay <report.json> [--adjudication <file>] [--out <dir>]
 //   pnpm evals --live   (T25: refused)
@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const usageLine = 'usage: pnpm evals --fake [--repeat N] [--write-reference] | --replay <report.json> [--adjudication <file>] [--out <dir>]';
+const usageLine = 'usage: pnpm evals --fake [--answers conservative] [--repeat N] [--write-reference] | --replay <report.json> [--adjudication <file>] [--out <dir>]';
 function usage(message) {
   console.error(`evals: ${message}`);
   process.exit(2);
@@ -37,6 +37,7 @@ try {
       adjudication: { type: 'string' },
       out: { type: 'string' },
       'write-reference': { type: 'boolean' },
+      answers: { type: 'string' },
     },
   }));
 } catch {
@@ -53,7 +54,8 @@ const repetitions = options.repeat === undefined ? 1 : Number(options.repeat);
 if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 5) usage('--repeat takes 1 to 5');
 if (options.replay && options.repeat !== undefined) usage('--replay repeats what its recording holds');
 const reference = options['write-reference'] === true;
-if (reference && (!options.fake || options.out !== undefined || options.repeat !== undefined || options.adjudication !== undefined)) usage('--write-reference takes --fake alone');
+if (reference && (!options.fake || options.out !== undefined || options.repeat !== undefined || options.adjudication !== undefined || options.answers !== undefined)) usage('--write-reference takes --fake alone');
+if (options.answers !== undefined && (!options.fake || options.answers !== 'conservative')) usage('--answers takes conservative, with --fake');
 
 const { evaluate, DatasetError, ReplayRefused } = await import('../apps/server/src/cores/evaluations/evals/run.ts');
 const { AdjudicationError } = await import('../apps/server/src/cores/evaluations/evals/score.ts');
@@ -76,6 +78,7 @@ try {
     mode: options.fake ? 'fake' : 'replay',
     outDir,
     reference,
+    answers: options.answers === 'conservative' ? 'conservative' : 'scripted',
     commit: commitOf(),
     replayReport,
     repetitions,

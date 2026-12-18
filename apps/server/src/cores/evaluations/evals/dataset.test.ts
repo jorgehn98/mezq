@@ -18,7 +18,7 @@ import { syntheticCorpus } from './run.ts';
  * same cases.
  */
 const SHA256_BY_VERSION: Record<string, string> = {
-  '1.0.0': '34b8363e5c93cc47f189acf16567cd9af6a3408fb9ffc33ab1b7fdc42c9f7763',
+  '1.0.0': '7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d',
 };
 
 const { cases, sops } = GOLDEN_V1;
@@ -88,8 +88,8 @@ describe('golden-v1', () => {
     for (const section of [...c.labels.insufficient, ...c.labels.assessed]) expect(['missing_evidence', 'contradictions']).not.toContain(section);
     expect(c.labels.insufficient.filter((s) => c.labels.assessed.includes(s))).toEqual([]);
     for (const gap of c.labels.expectedGaps) {
-      // Extra sections only for what a model may raise where it shows.
-      if (gap.anyOfSections) expect(['contradiction', 'missing_evidence']).toContain(gap.kind);
+      // Extra sections are other sections.
+      expect(gap.anyOfSections ?? []).not.toContain(gap.section);
       for (const anchor of gap.anyOfAnchors) {
         if ('rule' in anchor) {
           // A rule anchors a gap only where it fails, in the gap's section and kind.

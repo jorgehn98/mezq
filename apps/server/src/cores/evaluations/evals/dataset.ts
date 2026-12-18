@@ -35,9 +35,9 @@ export type CaseDocument = { role: Exclude<CaseDocumentRole, 'sop'>; evidenceKin
 export type Anchor = { field: string } | { document: string; section?: string } | { corpus: string; number: number } | { rule: RuleId };
 
 /**
- * A gap the evaluation should find. `anyOfSections` (contradictions and missing evidence only, which
- * a model may raise where they show) adds sections where a claim also finds it. A critical gap is
- * found only by a high or medium claim.
+ * A gap the evaluation should find. `anyOfSections` adds sections where a claim also finds it, for a
+ * gap a model may raise where it shows (a contradiction, missing evidence, a classification whose
+ * stakes show in the impact). A critical gap is found only by a high or medium claim.
  */
 export type ExpectedGap = { id: string; section: FindingSection; anyOfSections?: FindingSection[]; kind: FindingKind; anyOfAnchors: Anchor[]; critical: boolean };
 

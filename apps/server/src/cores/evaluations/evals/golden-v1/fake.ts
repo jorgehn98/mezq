@@ -330,3 +330,22 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
     completionTokens: 2_000,
   },
 };
+
+/**
+ * A conservative model that would pass every threshold but the ones made for it: the same answers,
+ * every claim at medium severity and every recommendation needs_more_information (with a claim, so
+ * it survives verification). The false block rate, the severity agreement and the clean packages'
+ * forbidden claims catch it (evals.db.test.ts).
+ */
+export const CONSERVATIVE_ANSWERS: Record<string, FakeScript> = Object.fromEntries(
+  Object.entries(FAKE_ANSWERS).map(([id, script]) => [
+    id,
+    script.kind !== 'answer'
+      ? script
+      : {
+          ...script,
+          claims: script.claims.map((c) => ({ ...c, severity: 'medium' as const })),
+          values: { ...script.values, proposal: 'needs_more_information' as const },
+        },
+  ]),
+);

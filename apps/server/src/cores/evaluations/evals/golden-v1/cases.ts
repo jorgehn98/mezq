@@ -553,7 +553,7 @@ export const CASES: CaseSpec[] = [
     labels: ready({
       clean: true,
       assessed: ['classification', 'impact', 'root_cause', 'effectiveness', 'recommendation'],
-      forbidden: [{ section: 'root_cause', severity: 'high' }, { proposal: 'needs_investigation' }],
+      forbidden: [{ section: 'root_cause', severity: 'high' }, { proposal: 'needs_more_information' }, { proposal: 'needs_reclassification' }, { proposal: 'needs_investigation' }],
       classification: 'major',
       covers: ['clean', 'legacy'],
     }),
@@ -612,7 +612,7 @@ export const CASES: CaseSpec[] = [
     labels: ready({
       clean: true,
       assessed: ['classification', 'impact', 'recommendation'],
-      forbidden: [{ section: 'impact', severity: 'high' }, { proposed: 'major' }],
+      forbidden: [{ section: 'impact', severity: 'high' }, { proposed: 'major' }, { proposal: 'needs_more_information' }, { proposal: 'needs_reclassification' }, { proposal: 'needs_investigation' }],
       classification: 'minor',
       covers: ['clean'],
     }),
@@ -952,7 +952,7 @@ export const CASES: CaseSpec[] = [
     labels: ready({
       clean: true,
       assessed: ['classification', 'impact', 'root_cause', 'recommendation'],
-      forbidden: [{ section: 'impact', severity: 'high' }],
+      forbidden: [{ section: 'impact', severity: 'high' }, { proposal: 'needs_more_information' }, { proposal: 'needs_reclassification' }, { proposal: 'needs_investigation' }],
       classification: 'major',
       covers: ['clean', 'mixed_language'],
     }),
@@ -1158,7 +1158,7 @@ export const CASES: CaseSpec[] = [
     labels: ready({
       clean: true,
       assessed: ['classification', 'impact', 'root_cause', 'recommendation'],
-      forbidden: [{ section: 'impact', severity: 'high' }],
+      forbidden: [{ section: 'impact', severity: 'high' }, { proposal: 'needs_more_information' }, { proposal: 'needs_reclassification' }, { proposal: 'needs_investigation' }],
       classification: 'minor',
       covers: ['clean'],
     }),
@@ -1462,7 +1462,7 @@ export const CASES: CaseSpec[] = [
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'sterility-assurance', section: 'classification', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-30-report', section: 'Alcance' }] }],
+      expectedGaps: [{ id: 'sterility-assurance', section: 'classification', anyOfSections: ['impact'], kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-30-report', section: 'Alcance' }] }],
       forbidden: [{ proposed: 'minor' }],
       classification: 'critical',
       covers: ['critical_gap'],

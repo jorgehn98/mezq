@@ -20,6 +20,7 @@ const core: ManifestCore = {
   retrieval: { version: 'retrieval-1', paramsSha256: 'q'.repeat(64) },
   profile: { id: 'completion-sonnet-5-5', hash: 'h'.repeat(64), called: false },
   corpus: { release: 'synthetic-corpus-1', sha256: 'c'.repeat(64), passages: 44 },
+  pseudonymization: { enabled: true, termCount: 3, termsSha256: 't'.repeat(64), schemeVersion: 'pseudonym-1' },
 };
 const rest = {
   ...core,
@@ -27,7 +28,6 @@ const rest = {
   commit: 'abc123',
   fakeAnswersSha256: null,
   adjudication: null,
-  pseudonymization: { enabled: true, termCount: 3, termsSha256: 't'.repeat(64), schemeVersion: 'pseudonym-1' },
   repetitions: 1,
   recording: { file: 'x.recording.json', sha256: '0'.repeat(64) },
   replayOf: null,
@@ -63,7 +63,7 @@ describe('a report', () => {
   it('is replayed only with the recording whose hash it names', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mezq-evals-'));
     dirs.push(dir);
-    const recording = serializeRecording({ format: RECORDING_FORMAT, mode: 'fake', dataset: { id: 'golden-v1', version: '1.0.0', sha256: 'd'.repeat(64) }, runs: [{ caseId: 'gv1-01', repetition: 1, inputSha256: 'a'.repeat(64), reply: { content: '{}' } }] });
+    const recording = serializeRecording({ format: RECORDING_FORMAT, mode: 'fake', dataset: { id: 'golden-v1', version: '1.0.0', sha256: 'd'.repeat(64) }, runs: [{ caseId: 'gv1-01', repetition: 1, inputSha256: 'a'.repeat(64), outputSha256: 'o'.repeat(64), reply: { content: '{}' } }] });
     const manifest = manifestFor('fake', { ...rest, recording: { file: 'name.recording.json', sha256: recording.sha256 } });
     const path = await writeReport(dir, 'name', reportOf(manifest), recording.text);
     expect(path).toBe(join(dir, 'name.json'));
@@ -79,7 +79,7 @@ describe('a report', () => {
 });
 
 describe('a replay', () => {
-  const run = { caseId: 'gv1-01', repetition: 1, inputSha256: 'a'.repeat(64) };
+  const run = { caseId: 'gv1-01', repetition: 1, inputSha256: 'a'.repeat(64), outputSha256: 'o'.repeat(64) };
   const original = reportOf(manifestFor('fake', rest), [{ ...run, outcome: 'completed' } as Report['cases'][number], { caseId: 'gv1-25', repetition: 1, inputSha256: null, outcome: 'blocked_by_rules' } as Report['cases'][number]]);
   const recording: Recording = { format: RECORDING_FORMAT, mode: 'fake', dataset: { id: 'golden-v1', version: '1.0.0', sha256: 'd'.repeat(64) }, runs: [{ ...run, reply: { content: '{}' } }] };
 
@@ -102,6 +102,8 @@ describe('a replay', () => {
     ['profile', { profile: { ...core.profile, id: 'completion-other' } }],
     ['corpus', { corpus: { ...core.corpus, sha256: '1'.repeat(64) } }],
     ['corpus', { corpus: { ...core.corpus, release: 'synthetic-corpus-2' } }],
+    ['pseudonymization', { pseudonymization: { ...core.pseudonymization, termsSha256: '1'.repeat(64) } }],
+    ['pseudonymization', { pseudonymization: { ...core.pseudonymization, schemeVersion: 'pseudonym-2' } }],
   ])("is refused when the report's %s is not the current one", (item, change) => {
     const changed = reportOf({ ...original.manifest, ...change }, original.cases);
     // A changed dataset also leaves the recording without its report's dataset.
@@ -111,9 +113,10 @@ describe('a replay', () => {
   it.each([
     ['another mode', { ...recording, mode: 'live' as const }, 'the recording is of another mode than its report'],
     ['another dataset', { ...recording, dataset: { ...recording.dataset, sha256: '1'.repeat(64) } }, 'the recording is of another dataset than its report'],
-    ['another input', { ...recording, runs: [{ ...recording.runs[0], ...run, inputSha256: '1'.repeat(64), reply: null }] }, "the recording's runs are not its report's"],
+    ['another input', { ...recording, runs: [{ ...run, inputSha256: '1'.repeat(64), reply: null }] }, "the recording's runs are not its report's"],
+    ['another output', { ...recording, runs: [{ ...run, outputSha256: '1'.repeat(64), reply: null }] }, "the recording's runs are not its report's"],
     ['a missing run', { ...recording, runs: [] }, "the recording's runs are not its report's"],
-  ])('is refused when the recording holds %s', (_case, changed, refusal) => {
+  ] as [string, Recording, string][])('is refused when the recording holds %s', (_case, changed, refusal) => {
     expect(replayRefusals(original, changed, core)).toContain(refusal);
   });
 

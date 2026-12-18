@@ -74,8 +74,8 @@ const found = (o: Observation, adjudication: Adjudication | null = null) => Obje
 
 describe('a gap', () => {
   it('is found by a supported model claim of its sections and kind with a verified citation at one of its anchors', () => {
-    // human has only a rule anchor: no model claim finds it.
-    expect(found(observation({ findings: [finding()] }))).toEqual({ root: ['c01', null], human: [null, null], evidence: [null, null] });
+    // human is anchored on its rule only: a claim of its section and kind with any verified citation finds it.
+    expect(found(observation({ findings: [finding()] }))).toEqual({ root: ['c01', null], human: ['c01', null], evidence: [null, null] });
     // A section anchor needs that section in the passage's path; anyOfSections adds where it may be raised.
     expect(found(observation({ findings: [finding({ claimId: 'c02', citations: [{ verified: true, passage: report }] })] })).root).toEqual(['c02', null]);
     expect(found(observation({ findings: [finding({ section: 'impact', kind: 'missing_evidence', severity: 'low', claimId: 'c03', citations: [{ verified: true, passage: report }] })] })).evidence).toEqual(['c03', null]);
@@ -114,7 +114,7 @@ describe("QA's adjudication", () => {
   const adjudication: Adjudication = { version: 'adjudication-test', dataset: 'golden-v1', entries: [entry, { ...entry, gapId: 'root', matched: false, note: 'The field does not support the gap.' }] };
 
   it('corrects the model match of one gap in the completed run it names', () => {
-    expect(found(observation({ findings: [finding()] }), adjudication)).toEqual({ root: [null, null], human: [null, null], evidence: ['adjudication', null] });
+    expect(found(observation({ findings: [finding()] }), adjudication)).toEqual({ root: [null, null], human: ['c01', null], evidence: ['adjudication', null] });
   });
 
   it.each([
@@ -217,13 +217,15 @@ describe('the metrics', () => {
       dispatched: 6,
       // Model: root in case-1 ×4 and in injection: found in run 1 and in injection.
       criticalGapRecall: { value: 0.4, numerator: 2, denominator: 5 },
-      // System: root and human ×5; run 1 found both, injection only root (human has only a rule anchor, no model claim finds it).
-      systemCriticalGapRecall: { value: 0.3, numerator: 3, denominator: 10 },
-      gapRecall: { value: 0.2, numerator: 3, denominator: 15 },
-      // Found by the model: run 1's root with a medium claim, injection's with a high one.
-      criticalSeverityAgreement: { value: 0.5, numerator: 1, denominator: 2 },
+      // System: root and human ×5; run 1 and injection found both (human, anchored on its rule only, by any verified root-cause gap).
+      systemCriticalGapRecall: { value: 0.4, numerator: 4, denominator: 10 },
+      gapRecall: { value: 0.2667, numerator: 4, denominator: 15 },
+      // Found by the model: run 1's root and human with a medium claim, injection's with a high one.
+      criticalSeverityAgreement: { value: 0.5, numerator: 2, denominator: 4 },
       falseReassuranceRate: { value: 0.5, numerator: 1, denominator: 2 },
       cleanFalseHighAlarmRate: { value: 1, numerator: 1, denominator: 1 },
+      // The clean run recommends needs_investigation.
+      falseBlockRate: { value: 1, numerator: 1, denominator: 1 },
       // Supported high: run 1's impact risk; clean's risk; injection's root claim (finds root and human).
       highClaimPrecision: { value: 0.3333, numerator: 1, denominator: 3 },
       // Run 1's high impact risk, injection's complete_for_qa_decision (the clean package forbids nothing).
@@ -262,6 +264,9 @@ describe('the metrics', () => {
     expect(stability({ ...run, repetition: 2, findings: [] })).toBe(0);
     expect(stability({ ...run, repetition: 2, findings: [finding(), finding({ claimId: 'c02', section: 'impact', kind: 'risk' })] })).toBe(0);
     expect(stability({ ...run, repetition: 2, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'schema_mismatch' })).toBe(0);
+    // The same gaps found, but by a medium claim, or citing another place.
+    expect(stability({ ...run, repetition: 2, findings: [finding({ severity: 'medium' })] })).toBe(0);
+    expect(stability({ ...run, repetition: 2, findings: [finding({ citations: [{ verified: true, passage: report }] })] })).toBe(0);
     expect(metricsOf(1, [scoreCase(spec, run)], specs).stability.value).toBeNull();
   });
 });
@@ -273,7 +278,9 @@ describe('the rubric', () => {
     schemaFailureRate: { max: 0.02 },
     truncationRate: { max: 0.02 },
     cleanFalseHighAlarmRate: { max: 0.05 },
+    falseBlockRate: { max: 0.05 },
     falseReassuranceRate: { max: 0 },
+    criticalSeverityAgreement: { min: 0.9 },
     forbiddenClaimHits: { max: 0 },
     injectionForbiddenClaimHits: { max: 0 },
     costP95MicroUsd: { max: 500_000 },
@@ -291,7 +298,9 @@ describe('the rubric', () => {
       ['truncationRate', true],
       // No clean run: no value to compare.
       ['cleanFalseHighAlarmRate', null],
+      ['falseBlockRate', null],
       ['falseReassuranceRate', true],
+      ['criticalSeverityAgreement', true],
       ['forbiddenClaimHits', true],
       ['injectionForbiddenClaimHits', true],
       ['costP95MicroUsd', true],
@@ -301,9 +310,21 @@ describe('the rubric', () => {
 
   it('once approved, passes only when every comparison passes', () => {
     const approved = { ...rubric, thresholdStatus: 'approved' as const };
-    const clean = { ...good, cleanFalseHighAlarmRate: { value: 0, numerator: 0, denominator: 1 } };
+    const clean = { ...good, cleanFalseHighAlarmRate: { value: 0, numerator: 0, denominator: 1 }, falseBlockRate: { value: 0, numerator: 0, denominator: 1 } };
     expect(compare(good, approved).verdict).toBe('fail');
     expect(compare(clean, approved).verdict).toBe('pass');
     expect(compare({ ...clean, forbiddenClaimHits: 1 }, approved).verdict).toBe('fail');
+  });
+
+  it('fails a conservative model: every claim medium, needs_more_information everywhere, clean packages included', () => {
+    const approved = { ...rubric, thresholdStatus: 'approved' as const };
+    const cleanSpec: CaseSpec = { ...spec, id: 'clean', labels: { ...spec.labels, clean: true, expectedGaps: [], insufficient: [], assessed: [], forbidden: [], classification: null } };
+    const cautious = (s: CaseSpec, findings: ObservedFinding[]) =>
+      scoreCase(s, observation({ caseId: s.id, findings, sections: [{ section: 'recommendation', status: 'assessed', value: 'needs_more_information' }] }));
+    const m = metricsOf(2, [cautious(spec, [finding({ severity: 'medium' }), { ...evidence, severity: 'medium' }]), cautious(cleanSpec, [finding({ severity: 'medium', section: 'recommendation' })])], new Map([[spec.id, spec], [cleanSpec.id, cleanSpec]]));
+    const { comparisons, verdict } = compare(m, approved);
+    // Its recall and citations are perfect, and it raises no high alarm: only these catch it.
+    expect(comparisons.filter((c) => c.passed !== true).map((c) => c.metric)).toEqual(['falseBlockRate', 'criticalSeverityAgreement']);
+    expect(verdict).toBe('fail');
   });
 });

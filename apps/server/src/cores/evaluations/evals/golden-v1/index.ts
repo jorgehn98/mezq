@@ -1,6 +1,6 @@
 import type { Dataset, FakeScript } from '../dataset.ts';
 import { CASES } from './cases.ts';
-import { FAKE_ANSWERS } from './fake.ts';
+import { CONSERVATIVE_ANSWERS, FAKE_ANSWERS } from './fake.ts';
 import { CORPUS_PASSAGES, SOPS, TERMS } from './library.ts';
 
 /** golden-v1: the synthetic dataset of the evals harness (EVL-D9). Changing anything in it is a new version. */
@@ -17,3 +17,6 @@ export const GOLDEN_V1: Dataset = {
 
 /** The fake mode's scripted answers for golden-v1, by case id. */
 export const GOLDEN_V1_FAKE: Record<string, FakeScript> = FAKE_ANSWERS;
+
+/** A conservative variant of the scripted answers (`pnpm evals --fake --answers conservative`): the rubric must not pass it. */
+export const GOLDEN_V1_CONSERVATIVE: Record<string, FakeScript> = CONSERVATIVE_ANSWERS;

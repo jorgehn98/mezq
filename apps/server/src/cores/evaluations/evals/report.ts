@@ -32,7 +32,8 @@ export type RecordedReply = {
   hang?: boolean;
 };
 
-export type RecordedRun = { caseId: string; repetition: number; inputSha256: string | null; reply: RecordedReply | null };
+/** One run as recorded: its input and output hashes (a replay must reproduce both) and how the provider answered. */
+export type RecordedRun = { caseId: string; repetition: number; inputSha256: string | null; outputSha256: string | null; reply: RecordedReply | null };
 
 export type Recording = { format: typeof RECORDING_FORMAT; mode: Mode; dataset: { id: string; version: string; sha256: string }; runs: RecordedRun[] };
 
@@ -85,7 +86,7 @@ export const reportName = (manifest: Pick<Manifest, 'createdAt' | 'mode' | 'prof
 export const referenceName = (datasetId: string) => `${datasetId}-fake-reference`;
 
 /** What a replay must share with the report it replays: everything the pipeline's input or the scoring depend on. */
-export type ManifestCore = Pick<Manifest, 'dataset' | 'rubric' | 'prompt' | 'outputSchema' | 'retrieval' | 'profile' | 'corpus'>;
+export type ManifestCore = Pick<Manifest, 'dataset' | 'rubric' | 'prompt' | 'outputSchema' | 'retrieval' | 'profile' | 'corpus' | 'pseudonymization'>;
 
 const COMPARED: [string, (m: ManifestCore) => unknown[]][] = [
   ['dataset', (m) => [m.dataset.id, m.dataset.version, m.dataset.sha256]],
@@ -95,19 +96,21 @@ const COMPARED: [string, (m: ManifestCore) => unknown[]][] = [
   ['retrieval', (m) => [m.retrieval.version, m.retrieval.paramsSha256]],
   ['profile', (m) => [m.profile.id, m.profile.hash]],
   ['corpus', (m) => [m.corpus.release, m.corpus.sha256]],
+  ['pseudonymization', (m) => [m.pseudonymization.termsSha256, m.pseudonymization.schemeVersion]],
 ];
 
 /**
  * Why a report cannot be replayed now, before anything runs (EVL-D9): each manifest item that is not
- * the current one, and any way its recording does not belong to it (mode, dataset, runs and their
- * inputs, repetitions). Empty when it can.
+ * the current one, and any way its recording does not belong to it (mode, dataset, runs with their
+ * input and output hashes, repetitions). Empty when it can.
  */
 export function replayRefusals(original: Report, recording: Recording, current: ManifestCore): string[] {
   const refusals = COMPARED.filter(([, pick]) => JSON.stringify(pick(original.manifest)) !== JSON.stringify(pick(current))).map(([name]) => `the report's ${name} is not the current one`);
   const m = original.manifest;
   if (recording.mode !== m.mode) refusals.push('the recording is of another mode than its report');
   if (recording.dataset.id !== m.dataset.id || recording.dataset.version !== m.dataset.version || recording.dataset.sha256 !== m.dataset.sha256) refusals.push('the recording is of another dataset than its report');
-  const runs = (list: { caseId: string; repetition: number; inputSha256: string | null }[]) => JSON.stringify(list.map((r) => `${r.caseId}#${r.repetition}:${r.inputSha256}`).sort());
+  const runs = (list: { caseId: string; repetition: number; inputSha256: string | null; outputSha256: string | null }[]) =>
+    JSON.stringify(list.map((r) => `${r.caseId}#${r.repetition}:${r.inputSha256}:${r.outputSha256}`).sort());
   if (runs(recording.runs) !== runs(original.cases.filter((c) => c.outcome !== 'blocked_by_rules'))) refusals.push("the recording's runs are not its report's");
   if (Math.max(0, ...recording.runs.map((r) => r.repetition)) !== m.repetitions) refusals.push("the recording does not hold the report's repetitions");
   return refusals;
