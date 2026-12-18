@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
-import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, caseDocumentLinks, ruleResult } from './cases.ts';
+import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, caseDocumentLinks, isContentPath, ruleResult } from './cases.ts';
 
 const version = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -133,6 +133,23 @@ describe('a rule result', () => {
     ['a target on a result that passed', { ...latest, outcome: 'passed', messageKey: 'cases.rules.latest_versions.passed', params: {} }],
   ])('refuses %s', (_, r) => {
     expect(valid(r)).toBe(false);
+  });
+
+  it.each([
+    ['event.immediateActions[49].takenOn', true],
+    ['event.immediateActions[50].takenOn', false],
+    ['product.batches[199].lot', true],
+    ['product.batches[200].lot', false],
+    ['capa.actions[99].dueOn', true],
+    ['capa.actions[100].dueOn', false],
+    ['capa.actions[99999].dueOn', false],
+    ['event.immediateActions[]', false],
+    ['event.immediateActions[].takenOn', false],
+    ['capa.actions[[0]].dueOn', false],
+    ['capa.actions[0]x.dueOn', false],
+    ['header[0].title', false],
+  ])('the path %s is a target: %s (each list up to its own maximum)', (path, expected) => {
+    expect(isContentPath(path)).toBe(expected);
   });
 
   it('carries the blocking, severity and type of its own rule', () => {

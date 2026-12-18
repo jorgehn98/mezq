@@ -230,33 +230,64 @@ export const RULE_META: Record<RuleId, { blocking: boolean; severity: RuleSeveri
 /** The catalog key of a result's text: one per rule and outcome; the web's i18n catalogs hold the text. */
 export type RuleMessageKey = `cases.rules.${RuleId}.${RuleOutcome}`;
 
-/** The zod internals the path walker reads: each wrapper's inner schema, an object's shape, an array's element. */
-type SchemaDef = { type: string; shape?: Record<string, z.ZodType>; element?: z.ZodType; innerType?: z.ZodType; out?: z.ZodType };
+/** The zod internals the path walker reads: each wrapper's inner schema, an object's shape, an array's element and checks. */
+type SchemaDef = {
+  type: string;
+  shape?: Record<string, z.ZodType>;
+  element?: z.ZodType;
+  innerType?: z.ZodType;
+  out?: z.ZodType;
+  checks?: { _zod: { def: { check: string; maximum?: number } } }[];
+};
 
-/** Every path of `caseContentV1`, an array's items written `[]`: `event.immediateActions[].takenOn`. */
-function contentPaths(schema: z.ZodType, prefix: string, paths: Set<string>): Set<string> {
+/**
+ * Every path of `caseContentV1`, an array's items written `[]` (`event.immediateActions[].takenOn`),
+ * and the most items each list takes (`event.immediateActions` → 50).
+ */
+function contentPaths(schema: z.ZodType, prefix: string, paths: Set<string>, lists: Map<string, number>) {
   const def = schema._zod.def as unknown as SchemaDef;
   if (def.type === 'object' && def.shape) {
     for (const [key, child] of Object.entries(def.shape)) {
       const path = prefix ? `${prefix}.${key}` : key;
       paths.add(path);
-      contentPaths(child, path, paths);
+      contentPaths(child, path, paths, lists);
     }
   } else if (def.type === 'array' && def.element) {
+    const max = def.checks?.find((c) => c._zod.def.check === 'max_length')?._zod.def.maximum;
+    if (max === undefined) throw new Error(`content list ${prefix} has no maximum`);
+    lists.set(prefix, max);
     paths.add(`${prefix}[]`);
-    contentPaths(def.element, `${prefix}[]`, paths);
+    contentPaths(def.element, `${prefix}[]`, paths, lists);
   } else if (def.type === 'pipe' && def.out) {
-    contentPaths(def.out, prefix, paths);
+    contentPaths(def.out, prefix, paths, lists);
   } else if (def.innerType) {
-    contentPaths(def.innerType, prefix, paths);
+    contentPaths(def.innerType, prefix, paths, lists);
   }
-  return paths;
 }
-const CONTENT_PATHS = contentPaths(caseContentV1, '', new Set());
+const CONTENT_PATHS = new Set<string>();
+const CONTENT_LISTS = new Map<string, number>();
+contentPaths(caseContentV1, '', CONTENT_PATHS, CONTENT_LISTS);
 
-/** A path of the content with its indices (`capa.actions[1].dueOn`): the closed grammar a result may point at. */
-export const isContentPath = (path: string) => CONTENT_PATHS.has(path.replace(/\[(?:0|[1-9][0-9]{0,2})\]/g, '[]'));
-const contentPath = z.string().max(120).refine(isContentPath, 'not a path of the content');
+/**
+ * A path of the content with its indices (`capa.actions[1].dueOn`): the closed grammar a result may
+ * point at. Each index is written without leading zeros and stays below its list's maximum; brackets
+ * appear only as such an index.
+ */
+export function isContentPath(path: string): boolean {
+  const index = /\[(0|[1-9][0-9]{0,3})\]/g;
+  let template = '';
+  let last = 0;
+  for (let match = index.exec(path); match; match = index.exec(path)) {
+    const segment = path.slice(last, match.index);
+    if (/[[\]]/.test(segment)) return false;
+    template += segment;
+    if (Number(match[1]) >= (CONTENT_LISTS.get(template) ?? 0)) return false;
+    template += '[]';
+    last = index.lastIndex;
+  }
+  const tail = path.slice(last);
+  return !/[[\]]/.test(tail) && CONTENT_PATHS.has(template + tail);
+}const contentPath = z.string().max(120).refine(isContentPath, 'not a path of the content');
 
 const none = z.strictObject({});
 const dateField = z.union([z.literal('submittedOn'), contentPath]);
