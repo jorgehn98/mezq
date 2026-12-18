@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { createPseudonymizer, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
 
+/** Sends `text` and restores `answer` the way an evaluation does: the restorer knows only what was sent. */
+const roundTrip = (p: ReturnType<typeof createPseudonymizer>, text: string, answer?: (sent: string) => string) => {
+  const sent = p.forward(text);
+  const restorer = p.restorer([sent]);
+  return { sent, back: restorer.reverse(answer ? answer(sent) : sent), restorer };
+};
+
 describe('createPseudonymizer', () => {
   it('replaces each term with its marker and puts it back', () => {
     const p = createPseudonymizer(['Acme Pharma', 'PF210-26-117']);
     const text = 'Lote PF210-26-117 de Acme Pharma retenido.';
-    const sent = p.forward(text);
+    const { sent, back, restorer } = roundTrip(p, text);
     // Markers follow the ordered list: the lot (12 characters) before the company (11).
     expect(sent).toBe('Lote [[TERM-001]] de [[TERM-002]] retenido.');
-    expect(p.reverse(sent)).toBe(text);
-    expect(p.unknownMarkers()).toBe(0);
+    expect(back).toBe(text);
+    expect(restorer.unknownMarkers()).toBe(0);
   });
 
   it('matches ignoring case and restores the form of the list', () => {
     const p = createPseudonymizer(['Acme Pharma']);
-    expect(p.forward('ACME PHARMA y acme pharma')).toBe('[[TERM-001]] y [[TERM-001]]');
-    expect(p.reverse('[[TERM-001]] y [[TERM-001]]')).toBe('Acme Pharma y Acme Pharma');
+    const { sent, back } = roundTrip(p, 'ACME PHARMA y acme pharma');
+    expect(sent).toBe('[[TERM-001]] y [[TERM-001]]');
+    expect(back).toBe('Acme Pharma y Acme Pharma');
   });
 
   it('prefers the longest of overlapping terms, whatever the list order', () => {
@@ -39,11 +47,11 @@ describe('createPseudonymizer', () => {
   it('takes terms with quotes and symbols literally', () => {
     const p = createPseudonymizer(['Laboratorios "Norte"', 'C++ (lab)', "O'Brien"]);
     const text = "Informe de Laboratorios \"Norte\", C++ (lab) y O'Brien.";
-    const sent = p.forward(text);
+    const { sent, back } = roundTrip(p, text);
     expect(sent).not.toMatch(/Norte|C\+\+|Brien/);
-    expect(p.reverse(sent)).toBe(text);
+    expect(back).toBe(text);
     // In a parsed answer the restored quote is just text; it is the raw JSON it would break (stage E4).
-    expect((JSON.parse(JSON.stringify({ s: p.reverse(sent) })) as { s: string }).s).toBe(text);
+    expect((JSON.parse(JSON.stringify({ s: back })) as { s: string }).s).toBe(text);
   });
 
   it('treats typographic quotes and dashes as their ASCII forms, both ways', () => {
@@ -52,33 +60,42 @@ describe('createPseudonymizer', () => {
     expect(p.forward('O’Brien, O‘Brien y O\'Brien')).toBe('[[TERM-002]], [[TERM-002]] y [[TERM-002]]');
     expect(p.forward('Lab «Norte», Lab “Norte” y Lab "Norte"')).toBe('[[TERM-001]], [[TERM-001]] y [[TERM-001]]');
     expect(p.forward('PF–210, PF—210, PF‑210 y PF-210')).toBe('[[TERM-003]], [[TERM-003]], [[TERM-003]] y [[TERM-003]]');
-    const typographic = createPseudonymizer(['O’Brien']);
-    expect(typographic.forward("O'Brien")).toBe('[[TERM-001]]');
+    expect(createPseudonymizer(['O’Brien']).forward("O'Brien")).toBe('[[TERM-001]]');
   });
 
-  it('escapes a literal marker in the input, so it is never restored as a term, and writes it back', () => {
+  it('escapes every form of a literal marker prefix, keeps its form, and gets it back exactly', () => {
     const p = createPseudonymizer(['Acme Pharma']);
-    const text = 'El proveedor [[TERM-001]] (texto literal) y Acme Pharma; [[term-001]] queda igual.';
-    const sent = p.forward(text);
-    expect(sent).toBe('El proveedor [[TERM-ESC-001]] (texto literal) y [[TERM-001]]; [[term-001]] queda igual.');
-    expect(p.reverse(sent)).toBe(text);
-    // A literal escape in the input is escaped again, so the round trip is exact.
-    expect(p.reverse(p.forward('ver [[TERM-ESC-001]]'))).toBe('ver [[TERM-ESC-001]]');
-    expect(p.unknownMarkers()).toBe(0);
+    const text = 'Proveedor [[TERM-001]], [[term-001]], [[Term‑001]] (U+2011) y [[TERM—001]]; Acme Pharma.';
+    const { sent, back, restorer } = roundTrip(p, text);
+    expect(sent).toBe('Proveedor [[TERM-ESC-001]], [[term-ESC-001]], [[Term‑ESC-001]] (U+2011) y [[TERM—ESC-001]]; [[TERM-001]].');
+    expect(back).toBe(text);
+    // A literal escape in the input is escaped again, so the round trip stays exact.
+    expect(roundTrip(p, 'ver [[TERM-ESC-001]] y [[term-esc-002]]').back).toBe('ver [[TERM-ESC-001]] y [[term-esc-002]]');
+    expect(restorer.unknownMarkers()).toBe(0);
   });
 
-  it('restores only markers it emitted: a valid but unsent one stays visible and counts', () => {
+  it('restores only markers found in the texts sent: one that was not sent stays visible and counts', () => {
     const p = createPseudonymizer(['Acme Pharma', 'Beta Labs']);
-    p.forward('Solo Acme Pharma aparece.');
-    expect(p.reverse('[[TERM-002]] y [[TERM-001]]')).toBe('[[TERM-002]] y Acme Pharma');
-    expect(p.unknownMarkers()).toBe(1);
+    const restorer = p.restorer([p.forward('Solo Acme Pharma aparece.')]);
+    expect([...restorer.restorable]).toEqual([0]);
+    expect(restorer.reverse('[[TERM-002]] y [[TERM-001]]')).toBe('[[TERM-002]] y Acme Pharma');
+    expect(restorer.unknownMarkers()).toBe(1);
   });
 
-  it('leaves a marker of no term visible and counts it', () => {
+  it('leaves a marker of no term, or not in its exact form, visible and counts it', () => {
     const p = createPseudonymizer(['Acme Pharma']);
-    p.forward('Acme Pharma');
-    expect(p.reverse('[[TERM-001]] y [[TERM-007]] y [[TERM-000]]')).toBe('Acme Pharma y [[TERM-007]] y [[TERM-000]]');
-    expect(p.unknownMarkers()).toBe(2);
+    const restorer = p.restorer([p.forward('Acme Pharma')]);
+    expect(restorer.reverse('[[TERM-001]] y [[TERM-007]] y [[TERM-000]] y [[term-001]]')).toBe('Acme Pharma y [[TERM-007]] y [[TERM-000]] y [[term-001]]');
+    expect(restorer.unknownMarkers()).toBe(3);
+  });
+
+  it('holds no state: a restorer built from scratch from the same texts restores the same', () => {
+    const sent = createPseudonymizer(['Acme Pharma', 'Beta Labs']).forwardSequence(['Acme Pharma y Beta', 'Labs.']);
+    const answer = '[[TERM-002]] cita a [[TERM-001]] y [[TERM-003]].';
+    const first = createPseudonymizer(['Beta Labs', 'Acme Pharma']).restorer(sent);
+    const second = createPseudonymizer(['Acme Pharma', 'Beta Labs']).restorer([...sent]);
+    expect(first.reverse(answer)).toBe('Beta Labs cita a Acme Pharma y [[TERM-003]].');
+    expect(second.reverse(answer)).toBe(first.reverse(answer));
   });
 
   it('finds a term cut between consecutive texts and marks each piece', () => {
@@ -88,6 +105,8 @@ describe('createPseudonymizer', () => {
     expect(second).toBe('[[TERM-001]] sobre el [[TERM-002]].');
     // Alone, each piece would leak.
     expect(p.forward('Informe del proveedor Acme')).toBe('Informe del proveedor Acme');
+    // A term across three texts marks the middle one whole; texts without terms stay as they are.
+    expect(createPseudonymizer(['Acme Pharma Labs']).forwardSequence(['x Acme', 'Pharma', 'Labs y', 'z'])).toEqual(['x [[TERM-001]]', '[[TERM-001]]', '[[TERM-001]] y', 'z']);
     expect(p.forwardSequence(['a', 'b', 'c'])).toEqual(['a', 'b', 'c']);
   });
 
@@ -95,7 +114,7 @@ describe('createPseudonymizer', () => {
     const p = createPseudonymizer([]);
     const text = 'Acme Pharma [[TERM-001]] café';
     expect(p.forward(text)).toBe(text);
-    expect(p.reverse(text)).toBe(text);
+    expect(p.restorer([text]).reverse(text)).toBe(text);
     expect(p.forwardSequence([text, text])).toEqual([text, text]);
     expect(p.enabled).toBe(false);
     expect(p.termCount).toBe(0);
@@ -114,7 +133,6 @@ describe('createPseudonymizer', () => {
     expect(() => createPseudonymizer(['ab'])).toThrow(TypeError);
   });
 });
-
 describe('validatePseudonymTerms', () => {
   it.each([
     ['too short', ['ab'], 'too_short'],
@@ -124,6 +142,7 @@ describe('validatePseudonymTerms', () => {
     ['a line break', ['Acme\nPharma'], 'control'],
     ['the marker pattern', ['[[TERM-001]]'], 'marker'],
     ['the marker pattern in lowercase', ['x [[term-'], 'marker'],
+    ['the marker pattern with a non-breaking hyphen', ['x [[TERM‑1'], 'marker'],
     ['a duplicate ignoring case', ['Acme', 'ACME'], 'duplicate'],
     ['more than 500', Array.from({ length: 501 }, (_, i) => `term${i}`), 'too_many'],
   ])('refuses %s', (_name, terms, code) => {

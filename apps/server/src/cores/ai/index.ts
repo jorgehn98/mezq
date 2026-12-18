@@ -37,7 +37,9 @@ export {
   PSEUDONYM_SCHEME_VERSION,
   TYPOGRAPHIC_EQUIVALENTS,
   validatePseudonymTerms,
+  type Protector,
   type Pseudonymizer,
   type PseudonymTermIssue,
+  type Restorer,
   type TermPseudonymizer,
 } from './pseudonymize.ts';

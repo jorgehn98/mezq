@@ -21,8 +21,11 @@ export const identityPseudonymizer: Pseudonymizer = {
   reverse: (text) => text,
 };
 
+/** The protecting half of a pseudonymizer: what builds and checks what the model reads. */
+export type Protector = Pick<Pseudonymizer, 'forward' | 'forwardSequence'>;
+
 /** `forwardSequence` when the pseudonymizer has it, `forward` text by text otherwise. */
-export function forwardSequence(pseudonymizer: Pseudonymizer, texts: readonly string[]): string[] {
+export function forwardSequence(pseudonymizer: Protector, texts: readonly string[]): string[] {
   return pseudonymizer.forwardSequence ? pseudonymizer.forwardSequence(texts) : texts.map((t) => pseudonymizer.forward(t));
 }
 
@@ -48,17 +51,30 @@ export const TYPOGRAPHIC_EQUIVALENTS: Readonly<Record<string, string>> = {
   '‑': '-',
 };
 
-/** A pseudonymizer built from a term list, with what the snapshot records of it. */
-export interface TermPseudonymizer extends Pseudonymizer {
+/**
+ * Puts terms back in an answer. Built from the texts that were sent, never from what a
+ * pseudonymizer happened to see: only a marker present in them is restored (EVL-D7).
+ */
+export interface Restorer {
+  reverse(text: string): string;
+  /** Markers `reverse` has met and left as they are: not among the texts sent, or not a marker's exact form. */
+  unknownMarkers(): number;
+  /** The terms (indices in marker order) this restorer gives back. */
+  readonly restorable: ReadonlySet<number>;
+}
+
+/** A pseudonymizer built from a term list, with what the snapshot records of it. It holds no state. */
+export interface TermPseudonymizer extends Protector {
+  forward(text: string): string;
   forwardSequence(texts: readonly string[]): string[];
+  /** The restorer of an answer to `sent`: the data texts that went to the model (context.ts, `sentTexts`). */
+  restorer(sent: readonly string[]): Restorer;
   /** False for an empty list, which changes nothing. */
   readonly enabled: boolean;
   readonly termCount: number;
   /** SHA-256 of the canonical JSON of the terms in marker order. */
   readonly termsSha256: string;
   readonly schemeVersion: typeof PSEUDONYM_SCHEME_VERSION;
-  /** How many markers `reverse` has met that this instance never emitted: left as they are. */
-  unknownMarkers(): number;
 }
 
 export type PseudonymTermIssue = {
@@ -66,11 +82,9 @@ export type PseudonymTermIssue = {
   code: 'too_short' | 'too_long' | 'untrimmed' | 'control' | 'marker' | 'duplicate' | 'too_many';
 };
 
-/** The literal text every marker starts with; in input text it is escaped, so it can never pass for one. */
-const MARKER_PREFIX = '[[TERM-';
-/** What `forward` writes for a literal `[[TERM-` of the input, and `reverse` writes back. */
-const ESCAPED_PREFIX = '[[TERM-ESC-';
-const MARKER_LIKE = /\[\[TERM-/i;
+/** What `forward` inserts after a literal marker prefix of the input, and `reverse` takes out. */
+const ESCAPE = 'ESC-';
+const MARKER = /\[\[TERM-(\d{3})\]\]/g;
 const WORD = /[\p{L}\p{N}\p{M}_]/u;
 const fold = (term: string) => term.normalize('NFC').toLowerCase();
 
@@ -108,6 +122,15 @@ for (const ascii of new Set(Object.values(TYPOGRAPHIC_EQUIVALENTS))) {
   for (const c of members) EQUIVALENT_CLASSES.set(c, pattern);
 }
 
+const DASHES = EQUIVALENT_CLASSES.get('-') as string;
+/**
+ * Every form of a marker's prefix that citation verification takes for `[[TERM-`: any case, any
+ * dash `normalize` unifies with `-` (a marker has no space for white space to vary). In input text
+ * each one is escaped, so no text that compares as a marker is ever one.
+ */
+const MARKER_PREFIX_LIKE = `\\[\\[TERM${DASHES}`;
+const MARKER_LIKE = new RegExp(MARKER_PREFIX_LIKE, 'iu');
+
 /**
  * A term as a pattern: any run of white space inside it matches any other (a line break in a PDF
  * must not leak a name), a typographic quote or dash matches its equivalents, and an edge that is a
@@ -130,28 +153,32 @@ function patternOf(term: string): string {
  * marker, `[[TERM-001]]` for the first, and makes the longest match win where terms overlap («Acme
  * Pharma» before «Acme»). Matching ignores case.
  *
- * A literal `[[TERM-` in the input is escaped as `[[TERM-ESC-` in the same pass, so text that looks
- * like a marker can never be restored as a term; `reverse` writes it back. `reverse` restores only
- * the markers this instance emitted, as the list writes the term (case and inflections of the
- * original are lost, accepted); any other marker stays visible and is counted. An empty list is the
- * identity.
+ * Every literal marker prefix in the input, in any form verification takes for one (`[[term-`,
+ * `[[TERM‑`…), gets `ESC-` inserted after it in the same pass, keeping its own form; a restorer takes
+ * it out, so the round trip is exact and no text of the input can be restored as a term. `forward`
+ * and `forwardSequence` hold no state: what a restorer gives back depends only on the texts sent.
+ * An empty list is the identity.
  */
 export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer {
   if (validatePseudonymTerms(terms).length > 0) throw new TypeError('invalid pseudonym terms');
   const ordered = terms
     .map((term) => term.normalize('NFC'))
     .sort((a, b) => [...b].length - [...a].length || compare(fold(a), fold(b)) || compare(a, b));
-  let unknown = 0;
-  const base = { termCount: ordered.length, termsSha256: sha256Hex(canonicalJson(ordered)), schemeVersion: PSEUDONYM_SCHEME_VERSION, unknownMarkers: () => unknown };
+  const base = { termCount: ordered.length, termsSha256: sha256Hex(canonicalJson(ordered)), schemeVersion: PSEUDONYM_SCHEME_VERSION };
   if (ordered.length === 0) {
-    return { ...base, enabled: false, forward: (text) => text, forwardSequence: (texts) => [...texts], reverse: (text) => text };
+    return {
+      ...base,
+      enabled: false,
+      forward: (text) => text,
+      forwardSequence: (texts) => [...texts],
+      restorer: () => ({ reverse: (text) => text, unknownMarkers: () => 0, restorable: new Set<number>() }),
+    };
   }
 
   // Group 1 is a literal marker prefix; group i + 2 is term i. The prefix comes first, and no term
-  // contains it, so a marker-looking text is always escaped, never searched for terms.
-  const pattern = new RegExp([escape(MARKER_PREFIX), ...ordered.map(patternOf)].map((p) => `(${p})`).join('|'), 'giu');
+  // contains one, so a marker-looking text is always escaped, never searched for terms.
+  const pattern = new RegExp([MARKER_PREFIX_LIKE, ...ordered.map(patternOf)].map((p) => `(${p})`).join('|'), 'giu');
   const markerOf = (index: number) => `[[TERM-${String(index + 1).padStart(3, '0')}]]`;
-  const emitted = new Set<number>();
 
   const forwardSequence = (texts: readonly string[]): string[] => {
     const parts = texts.map((t) => t.normalize('NFC'));
@@ -166,41 +193,55 @@ export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer
     }
     const out = parts.map(() => '');
     const cursor = parts.map(() => 0);
+    // Matches come in order and do not overlap: the first part a match can touch only moves forward.
+    let first = 0;
     for (const m of joined.matchAll(pattern)) {
       const begin = m.index;
       const end = begin + m[0].length;
       const termIndex = m.slice(2).findIndex((g) => g !== undefined);
-      // The pattern ignores case; only the exact prefix is a marker's, so another case stays as written.
-      const replacement = termIndex >= 0 ? markerOf(termIndex) : m[0] === MARKER_PREFIX ? ESCAPED_PREFIX : m[0];
-      if (termIndex >= 0) emitted.add(termIndex);
-      parts.forEach((part, i) => {
-        const from = Math.max(begin - starts[i]!, 0);
-        const to = Math.min(end - starts[i]!, part.length);
-        if (from >= to) return;
+      const replacement = termIndex >= 0 ? markerOf(termIndex) : m[0] + ESCAPE;
+      while (first < parts.length - 1 && (starts[first] as number) + (parts[first] as string).length <= begin) first++;
+      for (let i = first; i < parts.length && (starts[i] as number) < end; i++) {
+        const part = parts[i] as string;
+        const from = Math.max(begin - (starts[i] as number), 0);
+        const to = Math.min(end - (starts[i] as number), part.length);
+        if (from >= to) continue;
         out[i] += part.slice(cursor[i], from) + replacement;
         cursor[i] = to;
-      });
+      }
     }
     return parts.map((part, i) => out[i] + part.slice(cursor[i]));
   };
 
-  return {
-    ...base,
-    enabled: true,
-    forwardSequence,
-    forward: (text) => forwardSequence([text])[0] as string,
-    reverse: (text) =>
-      text.replace(/\[\[TERM-(?:(\d{3})\]\]|ESC-)/g, (found, digits: string | undefined) => {
-        if (digits === undefined) return MARKER_PREFIX;
-        const index = Number(digits) - 1;
-        const term = ordered[index];
-        if (term === undefined || !emitted.has(index)) {
-          unknown++;
-          return found;
-        }
-        return term;
-      }),
+  // A marker in its exact form, or an escaped prefix (any form, then exactly ESC-).
+  const answer = new RegExp(`\\[\\[TERM-(\\d{3})\\]\\]|(${MARKER_PREFIX_LIKE})${ESCAPE}`, 'giu');
+  const restorer = (sent: readonly string[]): Restorer => {
+    // Forward escapes every literal prefix, so an exact marker in a sent text is one forward wrote.
+    const restorable = new Set<number>();
+    for (const text of sent) {
+      for (const m of text.matchAll(MARKER)) {
+        const index = Number(m[1]) - 1;
+        if (index >= 0 && index < ordered.length) restorable.add(index);
+      }
+    }
+    let unknown = 0;
+    return {
+      restorable,
+      unknownMarkers: () => unknown,
+      reverse: (text) =>
+        text.replace(answer, (found: string, digits: string | undefined, prefix: string | undefined) => {
+          if (prefix !== undefined) return found.endsWith(ESCAPE) ? prefix : found;
+          const index = Number(digits) - 1;
+          if (!found.startsWith('[[TERM-') || !restorable.has(index)) {
+            unknown++;
+            return found;
+          }
+          return ordered[index] as string;
+        }),
+    };
   };
+
+  return { ...base, enabled: true, forwardSequence, forward: (text) => forwardSequence([text])[0] as string, restorer };
 }
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
