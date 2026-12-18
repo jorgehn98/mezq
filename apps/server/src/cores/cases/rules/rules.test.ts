@@ -290,6 +290,13 @@ describe('findings that do not block', () => {
     if (expected === 'failed') expect(runRules(inp).results.find((r) => r.ruleId === 'capa_present')).toMatchObject({ target: 'capa.actions', params: { classification: proposed }, severity: 'high', findingType: 'gap' });
   });
 
+  it('capa_present: corrections alone do not prevent recurrence', () => {
+    const correction = { type: 'correction', description: 'Reset the sensor.', ownerFunction: 'Maintenance', dueOn: null, status: 'completed', completedOn: '2026-08-15' } as const;
+    expect(failed(input((c) => (c.capa.actions = [{ ...correction }])), 'capa_present')).toEqual(['capa.actions']);
+    expect(outcome(input((c) => (c.capa.actions = [{ ...correction }, { ...correction, type: 'preventive' }])), 'capa_present')).toEqual(['passed']);
+    expect(outcome(input((c) => Object.assign(c.capa, { actions: [{ ...correction }], notApplicable: 'Isolated event.' })), 'capa_present')).toEqual(['passed']);
+  });
+
   it('capa_present: a justified «no procede» answers for the CAPA', () => {
     const inp = input((c) => Object.assign(c.capa, { actions: [], notApplicable: 'Isolated event, fully corrected; no recurrence mechanism.' }));
     expect(outcome(inp, 'capa_present')).toEqual(['passed']);
@@ -324,7 +331,8 @@ describe('findings that do not block', () => {
     ['of unknown effect, with a released batch', 'unknown', ['released'], ['product.batches[0]']],
     ['affected, with batches still in quarantine', 'yes', ['quarantine'], []],
     ['not affected, with a distributed batch', 'no', ['distributed'], null],
-    ['not assessed, with a distributed batch', null, ['distributed'], null],
+    ['not assessed yet, with a distributed batch', null, ['distributed'], ['product.batches[0]']],
+    ['not assessed yet, with batches in quarantine', null, ['quarantine'], []],
   ] as const)('market_action: a product %s (EU GMP chapter 8)', (_, affected, statuses, targets) => {
     const inp = input((c) => Object.assign(c.product, { affected, batches: statuses.map((status, i) => ({ lot: `L-${i}`, status })) }));
     if (targets === null) expect(outcome(inp, 'market_action')).toEqual(['not_applicable']);

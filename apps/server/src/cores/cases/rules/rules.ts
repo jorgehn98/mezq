@@ -169,11 +169,13 @@ const CHECKS: Record<RuleId, Check> = {
     return planned || e.notNeededJustification !== null ? [] : [{ target: 'capa.effectiveness' }];
   },
 
-  // A major or critical deviation needs its CAPA, as actions or as a linked plan.
+  // A major or critical deviation needs its CAPA, as corrective or preventive actions or as a linked
+  // plan: corrections alone fix the instance and do not prevent recurrence.
   capa_present: ({ content: c, documents }) => {
     const proposed = c.classification.proposed;
     if (proposed !== 'major' && proposed !== 'critical') return null;
-    const answered = c.capa.actions.length > 0 || c.capa.notApplicable !== null || documents.some((d) => d.role === 'capa_plan');
+    const preventsRecurrence = c.capa.actions.some((a) => a.type === 'corrective' || a.type === 'preventive');
+    const answered = preventsRecurrence || c.capa.notApplicable !== null || documents.some((d) => d.role === 'capa_plan');
     return answered ? [] : [{ target: 'capa.actions', params: { classification: proposed } }];
   },
 
@@ -200,10 +202,10 @@ const CHECKS: Record<RuleId, Check> = {
     return failures;
   },
 
-  // A product that is or may be affected, with batches already released or on the market: assess a
-  // market action (recall, EU GMP chapter 8).
+  // A product that is, may be or is not yet known to be affected, with batches already released or on
+  // the market: assess a market action (EU GMP chapter 8). Only a product declared not affected is spared.
   market_action: ({ content: { product } }) => {
-    if (product.affected !== 'yes' && product.affected !== 'unknown') return null;
+    if (product.affected === 'no') return null;
     if (product.marketActionAssessment !== null) return [];
     return product.batches.flatMap((batch, i) =>
       batch.status === 'released' || batch.status === 'distributed' ? [{ target: `product.batches[${i}]`, params: { status: batch.status } }] : [],
