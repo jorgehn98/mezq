@@ -94,8 +94,8 @@ const esDatesAndCapa: SyntheticCase = {
       investigation: { method: 'ishikawa', rootCauseCategory: 'equipment', rootCauseStatement: 'Resina de intercambio agotada antes de su plazo.', closedOn: '2026-09-30' },
       capa: {
         actions: [
-          { type: 'corrective', description: 'Cambiar la resina y revisar su plazo de sustitución.', ownerFunction: 'Ingeniería', dueOn: '2026-10-15' },
-          { type: 'preventive', description: 'Tendencia mensual de conductividad por punto de uso.' },
+          { type: 'corrective', description: 'Cambiar la resina y revisar su plazo de sustitución.', ownerFunction: 'Ingeniería', dueOn: '2026-10-15', status: 'planned' },
+          { type: 'preventive', description: 'Tendencia mensual de conductividad por punto de uso.', status: 'planned' },
         ],
         effectiveness: { notNeededJustification: 'La tendencia mensual cubre el seguimiento.' },
       },
@@ -124,7 +124,7 @@ const enHumanError: SyntheticCase = {
       classification: { proposed: 'major', justification: 'A critical process parameter outside its range.' },
       impact: { quality: { answer: 'unknown', notes: 'Dissolution testing ordered.' } },
       investigation: { method: 'none', rootCauseCategory: 'human', rootCauseStatement: 'Operator error.', closedOn: '2026-11-13' },
-      capa: { actions: [{ type: 'corrective', description: 'Retrain the operator.', ownerFunction: 'Production supervisor', dueOn: '2026-11-30' }] },
+      capa: { actions: [{ type: 'corrective', description: 'Retrain the operator.', ownerFunction: 'Production supervisor', dueOn: '2026-11-30', status: 'planned' }] },
     }),
     documents: [doc('deviation_report', 5), doc('evidence', 6)],
     submittedAt: new Date('2026-11-16T09:30:00Z'),
@@ -158,7 +158,7 @@ const esMinorDistributed: SyntheticCase = {
       impact: { patient: { answer: 'yes', notes: 'Falta una advertencia nueva.' } },
       investigation: { method: 'fault_tree', rootCauseCategory: 'material', rootCauseStatement: 'Stock antiguo de prospectos sin retirar tras el cambio de versión.', closedOn: '2026-09-13' },
       capa: {
-        actions: [{ type: 'corrective', description: 'Retirar el material obsoleto en cada cambio de versión.', ownerFunction: 'Responsable de almacén', dueOn: '2026-10-01' }],
+        actions: [{ type: 'corrective', description: 'Retirar el material obsoleto en cada cambio de versión.', ownerFunction: 'Responsable de almacén', dueOn: '2026-10-01', status: 'planned' }],
         effectiveness: { criterion: 'Ningún material obsoleto en las 3 auditorías siguientes.', method: 'Auditoría interna.', plannedOn: '2027-03-01' },
       },
     }),
@@ -186,7 +186,7 @@ const enDocumentsPending: SyntheticCase = {
       classification: { proposed: 'major', justification: 'Action limit exceeded next to the filling room.' },
       investigation: { method: 'ishikawa', rootCauseCategory: 'environment', rootCauseStatement: 'Door held open during a material transfer.', closedOn: '2026-12-09' },
       capa: {
-        actions: [{ type: 'preventive', description: 'Door interlock alarm.', ownerFunction: 'Engineering', dueOn: '2027-01-31' }],
+        actions: [{ type: 'preventive', description: 'Door interlock alarm.', ownerFunction: 'Engineering', dueOn: '2027-01-31', status: 'planned' }],
         effectiveness: { criterion: 'No excursion in the corridor for 3 months.', method: 'Trend review.', plannedOn: '2027-04-30' },
       },
     }),

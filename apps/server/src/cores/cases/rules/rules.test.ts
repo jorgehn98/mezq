@@ -24,7 +24,7 @@ const complete = () =>
     impact: { patient: { answer: 'no', notes: 'Within the stability allowance.' } },
     investigation: { method: 'five_whys', rootCauseCategory: 'equipment', rootCauseStatement: 'Door sensor drift.', closedOn: '2026-08-20' },
     capa: {
-      actions: [{ type: 'corrective', description: 'Shorten the calibration interval.', ownerFunction: 'Engineering lead', dueOn: '2026-09-30' }],
+      actions: [{ type: 'corrective', description: 'Shorten the calibration interval.', ownerFunction: 'Engineering lead', dueOn: '2026-09-30', status: 'in_progress' }],
       effectiveness: { criterion: 'No alarm in 30 days.', method: 'Weekly checks.', plannedOn: '2026-10-30' },
     },
   });
@@ -76,6 +76,26 @@ describe('blocking rules', () => {
   ])('required_fields: a missing %s blocks and points at its field', (_, change, target) => {
     const inp = input(change);
     expect(failed(inp, 'required_fields')).toEqual([target]);
+    expect(runRules(inp).passed).toBe(false);
+  });
+
+  it('required_fields: a half-filled immediate action or batch blocks, pointing at each blank field', () => {
+    const inp = input((c) => {
+      c.event.immediateActions.push({ description: 'Line stopped.', takenOn: null }, { description: null, takenOn: '2026-08-14' });
+      c.product.batches.push({ lot: null, status: 'released' }, { lot: 'L-0815', status: null });
+    });
+    expect(failed(inp, 'required_fields')).toEqual([
+      'event.immediateActions[1].takenOn',
+      'event.immediateActions[2].description',
+      'product.batches[1].lot',
+      'product.batches[2].status',
+    ]);
+    expect(runRules(inp).passed).toBe(false);
+  });
+
+  it('capa_action_complete: an action needs its type, description and status too', () => {
+    const inp = input((c) => c.capa.actions.push({ type: null, description: null, ownerFunction: 'QA', dueOn: '2026-09-30', status: null }));
+    expect(failed(inp, 'capa_action_complete')).toEqual(['capa.actions[1].type', 'capa.actions[1].description', 'capa.actions[1].status']);
     expect(runRules(inp).passed).toBe(false);
   });
 

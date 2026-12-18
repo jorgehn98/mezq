@@ -79,8 +79,8 @@ export type CapaActionStatus = (typeof CAPA_ACTION_STATUSES)[number];
 const impact = z.strictObject({ answer: optional(z.enum(ANSWERS)), notes: optional(paragraph(4000)) }).prefault({});
 
 /**
- * The content of one revision (CAS-D2). Every field may be blank in a draft: the readiness rules,
- * not this schema, say what a submission needs. Dates are calendar days (YYYY-MM-DD); there are no
+ * The content of one revision (CAS-D2). Every field may be blank in a draft, inside the rows of a
+ * list too: the readiness rules, not this schema, say what a submission needs. Dates are calendar days (YYYY-MM-DD); there are no
  * numbers, so the content always has a canonical JSON form to hash (CAS-D4). A CAPA action's owner
  * is a function (`QA Manager`), never a person's name.
  */
@@ -94,13 +94,13 @@ export const caseContentV1 = z.strictObject({
       detectionMethod: optional(z.enum(DETECTION_METHODS)),
       areaOrProcess: optional(line(200)),
       description: optional(paragraph(20_000)),
-      immediateActions: z.array(z.strictObject({ description: paragraph(4000), takenOn: optional(isoDate) })).max(50).default([]),
+      immediateActions: z.array(z.strictObject({ description: optional(paragraph(4000)), takenOn: optional(isoDate) })).max(50).default([]),
     })
     .prefault({}),
   product: z
     .strictObject({
       nameOrCode: optional(line(200)),
-      batches: z.array(z.strictObject({ lot: line(100), status: optional(z.enum(BATCH_STATUSES)) })).max(200).default([]),
+      batches: z.array(z.strictObject({ lot: optional(line(100)), status: optional(z.enum(BATCH_STATUSES)) })).max(200).default([]),
       affected: optional(z.enum(ANSWERS)),
     })
     .prefault({}),
@@ -123,11 +123,11 @@ export const caseContentV1 = z.strictObject({
       actions: z
         .array(
           z.strictObject({
-            type: z.enum(CAPA_ACTION_TYPES),
-            description: paragraph(4000),
+            type: optional(z.enum(CAPA_ACTION_TYPES)),
+            description: optional(paragraph(4000)),
             ownerFunction: optional(line(120)),
             dueOn: optional(isoDate),
-            status: z.enum(CAPA_ACTION_STATUSES).default('planned'),
+            status: optional(z.enum(CAPA_ACTION_STATUSES)),
           }),
         )
         .max(100)

@@ -12,6 +12,24 @@ describe('the content of a revision (v1)', () => {
     expect(content.capa.effectiveness.criterion).toBeNull();
   });
 
+  it('takes rows left half filled in a draft: immediate actions, batches and CAPA actions', () => {
+    const content = caseContentV1.parse({
+      header: { language: 'es' },
+      event: { immediateActions: [{}, { takenOn: '2026-08-14' }] },
+      product: { batches: [{ status: 'released' }, { lot: ' ' }] },
+      capa: { actions: [{ ownerFunction: 'Calidad' }, {}] },
+    });
+    expect(content.event.immediateActions).toEqual([
+      { description: null, takenOn: null },
+      { description: null, takenOn: '2026-08-14' },
+    ]);
+    expect(content.product.batches).toEqual([
+      { lot: null, status: 'released' },
+      { lot: null, status: null },
+    ]);
+    expect(content.capa.actions[0]).toMatchObject({ type: null, description: null, ownerFunction: 'Calidad', dueOn: null, status: null });
+  });
+
   it('reads a blank field as left out, so "missing" has one form', () => {
     const content = caseContentV1.parse({ header: { language: 'en', title: '   ' }, event: { description: '', occurredOn: '' } });
     expect(content.header.title).toBeNull();

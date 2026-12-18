@@ -71,6 +71,9 @@ type Check = (input: RuleInput, submittedOn: string) => Failure[] | null;
 const isBlank = (value: unknown) => value === null || (Array.isArray(value) && value.length === 0);
 const daysBetween = (from: string, to: string) => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
 const docTarget = (d: LinkedVersion) => `document:${d.versionId}`;
+/** Each row's fields, as `[path, value]`: `capa.actions[1].dueOn`. */
+const rowFields = <Row, K extends keyof Row & string>(list: string, rows: readonly Row[], fields: readonly K[]): [string, unknown][] =>
+  rows.flatMap((row, i) => fields.map((field): [string, unknown] => [`${list}[${i}].${field}`, row[field]]));
 
 /**
  * The submission's calendar day for comparing dates (CAS-D7): the latest day anywhere on Earth at
@@ -80,6 +83,7 @@ const docTarget = (d: LinkedVersion) => `document:${d.versionId}`;
 const submissionDay = (at: Date) => new Date(at.getTime() + 14 * 3_600_000).toISOString().slice(0, 10);
 
 const CHECKS: Record<RuleId, Check> = {
+  // The case's minimum, then every row a draft left half filled.
   required_fields: ({ content: c }) =>
     (
       [
@@ -90,7 +94,9 @@ const CHECKS: Record<RuleId, Check> = {
         ['event.recordedOn', c.event.recordedOn],
         ['classification.proposed', c.classification.proposed],
         ['event.immediateActions', c.event.immediateActions],
-      ] as const
+        ...rowFields('event.immediateActions', c.event.immediateActions, ['description', 'takenOn']),
+        ...rowFields('product.batches', c.product.batches, ['lot', 'status']),
+      ] as [string, unknown][]
     )
       .filter(([, value]) => isBlank(value))
       .map(([target]) => ({ target })),
@@ -123,13 +129,13 @@ const CHECKS: Record<RuleId, Check> = {
   capa_action_complete: ({ content: { capa } }) =>
     capa.actions.length === 0
       ? null
-      : capa.actions.flatMap((action, i) =>
-          (['ownerFunction', 'dueOn'] as const).filter((field) => action[field] === null).map((field) => ({ target: `capa.actions[${i}].${field}` })),
-        ),
+      : rowFields('capa.actions', capa.actions, ['type', 'description', 'ownerFunction', 'dueOn', 'status'])
+          .filter(([, value]) => value === null)
+          .map(([target]) => ({ target })),
 
   // Corrections fix the instance; corrective and preventive actions need their effectiveness shown.
   capa_effectiveness: ({ content: { capa } }) => {
-    if (!capa.actions.some((a) => a.type !== 'correction')) return null;
+    if (!capa.actions.some((a) => a.type === 'corrective' || a.type === 'preventive')) return null;
     const e = capa.effectiveness;
     const planned = e.criterion !== null && e.method !== null && e.plannedOn !== null;
     return planned || e.notNeededJustification !== null ? [] : [{ target: 'capa.effectiveness' }];
