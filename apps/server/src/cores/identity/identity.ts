@@ -943,9 +943,12 @@ export function createIdentity(options: IdentityOptions) {
     /**
      * Re-authentication for an electronic signature (E5, decision 0008): password and TOTP on a
      * Supabase session that is closed before returning. Failures count towards the lock like a
-     * login; 409 while the account is busy.
+     * login; 409 while the account is busy. On success it gives the credential generation read
+     * when the lease was taken, the one its settling checked (IDN-D12): the signature's transaction
+     * passes it to signerStillValid, so a lock, a password change, a recovery or an MFA reset that
+     * lands between verifying and signing refuses the signature (IDN-D19).
      */
-    async verifyCredentials(userId: string, password: string, code: string, ctx: RequestContext): Promise<{ ok: true } | Refusal> {
+    async verifyCredentials(userId: string, password: string, code: string, ctx: RequestContext): Promise<{ ok: true; credentialGeneration: number } | Refusal> {
       const started = performance.now();
       const user = await findUser(db, { id: userId });
       if (!user) return padded(started, INVALID);
@@ -964,13 +967,14 @@ export function createIdentity(options: IdentityOptions) {
         );
         if (!settled) await recordRefusal(user, user.email, ctx, 'fenced', actions.reauthFailed);
         await bestEffort('auth_sign_out_failed', ctx, user.id, () => checked.signOut('local'));
-        return settled;
+        // Settled only while the generation was still the lease's: the one the signature compares.
+        return settled ? lease.generation : false;
       });
       if (outcome === 'busy') {
         await recordRefusal(user, user.email, ctx, 'busy', actions.reauthFailed);
         throw busy();
       }
-      return outcome ? { ok: true } : refused(started, user.email, ctx);
+      return outcome !== false ? { ok: true, credentialGeneration: outcome } : refused(started, user.email, ctx);
     },
 
     /**

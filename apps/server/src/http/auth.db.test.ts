@@ -1,9 +1,13 @@
+import { Kysely, PostgresDialect } from 'kysely';
+import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { POLL_HEADER, REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import {
   accountFailures,
   ageEnrollLink,
+  bumpGeneration,
+  credentialGeneration,
   ageSessions,
   elapseDelay,
   endReasons,
@@ -12,18 +16,22 @@ import {
   ageIpGuard,
   ipFailures,
   openSessions,
+  setAccountStatus,
   supabaseSessions,
   takeLease,
   totpCodes,
 } from '../cores/identity/testing.ts';
-import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
+import { ENROLL_MAIL_JOB, signerStillValid } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
-import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
+import { mailpitUrl, queuedJobs, urls } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, signIn, type Browser } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
-afterAll(() => h.end());
+// signerStillValid runs inside the signature's transaction, as mezq_app.
+const signerPool = new pg.Pool({ connectionString: urls.app, max: 1 });
+const signer = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: signerPool }) });
+afterAll(() => Promise.all([h.end(), signerPool.end()]));
 
 const actionsOf = async (userId: string) => (await platformEventsAbout(userId)).map((e) => e.action);
 
@@ -420,7 +428,7 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     const user = await enrolledUser(h);
     const ctx = { ip: randomIp(), requestId: null };
     const code = await user.code();
-    expect(await h.identity.verifyCredentials(user.id, user.password, code, ctx)).toEqual({ ok: true });
+    expect(await h.identity.verifyCredentials(user.id, user.password, code, ctx)).toEqual({ ok: true, credentialGeneration: await credentialGeneration(user.id) });
     // The same code again is spent.
     expect(await h.identity.verifyCredentials(user.id, user.password, code, ctx)).toEqual({ ok: false, error: 'invalid_credentials' });
     expect(await accountFailures(user.email)).toBe(1);
@@ -433,5 +441,23 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     // Mezq kept its own session only, and every Supabase session the checks opened is closed.
     expect(await openSessions(user.id)).toHaveLength(1);
     expect(await supabaseSessions(user.id)).toBe(0);
+  });
+
+  it('gives the credential generation it settled with, which signerStillValid compares until a lock or a new generation (IDN-D19)', async () => {
+    const user = await enrolledUser(h);
+    const ctx = { ip: randomIp(), requestId: null };
+    const verified = await h.identity.verifyCredentials(user.id, user.password, await user.code(), ctx);
+    if (!verified.ok) throw new Error(verified.error);
+    const stillValid = (generation: number) => signer.transaction().execute((trx) => signerStillValid(trx, user.id, generation));
+    expect(verified.credentialGeneration).toBe(await credentialGeneration(user.id));
+    expect(await stillValid(verified.credentialGeneration)).toBe(true);
+    // A password change, a recovery or an MFA reset elsewhere starts a new generation.
+    await bumpGeneration(user.id);
+    expect(await stillValid(verified.credentialGeneration)).toBe(false);
+    const current = await credentialGeneration(user.id);
+    expect(await stillValid(current)).toBe(true);
+    // A locked account signs nothing, whatever its generation.
+    await setAccountStatus(user.id, 'locked');
+    expect(await stillValid(current)).toBe(false);
   });
 });

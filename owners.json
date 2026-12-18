@@ -8,7 +8,7 @@
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, the structural check of uploads (DOC-D8, shared by documents and corpus), isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, the structural check of uploads (DOC-D8, shared by documents and corpus), the hash-verified read of stored objects (verifiedStream, DOC-D1, shared by documents and exports), isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"],
@@ -83,7 +83,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, setLocale, verifyCredentials (E5), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userAccounts for organizations.",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, setLocale, verifyCredentials (E5, with its credential generation), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userAccounts for organizations; signerStillValid for E5's signatures (IDN-D19).",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {
@@ -137,7 +137,7 @@
     "organizations": {
       "kind": "core",
       "level": 3,
-      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases: activeMemberRoles.",
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases: activeMemberRoles; for E5, organizationName (ORG-D10).",
       "paths": ["apps/server/src/cores/organizations"],
       "schemas": ["organizations"],
       "grants": {
@@ -612,7 +612,7 @@
     "cases": {
       "kind": "core",
       "level": 6,
-      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11).",
+      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11), and beginApproval, endApproval, reviewAccess, caseAuthors, caseHeader and ruleRun (the approval states and reopening an approved review, CAS-D12).",
       "paths": ["apps/server/src/cores/cases"],
       "schemas": ["cases"],
       "grants": {
@@ -676,7 +676,7 @@
     "evaluations": {
       "kind": "core",
       "level": 7,
-      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md): the order with its idempotency key, the snapshot frozen once per evaluation with its passages copied, each run of the one generation call behind its dispatch fence, findings and citations, and the reconciliation of its ai.calls. Uses cases (beginEvaluation, endEvaluation, revisionSnapshot), documents (currentSops), knowledge (chunksOf, search), corpus (searchActiveRelease), ai (embed, complete, the budget, the pseudonym terms, abandonDispatched, requestCalls), identity (userProfiles) and audit through their channels. Commands: request and rerun; jobs evaluations.run and evaluations.reconcile on their own worker lane; reads listEvaluations, evaluationDetail and estimate; for E5, evaluationForReview, evaluationManifest and verifyQuote.",
+      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md): the order with its idempotency key, the snapshot frozen once per evaluation with its passages copied, each run of the one generation call behind its dispatch fence, findings and citations, and the reconciliation of its ai.calls. Uses cases (beginEvaluation, endEvaluation, revisionSnapshot), documents (currentSops), knowledge (chunksOf, search), corpus (searchActiveRelease), ai (embed, complete, the budget, the pseudonym terms, abandonDispatched, requestCalls), identity (userProfiles) and audit through their channels. Commands: request and rerun; jobs evaluations.run and evaluations.reconcile on their own worker lane; reads listEvaluations, evaluationDetail and estimate; for E5, evaluationForReview, evaluationManifest, verifyQuote, snapshotPassages and passagesByIds (EVL-D11).",
       "paths": ["apps/server/src/cores/evaluations"],
       "schemas": ["evaluations"],
       "grants": {

@@ -20,17 +20,19 @@ import type {
   RunState,
   RunView,
   SectionView,
+  SnapshotPassagePage,
+  SnapshotPassageView,
   Support,
 } from '@mezq/contracts/evaluations';
 import type { Kysely, Selectable, Transaction } from 'kysely';
-import type { DB as EvaluationsDB, Evaluations, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
+import type { DB as EvaluationsDB, Evaluations, Passages, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
 import { identityPseudonymizer, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
 import { versionsForCase } from '../documents/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
-import { verifyCitation, type CitationCheck } from './verify.ts';
+import { normalize, verifyCitation, type CitationCheck } from './verify.ts';
 
 // The evaluations core's reads, inside the caller's transaction under the organization's tenant
 // scope: for the web (T23) and, as channels, for E5. Every query also names the organization.
@@ -109,6 +111,31 @@ async function evaluationRow<DB>(trx: Transaction<DB>, organizationId: string, e
   return view(trx).selectFrom('evaluations').selectAll().where('organization_id', '=', organizationId).where('id', '=', evaluationId).executeTakeFirst();
 }
 
+/** Stored passages with their anchor, in the given order: the library version a document's or an SOP's passage was copied from as the library holds it now, and a corpus text's source. */
+async function citedPassageViews<DB>(trx: Transaction<DB>, organizationId: string, passages: readonly Selectable<Passages>[]): Promise<CitedPassageView[]> {
+  const fromLibrary = passages.filter((p) => (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null).map((p) => p.source_id as string);
+  const versions = await versionsForCase(trx, organizationId, [...new Set(fromLibrary)]);
+  const documentOf = (p: Selectable<Passages>): CitedPassageView['document'] => {
+    const v = (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null ? versions.get(p.source_id) : undefined;
+    if (!v) return null;
+    const current = v.latestVersionId === v.versionId && (p.kind !== 'sop' || v.kind === 'sop');
+    return { documentId: v.documentId, versionId: v.versionId, name: v.name, number: v.number, current };
+  };
+  return passages.map((p) => ({
+    handle: p.handle,
+    kind: p.kind as PassageKind,
+    path: p.path,
+    role: p.role as CaseDocumentRole | null,
+    sourceId: p.source_id,
+    sectionPath: p.section_path,
+    pageLabelStart: p.page_label_start,
+    pageLabelEnd: p.page_label_end,
+    content: p.content,
+    document: documentOf(p),
+    corpus: p.corpus as CitedPassageView['corpus'],
+  }));
+}
+
 /**
  * An evaluation as E5 reviews it: its view, the current run's sections after verification, its
  * findings with their citations (rule findings first, then the model's, in output order), the
@@ -150,28 +177,7 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
         }),
       ),
   }));
-  // The library versions the cited document and SOP passages were copied from, as the library holds them now.
-  const fromLibrary = passages.filter((p) => (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null).map((p) => p.source_id as string);
-  const versions = await versionsForCase(trx, organizationId, [...new Set(fromLibrary)]);
-  const documentOf = (p: (typeof passages)[number]): CitedPassageView['document'] => {
-    const v = (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null ? versions.get(p.source_id) : undefined;
-    if (!v) return null;
-    const current = v.latestVersionId === v.versionId && (p.kind !== 'sop' || v.kind === 'sop');
-    return { documentId: v.documentId, versionId: v.versionId, name: v.name, number: v.number, current };
-  };
-  const passageViews: CitedPassageView[] = passages.map((p) => ({
-    handle: p.handle,
-    kind: p.kind as PassageKind,
-    path: p.path,
-    role: p.role as CaseDocumentRole | null,
-    sourceId: p.source_id,
-    sectionPath: p.section_path,
-    pageLabelStart: p.page_label_start,
-    pageLabelEnd: p.page_label_end,
-    content: p.content,
-    document: documentOf(p),
-    corpus: p.corpus as CitedPassageView['corpus'],
-  }));
+  const passageViews = await citedPassageViews(trx, organizationId, passages);
   const output = run.output as { questions?: string[] } | null;
   return {
     evaluation: evaluation as EvaluationView,
@@ -297,4 +303,65 @@ export async function estimate<DB>(trx: Transaction<DB>, organizationId: string)
     usedMicroUsd: budget.usedMicroUsd,
     remainingMicroUsd: Math.max((budget.limitMicroUsd ?? 0) - budget.usedMicroUsd, 0),
   };
+}
+
+/** The most passages one page of snapshotPassages gives (EVL-D11). */
+export const PASSAGE_PAGE_MAX = 50;
+const HANDLE = /^P[0-9]{3}$/;
+
+/** Stored passages as E5 shows them (SnapshotPassageView): the anchor of a cited passage, plus the id, the evaluation and the clear content's SHA-256. */
+async function snapshotPassageViews<DB>(trx: Transaction<DB>, organizationId: string, passages: readonly (Selectable<Passages> & { evaluation_id: string })[]): Promise<SnapshotPassageView[]> {
+  const views = await citedPassageViews(trx, organizationId, passages);
+  return passages.map((p, i) => ({ ...(views[i] as CitedPassageView), id: p.id, evaluationId: p.evaluation_id, contentSha256: p.content_sha256 }));
+}
+
+/** The organization's passages with the evaluation of their snapshot. */
+const passagesWithEvaluation = <DB>(trx: Transaction<DB>, organizationId: string) =>
+  view(trx)
+    .selectFrom('passages')
+    .innerJoin('snapshots', 'snapshots.id', 'passages.snapshot_id')
+    .selectAll('passages')
+    .select('snapshots.evaluation_id')
+    .where('passages.organization_id', '=', organizationId)
+    .where('snapshots.organization_id', '=', organizationId);
+
+/**
+ * The passages of an evaluation's snapshot (EVL-D11), for E5's picker of manual citations: in handle
+ * order, `limit` at a time (at most PASSAGE_PAGE_MAX) after the handle `cursor`, of the given
+ * `kinds` only, and with `query` only those whose clear content holds it, both compared as
+ * verification compares them (normalize: NFC, typographic quotes and dashes as ASCII, white space
+ * collapsed) and ignoring case. The content is the stored clear one, never what the model received.
+ * Undefined when the evaluation has no snapshot in this organization.
+ */
+export async function snapshotPassages<DB>(
+  trx: Transaction<DB>,
+  organizationId: string,
+  evaluationId: string,
+  options: { query?: string; kinds?: readonly PassageKind[]; cursor?: string; limit?: number } = {},
+): Promise<SnapshotPassagePage | undefined> {
+  const limit = options.limit ?? PASSAGE_PAGE_MAX;
+  if (!Number.isInteger(limit) || limit < 1 || limit > PASSAGE_PAGE_MAX) throw new RangeError(`a page holds 1 to ${PASSAGE_PAGE_MAX} passages`);
+  if (options.cursor !== undefined && !HANDLE.test(options.cursor)) throw new TypeError('a passage cursor is a handle');
+  const snapshot = (await evaluationRow(trx, organizationId, evaluationId)) && (await snapshotOf(trx, organizationId, evaluationId));
+  if (!snapshot) return undefined;
+  let query = passagesWithEvaluation(trx, organizationId).where('passages.snapshot_id', '=', snapshot.id);
+  if (options.kinds !== undefined) {
+    if (options.kinds.length === 0) return { items: [], nextCursor: null };
+    query = query.where('passages.kind', 'in', [...options.kinds]);
+  }
+  if (options.cursor !== undefined) query = query.where('passages.handle', '>', options.cursor);
+  // A snapshot holds at most a thousand passages (P000 to P999) within the context's budget: the
+  // text filter runs here, with the same normalization as the citation rule.
+  const needle = normalize(options.query ?? '').toLowerCase();
+  const rows = (await query.orderBy('passages.handle').execute()).filter((p) => needle === '' || normalize(p.content).toLowerCase().includes(needle));
+  const shown = rows.slice(0, limit);
+  return { items: await snapshotPassageViews(trx, organizationId, shown), nextCursor: rows.length > limit ? (shown.at(-1)?.handle ?? null) : null };
+}
+
+/** Passages of the organization by id (EVL-D11), as snapshotPassages gives them, to show manual citations; ids it does not hold are left out. In evaluation and handle order. */
+export async function passagesByIds<DB>(trx: Transaction<DB>, organizationId: string, ids: readonly string[]): Promise<SnapshotPassageView[]> {
+  const wanted = [...new Set(ids.filter((id) => UUID.test(id)))];
+  if (wanted.length === 0) return [];
+  const rows = await passagesWithEvaluation(trx, organizationId).where('passages.id', 'in', wanted).orderBy('snapshots.evaluation_id').orderBy('passages.handle').execute();
+  return snapshotPassageViews(trx, organizationId, rows);
 }

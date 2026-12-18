@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { verifiedStream } from './intake.ts';
+import { verifiedStream } from './verified-stream.ts';
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 

@@ -19,7 +19,7 @@ import {
 import { holdsAny, type Page, type Role } from '@mezq/contracts/orgs';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type pg from 'pg';
-import type { Cases as CasesTable, DB as CasesDB } from '../../kernel/db/types/cases.ts';
+import type { Cases as CasesTable, DB as CasesDB, Revisions } from '../../kernel/db/types/cases.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import type { CanonicalJson } from '../../kernel/hash.ts';
 import { withTenant } from '../../kernel/tenant.ts';
@@ -29,7 +29,7 @@ import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
 import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
 import { actions } from './actions.ts';
-import { latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { caseAuthors, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
@@ -67,7 +67,11 @@ export type CaseRefusal =
   /** The reviewer and the approver would be the same person (CAS-D8). */
   | 'same_person'
   | 'already_submitted'
-  | 'not_submitted';
+  | 'not_submitted'
+  /** It waits for its approver (CAS-D12): nothing but returning, approving or reassigning changes it. */
+  | 'in_approval'
+  /** Its QA review was approved (CAS-D12): only reopening it, with a reason, or reassigning changes it. */
+  | 'review_approved';
 
 type Trx = Transaction<CasesDB>;
 type CaseRow = Selectable<CasesTable>;
@@ -75,7 +79,11 @@ type Values = { [key: string]: CanonicalJson };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PAGE = 200;
-const OPEN_STATES: readonly CaseState[] = ['draft', ...SUBMITTED_STATES];
+/** «Mi trabajo» (CAS-D8, CAS-D12): while the reviewer or the approver has something to do or follow. Not review_approved: it is done. */
+const OPEN_STATES: readonly CaseState[] = ['draft', ...SUBMITTED_STATES, 'in_approval'];
+/** The approval states (CAS-D12), which only the reviews core reaches and leaves (beginApproval, endApproval) and which no command of this core edits, evaluates or withdraws. */
+const APPROVAL_STATES: readonly CaseState[] = ['in_approval', 'review_approved'];
+const inApproval = (row: CaseRow): row is CaseRow & { state: 'in_approval' | 'review_approved' } => APPROVAL_STATES.includes(row.state as CaseState);
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
 
@@ -132,9 +140,7 @@ export function createCases(options: CasesOptions) {
   const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
 
   /** Whether the user created the case or saved any of its revisions: such a person never approves it (CAS-D8). */
-  const isAuthor = async (trx: Trx, row: CaseRow, userId: string) =>
-    row.created_by === userId ||
-    (await trx.selectFrom('revisions').select('id').where('organization_id', '=', row.organization_id).where('case_id', '=', row.id).where('created_by', '=', userId).limit(1).executeTakeFirst()) !== undefined;
+  const isAuthor = async (trx: Trx, row: CaseRow, userId: string) => (await caseAuthors(trx, row.organization_id, row.id)).includes(userId);
 
   /** Whether a submission of the case ever passed (any revision): every later save needs a reason (CAS-D8). Read under the case's lock. */
   const everSubmitted = async (trx: Trx, row: CaseRow) =>
@@ -159,7 +165,8 @@ export function createCases(options: CasesOptions) {
     trx: Trx,
     organizationId: string,
     caseId: string,
-    revision: { id: string; number: number; parentId: string | null; content: CaseContentV1; links: RevisionLink[]; hash: string; reason: string | null; userId: string },
+    // A reopening of an approved review copies the head's content as stored (Selectable<Revisions>['content']), so its hash stays the head's.
+    revision: { id: string; number: number; parentId: string | null; content: CaseContentV1 | Selectable<Revisions>['content']; links: RevisionLink[]; hash: string; reason: string | null; userId: string },
   ): Promise<void> {
     await trx
       .insertInto('revisions')
@@ -222,13 +229,15 @@ export function createCases(options: CasesOptions) {
   async function permissionsOf(trx: Trx, row: CaseRow, userId: string): Promise<CasePermissions> {
     const held = await activeMemberRoles(trx, row.organization_id, userId);
     const roles = held !== null && (await accountActive(trx, userId)) ? held : [];
-    const open = row.state !== 'withdrawn' && row.evaluation_started_at === null;
-    const edit = open && isEditor(row, userId) && editorRole(roles) !== null;
+    const editor = isEditor(row, userId) && editorRole(roles) !== null;
+    const open = row.state !== 'withdrawn' && !inApproval(row) && row.evaluation_started_at === null;
+    const edit = open && editor;
     return {
       edit,
       saveNeedsReason: edit && (await everSubmitted(trx, row)),
       submit: edit && row.state === 'draft',
       reopen: edit && SUBMITTED_STATES.includes(row.state as CaseState),
+      reopenApproved: editor && row.state === 'review_approved',
       withdraw: edit,
       evaluate: edit && SUBMITTED_STATES.includes(row.state as CaseState),
       reassign: row.state !== 'withdrawn' && reassignsAs(row, userId, roles) !== null,
@@ -383,6 +392,7 @@ export function createCases(options: CasesOptions) {
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
+        if (inApproval(row)) return row.state;
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         if (reason === null && (await everSubmitted(trx, row))) return 'reason_required';
@@ -495,10 +505,17 @@ export function createCases(options: CasesOptions) {
       });
     },
 
-    /** Returns a submitted case to draft, with a reason (CAS-D3); its head revision stays as it is. */
+    /**
+     * Returns a submitted case to draft, with a reason (CAS-D3); its head revision stays as it is.
+     * From review_approved (CAS-D12) it saves the head again as revision n + 1, content and links
+     * unchanged (the same hash), with the reason: the approved revision n and all E5 signed for it
+     * stay as they are, and the new cycle needs its own submission, evaluation and approval. Never
+     * from in_approval: the approver returns it.
+     */
     async reopen(actor: Actor, organizationId: string, caseId: string, input: { reason: string }, ctx: RequestContext): Promise<'done' | CaseRefusal> {
       const given = parseReason(input.reason);
-      if (!given.valid || given.reason === null) return 'invalid_reason';
+      if (!given.valid) return 'invalid_reason';
+      if (given.reason === null) return 'reason_required';
       const reason = given.reason;
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
@@ -506,6 +523,38 @@ export function createCases(options: CasesOptions) {
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
+        if (row.state === 'in_approval') return 'in_approval';
+        if (row.state === 'review_approved') {
+          const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
+          const revisionId = randomUUID();
+          const number = head.row.number + 1;
+          await insertRevision(trx, organizationId, caseId, {
+            id: revisionId,
+            number,
+            parentId: head.row.id,
+            content: head.row.content,
+            links: head.links,
+            hash: head.row.content_sha256,
+            reason,
+            userId: actor.userId,
+          });
+          await trx
+            .updateTable('cases')
+            .set({ head_revision_id: revisionId, state: 'draft', submitted_revision_id: null, submitted_at: null, evaluation_id: null, updated_at: sql<Date>`now()` })
+            .where('id', '=', caseId)
+            .execute();
+          await audit(
+            trx,
+            organizationId,
+            ctx,
+            { ...actor, role },
+            actions.reopened,
+            caseId,
+            { old: { state: row.state, revision_id: head.row.id }, new: { state: 'draft', revision_id: revisionId, number, content_sha256: head.row.content_sha256 } },
+            reason,
+          );
+          return 'done';
+        }
         if (!SUBMITTED_STATES.includes(row.state as CaseState)) return 'not_submitted';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
@@ -525,6 +574,7 @@ export function createCases(options: CasesOptions) {
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
+        if (inApproval(row)) return row.state;
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'withdrawn', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
         await audit(trx, organizationId, ctx, { ...actor, role }, actions.withdrawn, caseId, { old: { state: row.state }, new: { state: 'withdrawn' } }, reason);
@@ -587,8 +637,8 @@ export function createCases(options: CasesOptions) {
 
     /**
      * The organization's cases, newest first, with a total and a cursor over (created_at, id). By
-     * state, or `mine`: «Mi trabajo», the user's cases as reviewer or approver in draft, ready for evaluation or evaluated
-     * (CAS-D8).
+     * state, or `mine`: «Mi trabajo», the user's cases as reviewer or approver in draft, ready for evaluation, evaluated
+     * or in approval (CAS-D8, CAS-D12).
      */
     async listCases(organizationId: string, userId: string, filters: { state?: CaseState; mine?: boolean }, page: { cursor?: string; limit?: number } = {}): Promise<Page<CaseSummary> | 'invalid'> {
       const limit = page.limit ?? 50;

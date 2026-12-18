@@ -50,6 +50,8 @@ const STATUS: Record<Exclude<CaseRefusal, 'invalid_reason'>, ContentfulStatusCod
   evaluation_in_progress: 409,
   already_submitted: 409,
   not_submitted: 409,
+  in_approval: 409,
+  review_approved: 409,
   reason_required: 422,
   invalid_content: 422,
   invalid_documents: 422,

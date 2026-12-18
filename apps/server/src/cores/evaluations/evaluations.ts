@@ -164,6 +164,8 @@ export function createEvaluations(options: EvaluationsOptions) {
           if (start.previouslyEvaluated && reason === null) throw new Refused('reason_required');
           const evaluationId = randomUUID();
           const runId = randomUUID();
+          // requested_at is the column's default, the database clock read now that beginEvaluation
+          // holds the case's lock (REV-D4): E5's records filter evaluations by it.
           const created = await trx
             .insertInto('evaluations')
             .values({

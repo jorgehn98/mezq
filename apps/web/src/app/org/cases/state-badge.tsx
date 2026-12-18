@@ -2,7 +2,14 @@ import type { CaseState } from '@mezq/contracts/cases';
 import { Badge } from '~/components/ui/badge';
 import { useMessages } from '~/i18n';
 
-const VARIANT: Record<CaseState, 'neutral' | 'info' | 'outline'> = { draft: 'neutral', ready_for_evaluation: 'info', evaluated: 'info', withdrawn: 'outline' };
+const VARIANT: Record<CaseState, 'neutral' | 'info' | 'success' | 'outline'> = {
+  draft: 'neutral',
+  ready_for_evaluation: 'info',
+  evaluated: 'info',
+  in_approval: 'info',
+  review_approved: 'success',
+  withdrawn: 'outline',
+};
 
 /** A case's state as a chip, with its label (DESIGN.md §9); «En evaluación» beside it while E4 evaluates. */
 export function CaseStateBadge({ state, evaluating = false }: { state: CaseState; evaluating?: boolean }) {

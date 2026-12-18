@@ -212,6 +212,10 @@ export const leaseRemainingMs = (userId: string) =>
 export const expireLease = (userId: string) =>
   asOwner((db) => db.updateTable('users').set({ lease_until: sql<Date>`now() - interval '1 second'` }).where('id', '=', userId).where('lease_token', 'is not', null).execute());
 
+/** The account's credential generation now (IDN-D12). */
+export const credentialGeneration = (userId: string) =>
+  asOwner(async (db) => (await db.selectFrom('users').select('credential_generation').where('id', '=', userId).executeTakeFirstOrThrow()).credential_generation);
+
 /** Starts a new credential generation, as a password change elsewhere would. */
 export const bumpGeneration = (userId: string) =>
   asOwner((db) => db.updateTable('users').set((eb) => ({ credential_generation: eb('credential_generation', '+', 1) })).where('id', '=', userId).execute());
