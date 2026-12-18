@@ -3,14 +3,17 @@
 // the EU base URL, the provider pinned, no fallbacks, zero data retention, no data collection, every
 // parameter honoured) and the route of every answer checked through /generation.
 //
-//   OPENROUTER_API_KEY=… pnpm knowledge:benchmark [--candidates titan,cohere,openai,mistral]
+//   OPENROUTER_API_KEY=<measurement key> pnpm knowledge:benchmark --live [--candidates titan,cohere,openai,mistral]
 //   pnpm knowledge:benchmark --fake
 //
-// Manual, never in CI, and live only with the owner's authorization: it spends real credit (well
-// under one cent per candidate) and sends nothing but the synthetic texts of
+// Manual, never in CI, and live only with the owner's authorization and an explicit --live: it spends
+// real credit (well under one cent per candidate) and sends nothing but the synthetic texts of
 // apps/server/src/cores/knowledge/benchmark/dataset.ts. It needs no database and records nothing
-// in ai.calls: these candidates are not profiles of the deployment. --fake runs the same steps
-// against the fake OpenRouter of the tests, whose vectors mean nothing: it checks the plumbing.
+// in ai.calls: these candidates are not profiles of the deployment. The key is a measurement key: the
+// deployment's key is bound to a Guardrail that admits only the profiles' models (AI-D7), so these
+// candidates need one of their own, with ZDR and the EU region, that never goes to the server.
+// --fake runs the same steps against the fake OpenRouter of the tests, each candidate answered by its
+// own provider, whose vectors mean nothing: it checks the plumbing.
 // Prints per candidate the route seen, recall@1, recall@10, MRR and cost. Exit codes: 0 every
 // candidate ran with a verified route, 1 one did not, 2 usage.
 //
@@ -77,19 +80,21 @@ function usage(message) {
 
 let options;
 try {
-  ({ values: options } = parseArgs({ options: { fake: { type: 'boolean' }, candidates: { type: 'string' } } }));
+  ({ values: options } = parseArgs({ options: { fake: { type: 'boolean' }, live: { type: 'boolean' }, candidates: { type: 'string' } } }));
 } catch {
-  usage('usage: pnpm knowledge:benchmark [--fake] [--candidates titan,cohere,openai,mistral]');
+  usage('usage: pnpm knowledge:benchmark --live | --fake [--candidates titan,cohere,openai,mistral]');
 }
+if (options.fake && options.live) usage('--live and --fake exclude each other');
 const names = (options.candidates ?? Object.keys(CANDIDATES).join(',')).split(',').map((n) => n.trim());
 const unknown = names.filter((n) => !(n in CANDIDATES));
 if (unknown.length > 0) usage(`unknown candidates: ${unknown.join(', ')}`);
 const apiKey = options.fake ? 'sk-or-fake' : process.env.OPENROUTER_API_KEY;
-if (!apiKey) usage("set OPENROUTER_API_KEY (live calls: only with the owner's authorization), or pass --fake");
+if (!options.fake && (!options.live || !apiKey)) usage("live calls need --live and OPENROUTER_API_KEY, a measurement key (only with the owner's authorization); or pass --fake");
 
+const fake = options.fake ? fakeOpenRouter({ embeddingRecords: true }) : undefined;
 const client = openRouterClient({
   apiKey,
-  fetch: options.fake ? fakeOpenRouter({ embeddingRecords: true }).fetch : (input, init) => fetch(input, init),
+  fetch: fake ? fake.fetch : (input, init) => fetch(input, init),
   lookupAttempts: 5,
   lookupDelayMs: 500,
   lookupTimeoutMs: 10_000,
@@ -111,6 +116,8 @@ async function embed(candidate, texts, purpose) {
       ...(candidate.inputTypes === null ? {} : { input_type: candidate.inputTypes[purpose] }),
       provider: routing(candidate),
     });
+    // The fake answers each candidate from its own provider, as the live route should.
+    fake?.next({ provider: candidate.acceptedProviders[0] });
     const outcome = await client.send('embeddings', body, candidate.timeoutMs);
     if (outcome.kind !== 'answered') throw new Error(`${outcome.kind}: ${outcome.code}`);
     const generation = await client.generation(outcome.id, 'embeddings');
