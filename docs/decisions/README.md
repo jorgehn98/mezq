@@ -26,6 +26,7 @@
 - [`ai`](ai.md) (`AI-D*`)
 - [`knowledge`](knowledge.md) (`KNW-D*`)
 - [`documents`](documents.md) (`DOC-D*`)
+- [`corpus`](corpus.md) (`CRP-D*`)
 
 ## Pendiente
 

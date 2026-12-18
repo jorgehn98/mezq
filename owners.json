@@ -461,6 +461,127 @@
         }
       }
     },
+    "corpus": {
+      "kind": "core",
+      "level": 5,
+      "description": "The platform's regulatory corpus (decision 0014, docs/decisions/corpus.md): sources with a licence that allows reuse (PIC/S excluded), versions with their PDF through the pipeline of documents (quarantine and corpus buckets, clamd, the kernel's structural check, extraction by knowledge with the source's anchor profile, vectors through ai on the platform's budget), releases that freeze each version's regulatory state with the RFC 8785 hash of their manifest, the retrieval regression and the operator's audited activation; date changes never touch the active release. Every scope reads it; only the platform's scope writes it. Owns the buckets corpus-quarantine and corpus. Channels: createSource, createVersion, receiveFile, retryVersion, changeDates, buildRelease, runRegression, activateRelease, overview, releaseDetail, its job kinds, and for every scope activeRelease and searchActiveRelease.",
+      "paths": ["apps/server/src/cores/corpus"],
+      "schemas": ["corpus"],
+      "grants": {
+        "mezq_app": {
+          "schema corpus": ["usage"],
+          "corpus.sources": ["select", "insert"],
+          "corpus.source_versions": ["select", "insert"],
+          "corpus.source_versions.draft": ["update"],
+          "corpus.source_versions.effective_from": ["update"],
+          "corpus.source_versions.effective_to": ["update"],
+          "corpus.source_versions.file_name": ["update"],
+          "corpus.source_versions.size_bytes": ["update"],
+          "corpus.source_versions.sha256": ["update"],
+          "corpus.source_versions.state": ["update"],
+          "corpus.source_versions.rejection_code": ["update"],
+          "corpus.source_versions.rejection_detail": ["update"],
+          "corpus.source_versions.failure_code": ["update"],
+          "corpus.source_versions.failed_stage": ["update"],
+          "corpus.source_versions.retries": ["update"],
+          "corpus.source_versions.active_job_id": ["update"],
+          "corpus.source_versions.promoted_at": ["update"],
+          "corpus.source_versions.content_sha256": ["update"],
+          "corpus.source_versions.chunks": ["update"],
+          "corpus.source_versions.pages_without_text": ["update"],
+          "corpus.source_versions.updated_at": ["update"],
+          "corpus.releases": ["select", "insert"],
+          "corpus.releases.status": ["update"],
+          "corpus.releases.activated_at": ["update"],
+          "corpus.releases.activated_by": ["update"],
+          "corpus.releases.retired_at": ["update"],
+          "corpus.release_items": ["select", "insert"],
+          "corpus.regression_runs": ["select", "insert"]
+        }
+      },
+      "policies": {
+        "corpus.regression_runs": {
+          "regression_runs_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "regression_runs_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.release_items": {
+          "release_items_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "release_items_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.releases": {
+          "releases_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "releases_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.source_versions": {
+          "source_versions_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "source_versions_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.sources": {
+          "sources_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "sources_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        }
+      }
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

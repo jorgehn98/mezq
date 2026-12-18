@@ -149,6 +149,16 @@
       "documents": {
         "public": false,
         "file_size_limit": "50MiB"
+      },
+      // The corpus core's private buckets (docs/decisions/corpus.md, CRP-D3): the operator's PDF of a
+      // source version waits in corpus-quarantine until scanned clean, then lives in corpus.
+      "corpus-quarantine": {
+        "public": false,
+        "file_size_limit": "50MiB"
+      },
+      "corpus": {
+        "public": false,
+        "file_size_limit": "50MiB"
       }
     },
 
