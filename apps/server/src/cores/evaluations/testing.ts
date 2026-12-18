@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { EvaluationOutputV1, RunCounts, SectionView } from '@mezq/contracts/evaluations';
+import type { EvaluationErrorCode, EvaluationOutputV1, RunCounts, SectionView } from '@mezq/contracts/evaluations';
 import pg from 'pg';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -85,7 +85,7 @@ type Passage = { handle: string; kind: 'case_field' | 'case_document' | 'sop' | 
  */
 export async function seedEvaluation(
   appUrl: string,
-  input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: SeededState },
+  input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: SeededState; /** A failed one's code; `unavailable` by default. */ errorCode?: EvaluationErrorCode },
 ): Promise<{ evaluationId: string; runId: string }> {
   const pool = new pg.Pool({ connectionString: appUrl, max: 1 });
   try {
@@ -197,7 +197,7 @@ export async function seedEvaluation(
           input_sha256: sha256Hex('seed'),
           dispatched_at: finishedAt,
           finished_at: finishedAt,
-          error_code: input.state === 'failed' ? 'unavailable' : input.state === 'outcome_unknown' ? 'outcome_unknown' : null,
+          error_code: input.state === 'failed' ? (input.errorCode ?? 'unavailable') : input.state === 'outcome_unknown' ? 'outcome_unknown' : null,
           output: completed ? JSON.stringify(output) : null,
           output_sha256: completed ? sha256Hex(canonicalJson(output)) : null,
           sections: completed ? JSON.stringify(sections) : null,

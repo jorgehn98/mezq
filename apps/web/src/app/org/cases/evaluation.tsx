@@ -13,7 +13,7 @@ import { formatDateTime } from '../../format.ts';
 import { LoadError } from '../../load-error.tsx';
 import { PageError } from '../page-error.tsx';
 import { useCaseContext } from './data.ts';
-import { budgetCovers, caseDisagrees, endedSince, isTerminal, listEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
+import { budgetCovers, caseDisagrees, endedSince, isTerminal, listEvaluations, outsideEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
 import { LaunchEvaluation, RerunEvaluation } from './evaluation-launch.tsx';
 import { EvaluationProgress, EvaluationResult, EvaluationStateBadge } from './evaluation-result.tsx';
 import { runErrorText } from './evaluation-text.ts';
@@ -73,26 +73,30 @@ export default function CaseEvaluation() {
   // The history tells this page that the case changed: an evaluation it saw running has ended,
   // whichever one is shown, or the case says otherwise than the history (one ended before this page
   // first read it, or another tab asked for one). Then the case, its lists and «My work» are read
-  // again, once per history read and with one request each: a refresh that fails is retried by the
-  // user from the case's own notice, never by this effect again (a 503 would loop). The evaluations'
-  // own reads poll by themselves. Dependencies are values, not the account's key array, which is new
-  // on every render.
+  // again, once per pair of history read and case state, with one request each: the two are read in
+  // parallel, so an older answer of the case can arrive after a newer history and still has to be
+  // reconciled. A refresh that fails leaves the pair as it was and is retried by the user from the
+  // case's own notice, never by this effect again (a 503 would loop). The evaluations' own reads poll
+  // by themselves. Dependencies are values, not the account's key array, which is new on every render.
   const seen = useRef<Map<string, EvaluationState>>(undefined);
-  const handled = useRef<readonly EvaluationView[]>(undefined);
+  const handled = useRef<{ history: readonly EvaluationView[]; evaluating: boolean }>(undefined);
   const history = list.data?.items;
   const evaluating = detail.evaluationInProgress;
   const [, accountId] = accountKey;
   const slug = org.slug;
   const said = t.announce;
   useEffect(() => {
-    if (!history || handled.current === history) return;
-    handled.current = history;
-    const ended = endedSince(seen.current, history);
-    seen.current = statesOf(history);
+    if (!history || (handled.current?.history === history && handled.current.evaluating === evaluating)) return;
+    const firstTime = handled.current?.history !== history;
+    handled.current = { history, evaluating };
+    // Endings are found once per history read; the case's state is compared with every pair.
+    const ended = firstTime ? endedSince(seen.current, history) : [];
+    if (firstTime) seen.current = statesOf(history);
     const last = ended[0]?.state;
     if (last === 'completed' || last === 'failed' || last === 'outcome_unknown') say(live.current, said[last]);
     if (ended.length > 0 || caseDisagrees(evaluating, history)) {
-      void queryClient.invalidateQueries({ queryKey: ['as', accountId, 'org', slug, 'cases'], predicate: (q) => !q.queryKey.includes('evaluations') });
+      const casesKey = ['as', accountId, 'org', slug, 'cases'];
+      void queryClient.invalidateQueries({ queryKey: casesKey, predicate: outsideEvaluations(casesKey) });
     }
   }, [history, evaluating, queryClient, accountId, slug, said]);
 

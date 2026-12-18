@@ -24,6 +24,13 @@ export const POLL_MS = 3_000;
 /** Whether the month has room for another run (AI-D4); the server decides again. */
 export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;
 
+/**
+ * Whether a query under a case key prefix (`[account…, 'org', slug, 'cases']`) is not one of the
+ * evaluations' own: judged by the domain segment right after the prefix, never by any segment (an
+ * organization may be called `evaluations`).
+ */
+export const outsideEvaluations = (casesKey: readonly unknown[]) => (query: { queryKey: readonly unknown[] }) => query.queryKey[casesKey.length] !== 'evaluations';
+
 /** The state of each evaluation in a history read, by id: what the next read is compared with. */
 export const statesOf = (items: readonly EvaluationView[]) => new Map(items.map((e) => [e.id, e.state]));
 

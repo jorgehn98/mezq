@@ -1,7 +1,7 @@
 import { POLL_HEADER } from '@mezq/contracts/auth';
 import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { caseDisagrees, endedSince, listEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
+import { caseDisagrees, endedSince, listEvaluations, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -17,6 +17,16 @@ describe('the evaluation reads that are polled', () => {
     await listEvaluations('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
     await readEvaluation('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003');
     expect(headers.map((h) => h[POLL_HEADER])).toEqual(['1', '1']);
+  });
+});
+
+describe('the queries a case refresh reads again', () => {
+  it('leave out the evaluations’ own by their domain segment, also in an organization called «evaluations»', () => {
+    const casesKey = ['as', 'u1', 'org', 'evaluations', 'cases'];
+    const outside = outsideEvaluations(casesKey);
+    expect(outside({ queryKey: [...casesKey, 'detail', 'c1'] })).toBe(true);
+    expect(outside({ queryKey: [...casesKey, 'mine'] })).toBe(true);
+    expect(outside({ queryKey: [...casesKey, 'evaluations', 'c1', 'list', 'r1'] })).toBe(false);
   });
 });
 

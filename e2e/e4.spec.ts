@@ -49,7 +49,10 @@ const fill = (text: string, values: Record<string, string | number>) => text.rep
  * server's storage module, whose fetch body types clash with the DOM library support.ts references,
  * so it stays out of this program's type check. Its signature, as this test uses it:
  */
-type Seed = (appUrl: string, input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' | 'failed' | 'outcome_unknown' }) => Promise<unknown>;
+type Seed = (
+  appUrl: string,
+  input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' | 'failed' | 'outcome_unknown'; errorCode?: 'submission_changed' },
+) => Promise<unknown>;
 const SEED_MODULE = '../apps/server/src/cores/evaluations/testing.ts';
 const seedEvaluation: Seed = async (appUrl, input) => ((await import(SEED_MODULE)) as { seedEvaluation: Seed }).seedEvaluation(appUrl, input);
 const post = (page: Page, path: string, data: unknown) => page.request.post(path, { data, headers: { origin: ORIGIN } });
@@ -420,6 +423,71 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await page.unroute(theCase);
   });
 
+  await test.step('an older answer of the case that arrives after the history has ended is reconciled: the case is not left being evaluated', async () => {
+    const { page } = reviewer;
+    const base = `/api/orgs/${slug}/cases/${caseId}/evaluations`;
+    const casePath = `/api/orgs/${slug}/cases/${caseId}`;
+    const history = (await (await page.request.get(`${base}?revisionId=${revisionId}`)).json()) as { items: EvaluationView[] };
+    const done = history.items.find((e) => e.state === 'completed') as EvaluationView;
+    const template = (await (await page.request.get(`${base}/${done.id}`)).json()) as EvaluationDetail;
+    const FAKE = '00000000-0000-4000-8000-0000000000e5';
+    const finished: EvaluationView = { ...done, id: FAKE, reason: 'Evaluación que termina enseguida' };
+    let asked = false;
+    let caseReads = 0;
+    let historyServed!: () => void;
+    const served = new Promise<void>((resolve) => (historyServed = resolve));
+    const simulated = (url: URL) => url.pathname === casePath || url.pathname.startsWith(base);
+    await page.route(simulated, async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path === casePath && asked) {
+        caseReads += 1;
+        const real = await route.fetch();
+        const body = (await real.json()) as CaseDetail;
+        if (caseReads === 1) {
+          // The case's first answer after the order left the server before the run ended, and arrives
+          // after the history that already shows it ended.
+          await served;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return route.fulfill({ response: real, json: { ...body, evaluationInProgress: true, permissions: { ...body.permissions, evaluate: false } } });
+        }
+        return route.fulfill({ response: real, json: body });
+      }
+      if (path === `${base}/estimate`) {
+        const real = await route.fetch();
+        return route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
+      }
+      if (path === base && request.method() === 'POST') {
+        asked = true;
+        return route.fulfill({ status: 202, json: { evaluationId: FAKE, created: true } });
+      }
+      if (path === base && asked) {
+        const real = await route.fetch();
+        const body = (await real.json()) as { items: EvaluationView[] };
+        await route.fulfill({ response: real, json: { items: [finished, ...body.items] } });
+        historyServed();
+        return;
+      }
+      if (path === `${base}/${FAKE}`) return route.fulfill({ json: { ...template, evaluation: finished } });
+      return route.continue();
+    });
+    await page.goto(tab);
+    await page.getByRole('button', { name: v.launch }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Evaluación que termina enseguida');
+    await dialog.getByRole('button', { name: v.launch }).click();
+    await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
+    // The late answer said «being evaluated»; the page reads the case again and it is not.
+    await expect.poll(() => caseReads).toBeGreaterThanOrEqual(2);
+    await expect(page.getByText(t.app.cases.evaluating, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: v.launch })).toBeEnabled();
+    // Reconciled once: nothing more is read for it.
+    const reads = caseReads;
+    await page.waitForTimeout(4_000);
+    expect(caseReads).toBe(reads);
+    await page.unroute(simulated);
+  });
+
   await test.step('a failed evaluation says what happened and what to do; «Run again» stays off without AI', async () => {
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'failed' });
     const { page } = reviewer;
@@ -455,6 +523,14 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(classification.getByText(w.citationNote)).toBeVisible();
     await expect(section(page, w.sections.capa).getByText(fill(w.attribution, { text: ATTRIBUTION }))).toBeVisible();
     await speak(page, 'es');
+  });
+
+  await test.step('an evaluation whose case was submitted again says to ask for a new one, and offers no rerun', async () => {
+    await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'failed', errorCode: 'submission_changed' });
+    const { page } = reviewer;
+    await page.goto(tab);
+    await expect(page.getByText(v.errors.submission_changed)).toBeVisible();
+    await expect(page.getByRole('button', { name: v.rerun })).toHaveCount(0);
   });
 
   await test.step('with the month spent, the tab says so: the operator raises it', async () => {
