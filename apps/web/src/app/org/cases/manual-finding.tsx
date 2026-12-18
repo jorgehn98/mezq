@@ -90,7 +90,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   const [passage, setPassage] = useState<SnapshotPassageView>();
   const [quote, setQuote] = useState('');
   const [errors, setErrors] = useState({ statement: false, passage: false, quote: false });
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<unknown>();
   const [pending, setPending] = useState(false);
   const term = useSettled(search.trim(), 300);
   const typed = useSettled(quote, 400);
@@ -126,19 +126,21 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
       onAdded();
       onClose();
     } catch (refusal) {
-      const reason = isApiError(refusal, 422) && refusal.code === 'invalid_citation' ? (refusal.body?.reason as keyof typeof t.reasons | undefined) : undefined;
-      setFailure(reason && reason in t.reasons ? t.reasons[reason] : reviewErrorText(m, refusal));
+      setFailure(refusal);
     } finally {
       setPending(false);
     }
   }
 
   const items = passages.data?.pages.flatMap((p) => p.items) ?? [];
+  // A refused citation in its own words (its reason), in the language shown now.
+  const reason = isApiError(failure, 422) && failure.code === 'invalid_citation' ? (failure.body?.reason as string | undefined) : undefined;
+  const failureText = failure === undefined ? undefined : reason && reason in t.reasons ? t.reasons[reason as keyof typeof t.reasons] : reviewErrorText(m, failure);
   return (
     <form noValidate onSubmit={(ev) => void submit(ev)} className="grid gap-4">
       <DialogTitle>{t.title}</DialogTitle>
       <DialogDescription>{t.text}</DialogDescription>
-      {failure && <FormMessage tone="error">{failure}</FormMessage>}
+      {failureText && <FormMessage tone="error">{failureText}</FormMessage>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label={t.section}>
           {(control) => (
@@ -192,12 +194,13 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
             onClick={() => {
               setPassage(undefined);
               setQuote('');
+              setFailure(undefined);
             }}
           >
             {t.change}
           </Button>
           <Field label={t.quote} hint={t.quoteHint} error={errors.quote ? t.quoteRequired : undefined}>
-            {(control) => <Textarea {...control} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => setQuote(ev.target.value)} />}
+            {(control) => <Textarea {...control} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => (setQuote(ev.target.value), setFailure(undefined))} />}
           </Field>
           {/* Said as it settles, in this dialog's own words; the page's live region is outside the modal. */}
           <p role="status" className="text-sm">

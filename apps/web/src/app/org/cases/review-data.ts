@@ -1,3 +1,4 @@
+import { LOCALES } from '@mezq/contracts';
 import type { CommandResponse } from '@mezq/contracts/orgs';
 import type { EvaluationDetail, FindingSeverity, FindingView, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
@@ -96,6 +97,14 @@ export function utcInstant(iso: string): string {
 
 /** A hash shortened for a line of text; the full one goes in the title and the PDF. */
 export const shortHash = (sha256: string) => `${sha256.slice(0, 12)}…${sha256.slice(-4)}`;
+
+/**
+ * Whether the «Informe» panel still waits for something: a report being generated, or the reports of
+ * `approvalId` (the shown review's approval) not there yet, created by the approval's notice
+ * (EXP-D5) a moment after the signature.
+ */
+export const reportsAwaited = (reports: readonly ReportView[], approvalId: string | undefined) =>
+  reports.some((r) => r.state === 'pending') || (approvalId !== undefined && reports.filter((r) => r.signatureId === approvalId).length < LOCALES.length);
 
 /** The reports of one approval (its signature), Spanish first. */
 export const reportsOf = (reports: readonly ReportView[], signatureId: string | undefined) => (signatureId === undefined ? [] : reports.filter((r) => r.signatureId === signatureId));

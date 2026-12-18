@@ -161,7 +161,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const [severity, setSeverity] = useState<FindingSeverity | ''>(current?.correctedSeverity ?? '');
   const [value, setValue] = useState(current?.correctedValue ?? '');
   const [errors, setErrors] = useState<Errors>({});
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<unknown>();
   const [pending, setPending] = useState(false);
   const name = useId();
 
@@ -195,7 +195,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
       const saved = await decide(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data);
       onSaved(saved.decisionId);
     } catch (refusal) {
-      setFailure(reviewErrorText(m, refusal));
+      setFailure(refusal);
       // A decision taken meanwhile elsewhere: the card shows it once read again.
       ctx.onSaved();
     } finally {
@@ -255,7 +255,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
           {(control) => <Input {...control} maxLength={500} value={comment} onChange={(ev) => setComment(ev.target.value)} />}
         </Field>
       )}
-      {failure && <FormMessage tone="error">{failure}</FormMessage>}
+      {failure !== undefined && <FormMessage tone="error">{reviewErrorText(m, failure)}</FormMessage>}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" disabled={!decision || pending}>
           {pending ? t.saving : t.save}

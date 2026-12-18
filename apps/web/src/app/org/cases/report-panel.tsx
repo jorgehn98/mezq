@@ -22,7 +22,23 @@ const reportErrorText = (m: Messages, code: string | null | undefined) => (code 
  * `canRetry` follows the core's rule (the case's editors and its assigned approver); the server
  * checks it again. `say` writes the page's one live region.
  */
-export function ReportPanel({ slug, caseId, reports, historicNumber, canRetry, onChanged, say }: { slug: string; caseId: string; reports: ReportView[]; historicNumber?: number; canRetry: boolean; onChanged: () => void; say: (text: string) => void }) {
+export function ReportPanel({
+  slug,
+  caseId,
+  reports,
+  historicNumber,
+  canRetry,
+  onChanged,
+  say,
+}: {
+  slug: string;
+  caseId: string;
+  reports: ReportView[];
+  historicNumber?: number;
+  canRetry: boolean;
+  onChanged: () => void;
+  say: (text: string) => void;
+}) {
   const m = useMessages();
   const t = m.app.review.reports;
   const id = `report-panel-${reports[0]?.signatureId ?? 'none'}`;
@@ -36,7 +52,11 @@ export function ReportPanel({ slug, caseId, reports, historicNumber, canRetry, o
         <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.description}</p>
       </div>
       {reports.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t.empty}</p>
+        // An approval's reports appear a moment after it, created by its notice (EXP-D5): until then they are being generated.
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Badge variant="info">{t.states.pending}</Badge>
+          {t.empty}
+        </p>
       ) : (
         <ul className="divide-y rounded-lg border bg-card">
           {reports.map((r) => (
@@ -53,7 +73,7 @@ function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug
   const t = m.app.review.reports;
   const locale = useLocale();
   const language = t.locales[r.locale];
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const act = async (run: () => Promise<unknown>, done?: string) => {
     setError(undefined);
@@ -63,7 +83,7 @@ function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug
       if (done) say(done);
       onChanged();
     } catch (refusal) {
-      setError(isApiError(refusal) && refusal.code in t.errors ? reportErrorText(m, refusal.code) : errorText(m, refusal));
+      setError(refusal);
     } finally {
       setBusy(false);
     }
@@ -111,7 +131,7 @@ function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug
         </dl>
       )}
       {r.missingGlyphs !== null && r.missingGlyphs > 0 && <p className="text-xs text-muted-foreground">{plural(locale, t.missingGlyphs, r.missingGlyphs)}</p>}
-      {error && <FormMessage tone="error">{error}</FormMessage>}
+      {error !== undefined && <FormMessage tone="error">{isApiError(error) && error.code in t.errors ? reportErrorText(m, error.code) : errorText(m, error)}</FormMessage>}
     </li>
   );
 }

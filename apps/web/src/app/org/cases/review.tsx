@@ -23,7 +23,7 @@ import { useDocumentName } from './evaluation-result.tsx';
 import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
 import { ReportPanel } from './report-panel.tsx';
 import { DecisionCard, type DecisionContext } from './review-decision.tsx';
-import { decisionsByTarget, listReports, listReviewCycles, orderFindings, readReviewTab, REPORT_POLL_MS, reportsOf, retractManualFinding, returnReview, reviewTargets } from './review-data.ts';
+import { decisionsByTarget, listReports, listReviewCycles, orderFindings, readReviewTab, REPORT_POLL_MS, reportsAwaited, reportsOf, retractManualFinding, returnReview, reviewTargets } from './review-data.ts';
 import { reviewErrorText, SignatureDialog, type SignatureTarget } from './signature-dialog.tsx';
 import { SignaturesBlock } from './signature-view.tsx';
 
@@ -50,10 +50,13 @@ export default function CaseReview() {
   const key = [...accountKey, 'org', org.slug, 'cases', 'review', detail.id];
   const tab = useQuery({ queryKey: [...key, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id) });
   const cycles = useQuery({ queryKey: [...key, 'cycles'], queryFn: () => listReviewCycles(org.slug, detail.id) });
+  // The approval of the shown review, if it was approved: its reports appear once the approval's
+  // notice has run (EXP-D5), so the panel reads again until both are there and none is pending.
+  const approvalId = tab.data?.review?.state === 'approved' ? tab.data.review.submissions.at(-1)?.approvalSignature?.id : undefined;
   const reports = useQuery({
     queryKey: [...key, 'reports'],
     queryFn: () => listReports(org.slug, detail.id),
-    refetchInterval: (q) => (q.state.data?.items.some((r) => r.state === 'pending') ? REPORT_POLL_MS : false),
+    refetchInterval: (q) => (reportsAwaited(q.state.data?.items ?? [], approvalId) ? REPORT_POLL_MS : false),
   });
   const evaluationId = tab.data?.evaluationId ?? null;
   const evaluation = useQuery({
@@ -152,6 +155,7 @@ export default function CaseReview() {
       ) : (
         <Current
           view={view}
+          reading={tab.isFetching}
           review={current}
           ctx={{
             slug: org.slug,
@@ -231,6 +235,7 @@ export default function CaseReview() {
 /** The review of the case's current evaluation: its status, actions, signatures, report, proposals, findings and manual findings. */
 function Current({
   view,
+  reading,
   review,
   ctx,
   detail,
@@ -242,6 +247,8 @@ function Current({
   reports,
 }: {
   view: ReviewTabView;
+  /** The tab is being read again: a signature waits for the record it will show. */
+  reading: boolean;
   review: ReviewView | null;
   ctx: DecisionContext;
   detail: EvaluationDetail;
@@ -286,12 +293,12 @@ function Current({
               </Button>
             )}
             {p.approve && review?.recordSha256 && (
-              <Button type="button" onClick={() => onSign('approval')}>
+              <Button type="button" disabled={reading} onClick={() => onSign('approval')}>
                 {t.approve}
               </Button>
             )}
             {submitShown && (
-              <Button type="button" disabled={!p.submit || !review?.recordSha256} aria-describedby={submitWhy ? whyId : undefined} onClick={() => onSign('review')}>
+              <Button type="button" disabled={!p.submit || !review?.recordSha256 || reading} aria-describedby={submitWhy ? whyId : undefined} onClick={() => onSign('review')}>
                 {t.submit}
               </Button>
             )}

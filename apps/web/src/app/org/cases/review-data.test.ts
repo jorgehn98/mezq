@@ -1,6 +1,7 @@
 import type { FindingView, SectionView } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
-import { orderFindings, rememberSpentCode, reviewTargets, utcInstant, wasSpent } from './review-data.ts';
+import type { ReportView } from '@mezq/contracts/exports';
+import { orderFindings, rememberSpentCode, reportsAwaited, reviewTargets, utcInstant, wasSpent } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -53,5 +54,15 @@ describe('a spent TOTP code', () => {
     expect(await wasSpent('123456', at + 119_000)).toBe(true);
     expect(await wasSpent('654321', at + 1_000)).toBe(false);
     expect(await wasSpent('123456', at + 120_000)).toBe(false);
+  });
+});
+describe('the report panel', () => {
+  const report = (signatureId: string, locale: 'es' | 'en', state: ReportView['state']) => ({ signatureId, locale, state }) as ReportView;
+  it('waits while a report is pending, and until the approval shown has both of its reports', () => {
+    expect(reportsAwaited([], 'approval')).toBe(true);
+    expect(reportsAwaited([report('approval', 'es', 'ready')], 'approval')).toBe(true);
+    expect(reportsAwaited([report('approval', 'es', 'ready'), report('approval', 'en', 'failed')], 'approval')).toBe(false);
+    expect(reportsAwaited([report('old', 'es', 'ready'), report('old', 'en', 'pending')], undefined)).toBe(true);
+    expect(reportsAwaited([report('old', 'es', 'ready'), report('old', 'en', 'ready')], undefined)).toBe(false);
   });
 });

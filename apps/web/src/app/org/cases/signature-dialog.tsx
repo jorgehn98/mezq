@@ -25,6 +25,14 @@ export interface SignatureTarget {
   recordSha256: string;
 }
 
+/** A refused signature in words: generic for the secrets (never which one), the wait for a reused code, the record that changed, else the refusal's. */
+function signErrorText(m: Messages, error: { refusal: unknown; reused: boolean }): string {
+  const s = m.app.review.sign;
+  if (isApiError(error.refusal, 401)) return error.reused ? s.codeReused : s.invalidCredentials;
+  if (isApiError(error.refusal, 409) && error.refusal.code === 'stale') return s.stale;
+  return reviewErrorText(m, error.refusal);
+}
+
 /** A refusal of a review command in words: the review's own text, else the API's. */
 export function reviewErrorText(m: Messages, error: unknown): string {
   const own = m.app.review.refusals as Record<string, string>;
@@ -57,7 +65,8 @@ function SignatureForm({ target, onClose, onSigned }: { target: SignatureTarget;
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [invalid, setInvalid] = useState({ password: false, code: false });
-  const [error, setError] = useState<string>();
+  // The last refusal, said in the language shown now; a reused code is told apart once, when it is refused.
+  const [error, setError] = useState<{ refusal: unknown; reused: boolean }>();
   const [pending, setPending] = useState(false);
   const passwordRef = useRef<HTMLDivElement>(null);
   // The meaning as the server will store it: the account's language, the current versions (REV-D6).
@@ -93,16 +102,9 @@ function SignatureForm({ target, onClose, onSigned }: { target: SignatureTarget;
       onSigned();
       onClose();
     } catch (refusal) {
-      if (isApiError(refusal, 401)) {
-        // The session may have ended with this refusal (the fifth wrong secret locks the account): read it again.
-        void queryClient.invalidateQueries({ queryKey: SESSION_KEY });
-        setError((await wasSpent(secrets.code)) ? s.codeReused : s.invalidCredentials);
-      } else if (isApiError(refusal, 409) && refusal.code === 'stale') {
-        setError(s.stale);
-      } else {
-        if (isApiError(refusal, 409) && refusal.code === 'meaning_changed') void queryClient.invalidateQueries({ queryKey: SESSION_KEY });
-        setError(reviewErrorText(m, refusal));
-      }
+      // A 401 may have ended the session (the fifth wrong secret locks the account), and a changed meaning may be the account's language: read it again.
+      if (isApiError(refusal, 401) || (isApiError(refusal, 409) && refusal.code === 'meaning_changed')) void queryClient.invalidateQueries({ queryKey: SESSION_KEY });
+      setError({ refusal, reused: isApiError(refusal, 401) && (await wasSpent(secrets.code)) });
       passwordRef.current?.querySelector('input')?.focus();
     } finally {
       setPending(false);
@@ -113,20 +115,20 @@ function SignatureForm({ target, onClose, onSigned }: { target: SignatureTarget;
     <form noValidate onSubmit={(e) => void submit(e)} className="grid gap-4">
       <DialogTitle>{fill(target.kind === 'review' ? s.reviewTitle : s.approvalTitle, { reference: target.reference })}</DialogTitle>
       <DialogDescription>{s.text}</DialogDescription>
-      {error && <FormMessage tone="error">{error}</FormMessage>}
+      {error && <FormMessage tone="error">{signErrorText(m, error)}</FormMessage>}
       <dl className="grid gap-3 rounded-md border bg-muted px-3 py-2 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-xs text-muted-foreground">{s.case}</dt>
-          <dd className="font-mono text-xs leading-6">{target.reference}</dd>
+          <dd className="text-xs leading-6">
+            <span className="font-mono">{target.reference}</span> · {fill(s.revision, { number: target.revisionNumber })}
+          </dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">{fill(s.revision, { number: target.revisionNumber })}</dt>
+          <dt className="text-xs text-muted-foreground">{s.record}</dt>
           <dd className="font-mono text-xs leading-6" title={target.recordSha256}>
-            <span className="sr-only">{s.record}: </span>
             {target.recordSha256.slice(0, 16)}…
           </dd>
         </div>
-        <p className="text-xs text-muted-foreground sm:col-span-2">{s.record}</p>
       </dl>
       <section aria-label={s.meaning} lang={locale} className="grid gap-2">
         <p className="text-sm font-semibold">{meaning.label}</p>
