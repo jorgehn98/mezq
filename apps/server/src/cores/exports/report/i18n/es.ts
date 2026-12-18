@@ -8,7 +8,7 @@ export const es = {
   title: 'Informe de revisión QA asistida por IA',
   footer: '{reference} · revisión {number} · contenido sha256:{hash} · página {page} de {pages}',
   notice: {
-    missing: { one: 'Aviso: {count} carácter no tiene glifo en la fuente del informe y se ve como un recuadro.', other: 'Aviso: {count} caracteres no tienen glifo en la fuente del informe y se ven como un recuadro.' },
+    missing: { one: 'Aviso: {count} carácter no tiene glifo en la fuente del informe y se ve como «\uFFFD».', other: 'Aviso: {count} caracteres no tienen glifo en la fuente del informe y se ven como «\uFFFD».' },
     substituted: { one: 'De ellos, {count} se extrae como U+FFFD.', other: 'De ellos, {count} se extraen como U+FFFD.' },
     extraction: 'El texto que se copia o se extrae del PDF es el original, salvo los caracteres de formato Unicode y el orden visual del texto de derecha a izquierda; el original completo va en ActualText.',
   },

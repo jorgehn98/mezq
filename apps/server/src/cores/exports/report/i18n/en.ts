@@ -6,7 +6,7 @@ export const en: ReportCatalog = {
   title: 'AI-assisted QA review report',
   footer: '{reference} · revision {number} · content sha256:{hash} · page {page} of {pages}',
   notice: {
-    missing: { one: 'Note: {count} character has no glyph in the report’s font and shows as a box.', other: 'Note: {count} characters have no glyph in the report’s font and show as a box.' },
+    missing: { one: 'Note: {count} character has no glyph in the report’s font and shows as “\uFFFD”.', other: 'Note: {count} characters have no glyph in the report’s font and show as “\uFFFD”.' },
     substituted: { one: 'Of them, {count} is extracted as U+FFFD.', other: 'Of them, {count} are extracted as U+FFFD.' },
     extraction: 'The text copied or extracted from the PDF is the original, except for Unicode format characters and the visual order of right-to-left text; the whole original is in ActualText.',
   },

@@ -18,29 +18,26 @@ export const WORDMARK_PATHS: { fill: string; dx: number; d: string }[] = [
 
 const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255) as unknown as Rgb;
 
-/** PDF operators drawing the wordmark `height` points tall with the top of its box at (`x`, `top`), on a page `pageHeight` tall. */
-export function wordmark(x: number, top: number, height: number, pageHeight: number): string {
-  const scale = height / WORDMARK_BOX.height;
-  const baseline = pageHeight - top - WORDMARK_BOX.ascent * scale;
+/** The wordmark in the SVG's own units, y up from the baseline: the content of its Form XObject. */
+function wordmarkContent(): string {
   const ops: string[] = [];
   for (const { fill, dx, d } of WORDMARK_PATHS) {
-    const point = (px: number, py: number) => [x + (px + dx) * scale, baseline + py * scale] as const;
     const [r, g, b] = rgb(fill);
     const path: string[] = [`${num(r)} ${num(g)} ${num(b)} rg`];
     const tokens = d.match(/[MLQZ]|-?\d+(?:\.\d+)?/g) ?? [];
     let current: readonly [number, number] = [0, 0];
     for (let i = 0; i < tokens.length; ) {
       const command = tokens[i++];
-      const next = () => point(Number(tokens[i++]), Number(tokens[i++]));
+      const next = () => [Number(tokens[i++]) + dx, Number(tokens[i++])] as const;
       if (command === 'M' || command === 'L') {
         current = next();
         path.push(`${num(current[0])} ${num(current[1])} ${command === 'M' ? 'm' : 'l'}`);
       } else if (command === 'Q') {
         // A quadratic segment as the cubic with the same curve: controls two thirds of the way to its control point.
         const [control, end] = [next(), next()];
-        const c1 = [current[0] + (2 / 3) * (control[0] - current[0]), current[1] + (2 / 3) * (control[1] - current[1])];
-        const c2 = [end[0] + (2 / 3) * (control[0] - end[0]), end[1] + (2 / 3) * (control[1] - end[1])];
-        path.push(`${num(c1[0] as number)} ${num(c1[1] as number)} ${num(c2[0] as number)} ${num(c2[1] as number)} ${num(end[0])} ${num(end[1])} c`);
+        const c1 = [current[0] + (2 / 3) * (control[0] - current[0]), current[1] + (2 / 3) * (control[1] - current[1])] as const;
+        const c2 = [end[0] + (2 / 3) * (control[0] - end[0]), end[1] + (2 / 3) * (control[1] - end[1])] as const;
+        path.push(`${num(c1[0])} ${num(c1[1])} ${num(c2[0])} ${num(c2[1])} ${num(end[0])} ${num(end[1])} c`);
         current = end;
       } else if (command === 'Z') {
         path.push('h');
@@ -52,4 +49,17 @@ export function wordmark(x: number, top: number, height: number, pageHeight: num
     ops.push(path.join(' '));
   }
   return ops.join('\n');
+}
+
+/** The wordmark as a Form XObject: drawn once in the file, shown on every page by name. */
+export const WORDMARK_FORM = {
+  name: 'Wm',
+  bbox: [0, WORDMARK_BOX.ascent - WORDMARK_BOX.height, WORDMARK_BOX.width, WORDMARK_BOX.ascent] as const,
+  content: wordmarkContent(),
+};
+
+/** PDF operators showing the wordmark `height` points tall with the top of its box at (`x`, `top`), on a page `pageHeight` tall. */
+export function placeWordmark(x: number, top: number, height: number, pageHeight: number): string {
+  const scale = height / WORDMARK_BOX.height;
+  return `${num(scale, 6)} 0 0 ${num(scale, 6)} ${num(x)} ${num(pageHeight - top - WORDMARK_BOX.ascent * scale)} cm /${WORDMARK_FORM.name} Do`;
 }

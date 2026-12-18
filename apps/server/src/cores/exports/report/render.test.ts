@@ -38,8 +38,8 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: '009d5172eb1559d20eb8f5824b345cabde9112646f925fd3fe9dd2f07ee788f7', en: '24bace0ee7348ff24c5f113b148f8e60670c4f126f7f62154ab33250899aeb43' },
-    catalog: '7c1c29e6b6ce41deeea6fc693bb10bad8e6190fc7a0830b67ce2d8c4d9a7a7f9',
+    files: { es: '61292ac20c232b7cca4a427154b55390f0f00feec44eb83a6a66d52615648c25', en: '6fdf523ea1b75f22e94c998643d838352a01ae4f228fafb20bafda9a9c8f9da9' },
+    catalog: '32af74ed49f88e81802bca76eb1baf597514dc5f6ed359c1f64b0c56038a6ec9',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -162,13 +162,17 @@ describe('the report PDF', () => {
     });
   });
 
-  it.each(LOCALES)('draws the wordmark in the header of every page, its z in brass (%s)', (locale) => {
-    const contents = pdfStreams(RENDERED[locale].bytes).map((s) => s.data.toString('latin1')).filter((c) => c.includes('/Artifact'));
+  it.each(LOCALES)('draws the wordmark once, as a Form XObject the header of every page shows, its z in brass (%s)', (locale) => {
+    const streams = pdfStreams(RENDERED[locale].bytes);
+    const forms = streams.filter((s) => s.dict.includes('/Subtype /Form'));
+    expect(forms).toHaveLength(1);
+    expect(forms[0]?.data.toString('latin1')).toContain('0.706 0.525 0.294 rg');
+    expect(forms[0]?.data.toString('latin1')).toContain('0.078 0.125 0.118 rg');
+    const contents = streams.map((s) => s.data.toString('latin1')).filter((c) => c.includes('/Artifact'));
     expect(contents).toHaveLength(RENDERED[locale].pages);
     for (const content of contents) {
-      const header = content.slice(0, content.indexOf('EMC'));
-      expect(header).toContain('0.706 0.525 0.294 rg');
-      expect(header).toContain('0.078 0.125 0.118 rg');
+      expect(content.slice(0, content.indexOf('EMC'))).toMatch(/ cm \/Wm Do\n/);
+      expect(content).not.toContain('0.706 0.525 0.294 rg');
     }
   });
 

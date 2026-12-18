@@ -37,7 +37,7 @@ export type ReportView = {
   retries: number;
   fileSha256: string | null;
   sizeBytes: number | null;
-  /** Characters printed as .notdef because IBM Plex has no glyph for them; the PDF says so in its header. */
+  /** Characters IBM Plex has no glyph for, printed with its U+FFFD replacement glyph; the PDF says so in its header. */
   missingGlyphs: number | null;
   createdAt: string;
   readyAt: string | null;

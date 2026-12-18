@@ -3,10 +3,11 @@ import type { TrueTypeFont } from './truetype.ts';
 // Text as glyph ids (EXP-D1, EXP-D2). Every string reaches the page as the hex of its CIDs, so no
 // text can inject operators or strings. A CID is the glyph id, except for a character whose glyph
 // another character already took and for one the font has no glyph for: those get a CID of their
-// own past the font's glyphs, mapped to their glyph (or .notdef) by CIDToGIDMap, so each CID has one
-// character in ToUnicode and the extracted text keeps them. Past MAX_DISTINCT_MISSING distinct
-// characters without a glyph, the rest share one substitute CID whose ToUnicode is U+FFFD: a valid
-// revision always gets its report. A string with a character without a glyph, a format character
+// own past the font's glyphs, mapped by CIDToGIDMap to their glyph or, without one, to the font's
+// U+FFFD replacement glyph, a real and visible one: no CID ever shows .notdef (GID 0), which PDF/A-2
+// forbids. Each CID has one character in ToUnicode, so the extracted text keeps them. Past
+// MAX_DISTINCT_MISSING distinct characters without a glyph, the rest share one substitute CID whose
+// ToUnicode is U+FFFD: a valid revision always gets its report. A string with a character without a glyph, a format character
 // (Cf) or right-to-left text is shown inside one ActualText span holding the original whole: text
 // extractors that read ToUnicode alone (pdf.js) may drop format characters and reorder
 // right-to-left text, and substituted characters only survive there.
@@ -25,7 +26,7 @@ export class FontUse {
   readonly font: TrueTypeFont;
   /** The resource name the pages use (`F1`). */
   readonly resource: string;
-  /** Occurrences drawn as .notdef. */
+  /** Occurrences of characters the font has no glyph for, drawn with its replacement glyph. */
   missing = 0;
   /** Of those, occurrences past MAX_DISTINCT_MISSING, extracted as U+FFFD. */
   substituted = 0;
@@ -37,17 +38,21 @@ export class FontUse {
   #nextCid: number;
   #distinctMissing = 0;
   #substitute: number | undefined;
+  /** The glyph drawn for a character without one: U+FFFD (IBM Plex has it in all three faces), else `?`. */
+  readonly #replacement: number;
 
   constructor(font: TrueTypeFont, resource: string) {
     this.font = font;
     this.resource = resource;
     this.#nextCid = font.numGlyphs;
+    this.#replacement = font.glyphOf(0xfffd) || font.glyphOf(0x3f);
+    if (this.#replacement === 0) throw new Error(`text: ${font.postScriptName} has no glyph for U+FFFD or ?`);
   }
 
   /** The width of `text` at `size` points, without drawing it. */
   width(text: string, size: number): number {
     let units = 0;
-    for (const char of text) units += this.font.advance(this.font.glyphOf(char.codePointAt(0) as number));
+    for (const char of text) units += this.font.advance(this.font.glyphOf(char.codePointAt(0) as number) || this.#replacement);
     return (units * size) / this.font.unitsPerEm;
   }
 
@@ -85,13 +90,13 @@ export class FontUse {
     if (gid !== 0 && !this.#textOf.has(gid)) return this.#register(char, gid, gid);
     if (gid === 0 && this.#distinctMissing >= MAX_DISTINCT_MISSING) {
       this.substituted++;
-      this.#substitute ??= this.#register(null, this.#nextCid++, 0);
+      this.#substitute ??= this.#register(null, this.#nextCid++, this.#replacement);
       return this.#substitute;
     }
     if (gid === 0) this.#distinctMissing++;
     // At most numGlyphs + MAX_DISTINCT_MISSING + 1 CIDs, plus one per character sharing a glyph:
     // far under 0xFFFF for IBM Plex (about 1 200 glyphs, none shared in its cmap).
-    return this.#register(char, this.#nextCid++, gid);
+    return this.#register(char, this.#nextCid++, gid || this.#replacement);
   }
 
   /** A CID for `char` (null: the substitute, which no character owns). */

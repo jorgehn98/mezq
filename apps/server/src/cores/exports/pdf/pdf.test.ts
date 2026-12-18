@@ -30,6 +30,7 @@ function draw(content: (string | ((style: Style) => Block))[], frame: Frame = FR
   const bytes = writePdf({
     pages: pages.map((p) => p.content),
     fonts: [font],
+    forms: [],
     icc: ICC,
     id: '0123456789abcdef0123456789abcdef',
     title: 'test',
@@ -41,6 +42,19 @@ function draw(content: (string | ((style: Style) => Block))[], frame: Frame = FR
   return { bytes, pages, font };
 }
 const contentOf = (bytes: Uint8Array) => pdfStreams(bytes).map((s) => s.data.toString('latin1')).join('\n');
+
+/**
+ * The glyph each CID the font drew is shown with, read back from the file's CIDToGIDMap stream (two
+ * bytes per CID): PDF/A-2 forbids showing .notdef, GID 0.
+ */
+function glyphsShown(bytes: Uint8Array, font: FontUse): number[] {
+  const cids = font.cids();
+  const last = Math.max(...cids.map((c) => c.cid));
+  // A stream with no keys of its own and exactly one entry per CID up to the last one drawn.
+  const map = pdfStreams(bytes).find((s) => /^<< {2}\/Filter \/FlateDecode \/Length \d+ >>\n$/.test(s.dict) && s.data.length === 2 * (last + 1));
+  if (!map) throw new Error('no CIDToGIDMap stream');
+  return cids.map((c) => map.data.readUInt16BE(2 * c.cid));
+}
 
 /** The characters QA texts use most (stage E5, «Fuentes y Unicode»), and basic Greek. */
 const QA_CHARACTERS = 'áéíóúüñÁÉÍÓÚÑ¿¡€≤≥µ±°×÷“”‘’«»–—…→';
@@ -56,11 +70,14 @@ describe('the PDF writer', () => {
     expect([font.missing, font.spans]).toEqual([0, 0]);
   });
 
-  it('draws characters without a glyph as .notdef, extracts them exactly, counts them and keeps the string whole in ActualText', async () => {
+  it('draws characters without a glyph with the font’s visible U+FFFD glyph, never .notdef, extracts them exactly, counts them and keeps the string whole in ActualText', async () => {
     const text = 'Lote 漢-1 revisado 😀 por QA';
     const { bytes, font } = draw([text]);
     expect((await pdfText(bytes)).pages.join('')).toContain(text);
     expect([font.missing, font.substituted]).toEqual([2, 0]);
+    const shown = glyphsShown(bytes, font);
+    expect(shown).not.toContain(0);
+    expect(shown.filter((gid) => gid === SANS.glyphOf(0xfffd))).toHaveLength(2);
     expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
   });
 
@@ -81,6 +98,7 @@ describe('the PDF writer', () => {
     const past = String.fromCodePoint(0x4e00 + MAX_DISTINCT_MISSING);
     const { bytes, font } = draw([distinct, `${past} ${distinct.slice(0, 1)} ${past}`]);
     expect([font.missing, font.substituted]).toEqual([MAX_DISTINCT_MISSING + 3, 2]);
+    expect(glyphsShown(bytes, font)).not.toContain(0);
     const text = (await pdfText(bytes)).pages.join('');
     expect(flat(text).replace(/ /g, '')).toBe(`${distinct}\uFFFD${distinct.slice(0, 1)}\uFFFD`);
     expect(contentOf(bytes)).toContain(`/ActualText ${textString(`${past} ${distinct.slice(0, 1)} ${past}`)}`);

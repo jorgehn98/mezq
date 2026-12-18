@@ -10,7 +10,7 @@ import { reportContentSha256 } from '../model.ts';
 import { breakLines, drawLine, layOut, type Block, type Frame, type Line, type Page, type Rgb, type Run, type Style } from '../pdf/layout.ts';
 import { FontUse } from '../pdf/text.ts';
 import { readTrueType, type TrueTypeFont } from '../pdf/truetype.ts';
-import { WORDMARK_BOX, wordmark } from '../pdf/wordmark.ts';
+import { placeWordmark, WORDMARK_BOX, WORDMARK_FORM } from '../pdf/wordmark.ts';
 import { A4, writePdf } from '../pdf/writer.ts';
 import { en } from './i18n/en.ts';
 import { es, type ReportCatalog } from './i18n/es.ts';
@@ -33,7 +33,7 @@ export type RenderedReport = {
   bytes: Uint8Array;
   fileSha256: string;
   contentSha256: string;
-  /** Characters drawn as .notdef because IBM Plex has no glyph for them. */
+  /** Characters IBM Plex has no glyph for, drawn with its U+FFFD replacement glyph. */
   missingGlyphs: number;
   pages: number;
 };
@@ -139,6 +139,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   const bytes = writePdf({
     pages: pages.map((page) => page.content),
     fonts,
+    forms: [WORDMARK_FORM],
     icc,
     id: contentSha256.slice(0, 32),
     title,
@@ -491,7 +492,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   const running = `${BRAND} · ${t.title} · ${model.case.reference}`;
   const pages = layOut(blocks, frame, (page, number, count) => {
     const logo = number === 1 ? HEADER.firstLogo : HEADER.logo;
-    page.graphics(wordmark(MARGIN, HEADER.top, logo, A4.height), 'header');
+    page.graphics(placeWordmark(MARGIN, HEADER.top, logo, A4.height), 'header');
     const baseline = HEADER.top + (logo * WORDMARK_BOX.ascent) / WORDMARK_BOX.height;
     page.text(A4.width - MARGIN - S.running.font.width(running, S.running.size), baseline, running, S.running, 'header');
     noticeLines.forEach((line, i) => drawLine(page, line, MARGIN, HEADER.top + logo + 6 + i * HEADER.noticeLeading, 'header'));

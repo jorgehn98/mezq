@@ -19,16 +19,18 @@ export type PdfDocument = {
   pages: string[];
   /** The fonts, in a fixed order; only the ones used are embedded. */
   fonts: FontUse[];
+  /** Form XObjects every page may show by name (`/Wm Do`): drawn once, reused on each page. */
+  forms: { name: string; bbox: readonly [number, number, number, number]; content: string }[];
   /** The sRGB profile of the OutputIntent. */
   icc: Uint8Array;
   /** 32 hex digits: both entries of /ID. */
   id: string;
 } & XmpFields;
 
-/** A number as PDF writes it: at most three decimals, no exponent, no trailing zeros, never -0. */
-export const num = (n: number): string => {
+/** A number as PDF writes it: at most `digits` decimals (three by default), no exponent, no trailing zeros, never -0. */
+export const num = (n: number, digits = 3): string => {
   if (!Number.isFinite(n)) throw new Error('pdf: a number that is not finite');
-  const fixed = n.toFixed(3).replace(/\.?0+$/, '');
+  const fixed = n.toFixed(digits).replace(/\.?0+$/, '');
   return fixed === '-0' ? '0' : fixed;
 };
 
@@ -60,7 +62,8 @@ export function writePdf(doc: PdfDocument): Uint8Array {
   const fontObjects = fonts.map((f) => 5 + (f.remapped ? 1 : 0));
   const firstFont = FIXED + 1;
   const fontRefs = fonts.map((_, i) => firstFont + fontObjects.slice(0, i).reduce((n, k) => n + k, 0));
-  const firstPage = firstFont + fontObjects.reduce((n, k) => n + k, 0);
+  const firstForm = firstFont + fontObjects.reduce((n, k) => n + k, 0);
+  const firstPage = firstForm + doc.forms.length;
   const pageRef = (i: number) => firstPage + 2 * i;
 
   // 1 to 6: catalog, pages, metadata, output intent, its profile, info.
@@ -72,8 +75,10 @@ export function writePdf(doc: PdfDocument): Uint8Array {
   add(`<< /Title ${textString(doc.title)} /Producer ${textString(doc.producer)} /CreationDate ${pdfDate(doc.createdAt)} /ModDate ${pdfDate(doc.createdAt)} >>`);
 
   fonts.forEach((f, i) => writeFont(f, fontRefs[i] as number, add, stream));
+  for (const form of doc.forms) add(stream(`/Type /XObject /Subtype /Form /BBox [${form.bbox.map((n) => num(n)).join(' ')}]`, Buffer.from(form.content, 'latin1')));
 
-  const resources = `<< /Font << ${fonts.map((f, i) => `/${f.resource} ${fontRefs[i]} 0 R`).join(' ')} >> >>`;
+  const xobjects = doc.forms.length ? ` /XObject << ${doc.forms.map((form, i) => `/${form.name} ${firstForm + i} 0 R`).join(' ')} >>` : '';
+  const resources = `<< /Font << ${fonts.map((f, i) => `/${f.resource} ${fontRefs[i]} 0 R`).join(' ')} >>${xobjects} >>`;
   doc.pages.forEach((content, i) => {
     add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(A4.width)} ${num(A4.height)}] /Resources ${resources} /Contents ${pageRef(i) + 1} 0 R >>`);
     add(stream('', Buffer.from(content, 'latin1')));
