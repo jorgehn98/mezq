@@ -6,6 +6,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { now } from '../../kernel/clock.ts';
 import { withTenant } from '../../kernel/tenant.ts';
+import { urls } from '../../kernel/testing/db.ts';
 import { PROFILES, profileHash } from '../ai/index.ts';
 import { beginEvaluation, endEvaluation } from '../cases/index.ts';
 import { currentSops } from '../documents/index.ts';
@@ -312,3 +313,44 @@ export async function seedEvaluation(
     await pool.end();
   }
 }
+
+/** Runs `statements` as the owner in one transaction. */
+async function asOwner(statements: [string, unknown[]][]): Promise<void> {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  try {
+    await client.query('begin');
+    for (const [text, values] of statements) await client.query(text, values);
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * A failed rerun of a seeded evaluation asked for by `requestedBy`, written as the owner: the rerun
+ * command needs the model, and the tests above this core only need who asked for it (REV-D5).
+ */
+export const addFailedRerun = (evaluationId: string, requestedBy: string) =>
+  asOwner([
+    [
+      `insert into evaluations.runs (id, organization_id, evaluation_id, number, state, idempotency_key, reason, requested_by, job_id, ai_request_id,
+         profile_id, profile_hash, prompt_version, prompt_sha256, output_schema_version, output_schema_sha256, finished_at, error_code)
+       select gen_random_uuid(), r.organization_id, r.evaluation_id, (select max(number) + 1 from evaluations.runs where evaluation_id = $1), 'failed',
+         'seed-rerun-' || gen_random_uuid(), 'Seeded rerun for the tests', $2, gen_random_uuid(), gen_random_uuid(),
+         r.profile_id, r.profile_hash, r.prompt_version, r.prompt_sha256, r.output_schema_version, r.output_schema_sha256, now(), 'unavailable'
+       from evaluations.runs r where r.evaluation_id = $1 and r.number = 1`,
+      [evaluationId, requestedBy],
+    ],
+  ]);
+
+/** Changes a stored passage's clear content behind its trigger, keeping its hash, as a tampering would. */
+export const tamperPassageContent = (passageId: string, content: string) =>
+  asOwner([
+    ['alter table evaluations.passages disable trigger passages_immutable', []],
+    ['update evaluations.passages set content = $2 where id = $1', [passageId, content]],
+    ['alter table evaluations.passages enable trigger passages_immutable', []],
+  ]);

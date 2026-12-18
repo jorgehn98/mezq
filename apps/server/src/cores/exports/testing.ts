@@ -95,7 +95,7 @@ export const manifest: EvaluationManifest = {
   caseId: CASE,
   revisionId: REVISION,
   revisionSha256: h('a'),
-  ruleset: { version: '1.0.0', sha256: h('b') },
+  ruleset: { runId: RULE_RUN, version: '1.0.0', sha256: h('b') },
   snapshot: {
     sha256: h('c'),
     frozenAt: '2026-12-18T10:00:00.000Z',

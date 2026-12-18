@@ -6,6 +6,7 @@ export {
   evaluationDetail,
   evaluationForReview,
   evaluationManifest,
+  evaluationRequesters,
   listEvaluations,
   MAX_RESERVATION_MICRO_USD,
   PASSAGE_PAGE_MAX,

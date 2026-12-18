@@ -17,9 +17,9 @@ import {
   type FindingSeverity,
   type QuoteMatch,
 } from './evaluations.ts';
-import type { Locale } from './locale.ts';
+import { LOCALES, type Locale } from './locale.ts';
 import { ROLES, type Role } from './orgs.ts';
-import type { SignatureMeaningCode } from './signatures.ts';
+import { SIGNATURE_MEANING_CODES, type SignatureMeaningCode } from './signatures.ts';
 
 // Contracts of the reviews core (decision 0017, docs/decisions/reviews.md): the AI-assisted QA
 // review of an evaluated revision, its decisions, manual findings, submissions, returns and the two
@@ -95,6 +95,8 @@ export const REVIEW_ERROR_CODES = [
   'same_person',
   'not_submitted',
   'already_submitted',
+  /** The signature's meaning, its version, its language or the declaration's version is not the current one for this signer: show it again. */
+  'meaning_changed',
   'reason_required',
   'invalid_credentials',
   'too_many_attempts',
@@ -197,13 +199,27 @@ export type ManualFindingRequest = z.infer<typeof manualFindingRequest>;
 
 /**
  * Submit (the reviewer's signature) or approve (the approver's), the same body: the record hash the
- * dialog showed, the password and the TOTP code. The signer is the session's user, never the body's.
+ * dialog showed, the meaning it showed (code, version and language) and the declaration's version,
+ * the password and the TOTP code. The server fills the stored text from that meaning and refuses
+ * one that is no longer the current one for this signature and signer (`meaning_changed`, REV-D6).
+ * The signer is the session's user, never the body's.
  */
-export const signRequest = z.strictObject({ expectedRecordSha256: sha256, password: anyPassword, code: totpCode });
+export const signRequest = z.strictObject({
+  expectedRecordSha256: sha256,
+  meaningCode: z.enum(SIGNATURE_MEANING_CODES),
+  meaningVersion: z.int().min(1),
+  meaningLocale: z.enum(LOCALES),
+  declarationVersion: z.int().min(1),
+  password: anyPassword,
+  code: totpCode,
+});
 export type SignRequest = z.infer<typeof signRequest>;
 
-/** The approver gives a submission back to the reviewer, with an audited reason. */
-export const returnRequest = z.strictObject({ reason: reasonText });
+/**
+ * The approver gives a submission back to the reviewer, with an audited reason: the submission the
+ * page showed (`expectedSubmissionId`), so a page left open on an earlier cycle returns nothing (`stale`).
+ */
+export const returnRequest = z.strictObject({ expectedSubmissionId: uuid, reason: reasonText });
 export type ReturnRequest = z.infer<typeof returnRequest>;
 
 // ----- The canonical record, mezq.review-record.v1 (REV-D4) -----
@@ -435,6 +451,8 @@ export type ReviewView = {
   updatedAt: string;
   /** The current decision of each decided target. */
   decisions: DecisionView[];
+  /** Every decision of the QA review, superseded ones included, oldest first: each target's history. */
+  decisionHistory: DecisionView[];
   manualFindings: ManualFindingView[];
   submissions: SubmissionView[];
   /** Targets to decide: every finding of the reviewed run and every proposal that kept a value. */
@@ -445,4 +463,25 @@ export type ReviewView = {
    */
   recordSha256: string | null;
   permissions: ReviewPermissions;
+  /**
+   * Why a permission is denied, as the command would answer now (`forbidden`, `superseded`,
+   * `undecided`, `approver_required`, `same_person`…): one code for each false permission.
+   */
+  refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;
+};
+
+/**
+ * One cycle of a case's QA reviews, as the history lists them (`listReviews`), oldest first. An
+ * approved one whose revision is no longer the case's head (it was reopened) is `historic`.
+ */
+export type ReviewSummary = {
+  id: string;
+  revisionId: string;
+  revisionNumber: number;
+  evaluationId: string;
+  state: ReviewViewState;
+  historic: boolean;
+  openedAt: string;
+  updatedAt: string;
+  submissions: SubmissionView[];
 };

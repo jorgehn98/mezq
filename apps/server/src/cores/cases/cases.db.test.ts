@@ -1080,11 +1080,23 @@ describe('the approval states (E5, CAS-D12)', () => {
       // Evaluated: an editor may evaluate and reopen; nobody else may.
       expect([access?.editsAs !== null, access?.editsAs !== null]).toEqual([allowed?.evaluate, allowed?.reopen]);
     }
-    // With `lock`, the case's row is held until the caller's transaction ends.
+    // With `lock`, the case's row and the user's membership are held until the caller's transaction ends.
     await withTenant(app, w.org, w.ids.both, async (trx) => {
       expect(await reviewAccess(trx, w.org, c.caseId, w.ids.both, { lock: true })).toMatchObject({ editsAs: 'qa_reviewer' });
       await expect(ownerQuery('select id from cases.cases where id = $1 for update nowait', [c.caseId])).rejects.toMatchObject({ code: '55P03' });
+      expect(await tryDeactivateMember(w.org, w.ids.both, 300)).toBe(false);
     });
+    // Without it nothing is held, so it also runs in a read-only snapshot (REV-D6).
+    await withTenant(
+      app,
+      w.org,
+      w.ids.both,
+      async (trx) => {
+        expect(await reviewAccess(trx, w.org, c.caseId, w.ids.both, { lock: false })).toMatchObject({ editsAs: 'qa_reviewer', roles: expect.arrayContaining(['qa_reviewer']) as string[] });
+        expect(await tryDeactivateMember(w.org, w.ids.both, 300)).toBe(true);
+      },
+      { snapshot: true },
+    );
     const elsewhere = await world();
     expect(await withTenant(app, elsewhere.org, elsewhere.ids.reviewer, (trx) => reviewAccess(trx, elsewhere.org, c.caseId, elsewhere.ids.reviewer, { lock: false }))).toBeUndefined();
   });

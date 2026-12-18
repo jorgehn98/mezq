@@ -392,7 +392,8 @@ export type EvaluationManifest = {
   caseId: string;
   revisionId: string;
   revisionSha256: string;
-  ruleset: { version: string | null; sha256: string | null };
+  /** The rule run of the submission it evaluated (EVL-D8), by id: E5 rebuilds a record with this one, never the revision's latest (REV-D4). */
+  ruleset: { runId: string | null; version: string | null; sha256: string | null };
   snapshot: {
     sha256: string;
     frozenAt: string;

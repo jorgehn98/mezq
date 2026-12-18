@@ -9,6 +9,7 @@ import { createDocuments } from './cores/documents/index.ts';
 import { createEvaluations } from './cores/evaluations/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
+import { createReviews } from './cores/reviews/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { jobHandlers } from './http/jobs.ts';
 import { drainHttp } from './http/lifecycle.ts';
@@ -117,6 +118,10 @@ const cases = pool && documents ? createCases({ pool }) : undefined;
 // (the history, a result) and every request or rerun answers ai_unavailable (T23); no worker runs them.
 const evaluations = pool && cases ? createEvaluations({ pool, ai: embedder }) : undefined;
 if (!evaluations?.aiAvailable) console.warn('OPENROUTER_API_KEY or the library not set: evaluations cannot run');
+// QA reviews (decision 0017) review the evaluations and sign with identity's re-authentication. Its
+// routes arrive with T30; the notice it queues on approval (reviews.approved) waits for exports (T29).
+const reviews = pool && evaluations && identity ? createReviews({ pool, identity }) : undefined;
+if (!reviews) console.warn('the evaluations or the login are off: QA reviews are off');
 // The organizations' terms to pseudonymize (AI-D8), read and replaced by their administration.
 const terms = pool ? organizationPseudonymTerms(pool) : undefined;
 

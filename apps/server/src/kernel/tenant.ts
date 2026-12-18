@@ -31,16 +31,22 @@ export function withUser<DB, T>(db: Kysely<DB>, userId: string, fn: (trx: Transa
  * `set_config(..., true)` makes both values transaction-local, so they are cleared on commit or
  * rollback and never reach the next user of a pooled connection (verified through the
  * transaction-mode pooler). Without this wrapper the settings are empty and policies return no rows.
+ *
+ * With `snapshot`, the transaction is REPEATABLE READ and read only: every statement sees the same
+ * snapshot, taken at the first one, so a read made of several statements never mixes what a
+ * concurrent command committed in between (REV-D6). It cannot write or take row locks (`for share`).
  */
 export function withTenant<DB, T>(
   db: Kysely<DB>,
   organizationId: string,
   userId: string | null,
   fn: (trx: Transaction<DB>) => Promise<T>,
+  options: { snapshot?: boolean } = {},
 ): Promise<T> {
   assertUuid(organizationId, 'organizationId');
   if (userId !== null) assertUuid(userId, 'userId');
-  return db.transaction().execute(async (trx) => {
+  const builder = options.snapshot ? db.transaction().setIsolationLevel('repeatable read').setAccessMode('read only') : db.transaction();
+  return builder.execute(async (trx) => {
     await sql`select set_config('app.org_id', ${organizationId}, true), set_config('app.user_id', ${userId ?? ''}, true)`.execute(
       trx,
     );

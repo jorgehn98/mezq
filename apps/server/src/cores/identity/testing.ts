@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'kysely';
 import pg from 'pg';
@@ -6,6 +6,8 @@ import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { accountKey, ipGuardKey } from './guards.ts';
+import type { Identity } from './identity.ts';
+import type { Locale } from './mail.ts';
 
 // Helpers for the identity tests (here and in the http composition): TOTP codes, and direct access
 // to identity's tables as the owner, to move time forward or read state the channels do not expose.
@@ -45,6 +47,28 @@ export function totpCodes(secret: string): () => Promise<string> {
   };
 }
 
+/**
+ * A real account of the local Supabase Auth with TOTP enrolled and an active session, made through
+ * the core as an accepted invitation and a first login would, for the tests of the cores above it
+ * that re-authenticate someone (E5's signatures). `code()` yields fresh codes; the enrollment spent
+ * the first one.
+ */
+export async function enrolledAccount(identity: Identity, options: { displayName?: string; locale?: Locale } = {}) {
+  const ctx = { ip: null, requestId: null };
+  const email = `t-${randomUUID()}@example.test`;
+  const password = 'una frase de paso larga 1';
+  const created = await identity.provisionUser({ email, password, displayName: options.displayName ?? 'Ana Prueba', locale: options.locale ?? 'es' }, ctx);
+  if (!created.ok) throw new Error(`provisioning failed: ${created.error}`);
+  const login = await identity.login(email, password, ctx, { mailboxProven: true });
+  if (!login.ok || login.state !== 'mfa_enroll') throw new Error('unexpected login answer');
+  const enrollment = await identity.enrollTotp(login.token, ctx);
+  if (!enrollment || enrollment === 'mailbox_proof_required') throw new Error('unexpected enrollment answer');
+  const code = totpCodes(enrollment.secret);
+  const verified = await identity.verifyTotp(login.token, await code(), ctx);
+  if (!verified?.ok || verified.state !== 'active') throw new Error('unexpected verification answer');
+  return { id: created.userId, email, password, code, sessionToken: verified.token };
+}
+
 const owner = () => {
   const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
   return { db: schemaDb<IdentityDB>(pool, 'identity'), end: () => pool.end() };
@@ -69,6 +93,9 @@ export const addAccount = (userId: string, status: 'active' | 'locked' | 'deacti
     await sql`insert into auth.users (id, email, aud, role) values (${userId}::uuid, ${email}, 'authenticated', 'authenticated')`.execute(db);
     await db.insertInto('users').values({ id: userId, email, display_name: 'Test', locale: 'es', status }).execute();
   });
+
+/** Sets an account's interface language, as setLocale would, without its event. */
+export const setAccountLocale = (userId: string, locale: Locale) => asOwner((db) => db.updateTable('users').set({ locale }).where('id', '=', userId).execute());
 
 /** Sets an account's status, as the operator's commands would. */
 export const setAccountStatus = (userId: string, status: 'active' | 'locked' | 'deactivated') =>

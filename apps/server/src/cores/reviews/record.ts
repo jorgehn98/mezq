@@ -158,7 +158,7 @@ export function buildReviewRecord(input: ReviewRecordInput): ReviewRecordV1 {
   if (evaluation.state !== 'completed' || manifest.evaluationId !== evaluation.id || review.evaluationId !== evaluation.id) fail(`evaluation ${evaluation.id} is not the completed evaluation reviewed`);
   if (evaluation.revisionId !== revision.revisionId || manifest.revisionId !== revision.revisionId || ruleRun.revisionId !== revision.revisionId) fail(`revision ${revision.revisionId} is not the evaluated one`);
   if (!run || run.state !== 'completed' || run.runId !== review.runId || run.outputSha256 !== review.outputSha256 || snapshot === null) fail(`run ${review.runId} is not the evaluation's completed run`);
-  if (manifest.ruleset.sha256 !== ruleRun.rulesetSha256 || manifest.ruleset.version !== ruleRun.rulesetVersion) fail(`rule run ${ruleRun.id} is not the ruleset evaluation ${evaluation.id} ran with`);
+  if (manifest.ruleset.runId !== ruleRun.id || manifest.ruleset.sha256 !== ruleRun.rulesetSha256 || manifest.ruleset.version !== ruleRun.rulesetVersion) fail(`rule run ${ruleRun.id} is not the ruleset evaluation ${evaluation.id} ran with`);
   if ((input.submissionNumber === 1) !== (input.previousRecordSha256 === null)) fail(`submission ${input.submissionNumber} does not chain the previous one`);
   const completed = run as NonNullable<typeof run>;
   const frozen = snapshot as NonNullable<typeof snapshot>;
