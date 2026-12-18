@@ -2,6 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { IsolateError, runInProcess, runIsolated, type ProcessLimits } from './isolate.ts';
 
+// Most tests start a worker or a child process (Node and its permission model, a gigabyte of
+// allocations for the memory ceiling): fast here, several times slower on CI's runner. 30 s, not 5.
+vi.setConfig({ testTimeout: 30_000 });
+
 const tasks = new URL('./testing/isolate-tasks.ts', import.meta.url);
 const limits: ProcessLimits = { memoryMb: 32, dataMb: 1024, timeoutMs: 10_000, maxInputBytes: 1024 * 1024, maxOutputBytes: 1024 * 1024 };
 const failure = (promise: Promise<unknown>) =>
