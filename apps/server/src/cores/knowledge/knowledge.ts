@@ -255,8 +255,9 @@ export interface SearchRequest {
  * its vectors are compared exactly, all of them, and full text reaches its chunks through the
  * organization index and matches them there: under its row level security `@@`, which is not
  * leakproof, cannot drive a GIN index. The corpus' tables, which every scope reads with nothing to
- * check first, match full text through their GIN index and order vectors through their HNSW index,
- * with an iterative scan so filters do not starve the candidates.
+ * check first, match full text through their GIN index; their vectors go through the HNSW index, with
+ * an iterative scan so filters do not starve the candidates, unless the planner finds an exact scan
+ * cheaper (a selective release filter; measured in KNW-D5).
  */
 export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): Promise<SearchHit[]> {
   const limit = request.limit ?? 10;
