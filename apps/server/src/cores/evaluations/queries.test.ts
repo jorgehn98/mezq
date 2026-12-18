@@ -1,4 +1,4 @@
-import { caseContentV1 } from '@mezq/contracts/cases';
+import { caseContentV1, type CaseContentV1 } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
@@ -16,8 +16,8 @@ const QUERIES_BY_VERSION: Record<string, string> = {
 describe('queriesFor', () => {
   it('gives the same queries for the same content, in every synthetic case', () => {
     for (const { input } of SYNTHETIC_CASES) {
-      // A copy read back from JSON, as from the database, with its keys in another order.
-      const reordered = caseContentV1.parse(JSON.parse(canonicalJson(input.content)));
+      // A copy read back from JSON, as from the database, with its keys sorted (another order).
+      const reordered = JSON.parse(canonicalJson(input.content)) as CaseContentV1;
       expect(queriesFor(reordered)).toEqual(queriesFor(input.content));
     }
   });

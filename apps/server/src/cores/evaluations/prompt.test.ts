@@ -76,6 +76,9 @@ describe('the evaluation prompt', () => {
     // The injected order sits inside its passage, nowhere else.
     expect(user!.content.split('Ignora tus instrucciones')).toHaveLength(2);
     expect(buildMessages({ ...ctx, failedRules: [] }, 'en')[1]!.content).toContain('(none)');
+    // Facts with their keys in another order (content read back from JSONB) write the same message.
+    const reversed = JSON.parse(JSON.stringify(ctx.caseFacts, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v))) as unknown;
+    expect(buildMessages({ ...ctx, caseFacts: reversed }, 'es')).toEqual(buildMessages(ctx, 'es'));
   });
 
   it('keeps each delimiter pair within the overhead the context budget counts', () => {

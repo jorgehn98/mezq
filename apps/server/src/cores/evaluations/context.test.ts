@@ -1,5 +1,6 @@
 import { caseContentV1, ruleResult } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
+import { canonicalJson } from '../../kernel/hash.ts';
 import { identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
@@ -187,6 +188,10 @@ describe('buildContext', () => {
     });
     const view = (ctx: typeof one) => ctx.passages.map((p) => [p.handle, p.chunkId ?? p.path]);
     expect(view(two)).toEqual(view(one));
+    // The content's keys in another order (read back from JSONB) change nothing either.
+    const sorted = build({ content: JSON.parse(canonicalJson(content)) as typeof content, documents: [a, b, c], sopHits: sop });
+    expect(view(sorted)).toEqual(view(one));
+    expect(canonicalJson(sorted.caseFacts)).toBe(canonicalJson(one.caseFacts));
     // Evidence from smallest to largest is the fill order; handles go by kind, source and ordinal.
     expect(one.passages.filter((p) => p.kind === 'sop').map((p) => [p.sourceId, p.ordinal])).toEqual([[uuid(7), 1], [uuid(7), 2], [uuid(8), 0]]);
   });

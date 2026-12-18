@@ -128,7 +128,7 @@ function ruleLine(r: Context['failedRules'][number]): string {
 export function buildMessages(context: Context, language: Locale): Message[] {
   const t = TEMPLATES[language];
   const user = fill(t.user, {
-    facts: JSON.stringify(context.caseFacts),
+    facts: canonicalJson(context.caseFacts),
     rules: context.failedRules.length > 0 ? context.failedRules.map(ruleLine).join('\n') : t.none,
     passages: context.passages.map((p) => passageBlock(p, language)).join('\n\n'),
   });

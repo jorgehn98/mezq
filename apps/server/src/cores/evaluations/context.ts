@@ -3,6 +3,7 @@ import type { PassageKind } from '@mezq/contracts/evaluations';
 import type { Pseudonymizer } from '../ai/index.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
+import { canonicalJson } from '../../kernel/hash.ts';
 import { QUERY_DIMENSIONS } from './queries.ts';
 
 /** Tokens are estimated at 4 characters each, as KNW-D4, over the text the model receives (pseudonymized). */
@@ -94,7 +95,8 @@ export type Context = {
   passages: ContextPassage[];
   /**
    * The case's content with each text field replaced by the handle of its passage (`@P003`): the
-   * dates, values and structure the model reads besides the citable text.
+   * dates, values and structure the model reads besides the citable text. The prompt writes it in
+   * canonical JSON, so the order of its keys never changes the request.
    */
   caseFacts: unknown;
   failedRules: RuleResult[];
@@ -259,7 +261,7 @@ export function buildContext(input: ContextInput): ContextResult {
   const failedRules = input.ruleResults.filter((r) => r.outcome === 'failed');
   // The facts' size does not depend on which handles they name: all have the same length.
   const placeholderFacts = factsOf(input.content, new Map([...drafts.values()].map((d) => [d.path as string, 'P000'])));
-  const factsText = input.pseudonymizer.forward(JSON.stringify(placeholderFacts));
+  const factsText = input.pseudonymizer.forward(canonicalJson(placeholderFacts));
   const rulesText = JSON.stringify(failedRules);
   caseTokens += tokensOf(factsText) + tokensOf(rulesText);
   if (caseTokens > CONTEXT_LIMITS.caseTokens) return { ok: false, code: 'case_too_large' };

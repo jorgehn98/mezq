@@ -75,9 +75,11 @@ export function queriesFor(content: CaseContentV1): RetrievalQuery[] {
 
   add('event', 'desviación suceso deviation event', [content.header.title, event.description]);
 
-  const impacts = Object.entries(impact).flatMap(([area, value]) =>
-    value.answer === null && value.notes === null ? [] : [AREA_WORDS[area as keyof typeof AREA_WORDS], value.answer && ANSWER_WORDS[value.answer], value.notes],
-  );
+  // A fixed order, not the object's keys: content read back from JSONB has its keys in another order.
+  const impacts = (Object.keys(AREA_WORDS) as (keyof typeof AREA_WORDS)[]).flatMap((area) => {
+    const { answer, notes } = impact[area];
+    return answer === null && notes === null ? [] : [AREA_WORDS[area], answer && ANSWER_WORDS[answer], notes];
+  });
   add('classification', 'clasificación de la desviación impacto deviation classification impact assessment', [
     classification.proposed && CLASSIFICATION_WORDS[classification.proposed],
     classification.justification,
