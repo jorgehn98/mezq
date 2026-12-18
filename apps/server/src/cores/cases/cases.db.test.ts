@@ -6,8 +6,9 @@ import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { holdHead, streamEvents } from '../audit/testing.ts';
-import { addVersion, setVersionState } from '../documents/testing.ts';
-import { addMember, addOrganization, deactivateMember } from '../organizations/testing.ts';
+import { addVersion, deleteVersion, setVersionState } from '../documents/testing.ts';
+import { addAccount, setAccountStatus } from '../identity/testing.ts';
+import { addMember, addOrganization, deactivateMember, holdMembershipEnd, holdOrganization, tryDeactivateMember } from '../organizations/testing.ts';
 import { beginEvaluation, CaseIntegrityError, createCases, revisionSnapshot, type Actor } from './index.ts';
 import { SYNTHETIC_CASES } from './rules/fixtures.ts';
 import { runRules } from './rules/rules.ts';
@@ -27,15 +28,25 @@ const TITLE = 'Etiqueta con el lote ilegible';
 const draft = (title: string | null = TITLE) => ({ header: { title, language: 'es' } });
 const complete = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content;
 
-/** An organization with a reviewer, an approver, another reviewer, an administrator and an auditor. */
+/**
+ * An organization with a reviewer, an approver, another reviewer, a member who reviews and approves
+ * (`both`), an administrator and an auditor, each with an active account.
+ */
 async function world() {
   const org = await addOrganization();
-  const ids = { reviewer: randomUUID(), approver: randomUUID(), other: randomUUID(), admin: randomUUID(), auditor: randomUUID() };
-  await addMember(org, ids.reviewer, ['qa_reviewer']);
-  await addMember(org, ids.approver, ['qa_approver']);
-  await addMember(org, ids.other, ['qa_reviewer']);
-  await addMember(org, ids.admin, ['org_admin']);
-  await addMember(org, ids.auditor, ['auditor']);
+  const ids = { reviewer: randomUUID(), approver: randomUUID(), other: randomUUID(), both: randomUUID(), admin: randomUUID(), auditor: randomUUID() };
+  const roles: Record<keyof typeof ids, string[]> = {
+    reviewer: ['qa_reviewer'],
+    approver: ['qa_approver'],
+    other: ['qa_reviewer'],
+    both: ['qa_approver', 'qa_reviewer'],
+    admin: ['org_admin'],
+    auditor: ['auditor'],
+  };
+  for (const [name, id] of Object.entries(ids) as [keyof typeof ids, string][]) {
+    await addAccount(id);
+    await addMember(org, id, roles[name]);
+  }
   const as = (userId: string, role = 'qa_reviewer'): Actor => ({ userId, name: 'Test', email: 'test@example.test', role });
   return { org, ids, as, reviewer: as(ids.reviewer) };
 }
@@ -47,16 +58,59 @@ async function newCase(w: Awaited<ReturnType<typeof world>>, input: { content?: 
   return created;
 }
 
+/** Rewrites a revision's content as the tables' owner with its immutability trigger off for that transaction only, as a hand edit of the database would. */
+async function tamper(revisionId: string, contentExpression: string): Promise<void> {
+  const client = await ownerPool.connect();
+  try {
+    await client.query('begin');
+    await client.query('alter table cases.revisions disable trigger revisions_immutable');
+    await client.query(`update cases.revisions set content = ${contentExpression} where id = $1`, [revisionId]);
+    await client.query('alter table cases.revisions enable trigger revisions_immutable');
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 const ownerQuery = <R extends pg.QueryResultRow = Record<string, unknown>>(text: string, values: unknown[] = []) => ownerPool.query<R>(text, values);
 
-/** Waits, a bounded time, until `n` mezq_app connections are waiting for a lock. */
-async function lockWaits(n: number): Promise<void> {
+/**
+ * Waits, a bounded time (5 s), until `n` transactions wait behind the holding backend `pid`, directly
+ * or behind another one that waits for it: only the test's own transactions are counted.
+ */
+async function blockedBy(pid: number, n: number): Promise<void> {
   for (let i = 0; i < 200; i++) {
-    const { rows } = await ownerQuery<{ n: number }>("select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and usename = 'mezq_app'");
+    const { rows } = await ownerQuery<{ n: number }>(
+      `with recursive waiting(pid) as (
+         select a.pid from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid))
+         union
+         select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+       ) select count(*)::int as n from waiting`,
+      [pid],
+    );
     if ((rows[0]?.n ?? 0) >= n) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(`fewer than ${n} connections ever waited`);
+  throw new Error(`fewer than ${n} transactions ever waited behind ${pid}`);
+}
+
+/** Holds a case's row locked, as a concurrent command would, until `end()` commits. */
+async function holdCase(caseId: string) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
+  await client.query('begin');
+  await client.query('select id from cases.cases where id = $1 for update', [caseId]);
+  return {
+    pid,
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
 }
 
 describe('creating a case', () => {
@@ -82,7 +136,7 @@ describe('creating a case', () => {
       content_sha256: first.contentSha256,
       reviewer_user_id: w.ids.reviewer,
       approver_user_id: null,
-      documents: [{ role: 'deviation_report', version_id: report.versionId }],
+      documents: [{ role: 'deviation_report', evidence_kind: null, version_id: report.versionId }],
     });
     expect(JSON.stringify(created)).not.toContain(TITLE);
   });
@@ -110,7 +164,7 @@ describe('creating a case', () => {
     expect(await cases.create(w.reviewer, w.org, { content: draft(), approverUserId: w.ids.other }, ctx)).toBe('invalid_approver');
     const created = await cases.create(w.reviewer, w.org, { content: draft(), approverUserId: w.ids.approver }, ctx);
     if (typeof created === 'string') throw new Error(created);
-    expect((await cases.caseDetail(w.org, w.ids.reviewer, created.caseId))?.approver).toEqual({ userId: w.ids.approver, displayName: null });
+    expect((await cases.caseDetail(w.org, w.ids.reviewer, created.caseId))?.approver).toEqual({ userId: w.ids.approver, displayName: 'Test' });
   });
 });
 
@@ -148,7 +202,7 @@ describe('saving a revision', () => {
       content_sha256: saved.contentSha256,
       state: 'draft',
       changed_fields: ['header.title'],
-      documents_added: [{ role: 'evidence', version_id: evidence.versionId }],
+      documents_added: [{ role: 'evidence', evidence_kind: 'batch_record', version_id: evidence.versionId }],
       documents_removed: [],
     });
     expect(JSON.stringify(event)).not.toContain('Etiqueta');
@@ -161,8 +215,11 @@ describe('saving a revision', () => {
     // while the second one has already started.
     const head = await holdHead(w.org);
     const pending = ['A', 'B'].map((t) => cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft(`Versión ${t}`) }, ctx));
-    await lockWaits(2);
-    await head.end();
+    try {
+      await blockedBy(head.pid, 2);
+    } finally {
+      await head.end();
+    }
     const outcomes = await Promise.all(pending);
     expect(outcomes.filter((o) => o === 'stale')).toHaveLength(1);
     expect(outcomes.filter((o) => typeof o === 'object')).toHaveLength(1);
@@ -205,18 +262,19 @@ describe('revisions are history', () => {
   it('a revision whose stored content no longer gives its hash is never served', async () => {
     const w = await world();
     const c = await newCase(w);
-    const client = await ownerPool.connect();
-    try {
-      await client.query('begin');
-      await client.query('alter table cases.revisions disable trigger revisions_immutable');
-      await client.query(`update cases.revisions set content = jsonb_set(content, '{header,title}', '"Cambiado"') where id = $1`, [c.revisionId]);
-      await client.query('alter table cases.revisions enable trigger revisions_immutable');
-      await client.query('commit');
-    } finally {
-      client.release();
-    }
+    await tamper(c.revisionId, `jsonb_set(content, '{header,title}', '"Cambiado"')`);
     await expect(withTenant(app, w.org, w.ids.reviewer, (trx) => revisionSnapshot(trx, w.org, c.revisionId))).rejects.toThrow(CaseIntegrityError);
     await expect(cases.caseDetail(w.org, w.ids.reviewer, c.caseId)).rejects.toThrow(CaseIntegrityError);
+    await expect(cases.listRevisions(w.org, w.ids.reviewer, c.caseId)).rejects.toThrow(CaseIntegrityError);
+  });
+
+  it('a change the schema would undo (a leading space) is still a change: the hash is checked on the stored row', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await tamper(c.revisionId, `jsonb_set(content, '{header,title}', to_jsonb(' ' || (content #>> '{header,title}')))`);
+    await expect(cases.caseDetail(w.org, w.ids.reviewer, c.caseId)).rejects.toThrow(CaseIntegrityError);
+    await expect(cases.readRevision(w.org, w.ids.reviewer, c.caseId, c.revisionId)).rejects.toThrow(CaseIntegrityError);
+    await expect(cases.listRevisions(w.org, w.ids.reviewer, c.caseId)).rejects.toThrow(CaseIntegrityError);
   });
 });
 
@@ -392,7 +450,7 @@ describe('history and readiness', () => {
     if (typeof saved === 'string') throw new Error(saved);
     const history = await cases.listRevisions(w.org, w.ids.reviewer, c.caseId);
     expect(history?.map((r) => r.number)).toEqual([2, 1]);
-    expect(history?.[0]).toMatchObject({ documentsAdded: [{ role: 'deviation_report', versionId: report.versionId }], documentsRemoved: [] });
+    expect(history?.[0]).toMatchObject({ documentsAdded: [{ role: 'deviation_report', evidenceKind: null, versionId: report.versionId }], documentsRemoved: [] });
     expect(history?.[0]?.changedFields).toContain('event.description');
     expect(history?.[1]).toMatchObject({ changedFields: [], documentsAdded: [] });
     expect((await cases.readRevision(w.org, w.ids.reviewer, c.caseId, c.revisionId))?.content.header.title).toBe(TITLE);
@@ -419,5 +477,239 @@ describe('beginEvaluation (E4)', () => {
     expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
     expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
     expect((await cases.caseDetail(w.org, w.ids.reviewer, c.caseId))?.evaluationInProgress).toBe(true);
+  });
+});
+
+/** A complete case with its deviation report, submitted and ready for evaluation. */
+async function submittedCase(w: Awaited<ReturnType<typeof world>>) {
+  const report = await addVersion(w.org, { state: 'indexed' });
+  const documents = [{ role: 'deviation_report', versionId: report.versionId }];
+  const c = await newCase(w, { content: complete, documents });
+  const outcome = await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx);
+  if (typeof outcome === 'string' || outcome.outcome !== 'submitted') throw new Error('not submitted');
+  return { c, documents, report, outcome };
+}
+
+const retitled = (title: string) => ({ ...complete, header: { ...complete!.header, title } });
+
+describe('a reason for every save once a submission passed', () => {
+  it('also after reopening, and for each save in a row', async () => {
+    const w = await world();
+    const { c, documents } = await submittedCase(w);
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Falta un lote' }, ctx)).toBe('done');
+    const save = (expected: string, title: string, reason?: string) =>
+      cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: expected, content: retitled(title), documents, reason }, ctx);
+    expect(await save(c.revisionId, 'Uno')).toBe('reason_required');
+    const first = await save(c.revisionId, 'Uno', 'Lote añadido');
+    if (typeof first === 'string') throw new Error(first);
+    expect(await save(first.revisionId, 'Dos')).toBe('reason_required');
+    expect(typeof (await save(first.revisionId, 'Dos', 'Título revisado'))).toBe('object');
+  });
+
+  it('not before: a blocked submission does not count', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx);
+    expect(typeof (await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Sin motivo') }, ctx))).toBe('object');
+  });
+});
+
+describe('who approves never authored (CAS-D8)', () => {
+  it('the creator is never the approver', async () => {
+    const w = await world();
+    const created = await cases.create(w.as(w.ids.both), w.org, { content: draft() }, ctx);
+    if (typeof created === 'string') throw new Error(created);
+    const outcome = await cases.reassign(w.as(w.ids.both), w.org, created.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx);
+    expect(outcome).toBe('same_person');
+  });
+
+  it('nor anyone who saved a revision of the case', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.both, approverUserId: null, reason: 'Ayuda' }, ctx);
+    const saved = await cases.saveRevision(w.as(w.ids.both), w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Revisado') }, ctx);
+    expect(typeof saved).toBe('object');
+    const outcome = await cases.reassign(w.as(w.ids.both), w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx);
+    expect(outcome).toBe('same_person');
+  });
+
+  it('and the assigned approver never edits, even as the creator', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx);
+    // A state no command reaches (reassign refuses it), written directly: the edit is still refused.
+    await ownerQuery('update cases.cases set approver_user_id = created_by where id = $1', [c.caseId]);
+    expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Mío') }, ctx)).toBe('forbidden');
+  });
+});
+
+describe('revocation while a write runs', () => {
+  it('a role change in course is waited for: the save then sees the actor is no longer a writer', { timeout: 20_000 }, async () => {
+    const w = await world();
+    const c = await newCase(w);
+    const held = await holdOrganization(w.org, { userId: w.ids.reviewer, roles: ['auditor'] });
+    const pending = cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Tarde') }, ctx);
+    try {
+      await blockedBy(held.pid, 1);
+    } finally {
+      await held.end();
+    }
+    expect(await pending).toBe('forbidden');
+  });
+
+  it('a deactivation in course is waited for: the reassignment then refuses the member', { timeout: 20_000 }, async () => {
+    const w = await world();
+    const c = await newCase(w);
+    const held = await holdMembershipEnd(w.org, w.ids.other);
+    const pending = cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx);
+    try {
+      await blockedBy(held.pid, 1);
+    } finally {
+      await held.end();
+    }
+    expect(await pending).toBe('invalid_reviewer');
+  });
+
+  it('a deactivation that starts while the write runs waits until it commits', { timeout: 20_000 }, async () => {
+    const w = await world();
+    const c = await newCase(w);
+    const head = await holdHead(w.org);
+    const pending = cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('En curso') }, ctx);
+    try {
+      await blockedBy(head.pid, 1);
+      expect(await tryDeactivateMember(w.org, w.ids.reviewer, 300)).toBe(false);
+    } finally {
+      await head.end();
+    }
+    expect(typeof (await pending)).toBe('object');
+  });
+
+  it('a deactivated account neither writes nor is assigned, whatever its membership says', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await setAccountStatus(w.ids.other, 'deactivated');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx)).toBe('invalid_reviewer');
+    await setAccountStatus(w.ids.reviewer, 'deactivated');
+    expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('x') }, ctx)).toBe('forbidden');
+  });
+});
+
+describe('evidence kind', () => {
+  it('a change of kind alone is a new revision whose event and history name the link removed and added', async () => {
+    const w = await world();
+    const evidence = await addVersion(w.org, { state: 'indexed' });
+    const link = (evidenceKind: string) => [{ role: 'evidence', versionId: evidence.versionId, evidenceKind }];
+    const c = await newCase(w, { documents: link('batch_record') });
+    const saved = await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft(), documents: link('laboratory_result') }, ctx);
+    if (typeof saved === 'string') throw new Error(saved);
+    const event = (await streamEvents(w.org)).find((e) => e.action === 'cases.case.revision.saved');
+    expect(event?.new_values).toMatchObject({
+      changed_fields: [],
+      documents_added: [{ role: 'evidence', evidence_kind: 'laboratory_result', version_id: evidence.versionId }],
+      documents_removed: [{ role: 'evidence', evidence_kind: 'batch_record', version_id: evidence.versionId }],
+    });
+    expect((await cases.listRevisions(w.org, w.ids.reviewer, c.caseId))?.[0]).toMatchObject({
+      documentsAdded: [{ role: 'evidence', evidenceKind: 'laboratory_result', versionId: evidence.versionId }],
+      documentsRemoved: [{ role: 'evidence', evidenceKind: 'batch_record', versionId: evidence.versionId }],
+    });
+  });
+});
+
+describe('reads', () => {
+  it('an approver who lost qa_approver shows as nobody', async () => {
+    const w = await world();
+    const created = await cases.create(w.reviewer, w.org, { content: draft(), approverUserId: w.ids.approver }, ctx);
+    if (typeof created === 'string') throw new Error(created);
+    await (await holdOrganization(w.org, { userId: w.ids.approver, roles: ['qa_reviewer'] })).end();
+    expect((await cases.caseDetail(w.org, w.ids.reviewer, created.caseId))?.approver).toBeNull();
+  });
+
+  it('a cursor whose id is not a UUID is invalid', async () => {
+    const w = await world();
+    expect(await cases.listCases(w.org, w.ids.reviewer, {}, { cursor: `1.${'-'.repeat(36)}` })).toBe('invalid');
+  });
+
+  it('a linked version that is gone fails the read instead of showing a state', async () => {
+    const w = await world();
+    const report = await addVersion(w.org, { state: 'indexed' });
+    const c = await newCase(w, { documents: [{ role: 'deviation_report', versionId: report.versionId }] });
+    await deleteVersion(report.versionId);
+    await expect(cases.caseDetail(w.org, w.ids.reviewer, c.caseId)).rejects.toThrow(/missing/);
+  });
+});
+
+describe('submission order and concurrency', () => {
+  it('a stale head is reported before the case being already submitted', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: randomUUID() }, ctx)).toBe('stale');
+  });
+
+  it("the rules' now is taken after the case's lock, not when the transaction began", { timeout: 20_000 }, async () => {
+    const w = await world();
+    const report = await addVersion(w.org, { state: 'indexed' });
+    const c = await newCase(w, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }] });
+    const held = await holdCase(c.caseId);
+    const pending = cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx);
+    let released: Date;
+    try {
+      await blockedBy(held.pid, 1);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      released = (await ownerQuery<{ at: Date }>("select date_trunc('milliseconds', clock_timestamp()) as at")).rows[0]?.at as Date;
+    } finally {
+      await held.end();
+    }
+    const outcome = await pending;
+    if (typeof outcome === 'string') throw new Error(outcome);
+    expect(new Date(outcome.ruleRun.submittedAt).getTime()).toBeGreaterThanOrEqual(released.getTime());
+  });
+
+  it('two cases created at once get consecutive numbers', { timeout: 20_000 }, async () => {
+    const w = await world();
+    await newCase(w);
+    const head = await holdHead(w.org);
+    const pending = [newCase(w), newCase(w)];
+    try {
+      await blockedBy(head.pid, 2);
+    } finally {
+      await head.end();
+    }
+    expect((await Promise.all(pending)).map((c) => c.reference).sort()).toEqual(['DEV-0002', 'DEV-0003']);
+  });
+
+  it('a save and a submission on the same head run one after the other', { timeout: 20_000 }, async () => {
+    const w = await world();
+    const report = await addVersion(w.org, { state: 'indexed' });
+    const documents = [{ role: 'deviation_report', versionId: report.versionId }];
+    const c = await newCase(w, { content: complete, documents });
+    const head = await holdHead(w.org);
+    const pending = [
+        cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: retitled('Cambio'), documents }, ctx),
+        cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx),
+      ];
+    try {
+      await blockedBy(head.pid, 2);
+    } finally {
+      await head.end();
+    }
+    const [save, submit] = await Promise.all(pending);
+    const detail = await cases.caseDetail(w.org, w.ids.reviewer, c.caseId);
+    if (submit === 'stale') {
+      // The save went first: a new draft head, never submitted.
+      expect(typeof save).toBe('object');
+      expect(detail).toMatchObject({ state: 'draft', head: { number: 2 }, lastRuleRun: null });
+    } else {
+      // The submission went first: the save, without a reason, is refused and the case stays submitted.
+      expect(submit).toMatchObject({ outcome: 'submitted' });
+      expect(save).toBe('reason_required');
+      expect(detail).toMatchObject({ state: 'ready_for_evaluation', head: { number: 1 } });
+    }
+  });
+
+  it('a reassignment is allowed while E4 evaluates: assignment is not content', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    expect(typeof (await withTenant(app, w.org, null, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId)))).toBe('object');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.approver, reason: 'Vacaciones' }, ctx)).toBe('done');
   });
 });

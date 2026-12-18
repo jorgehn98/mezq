@@ -15,7 +15,7 @@ import {
   type RevisionView,
   type RuleRunView,
 } from '@mezq/contracts/cases';
-import { holdsAny, type Page } from '@mezq/contracts/orgs';
+import { holdsAny, type Page, type Role } from '@mezq/contracts/orgs';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type pg from 'pg';
 import type { Cases as CasesTable, DB as CasesDB } from '../../kernel/db/types/cases.ts';
@@ -27,8 +27,8 @@ import { versionsForCase, type CaseVersion } from '../documents/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
 import { actions } from './actions.ts';
-import { latestRuleRun, loadRevision, type StoredRevision, type StoredRuleRun } from './channels.ts';
-import { changedFields, linkChanges, revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
+import { latestRuleRun, loadRevision, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
 export interface CasesOptions {
@@ -72,7 +72,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PAGE = 200;
 const OPEN_STATES: readonly CaseState[] = ['draft', 'ready_for_evaluation'];
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
-const linkKeys = (links: readonly RevisionLink[]): CanonicalJson[] => links.map((l) => ({ role: l.role, version_id: l.versionId }));
+const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
 
 /** A reason given to a command: blank is none (null), anything else must be a valid reason (one line, 1 to 500 characters) or it is invalid. */
 function parseReason(reason: string | null | undefined): { valid: true; reason: string | null } | { valid: false } {
@@ -114,19 +114,43 @@ export function createCases(options: CasesOptions) {
       ? trx.selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId).forUpdate().executeTakeFirst()
       : Promise.resolve(undefined);
 
-  /** Whether the user is an active member holding a writing role (CASE_WRITERS). */
-  const isWriter = async (trx: Trx, organizationId: string, userId: string) => {
-    const roles = await activeMemberRoles(trx, organizationId, userId);
-    return roles !== null && holdsAny(roles, CASE_WRITERS);
+  /** Whether the user's account exists and is not deactivated (identity), whatever their membership says. */
+  const accountActive = async (trx: Trx, userId: string) => {
+    const profile = (await userProfiles(trx, [userId])).get(userId);
+    return profile !== undefined && profile.status !== 'deactivated';
   };
 
-  /** Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1). */
+  /**
+   * The roles a write relies on (CAS-D8): those of an active membership, held share-locked until the
+   * write commits (activeMemberRoles' `hold`), of an account that is not deactivated; null otherwise.
+   */
+  const rolesForWrite = async (trx: Trx, organizationId: string, userId: string): Promise<Role[] | null> => {
+    if (!UUID.test(userId)) return null;
+    const roles = await activeMemberRoles(trx, organizationId, userId, { hold: true });
+    return roles !== null && (await accountActive(trx, userId)) ? roles : null;
+  };
+
+  /** Whether the user may write cases now: an active member with a writing role (CASE_WRITERS). */
+  const isWriter = async (trx: Trx, organizationId: string, userId: string) => holdsAny((await rolesForWrite(trx, organizationId, userId)) ?? [], CASE_WRITERS);
+
+  /**
+   * Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1), and
+   * never for its assigned approver, who must not author what they approve (CAS-D8).
+   */
   const mayEdit = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) =>
-    (row.created_by === userId || row.reviewer_user_id === userId) && (await isWriter(trx, organizationId, userId));
+    (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId && (await isWriter(trx, organizationId, userId));
 
   /** An approver is an active member with the qa_approver role. */
-  const isApprover = async (trx: Trx, organizationId: string, userId: string) =>
-    UUID.test(userId) && ((await activeMemberRoles(trx, organizationId, userId)) ?? []).includes('qa_approver');
+  const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
+
+  /** Whether the user created the case or saved any of its revisions: such a person never approves it (CAS-D8). */
+  const isAuthor = async (trx: Trx, row: CaseRow, userId: string) =>
+    row.created_by === userId ||
+    (await trx.selectFrom('revisions').select('id').where('organization_id', '=', row.organization_id).where('case_id', '=', row.id).where('created_by', '=', userId).limit(1).executeTakeFirst()) !== undefined;
+
+  /** Whether a submission of the case ever passed (any revision): every later save needs a reason (CAS-D8). Read under the case's lock. */
+  const everSubmitted = async (trx: Trx, row: CaseRow) =>
+    (await trx.selectFrom('rule_runs').select('id').where('organization_id', '=', row.organization_id).where('case_id', '=', row.id).where('passed', '=', true).limit(1).executeTakeFirst()) !== undefined;
 
   /** The links of a save, each version checked with documents (this organization's, bytes arrived) and pinned by its SHA-256. */
   async function resolveLinks(trx: Trx, organizationId: string, input: unknown): Promise<RevisionLink[] | 'invalid_documents' | 'document_not_found' | 'document_not_ready'> {
@@ -187,33 +211,43 @@ export function createCases(options: CasesOptions) {
     return links.map((l) => {
       const version = versions.get(l.versionId);
       // documents never deletes a version (DOC-D1): a linked one that is gone is a broken database.
-      if (!version) throw new Error(`linked version ${l.versionId} is missing`);
+      if (!version) throw missingVersion(l.versionId);
       return { role: l.role, documentId: l.documentId, versionId: l.versionId, state: version.state, latestVersionId: version.latestVersionId };
     });
   }
 
   /**
-   * The rules' "now" (CAS-D7): the transaction's instant from the database clock, truncated to
-   * milliseconds, which is what timestamptz(3) stores and `Date` holds, so rules run again on the
-   * stored row give the same input hash.
+   * The rules' "now" (CAS-D7): the database clock when the rules run, after the case's lock was
+   * taken (clock_timestamp(), not the transaction's start), so runs of one case are ordered as they
+   * happened. Truncated to milliseconds, which is what timestamptz(3) stores and `Date` holds, so
+   * rules run again on the stored row give the same input hash.
    */
   const submissionInstant = async (trx: Trx) =>
-    (await sql<{ at: Date }>`select date_trunc('milliseconds', now()) as at`.execute(trx)).rows[0]?.at as Date;
+    (await sql<{ at: Date }>`select date_trunc('milliseconds', clock_timestamp()) as at`.execute(trx)).rows[0]?.at as Date;
 
   // ----- Read helpers -----
 
-  /** Names of the given users, and whether each is still an active member with a writing role: an assignee who is not shows «sin asignar» (CAS-D8). */
+  /**
+   * Names of the given users and the roles each still holds: an assignee who is no longer an active
+   * member with the role of their assignment (a writing role for the reviewer, qa_approver for the
+   * approver), or whose account is deactivated, shows «sin asignar» (CAS-D8). Nothing is locked.
+   */
   async function membersOf(trx: Trx, organizationId: string, ids: readonly (string | null)[]) {
     const unique = [...new Set(ids.filter((id): id is string => id !== null))];
     const profiles = await userProfiles(trx, unique);
-    const active = new Set<string>();
+    const roles = new Map<string, Role[]>();
     for (const id of unique) {
-      const roles = await activeMemberRoles(trx, organizationId, id);
-      if (roles !== null && holdsAny(roles, CASE_WRITERS) && profiles.get(id)?.status !== 'deactivated') active.add(id);
+      const held = await activeMemberRoles(trx, organizationId, id);
+      if (held !== null && profiles.get(id)?.status !== 'deactivated') roles.set(id, held);
     }
+    const shown = (id: string): CaseMember => ({ userId: id, displayName: profiles.get(id)?.displayName ?? null });
     return {
-      person: (id: string): CaseMember => ({ userId: id, displayName: profiles.get(id)?.displayName ?? null }),
-      assignee: (id: string | null): CaseMember | null => (id !== null && active.has(id) ? { userId: id, displayName: profiles.get(id)?.displayName ?? null } : null),
+      person: shown,
+      assignee: (id: string | null, as: 'reviewer' | 'approver'): CaseMember | null => {
+        const held = id === null ? undefined : roles.get(id);
+        if (id === null || held === undefined) return null;
+        return (as === 'reviewer' ? holdsAny(held, CASE_WRITERS) : held.includes('qa_approver')) ? shown(id) : null;
+      },
     };
   }
   type Members = Awaited<ReturnType<typeof membersOf>>;
@@ -224,21 +258,19 @@ export function createCases(options: CasesOptions) {
     title: row.title,
     state: row.state as CaseState,
     evaluationInProgress: row.evaluation_started_at !== null,
-    reviewer: members.assignee(row.reviewer_user_id),
-    approver: members.assignee(row.approver_user_id),
+    reviewer: members.assignee(row.reviewer_user_id, 'reviewer'),
+    approver: members.assignee(row.approver_user_id, 'approver'),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   });
 
-  const linkedView = (l: RevisionLink, version: CaseVersion | undefined): LinkedDocumentView => ({
-    role: l.role,
-    evidenceKind: l.evidenceKind,
-    documentId: l.documentId,
-    versionId: l.versionId,
-    sha256: l.sha256,
-    state: version?.state ?? 'failed',
-    latestVersionId: version?.latestVersionId ?? null,
-  });
+  const missingVersion = (versionId: string) => new Error(`linked version ${versionId} is missing`);
+
+  const linkedView = (l: RevisionLink, version: CaseVersion | undefined): LinkedDocumentView => {
+    // As observe: a linked version that is gone is a broken database, never shown as some state.
+    if (!version) throw missingVersion(l.versionId);
+    return { role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, state: version.state, latestVersionId: version.latestVersionId };
+  };
 
   async function revisionView(trx: Trx, organizationId: string, stored: StoredRevision, members: Members): Promise<RevisionView> {
     const versions = await versionsForCase(trx, organizationId, stored.links.map((l) => l.versionId));
@@ -343,8 +375,7 @@ export function createCases(options: CasesOptions) {
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
-        const submitted = row.state === 'ready_for_evaluation';
-        if (submitted && reason === null) return 'reason_required';
+        if (reason === null && (await everSubmitted(trx, row))) return 'reason_required';
         const links = await resolveLinks(trx, organizationId, input.documents);
         if (typeof links === 'string') return links;
         const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
@@ -374,8 +405,8 @@ export function createCases(options: CasesOptions) {
               content_sha256: hash,
               state: 'draft',
               changed_fields: changedFields(head.content, content.data),
-              documents_added: changes.added.map((l) => ({ role: l.role, version_id: l.versionId })),
-              documents_removed: changes.removed.map((l) => ({ role: l.role, version_id: l.versionId })),
+              documents_added: linkKeys(changes.added),
+              documents_removed: linkKeys(changes.removed),
             },
           },
           reason,
@@ -401,9 +432,10 @@ export function createCases(options: CasesOptions) {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
         if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        // A caller who saw an older head learns that first, whatever happened since.
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.state !== 'draft') return 'already_submitted';
-        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
         const documents = await observe(trx, organizationId, head.links);
         const submittedAt = await submissionInstant(trx);
@@ -507,12 +539,14 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        const roles = (await activeMemberRoles(trx, organizationId, actor.userId)) ?? [];
+        const roles = (await rolesForWrite(trx, organizationId, actor.userId)) ?? [];
         const allowed = roles.includes('qa_approver') || (row.reviewer_user_id === actor.userId && holdsAny(roles, CASE_WRITERS));
         if (!allowed) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (input.reviewerUserId === input.approverUserId) return 'same_person';
         if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
+        // Who created the case or saved any revision of it never approves it.
+        if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && (await isAuthor(trx, row, input.approverUserId))) return 'same_person';
         if (input.reviewerUserId !== row.reviewer_user_id && !(await isWriter(trx, organizationId, input.reviewerUserId))) return 'invalid_reviewer';
         if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && !(await isApprover(trx, organizationId, input.approverUserId))) return 'invalid_approver';
         await trx
@@ -548,7 +582,7 @@ export function createCases(options: CasesOptions) {
       const limit = page.limit ?? 50;
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) return 'invalid';
       const after = page.cursor === undefined ? undefined : /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(page.cursor);
-      if (page.cursor !== undefined && !after) return 'invalid';
+      if (page.cursor !== undefined && !(after && UUID.test(after[2] as string))) return 'invalid';
       return withTenant(db, organizationId, userId, async (trx) => {
         let matching = trx.selectFrom('cases').where('organization_id', '=', organizationId);
         if (filters.state) matching = matching.where('state', '=', filters.state);
@@ -602,18 +636,19 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, userId, async (trx) => {
         const rows = await trx.selectFrom('revisions').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', caseId).orderBy('number').execute();
         if (rows.length === 0) return undefined;
-        const links = await trx
+        const linkRows = await trx
           .selectFrom('revision_documents')
-          .select(['revision_id', 'role', 'document_version_id'])
+          .selectAll()
           .where('organization_id', '=', organizationId)
           .where('revision_id', 'in', rows.map((r) => r.id))
           .execute();
-        const linksOf = (revisionId: string) => links.filter((l) => l.revision_id === revisionId).map((l) => ({ role: l.role as RevisionLink['role'], versionId: l.document_version_id }));
+        // Every revision is verified against its hash before anything about it is shown.
+        const revisions = verifyRevisions(rows, linkRows);
         const members = await membersOf(trx, organizationId, rows.map((r) => r.created_by));
-        return rows
-          .map((r, i): RevisionSummary => {
-            const parent = i === 0 ? undefined : rows[i - 1];
-            const changes = linkChanges(parent ? linksOf(parent.id) : [], linksOf(r.id));
+        return revisions
+          .map(({ row: r, links }, i): RevisionSummary => {
+            const parent = i === 0 ? undefined : revisions[i - 1];
+            const changes = linkChanges(parent?.links ?? [], links);
             return {
               id: r.id,
               number: r.number,
@@ -621,7 +656,7 @@ export function createCases(options: CasesOptions) {
               changeReason: r.change_reason,
               createdAt: r.created_at.toISOString(),
               createdBy: members.person(r.created_by),
-              changedFields: parent ? changedFields(parent.content, r.content) : [],
+              changedFields: parent ? changedFields(parent.row.content, r.content) : [],
               documentsAdded: changes.added,
               documentsRemoved: changes.removed,
             };

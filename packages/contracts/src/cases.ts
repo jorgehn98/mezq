@@ -424,6 +424,7 @@ export type RevisionSummary = {
   createdBy: CaseMember;
   /** Paths of the content fields that differ from the parent (`event.description`, `capa.actions`). */
   changedFields: string[];
-  documentsAdded: { role: CaseDocumentRole; versionId: string }[];
-  documentsRemoved: { role: CaseDocumentRole; versionId: string }[];
+  /** A version whose role or evidence kind changed is removed and added again. */
+  documentsAdded: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
+  documentsRemoved: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
 };

@@ -1,6 +1,6 @@
 import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, type CaseContentV1, type CaseDocumentRole, type EvidenceKind, type RuleResult } from '@mezq/contracts/cases';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
-import type { DB as CasesDB, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
+import type { DB as CasesDB, RevisionDocuments, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
 import type { LinkedVersion } from './rules/rules.ts';
 import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
 
@@ -28,29 +28,41 @@ export interface StoredRevision {
 }
 
 /**
- * A revision with its content parsed by the schema of its version and its links, verified against
- * its hash; undefined when this organization has no such revision.
+ * Verifies stored revisions against their hashes (CAS-D4, CAS-D9) and gives each with its links and
+ * its content parsed by the schema of its version. The hash is recomputed over the content and the
+ * links exactly as stored, never over what the parser returns, which trims and normalizes: a
+ * changed row fails even when the schema would bring it back to the original. Throws
+ * CaseIntegrityError on the first revision that does not match.
  */
+export function verifyRevisions(rows: readonly Selectable<Revisions>[], linkRows: readonly Selectable<RevisionDocuments>[]): StoredRevision[] {
+  return rows.map((row) => {
+    const links = sortedLinks(
+      linkRows
+        .filter((l) => l.revision_id === row.id)
+        .map((l) => ({
+          role: l.role as CaseDocumentRole,
+          evidenceKind: l.evidence_kind as EvidenceKind | null,
+          documentId: l.document_id,
+          versionId: l.document_version_id,
+          sha256: l.version_sha256,
+        })),
+    );
+    if (revisionHash(row.content, links) !== row.content_sha256) throw new CaseIntegrityError(row.id);
+    // v1 is the only schema so far; a v2 adds its parser here and v1 revisions keep this one (CAS-D2).
+    if (row.content_schema_version !== CASE_CONTENT_SCHEMA_VERSION) throw new CaseIntegrityError(row.id);
+    const parsed = caseContentV1.safeParse(row.content);
+    if (!parsed.success) throw new CaseIntegrityError(row.id);
+    return { row, content: parsed.data, links };
+  });
+}
+
+/** A revision of the organization, verified (verifyRevisions); undefined when it has no such revision. */
 export async function loadRevision<DB>(trx: Transaction<DB>, organizationId: string, revisionId: string): Promise<StoredRevision | undefined> {
   const db = casesView(trx);
   const row = await db.selectFrom('revisions').selectAll().where('organization_id', '=', organizationId).where('id', '=', revisionId).executeTakeFirst();
   if (!row) return undefined;
-  // v1 is the only schema so far; a v2 adds its parser here and v1 revisions keep this one (CAS-D2).
-  if (row.content_schema_version !== CASE_CONTENT_SCHEMA_VERSION) throw new CaseIntegrityError(revisionId);
-  const parsed = caseContentV1.safeParse(row.content);
-  if (!parsed.success) throw new CaseIntegrityError(revisionId);
   const linkRows = await db.selectFrom('revision_documents').selectAll().where('organization_id', '=', organizationId).where('revision_id', '=', revisionId).execute();
-  const links = sortedLinks(
-    linkRows.map((l) => ({
-      role: l.role as CaseDocumentRole,
-      evidenceKind: l.evidence_kind as EvidenceKind | null,
-      documentId: l.document_id,
-      versionId: l.document_version_id,
-      sha256: l.version_sha256,
-    })),
-  );
-  if (revisionHash(parsed.data, links) !== row.content_sha256) throw new CaseIntegrityError(revisionId);
-  return { row, content: parsed.data, links };
+  return verifyRevisions([row], linkRows)[0];
 }
 
 /** A stored rule run (CAS-D6): what the rules saw of each linked version, their results and the ruleset. */
@@ -80,7 +92,7 @@ export const ruleRunOf = (r: Selectable<RuleRuns>): StoredRuleRun => ({
   passed: r.passed,
 });
 
-/** The latest stored run of a revision, or of its passed ones only. */
+/** The latest stored run of a revision, or of its passed ones only, by the instant the rules took as now (clock_timestamp() under the case's lock, CAS-D9). */
 export async function latestRuleRun<DB>(trx: Transaction<DB>, organizationId: string, revisionId: string, only: { passed?: true } = {}): Promise<StoredRuleRun | null> {
   let query = casesView(trx).selectFrom('rule_runs').selectAll().where('organization_id', '=', organizationId).where('revision_id', '=', revisionId);
   if (only.passed) query = query.where('passed', '=', true);
