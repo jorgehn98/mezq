@@ -40,6 +40,9 @@ export function versionReason(m: Messages, version: Pick<VersionView, 'state' | 
   return undefined;
 }
 
+/** The colour of a version's reason: an error for a refusal or a failure, a warning for a note on its text. */
+export const reasonTone = (state: VersionState) => (state === 'rejected' || state === 'failed' ? 'text-danger' : 'text-warning');
+
 /** A version's state as a chip, always with its label (DESIGN.md §9). */
 export function VersionBadge({ state }: { state: VersionState }) {
   const m = useMessages().app.documents;

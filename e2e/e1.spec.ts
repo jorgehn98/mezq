@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
@@ -194,8 +195,10 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const { page } = reviewer;
     await acceptAsNewUser(page, people.reviewer.email, people.reviewer.name);
     await expect(page.getByRole('link', { name: t.app.nav.members })).toHaveCount(0);
-    // Review uploads to the library (DOC-D7): a clean file, followed to its state, downloaded; and
-    // EICAR, refused with its reason. The list says where each upload ended.
+    // Review uploads to the library (DOC-D7): a clean file, followed to its state, downloaded; a
+    // scanned PDF, which has no text (requires OCR); and EICAR, refused with its reason. The list says
+    // where each upload ended. This server has no OpenRouter key: the clean file's text is extracted
+    // and its indexing fails visibly, with «Retry» (DOC-D9).
     await page.getByRole('link', { name: t.app.nav.documents }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: t.app.documents.title })).toBeVisible();
     await expect(page.getByRole('heading', { name: t.app.documents.emptyTitle })).toBeVisible();
@@ -203,9 +206,14 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const picker = page.locator('input[type=file]');
     await picker.setInputFiles({ name: 'SOP-QA-012 Gestión de desviaciones.txt', mimeType: 'text/plain', buffer: Buffer.from('SOP-QA-012\nGestión de desviaciones: registro, evaluación del impacto y CAPA.\n') });
     const uploads = page.locator('section', { has: page.getByRole('heading', { name: t.app.documents.uploadsTitle }) });
-    await expect(uploads.getByRole('status').getByText(t.app.documents.states.clean)).toBeVisible({ timeout: 60_000 });
+    await expect(uploads.getByRole('status').getByText(t.app.documents.states.failed)).toBeVisible({ timeout: 60_000 });
     const clean = page.getByRole('row').filter({ hasText: 'SOP-QA-012' });
-    await expect(clean.getByText(t.app.documents.states.clean)).toBeVisible();
+    await expect(clean.getByText(t.app.documents.states.failed)).toBeVisible();
+    await expect(clean.getByText(t.app.documents.failures.indexing_unavailable)).toBeVisible();
+    await picker.setInputFiles({ name: 'Registro escaneado.pdf', mimeType: 'application/pdf', buffer: readFileSync(new URL('../apps/server/src/cores/knowledge/testing/fixtures/scanned.pdf', import.meta.url)) });
+    const scanned = page.getByRole('row').filter({ hasText: 'Registro escaneado.pdf' });
+    await expect(scanned.getByText(t.app.documents.states.requires_ocr)).toBeVisible({ timeout: 60_000 });
+    await expect(scanned.getByText(t.app.documents.notes.requires_ocr)).toBeVisible();
     await picker.setInputFiles({ name: 'eicar.txt', mimeType: 'text/plain', buffer: Buffer.from(EICAR) });
     const rejected = page.getByRole('row').filter({ hasText: 'eicar.txt' });
     await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
@@ -220,6 +228,8 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.locator('#main').getByRole('link', { name: t.app.documents.back }).click();
     await clean.getByRole('link', { name: /SOP-QA-012/ }).click();
     await expect(page.getByText(t.app.documents.sha256, { exact: true })).toBeVisible();
+    await expect(page.getByText(t.app.documents.failures.indexing_unavailable)).toBeVisible();
+    await expect(page.getByRole('button', { name: new RegExp(`^${t.app.documents.retry}`) })).toBeVisible();
     await capture(page, 'document');
     const file = page.waitForEvent('download');
     await page.getByRole('button', { name: `${t.app.documents.download}: SOP-QA-012 Gestión de desviaciones.txt` }).click();

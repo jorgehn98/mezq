@@ -1,5 +1,5 @@
 import { IsolateError, runInProcess, type ProcessLimits } from '../../kernel/isolate.ts';
-import { ExtractionError, type AnchorProfile, type Extraction, type SourceFormat } from './extract/index.ts';
+import { ExtractionError, type AnchorProfile, type Extraction, type SourceFormat } from './extract/text.ts';
 
 const TASK = new URL('./extract-task.ts', import.meta.url);
 

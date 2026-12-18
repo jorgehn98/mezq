@@ -8,7 +8,7 @@ import { useAccountKey } from '../account.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes } from '../format.ts';
 import { runUpload, type UploadItem } from './upload-flow.ts';
-import { versionReason, VersionBadge } from './version-status.tsx';
+import { reasonTone, versionReason, VersionBadge } from './version-status.tsx';
 
 /**
  * The uploads started from a page (DOC-D2): the intent, then the bytes with their progress, which
@@ -110,7 +110,7 @@ export function UploadList({ items, versions, onDismiss }: { items: UploadItem[]
               {(item.status === 'sent' || item.status === 'stopped') && (
                 <div role="status" className="flex flex-wrap items-center gap-2">
                   {version ? <VersionBadge state={version.state} /> : <span>{fill(item.status === 'sent' ? t.sent : t.stopped, { name: item.name })}</span>}
-                  {reason && <span className="text-danger">{reason}</span>}
+                  {reason && version && <span className={reasonTone(version.state)}>{reason}</span>}
                 </div>
               )}
               {item.status === 'cancelled' && <p role="status" className="text-muted-foreground">{t.cancelled}</p>}

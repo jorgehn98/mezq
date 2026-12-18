@@ -17,7 +17,7 @@ import { useOrganization } from './context.ts';
 import { nextPoll, readDocument, type PollMemory } from './library.ts';
 import { PageError } from './page-error.tsx';
 import { UploadButton, UploadList, useUploads } from './uploads.tsx';
-import { versionReason, VersionBadge } from './version-status.tsx';
+import { reasonTone, versionReason, VersionBadge } from './version-status.tsx';
 
 /** `/app/o/:slug/documents/:documentId`: one document and its immutable versions, newest first. */
 export default function DocumentPage() {
@@ -107,7 +107,7 @@ export default function DocumentPage() {
                       )}
                     </span>
                   </div>
-                  {reason && <p className="text-danger">{reason}</p>}
+                  {reason && <p className={reasonTone(version.state)}>{reason}</p>}
                   {quarantined && <p className="text-muted-foreground">{t.quarantine}</p>}
                   <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
                     <dt className="text-xs text-muted-foreground">{t.file}</dt>
