@@ -13,6 +13,7 @@ import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { listDocuments, readDocument } from '../library.ts';
 import { VersionBadge } from '../version-status.tsx';
+import { LoadError } from '../../load-error.tsx';
 import { pickLink, shownVersion, TEXT_STATES, type LinkProblem } from './link-pick.ts';
 
 /** A link as the editor holds it: the contract's link and the document it belongs to. */
@@ -242,18 +243,5 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
         <Button type="submit">{t.add}</Button>
       </DialogFooter>
     </form>
-  );
-}
-
-/** A read that failed, said in place, with a retry (DESIGN.md §9). */
-export function LoadError({ text, onRetry }: { text: string; onRetry: () => void }) {
-  const m = useMessages();
-  return (
-    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
-      <span>{text}</span>
-      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-        {m.app.retry}
-      </Button>
-    </div>
   );
 }

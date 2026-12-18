@@ -204,6 +204,7 @@ export const en: Messages = {
       errorTitle: 'We could not load the data',
       errorText: 'Try again in a few seconds.',
       retry: 'Try again',
+      refreshFailed: 'The organisation could not be updated: what you see may not be the latest.',
     },
     roles: {
       org_admin: 'Administration',

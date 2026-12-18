@@ -203,6 +203,7 @@ export const es = {
       errorTitle: 'No hemos podido cargar los datos',
       errorText: 'Vuelve a intentarlo en unos segundos.',
       retry: 'Reintentar',
+      refreshFailed: 'No se ha podido actualizar la organización: lo que ves puede no ser lo último.',
     },
     roles: {
       org_admin: 'Administración',

@@ -14,11 +14,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { fill, useMessages } from '~/i18n';
 import { cn } from '~/lib/utils';
 import { useAccount, useAccountKey } from '../../account.ts';
-import { api, ApiError, isAccessLost } from '../../api.ts';
+import { api, ApiError } from '../../api.ts';
 import { UnsavedChangesContext } from '../../unsaved.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { useOrganization } from '../context.ts';
-import { LoadError } from './linked-documents.tsx';
+import { LoadError } from '../../load-error.tsx';
 import { PageError } from '../page-error.tsx';
 import { AssignmentFields, useAssignment } from './assignment.tsx';
 import { caseBase, readCase, type CaseContext } from './data.ts';
@@ -62,9 +62,10 @@ export default function CasePage() {
   const clearNotice = useCallback(() => setNotice(undefined), []);
 
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
-  // The first read, and a refusal that withdraws access (401, 403, 404), replace the page and what it
-  // showed; a transient failure of a refresh (network, 5xx) keeps the case, and the editor's draft, on screen.
-  if (!detail.data || isAccessLost(detail.error)) return detail.error ? <PageError error={detail.error} notFound={{ title: t.notFoundTitle, text: t.notFoundText }} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
+  // A refusal that withdraws access (401, 403, 404) drops the case from the cache (query-client.ts):
+  // the page shows why, and a later transient failure shows nothing of it. A transient failure of a
+  // refresh (network, 5xx) keeps the case, and the editor's draft, on screen.
+  if (!detail.data) return detail.error ? <PageError error={detail.error} notFound={{ title: t.notFoundTitle, text: t.notFoundText }} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });

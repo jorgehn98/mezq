@@ -12,7 +12,8 @@ import { formatField } from './content-view.tsx';
 import type { DocumentDetail } from '@mezq/contracts/documents';
 import { listRevisions, readRevision, useCaseContext } from './data.ts';
 import { getAt, pathLabel } from './fields.ts';
-import { LoadError, useLinkedDocuments, versionName } from './linked-documents.tsx';
+import { LoadError } from '../../load-error.tsx';
+import { useLinkedDocuments, versionName } from './linked-documents.tsx';
 
 /**
  * `/app/o/:slug/cases/:caseId/history`: every revision, newest first, with its reason, the fields it
