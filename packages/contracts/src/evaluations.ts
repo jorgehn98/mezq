@@ -155,15 +155,26 @@ export const EVALUATION_OUTPUT_JSON_SCHEMA = {
   },
 } as const;
 
+/**
+ * A string of `min` to `max` characters counted as JSON Schema counts them (`minLength`,
+ * `maxLength`): Unicode code points, not the UTF-16 units of zod's `min` and `max`. An astral
+ * character (`𝔸`, an emoji) is one.
+ */
+const text = (min: number, max: number) =>
+  z.string().refine((s) => {
+    const n = [...s].length;
+    return n >= min && n <= max;
+  }, `${min} to ${max} characters`);
+
 const citation = z.strictObject({
   ref: z.string().regex(PASSAGE_HANDLE),
-  quote: z.string().min(OUTPUT_LIMITS.quoteMin).max(OUTPUT_LIMITS.quoteMax),
+  quote: text(OUTPUT_LIMITS.quoteMin, OUTPUT_LIMITS.quoteMax),
 });
 const claim = z.strictObject({
   id: z.string().regex(CLAIM_ID),
   kind: z.enum(FINDING_KINDS),
   severity: z.enum(FINDING_SEVERITIES),
-  statement: z.string().min(1).max(OUTPUT_LIMITS.statement),
+  statement: text(1, OUTPUT_LIMITS.statement),
   citations: z.array(citation).min(1).max(OUTPUT_LIMITS.citationsPerClaim),
   ruleRef: z.enum(RULE_IDS).nullable(),
 });
@@ -173,8 +184,9 @@ const status = z.enum(SECTION_STATUSES);
 
 /**
  * mezq.evaluation.v1 for `parse` (AI-D5), the same schema as EVALUATION_OUTPUT_JSON_SCHEMA plus the
- * cap on all claims together. It validates only: strings come back exactly as the model wrote them,
- * so a quote is checked against the passage as it was (verification normalizes on its own).
+ * cap on all claims together, lengths in code points as JSON Schema counts them. It validates and
+ * changes nothing. It runs on the answer as the model wrote it, before the gateway restores
+ * pseudonymized terms (EVL-D7): the caps hold for what the model produced, markers included.
  */
 export const evaluationOutputV1 = z
   .strictObject({
@@ -189,7 +201,7 @@ export const evaluationOutputV1 = z
       effectiveness: z.strictObject({ status, claims }),
       recommendation: z.strictObject({ status, proposal: z.enum(PROPOSALS).nullable(), claims }),
     }),
-    questions: z.array(z.string().min(1).max(OUTPUT_LIMITS.question)).max(OUTPUT_LIMITS.questions),
+    questions: z.array(text(1, OUTPUT_LIMITS.question)).max(OUTPUT_LIMITS.questions),
   })
   .refine((output) => OUTPUT_SECTIONS.reduce((n, s) => n + output.sections[s].claims.length, 0) <= OUTPUT_LIMITS.claims, {
     message: `at most ${OUTPUT_LIMITS.claims} claims in all`,
@@ -199,7 +211,11 @@ export type EvaluationOutputV1 = z.infer<typeof evaluationOutputV1>;
 
 // ----- What the web reads (E4 views, E5 decides on them) -----
 
-/** Where a verified quote was found: offsets in the passage's normalized text (verification). */
+/**
+ * Where a verified quote is in its passage: offsets (UTF-16 code units, end excluded) in the
+ * passage's content as stored, in clear, so the web highlights `content.slice(start, end)` as it is.
+ * Null when the restored quote cannot be found in clear (EVL-D5); the citation stays verified.
+ */
 export type QuoteMatch = { start: number; end: number };
 
 /** What a run counted: the model's claims, its verified citations and the claims left without any. */
@@ -239,6 +255,8 @@ export type EvaluationView = {
   contextTruncated: boolean;
   /** Linked document versions that entered only through search. */
   partialDocumentVersionIds: string[];
+  /** Linked document versions that did not fit and none of whose chunks entered. */
+  omittedDocumentVersionIds: string[];
 };
 
 /** A passage a finding cites, with its anchor: a field of the case, a document's chunk or a corpus text. */

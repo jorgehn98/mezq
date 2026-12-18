@@ -94,6 +94,30 @@ describe('mezq.evaluation.v1', () => {
     expect(evaluationOutputV1.safeParse(tooMany).success).toBe(false);
   });
 
+  // Explicit verdicts, as JSON Schema's minLength and maxLength count: code points. zod's own reading
+  // of the JSON Schema counts UTF-16 units, so these do not go through it.
+  const astral = '𝔸'; // one code point, two UTF-16 units
+  it.each([
+    ['a quote of 20 astral characters (40 UTF-16 units)', { citations: [{ ref: 'P001', quote: astral.repeat(20) }] }, true],
+    ['a quote of 19 astral characters (38 UTF-16 units)', { citations: [{ ref: 'P001', quote: astral.repeat(19) }] }, false],
+    ['a quote of 240 astral characters (480 UTF-16 units)', { citations: [{ ref: 'P001', quote: astral.repeat(240) }] }, true],
+    ['a quote of 241 astral characters', { citations: [{ ref: 'P001', quote: astral.repeat(241) }] }, false],
+    ['a quote of 10 emoji and 10 letters', { citations: [{ ref: 'P001', quote: '😀'.repeat(10) + 'a'.repeat(10) }] }, true],
+    ['a statement of 400 astral characters', { statement: astral.repeat(400) }, true],
+    ['a statement of 401 astral characters', { statement: astral.repeat(401) }, false],
+    ['a statement of one astral character', { statement: astral }, true],
+  ])('counts code points: %s', (_name, change, accepted) => {
+    const value = variant((o) => { o.sections.impact!.claims = [claim(4, change)]; });
+    expect(evaluationOutputV1.safeParse(value).success).toBe(accepted);
+  });
+
+  it.each([
+    ['200 astral characters', astral.repeat(200), true],
+    ['201 astral characters', astral.repeat(201), false],
+  ])('counts code points in a question: %s', (_name, question, accepted) => {
+    expect(evaluationOutputV1.safeParse(variant((o) => { o.questions = [question]; })).success).toBe(accepted);
+  });
+
   it('is strict at every level: every object closes its properties and requires all of them', () => {
     const objects: Json[] = [];
     const walk = (node: unknown) => {
