@@ -14,6 +14,12 @@ describe('the V1 manifest', () => {
     }
   });
 
+  it('marks ICH texts as modified and names the EMA edition they come from (CRP-D2)', () => {
+    const ich = V1_SOURCES.filter((s) => s.publisher === 'ich');
+    expect(ich.length).toBeGreaterThan(0);
+    for (const s of ich) expect(s.attribution).toMatch(/© ICH.*modified.*EMA/);
+  });
+
   it('names each source with one title and licence, whatever its versions', () => {
     const byCode = new Map<string, string>();
     for (const s of V1_SOURCES) {

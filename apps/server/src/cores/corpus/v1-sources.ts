@@ -35,7 +35,15 @@ const EUDRALEX = {
   language: 'en',
   url: 'https://health.ec.europa.eu/medicinal-products/eudralex/eudralex-volume-4_en',
 } as const;
-const ICH = { publisher: 'ich', licence: LICENCE_OF.ich, attribution: '© ICH (EU Step 5 edition published by EMA)', anchorProfile: 'ich-decimal', language: 'en' } as const;
+// ICH allows reuse if every modification is marked (CRP-D2): the canonical text Mezq extracts is one
+// (headers out, lines joined), and the EU Step 5 edition carries EMA's own notice.
+const ICH = {
+  publisher: 'ich',
+  licence: LICENCE_OF.ich,
+  attribution: '© ICH. Text extracted and adapted by Mezq (modified) from the EU Step 5 edition published by the European Medicines Agency (© EMA)',
+  anchorProfile: 'ich-decimal',
+  language: 'en',
+} as const;
 const eurlex = (celex: string) => `https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=CELEX:${celex}`;
 const ema = (page: string) => `https://www.ema.europa.eu/en/${page}`;
 

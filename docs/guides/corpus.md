@@ -1,5 +1,7 @@
 # Cargar el corpus regulatorio
 
+> La carga real de las fuentes de V1 y el conjunto completo de preguntas de regresión son una tarea aparte (CRP-D7); esta guía es su punto de partida.
+
 Procedimiento de la operación de plataforma para cargar las fuentes de V1 (y cualquier fuente nueva) en el corpus, construir una release y activarla. Las reglas están en [docs/decisions/corpus.md](../decisions/corpus.md) (CRP-D1 a CRP-D7).
 
 ## Antes de empezar
@@ -24,6 +26,9 @@ Procedimiento de la operación de plataforma para cargar las fuentes de V1 (y cu
    - Una versión final: «Aplica desde» es la fecha de aplicación, no la de publicación; «Aplica hasta», la de su derogación si ya se conoce (2001/83/CE: 2028-12-24).
 4. **Subir PDF**. La versión pasa por cuarentena, antimalware, comprobación estructural, extracción con el perfil de anclas e indexación. Espera a **Indexado**. Si queda **Requiere OCR**, el PDF no tiene capa de texto: busca otra edición con texto (no hay OCR en V1). Si queda con páginas sin texto, revisa si faltan partes que importan.
 5. Repite con las versiones de la misma fuente que hagan falta (por ejemplo, el borrador de 2025 de un capítulo junto a su revisión vigente).
+6. El texto de una versión no se sustituye nunca. Para volver a extraer la misma edición (por ejemplo, tras un cambio del pipeline de extracción), añade una versión con «Nueva revisión» y sube de nuevo el PDF.
+
+La consola recibe un PDF a la vez: si otra subida está en curso, espera a que termine.
 
 ## Preguntas de regresión
 
@@ -46,7 +51,7 @@ Si una pregunta no encuentra su ancla, mira en la consola de la release en qué 
 ## Cambios de fecha
 
 - Si una fecha cambia (una aplicación se adelanta, se conoce una derogación), corrige la versión con **Corregir fechas** y un motivo. La release activa no cambia: se registra un aviso y se crea una release en borrador con los estados de hoy. Revísala, pasa la regresión y actívala.
-- Lo mismo ocurre solo cuando llega una fecha que cambia un estado de la release activa: el job `corpus.date_check` crea la release en borrador ese día. Revisa la consola cuando el aviso aparezca en el registro de la plataforma (`corpus.release.outdated`).
+- Lo mismo ocurre solo cuando llega una fecha (medianoche de Bruselas) que cambia un estado de la release activa: el job `corpus.date_check` crea la release en borrador ese día. La consola lo avisa arriba y marca la release activa como «Desfasada», con enlace a la release en borrador o, si no se pudo crear (dos versiones de una fuente en el mismo estado, pipelines distintos), qué corregir.
 
 ## Detectar actualizaciones
 
