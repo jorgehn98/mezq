@@ -859,8 +859,46 @@
     "exports": {
       "kind": "core",
       "level": 9,
-      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), the hand-written PDF writer, its fonts and ICC profile, the jobs and the download. So far the pure report model (T26) and the hand-written PDF writer with the ES/EN layout (first part of T29); the table, the bucket, the jobs and the download arrive with its second part.",
-      "paths": ["apps/server/src/cores/exports"]
+      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), built once per approval and stored, the hand-written PDF writer with its fonts and ICC profile, the reports and their private bucket exports, the jobs (its handler of reviews.approved, and exports.render, which renders in an isolate) and the hash-verified, audited download. Uses reviews (reviewForReport, REVIEW_APPROVED_JOB), cases (caseHeader, reviewAccess, revisionSnapshot, ruleRun), documents (versionsForCase), evaluations (evaluationForReview, evaluationManifest, listEvaluations), organizations (organizationName), identity (userProfiles), audit (listEvents, record) and the kernel's queue, storage, isolate and verifiedStream through their channels. Commands: retry and openReport; read listReports; jobKinds.",
+      "paths": ["apps/server/src/cores/exports"],
+      "schemas": ["exports"],
+      "grants": {
+        "mezq_app": {
+          "schema exports": ["usage"],
+          "exports.models": ["select", "insert"],
+          "exports.reports": ["select", "insert"],
+          "exports.reports.state": ["update"],
+          "exports.reports.content_sha256": ["update"],
+          "exports.reports.file_sha256": ["update"],
+          "exports.reports.size_bytes": ["update"],
+          "exports.reports.object_key": ["update"],
+          "exports.reports.missing_glyphs": ["update"],
+          "exports.reports.error_code": ["update"],
+          "exports.reports.retries": ["update"],
+          "exports.reports.job_id": ["update"],
+          "exports.reports.ready_at": ["update"]
+        }
+      },
+      "policies": {
+        "exports.models": {
+          "models_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "exports.reports": {
+          "reports_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
     },
     "contracts": {
       "kind": "platform",

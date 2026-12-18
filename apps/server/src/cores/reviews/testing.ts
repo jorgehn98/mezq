@@ -5,6 +5,7 @@ import pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
+import { urls } from '../../kernel/testing/db.ts';
 import { evaluationForReview } from '../evaluations/index.ts';
 import { credentialGeneration } from '../identity/testing.ts';
 import type { Actor, ReviewRefusal } from './actions.ts';
@@ -68,6 +69,29 @@ export async function seedReview(
     const approved = ok(await reviews.approve({ ...as(input.approver), request: { expectedRecordSha256: submitted.recordSha256, ...shownMeaning('approval'), ...SEEDED_SECRETS } }));
     return { reviewId, submissionId: submitted.submissionId, reviewSignatureId: submitted.signatureId, approvalSignatureId: approved.signatureId };
   } finally {
+    await pool.end();
+  }
+}
+/**
+ * Changes one decision of a QA review by hand, as the tables' owner with its immutability trigger
+ * off for that one statement: a broken database, for the tests above reviews that show a record that
+ * no longer verifies is never drawn from (REV-D3, exports' integrity_failed).
+ */
+export async function tamperDecision(reviewId: string): Promise<void> {
+  const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query('alter table reviews.decisions disable trigger decisions_immutable');
+    const changed = await client.query("update reviews.decisions set comment = 'Changed by hand' where id = (select id from reviews.decisions where review_id = $1 order by decided_at, id limit 1)", [reviewId]);
+    if (changed.rowCount !== 1) throw new Error('no decision to change');
+    await client.query('alter table reviews.decisions enable trigger decisions_immutable');
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  } finally {
+    client.release();
     await pool.end();
   }
 }

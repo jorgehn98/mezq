@@ -159,6 +159,12 @@
       "corpus": {
         "public": false,
         "file_size_limit": "50MiB"
+      },
+      // The exports core's private bucket (EXP-D5): the PDF reports of approved QA reviews, at
+      // <orgId>/<reportId>/<file_sha256>.pdf. A report is far below the limit (EXP-D4).
+      "exports": {
+        "public": false,
+        "file_size_limit": "25MiB"
       }
     },
 

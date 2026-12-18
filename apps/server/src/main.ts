@@ -6,6 +6,7 @@ import { createAi, defaultBudgetFromEnv, organizationBudgets, organizationPseudo
 import { createCases } from './cores/cases/index.ts';
 import { createCorpus } from './cores/corpus/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
+import { createExports } from './cores/exports/index.ts';
 import { createEvaluations } from './cores/evaluations/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
@@ -119,9 +120,12 @@ const cases = pool && documents ? createCases({ pool }) : undefined;
 const evaluations = pool && cases ? createEvaluations({ pool, ai: embedder }) : undefined;
 if (!evaluations?.aiAvailable) console.warn('OPENROUTER_API_KEY or the library not set: evaluations cannot run');
 // QA reviews (decision 0017) review the evaluations and sign with identity's re-authentication. Its
-// routes arrive with T30; the notice it queues on approval (reviews.approved) waits for exports (T29).
+// routes arrive with T30.
 const reviews = pool && evaluations && identity ? createReviews({ pool, identity }) : undefined;
 if (!reviews) console.warn('the evaluations or the login are off: QA reviews are off');
+// The PDF reports of approved QA reviews (EXP-D5): the exports core handles the notice reviews queues
+// on approval (reviews.approved) and stores the PDFs in Storage, beside the library. Routes with T30.
+const reports = pool && reviews && documentServices ? createExports({ pool, store: documentServices.store }) : undefined;
 // The organizations' terms to pseudonymize (AI-D8), read and replaced by their administration.
 const terms = pool ? organizationPseudonymTerms(pool) : undefined;
 
@@ -140,7 +144,7 @@ const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, mailer })) : undefined;
+const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, reports, mailer })) : undefined;
 // Evaluations on a lane of their own: a run holds its worker for minutes (AI-D1), and the scans, the
 // extraction and the mail never wait behind it.
 const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
