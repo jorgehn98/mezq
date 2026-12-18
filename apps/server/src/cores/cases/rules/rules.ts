@@ -173,7 +173,8 @@ const CHECKS: Record<RuleId, Check> = {
   capa_present: ({ content: c, documents }) => {
     const proposed = c.classification.proposed;
     if (proposed !== 'major' && proposed !== 'critical') return null;
-    return c.capa.actions.length > 0 || documents.some((d) => d.role === 'capa_plan') ? [] : [{ target: 'capa.actions', params: { classification: proposed } }];
+    const answered = c.capa.actions.length > 0 || c.capa.notApplicable !== null || documents.some((d) => d.role === 'capa_plan');
+    return answered ? [] : [{ target: 'capa.actions', params: { classification: proposed } }];
   },
 
   human_root_cause: ({ content: { investigation: inv } }) => {
@@ -203,6 +204,7 @@ const CHECKS: Record<RuleId, Check> = {
   // market action (recall, EU GMP chapter 8).
   market_action: ({ content: { product } }) => {
     if (product.affected !== 'yes' && product.affected !== 'unknown') return null;
+    if (product.marketActionAssessment !== null) return [];
     return product.batches.flatMap((batch, i) =>
       batch.status === 'released' || batch.status === 'distributed' ? [{ target: `product.batches[${i}]`, params: { status: batch.status } }] : [],
     );

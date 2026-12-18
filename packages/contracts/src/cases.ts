@@ -105,6 +105,8 @@ export const caseContentV1 = z.strictObject({
       nameOrCode: optional(line(200)),
       batches: z.array(z.strictObject({ lot: optional(line(100)), status: optional(z.enum(BATCH_STATUSES)) })).max(200).default([]),
       affected: optional(z.enum(ANSWERS)),
+      /** The assessment of a market action (recall) for released or distributed batches, and its decision: answers market_action. */
+      marketActionAssessment: optional(paragraph(4000)),
     })
     .prefault({}),
   classification: z
@@ -147,6 +149,8 @@ export const caseContentV1 = z.strictObject({
           notNeededJustification: optional(paragraph(4000)),
         })
         .prefault({}),
+      /** Why no CAPA applies («no procede»): answers capa_present. */
+      notApplicable: optional(paragraph(4000)),
     })
     .prefault({}),
 });

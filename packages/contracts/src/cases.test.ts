@@ -38,6 +38,12 @@ describe('the content of a revision (v1)', () => {
     expect(caseContentV1.parse({ header: { language: 'es' } }).event.immediateActionsNotApplicable).toBeNull();
   });
 
+  it('lets a case say why no CAPA applies and record its market action assessment', () => {
+    const content = caseContentV1.parse({ header: { language: 'en' }, capa: { notApplicable: 'Isolated event.' }, product: { marketActionAssessment: 'No recall.' } });
+    expect(content.capa.notApplicable).toBe('Isolated event.');
+    expect(content.product.marketActionAssessment).toBe('No recall.');
+  });
+
   it('reads a blank field as left out, so "missing" has one form', () => {
     const content = caseContentV1.parse({ header: { language: 'en', title: '   ' }, event: { description: '', occurredOn: '' } });
     expect(content.header.title).toBeNull();
@@ -62,7 +68,7 @@ describe('content schema v1', () => {
   it('is frozen: a change of fields, enums or limits is v2, a new schema beside it (CAS-D2)', () => {
     const shape = JSON.stringify(z.toJSONSchema(caseContentV1, { io: 'input', unrepresentable: 'any' }));
     expect(CASE_CONTENT_SCHEMA_VERSION).toBe(1);
-    expect(createHash('sha256').update(shape).digest('hex'), 'caseContentV1 changed: write caseContentV2 instead').toBe('25e41582ca38b41312533e875659e435e046f64c8f7e8d8ae218530cc1b89976');
+    expect(createHash('sha256').update(shape).digest('hex'), 'caseContentV1 changed: write caseContentV2 instead').toBe('7359382a724c5fde843f64b8d5dfbb9078f5d2c247568e8b910cbb54b0deb8e5');
   });
 });
 

@@ -290,6 +290,25 @@ describe('findings that do not block', () => {
     if (expected === 'failed') expect(runRules(inp).results.find((r) => r.ruleId === 'capa_present')).toMatchObject({ target: 'capa.actions', params: { classification: proposed }, severity: 'high', findingType: 'gap' });
   });
 
+  it('capa_present: a justified «no procede» answers for the CAPA', () => {
+    const inp = input((c) => Object.assign(c.capa, { actions: [], notApplicable: 'Isolated event, fully corrected; no recurrence mechanism.' }));
+    expect(outcome(inp, 'capa_present')).toEqual(['passed']);
+  });
+
+  it('market_action: a recorded assessment and decision answers for every batch', () => {
+    const inp = input((c) =>
+      Object.assign(c.product, {
+        affected: 'yes',
+        batches: [
+          { lot: 'A', status: 'released' },
+          { lot: 'B', status: 'distributed' },
+        ],
+        marketActionAssessment: 'Assessed with the QP: no recall, the excursion is within the stability data.',
+      }),
+    );
+    expect(runRules(inp).results.filter((r) => r.ruleId === 'market_action').map((r) => r.outcome)).toEqual(['passed']);
+  });
+
   it.each([
     ['justified', 'major', 'Out of range.', 'passed', []],
     ['without justification', 'minor', null, 'failed', ['classification.justification']],
