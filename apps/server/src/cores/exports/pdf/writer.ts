@@ -64,7 +64,7 @@ export function writePdf(doc: PdfDocument): Uint8Array {
   const pageRef = (i: number) => firstPage + 2 * i;
 
   // 1 to 6: catalog, pages, metadata, output intent, its profile, info.
-  add(`<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R /OutputIntents [4 0 R] /Lang ${textString(doc.language)} >>`);
+  add(`<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R /OutputIntents [4 0 R] /Lang ${textString(doc.language)} /ViewerPreferences << /DisplayDocTitle true >> >>`);
   add(`<< /Type /Pages /Kids [${doc.pages.map((_, i) => `${pageRef(i)} 0 R`).join(' ')}] /Count ${pageCount} >>`);
   add(stream('/Type /Metadata /Subtype /XML', Buffer.from(xmpPacket(doc), 'utf8'), false));
   add('<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile 5 0 R >>');

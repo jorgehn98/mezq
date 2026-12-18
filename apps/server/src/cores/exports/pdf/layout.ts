@@ -5,23 +5,28 @@ import { num, textString } from './writer.ts';
 // fixed columns, a rule) broken into lines by the fonts' advances, then into pages. Words break at
 // spaces; a token wider than its column (a hash, a URL) breaks between characters. Line feeds are
 // kept as line breaks; spaces and tabs between words are written as one space. A paragraph never
-// leaves its first line alone at the foot of a page nor its last line alone at the head of the next,
-// and a block marked `keep` stays with the first lines of the next one. Pages are drawn first; the
-// running header and footer, which need the page count, are drawn on them afterwards.
+// leaves its first line alone at the foot of a page nor its last line alone at the head of the next;
+// a block marked `keep` stays with what follows it, and one marked `whole` keeps all its lines
+// together, so a run of `keep` and `whole` blocks (a quote with its anchor, attribution and note)
+// is never split across pages unless it does not fit on an empty one. Pages are laid out first; the
+// running header and footer, which need the page count, are drawn on them afterwards, but go first
+// and last in each page's content, as pagination artifacts, so the reading order is header, body,
+// footer.
 
 export type Rgb = readonly [number, number, number];
 export type Style = { font: FontUse; size: number; color: Rgb };
 export type Run = { text: string; style: Style };
 
 export type Block =
-  | { kind: 'text'; runs: Run[]; before?: number; keep?: boolean; indent?: number; quote?: boolean }
-  | { kind: 'row'; label: Run[]; value: Run[]; before?: number; keep?: boolean }
+  | { kind: 'text'; runs: Run[]; before?: number; keep?: boolean; whole?: boolean; indent?: number; quote?: boolean }
+  | { kind: 'row'; label: Run[]; value: Run[]; before?: number; keep?: boolean; whole?: boolean }
   | { kind: 'rule'; before?: number; keep?: boolean };
 
 export type Frame = {
   width: number;
   height: number;
-  /** The body's box: from `top` to `bottom`, measured from the top of the page, and from `left` to `right`. */
+  /** The body's box, measured from the top of the page: from `top` (`firstTop` on the first page) to `bottom`, and from `left` to `right`. */
+  firstTop: number;
   top: number;
   bottom: number;
   left: number;
@@ -32,39 +37,46 @@ export type Frame = {
   ruleColor: Rgb;
 };
 
+/** Where on the page something is drawn: the running header and footer are artifacts, outside the body's reading order. */
+export type Part = 'header' | 'body' | 'footer';
+
 const LEADING = 1.4;
 const QUOTE_INDENT = 10;
 
 type Word = { text: string; style: Style; width: number; space: number; newline: boolean };
-type Line = { words: Word[]; height: number };
+export type Line = { words: Word[]; height: number };
 type Item = { height: number; before: number; keep: boolean; draw: (page: Page, top: number) => void };
 
 /** One page's content stream, in PDF operators. Coordinates are taken from the top of the page. */
 export class Page {
-  readonly #ops: string[] = [];
-  readonly #height: number;
+  readonly #parts: Record<Part, string[]> = { header: [], body: [], footer: [] };
+  readonly height: number;
 
   constructor(height: number) {
-    this.#height = height;
+    this.height = height;
   }
 
-  /** `text` in one style with its baseline at `baseline`. */
-  text(x: number, baseline: number, text: string, style: Style): void {
+  /** `text` in one style with its baseline at `baseline`, inside an ActualText span when it needs one (text.ts). */
+  text(x: number, baseline: number, text: string, style: Style, part: Part = 'body'): void {
     const [r, g, b] = style.color;
-    const shown = style.font
-      .encode(text)
-      .map((s) => (s.actualText === null ? `<${s.hex}> Tj` : `/Span << /ActualText ${textString(s.actualText)} >> BDC <${s.hex}> Tj EMC`))
-      .join(' ');
-    this.#ops.push(`BT /${style.font.resource} ${num(style.size)} Tf ${num(r)} ${num(g)} ${num(b)} rg 1 0 0 1 ${num(x)} ${num(this.#height - baseline)} Tm ${shown} ET`);
+    const { hex, actualText } = style.font.encode(text);
+    const shown = actualText === null ? `<${hex}> Tj` : `/Span << /ActualText ${textString(actualText)} >> BDC <${hex}> Tj EMC`;
+    this.#parts[part].push(`BT /${style.font.resource} ${num(style.size)} Tf ${num(r)} ${num(g)} ${num(b)} rg 1 0 0 1 ${num(x)} ${num(this.height - baseline)} Tm ${shown} ET`);
   }
 
-  line(x1: number, y1: number, x2: number, y2: number, width: number, color: Rgb): void {
+  line(x1: number, y1: number, x2: number, y2: number, width: number, color: Rgb, part: Part = 'body'): void {
     const [r, g, b] = color;
-    this.#ops.push(`${num(r)} ${num(g)} ${num(b)} RG ${num(width)} w ${num(x1)} ${num(this.#height - y1)} m ${num(x2)} ${num(this.#height - y2)} l S`);
+    this.#parts[part].push(`${num(r)} ${num(g)} ${num(b)} RG ${num(width)} w ${num(x1)} ${num(this.height - y1)} m ${num(x2)} ${num(this.height - y2)} l S`);
+  }
+
+  /** Operators already in PDF coordinates (a vector drawing), kept apart from the text state with q … Q. */
+  graphics(ops: string, part: Part = 'body'): void {
+    this.#parts[part].push(`q\n${ops}\nQ`);
   }
 
   get content(): string {
-    return this.#ops.join('\n');
+    const artifact = (subtype: string, ops: string[]) => (ops.length ? [`/Artifact << /Type /Pagination /Subtype /${subtype} >> BDC`, ...ops, 'EMC'] : []);
+    return [...artifact('Header', this.#parts.header), ...this.#parts.body, ...artifact('Footer', this.#parts.footer)].join('\n');
   }
 }
 
@@ -92,18 +104,23 @@ function wordsOf(runs: Run[]): Word[] {
   return out;
 }
 
-/** A word wider than `max` cut between characters into pieces that fit. */
+/** A word wider than `max` cut between characters into pieces that fit; each character is measured once. */
 function pieces(word: Word, max: number): Word[] {
   const out: Word[] = [];
   let text = '';
+  let width = 0;
+  const cut = () => out.push({ ...word, text, width, space: out.length ? 0 : word.space, newline: out.length ? true : word.newline });
   for (const char of word.text) {
-    if (text && word.style.font.width(text + char, word.style.size) > max) {
-      out.push({ ...word, text, width: word.style.font.width(text, word.style.size), space: out.length ? 0 : word.space, newline: out.length ? true : word.newline });
+    const advance = word.style.font.width(char, word.style.size);
+    if (text && width + advance > max) {
+      cut();
       text = '';
+      width = 0;
     }
     text += char;
+    width += advance;
   }
-  out.push({ ...word, text, width: word.style.font.width(text, word.style.size), space: out.length ? 0 : word.space, newline: out.length ? true : word.newline });
+  cut();
   return out;
 }
 
@@ -131,8 +148,8 @@ export function breakLines(runs: Run[], max: number): Line[] {
   return lines;
 }
 
-/** A line drawn from `x`: consecutive words of one style go in one string, with their spaces. */
-function drawLine(page: Page, line: Line, x: number, top: number) {
+/** A line drawn from `x` with its top at `top`: consecutive words of one style go in one string, with their spaces. */
+export function drawLine(page: Page, line: Line, x: number, top: number, part: Part = 'body'): void {
   const baseline = top + line.height * 0.72;
   let at = x;
   let start = 0;
@@ -147,13 +164,13 @@ function drawLine(page: Page, line: Line, x: number, top: number) {
       width += w.space + w.width;
       end++;
     }
-    if (text) page.text(at, baseline, text, style);
+    if (text) page.text(at, baseline, text, style, part);
     at += width;
     start = end;
   }
 }
 
-/** A block's lines as items: the first two and the last two lines of a paragraph keep together. */
+/** A block's lines as items: the first two and the last two lines of a paragraph keep together, all of them in a `whole` block. */
 function itemsOf(block: Block, frame: Frame): Item[] {
   const before = block.before ?? 0;
   const width = frame.right - frame.left;
@@ -172,22 +189,31 @@ function itemsOf(block: Block, frame: Frame): Item[] {
       },
     }));
   } else {
+    // The label is drawn whole with the row's first line, so it is read before the value; the lines
+    // it spans keep together.
     const labels = breakLines(block.label, frame.labelWidth);
     const values = breakLines(block.value, width - frame.labelWidth - frame.gap);
-    rows = Array.from({ length: Math.max(labels.length, values.length) }, (_, i) => {
-      const [label, value] = [labels[i], values[i]];
-      const height = Math.max(label?.height ?? 0, value?.height ?? 0);
-      return {
-        height,
-        draw: (page: Page, top: number) => {
-          if (label) drawLine(page, label, frame.left, top + (height - label.height));
-          if (value) drawLine(page, value, frame.left + frame.labelWidth + frame.gap, top + (height - value.height));
-        },
-      };
-    });
+    const heights = Array.from({ length: Math.max(labels.length, values.length) }, (_, i) => Math.max(labels[i]?.height ?? 0, values[i]?.height ?? 0));
+    rows = heights.map((height, i) => ({
+      height,
+      draw: (page: Page, top: number) => {
+        if (i === 0) {
+          let at = top;
+          labels.forEach((label, j) => {
+            const h = heights[j] as number;
+            drawLine(page, label, frame.left, at + (h - label.height));
+            at += h;
+          });
+        }
+        const value = values[i];
+        if (value) drawLine(page, value, frame.left + frame.labelWidth + frame.gap, top + (height - value.height));
+      },
+    }));
+    const last = rows.length - 1;
+    return rows.map((row, i) => ({ ...row, before: i === 0 ? before : 0, keep: i === last ? (block.keep ?? false) : (block.whole ?? false) || i === 0 || i === last - 1 || i < labels.length - 1 }));
   }
   const last = rows.length - 1;
-  return rows.map((row, i) => ({ ...row, before: i === 0 ? before : 0, keep: i === last ? (block.keep ?? false) : i === 0 || i === last - 1 }));
+  return rows.map((row, i) => ({ ...row, before: i === 0 ? before : 0, keep: i === last ? (block.keep ?? false) : (block.whole ?? false) || i === 0 || i === last - 1 }));
 }
 
 /**
@@ -196,22 +222,25 @@ function itemsOf(block: Block, frame: Frame): Item[] {
  */
 export function layOut(blocks: Block[], frame: Frame, decorate: (page: Page, number: number, count: number) => void): Page[] {
   const items = blocks.flatMap((b) => itemsOf(b, frame));
-  const body = frame.bottom - frame.top;
   const pages = [new Page(frame.height)];
-  let y = frame.top;
+  let top = frame.firstTop;
+  let y = top;
   for (let i = 0; i < items.length; i++) {
     const item = items[i] as Item;
-    const atTop = y === frame.top;
+    const atTop = y === top;
+    // What must go with this item: it and every item it keeps with, transitively.
     let chain = (atTop ? 0 : item.before) + item.height;
     for (let j = i; (items[j] as Item).keep && j + 1 < items.length; ) {
       j++;
       chain += (items[j] as Item).before + (items[j] as Item).height;
     }
-    if (!atTop && (y + chain > frame.bottom && chain <= body ? true : y + item.before + item.height > frame.bottom)) {
+    const fitsAnEmptyPage = chain <= frame.bottom - frame.top;
+    if (!atTop && (fitsAnEmptyPage ? y + chain > frame.bottom : y + item.before + item.height > frame.bottom)) {
       pages.push(new Page(frame.height));
-      y = frame.top;
+      top = frame.top;
+      y = top;
     }
-    const before = y === frame.top ? 0 : item.before;
+    const before = y === top ? 0 : item.before;
     item.draw(pages.at(-1) as Page, y + before);
     y += before + item.height;
   }

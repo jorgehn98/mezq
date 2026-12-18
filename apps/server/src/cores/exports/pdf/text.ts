@@ -2,16 +2,24 @@ import type { TrueTypeFont } from './truetype.ts';
 
 // Text as glyph ids (EXP-D1, EXP-D2). Every string reaches the page as the hex of its CIDs, so no
 // text can inject operators or strings. A CID is the glyph id, except for a character whose glyph
-// another character already took (a no-break space, which shares the space's outline) and for one
-// the font has no glyph for: those get a CID of their own past the font's glyphs, mapped to their
-// glyph (or .notdef) by CIDToGIDMap. So each CID has one character in ToUnicode and the extracted
-// text is the exact text, also for a character drawn as .notdef, which in addition goes inside an
-// ActualText span and is counted in `missing`.
+// another character already took and for one the font has no glyph for: those get a CID of their
+// own past the font's glyphs, mapped to their glyph (or .notdef) by CIDToGIDMap, so each CID has one
+// character in ToUnicode and the extracted text keeps them. Past MAX_DISTINCT_MISSING distinct
+// characters without a glyph, the rest share one substitute CID whose ToUnicode is U+FFFD: a valid
+// revision always gets its report. A string with a character without a glyph, a format character
+// (Cf) or right-to-left text is shown inside one ActualText span holding the original whole: text
+// extractors that read ToUnicode alone (pdf.js) may drop format characters and reorder
+// right-to-left text, and substituted characters only survive there.
 
-/** A piece of a line in one font: the hex of its CIDs and, for a character without a glyph, the character. */
-export type Segment = { hex: string; actualText: string | null };
+/** Distinct characters without a glyph that get a CID of their own, per font. */
+export const MAX_DISTINCT_MISSING = 4096;
+const SUBSTITUTE = '\uFFFD';
+const FORMAT = /\p{Cf}/u;
+/** Unicode's right-to-left blocks: Hebrew to Arabic Extended, the presentation forms, and the SMP's right-to-left area. */
+const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 
-const MAX_CID = 0xffff;
+/** A string as shown: the hex of its CIDs and, when it needs one, its ActualText. */
+export type Shown = { hex: string; actualText: string | null };
 
 export class FontUse {
   readonly font: TrueTypeFont;
@@ -19,10 +27,16 @@ export class FontUse {
   readonly resource: string;
   /** Occurrences drawn as .notdef. */
   missing = 0;
+  /** Of those, occurrences past MAX_DISTINCT_MISSING, extracted as U+FFFD. */
+  substituted = 0;
+  /** Strings shown inside an ActualText span. */
+  spans = 0;
   readonly #cidOf = new Map<string, number>();
   readonly #textOf = new Map<number, string>();
   readonly #glyphOf = new Map<number, number>();
   #nextCid: number;
+  #distinctMissing = 0;
+  #substitute: number | undefined;
 
   constructor(font: TrueTypeFont, resource: string) {
     this.font = font;
@@ -37,25 +51,18 @@ export class FontUse {
     return (units * size) / this.font.unitsPerEm;
   }
 
-  /** `text` as the segments to show; each character is registered for the font's subset, widths and ToUnicode. */
-  encode(text: string): Segment[] {
-    const out: Segment[] = [];
+  /** `text` as shown; each character is registered for the font's subset, widths and ToUnicode. */
+  encode(text: string): Shown {
     let hex = '';
+    let special = false;
     for (const char of text) {
       const gid = this.font.glyphOf(char.codePointAt(0) as number);
-      const cid = this.#cid(char, gid);
-      const code = cid.toString(16).toUpperCase().padStart(4, '0');
-      if (gid !== 0) {
-        hex += code;
-        continue;
-      }
-      this.missing++;
-      if (hex) out.push({ hex, actualText: null });
-      out.push({ hex: code, actualText: char });
-      hex = '';
+      if (gid === 0) this.missing++;
+      if (gid === 0 || FORMAT.test(char) || RIGHT_TO_LEFT.test(char)) special = true;
+      hex += this.#cid(char, gid).toString(16).toUpperCase().padStart(4, '0');
     }
-    if (hex) out.push({ hex, actualText: null });
-    return out;
+    if (special) this.spans++;
+    return { hex, actualText: special ? text : null };
   }
 
   get used(): boolean {
@@ -75,13 +82,22 @@ export class FontUse {
   #cid(char: string, gid: number): number {
     const known = this.#cidOf.get(char);
     if (known !== undefined) return known;
-    let cid = gid;
-    if (gid === 0 || this.#textOf.has(gid)) {
-      if (this.#nextCid > MAX_CID) throw new Error('text: more distinct characters than CIDs');
-      cid = this.#nextCid++;
+    if (gid !== 0 && !this.#textOf.has(gid)) return this.#register(char, gid, gid);
+    if (gid === 0 && this.#distinctMissing >= MAX_DISTINCT_MISSING) {
+      this.substituted++;
+      this.#substitute ??= this.#register(null, this.#nextCid++, 0);
+      return this.#substitute;
     }
-    this.#cidOf.set(char, cid);
-    this.#textOf.set(cid, char);
+    if (gid === 0) this.#distinctMissing++;
+    // At most numGlyphs + MAX_DISTINCT_MISSING + 1 CIDs, plus one per character sharing a glyph:
+    // far under 0xFFFF for IBM Plex (about 1 200 glyphs, none shared in its cmap).
+    return this.#register(char, this.#nextCid++, gid);
+  }
+
+  /** A CID for `char` (null: the substitute, which no character owns). */
+  #register(char: string | null, cid: number, gid: number): number {
+    if (char !== null) this.#cidOf.set(char, cid);
+    this.#textOf.set(cid, char ?? SUBSTITUTE);
     this.#glyphOf.set(cid, gid);
     return cid;
   }

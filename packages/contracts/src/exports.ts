@@ -6,7 +6,7 @@ import type { Decision, ProposalSection, SignatureView } from './reviews.ts';
 
 // Contracts of the exports core (decision 0017, docs/decisions/exports.md): the PDF reports of an
 // approved QA review, one per language, and the model they are drawn from (`mezq.report.v1`). The
-// report is an «Informe de revisión QA asistida»: it manifests signatures recorded in Mezq and
+// report is an «Informe de revisión QA asistida por IA»: it manifests signatures recorded in Mezq and
 // carries no cryptographic signature (no PAdES, no eIDAS).
 
 /** A report row: `pending` → `ready` | `failed`, and «Reintentar» takes `failed` back to `pending`. A `ready` row never changes. */

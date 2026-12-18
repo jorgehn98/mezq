@@ -1,4 +1,4 @@
-import { caseContentV1, type RuleResult } from '@mezq/contracts/cases';
+import { caseContentV1, RULE_META, ruleResult, type RuleId, type RuleResult } from '@mezq/contracts/cases';
 import type { CitedPassageView, EvaluationManifest, EvaluationView, FindingView } from '@mezq/contracts/evaluations';
 import type { ReviewRecordV1, SignatureView } from '@mezq/contracts/reviews';
 import { signatureMeaningText } from '@mezq/contracts/signatures';
@@ -265,9 +265,17 @@ export const fixture = (): ReportInput => ({
 });
 
 
-/** The fixture with customer, model and people's text in it: Unicode, PDF syntax and two characters IBM Plex has no glyph for. */
+/** A failed result as the rules give it: the rule's metadata from RULE_META, its parameters checked against RULE_PARAMS (ruleResult). */
+export const failedRule = (ruleId: RuleId, target: string | null, params: Record<string, string | number>): RuleResult =>
+  ruleResult.parse({ ruleId, outcome: 'failed', ...RULE_META[ruleId], target, messageKey: `cases.rules.${ruleId}.failed`, params });
+
+/**
+ * The fixture with customer, model and people's text in it (Unicode, PDF syntax and two characters
+ * IBM Plex has no glyph for), rule results as the rules give them and a proposed status.
+ */
 export function richInput(): ReportInput {
   const input = fixture();
+  const capa = failedRule('capa_effectiveness', 'capa.effectiveness', {});
   const content = caseContentV1.parse({
     header: { language: 'es', title: 'Temperatura fuera de rango en la cámara 3', externalReference: 'CLI-2026/014' },
     event: {
@@ -284,15 +292,40 @@ export function richInput(): ReportInput {
     ...input,
     organization: { ...input.organization, name: 'Laboratorios Ñandú, S.A.' },
     revision: { ...input.revision, content },
+    ruleRun: {
+      ...input.ruleRun,
+      results: [
+        ruleResult.parse({ ruleId: 'required_fields', outcome: 'passed', ...RULE_META.required_fields, target: null, messageKey: 'cases.rules.required_fields.passed', params: {} }),
+        capa,
+        failedRule('latest_versions', `document:${EVIDENCE_VERSION}`, { role: 'evidence', latestVersionId: u(75) }),
+      ],
+    },
     evaluation: {
       ...input.evaluation,
-      findings: input.evaluation.findings.map((f) => (f.id === MODEL_FINDING ? { ...f, statement: 'El registro omite la verificación de la sonda tras la alarma (Δt ≥ 30 min); ver «sección 4».' } : f)),
+      findings: input.evaluation.findings.map((f) =>
+        f.id === MODEL_FINDING
+          ? { ...f, statement: 'El registro omite la verificación de la sonda tras la alarma (Δt ≥ 30 min); ver «sección 4».' }
+          : f.id === RULE_FINDING
+            ? { ...f, severity: capa.severity, kind: capa.findingType, messageKey: capa.messageKey, params: capa.params, ruleRef: { ruleId: capa.ruleId, target: capa.target } }
+            : f,
+      ),
       questions: ['¿Se revisaron los registros de la cámara 2 del mismo periodo?'],
     },
     submissions: input.submissions.map((s) => (s.returned ? { ...s, returned: { ...s.returned, reason: 'Falta la etiqueta 漢字 del lote.' } } : s)),
     signatures: {
       review: signature('review', { signerName: 'María José Núñez' }),
       approval: signature('approval', { signerName: 'Jürgen O’Brien', previousSignatureSha256: input.signatures.review.manifestSha256 }),
+    },
+    record: {
+      ...input.record,
+      proposals: [
+        ...input.record.proposals,
+        {
+          section: 'recommendation',
+          aiValue: 'needs_more_information',
+          decision: { id: u(36), decision: 'corrected', correctedValue: 'complete_for_qa_decision', comment: 'La evidencia del lote basta.', decidedBy: REVIEWER, decidedRole: 'qa_reviewer', decidedAt: '2026-12-18T11:02:00.000Z' },
+        },
+      ],
     },
     names: { [REVIEWER]: 'María José Núñez', [APPROVER]: 'Jürgen O’Brien' },
   };
@@ -309,7 +342,7 @@ export const worstStatement = (i: number) => `Hallazgo del modelo ${i}: ${prose(
 
 /** A revision near the largest the content allows (about 40k tokens of text) and 20 findings of the model with two quotes each. */
 export function worstInput(): ReportInput {
-  const input = fixture();
+  const input = richInput();
   const content = caseContentV1.parse({
     header: { language: 'es', title: prose(200, 1) },
     event: { description: prose(20_000, 2), immediateActions: Array.from({ length: 30 }, (_, i) => ({ description: prose(4000, i), takenOn: '2026-12-01' })) },

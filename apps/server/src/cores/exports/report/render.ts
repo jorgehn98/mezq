@@ -7,9 +7,10 @@ import type { Role } from '@mezq/contracts/orgs';
 import type { SignatureView } from '@mezq/contracts/reviews';
 import { signatureDeclaration, signatureMeaning, signatureMeaningText } from '@mezq/contracts/signatures';
 import { reportContentSha256 } from '../model.ts';
-import { layOut, type Block, type Frame, type Rgb, type Run, type Style } from '../pdf/layout.ts';
+import { breakLines, drawLine, layOut, type Block, type Frame, type Line, type Page, type Rgb, type Run, type Style } from '../pdf/layout.ts';
 import { FontUse } from '../pdf/text.ts';
 import { readTrueType, type TrueTypeFont } from '../pdf/truetype.ts';
+import { WORDMARK_BOX, wordmark } from '../pdf/wordmark.ts';
 import { A4, writePdf } from '../pdf/writer.ts';
 import { en } from './i18n/en.ts';
 import { es, type ReportCatalog } from './i18n/es.ts';
@@ -54,7 +55,9 @@ const INK: Rgb = [0.086, 0.125, 0.118];
 const MUTED: Rgb = [0.325, 0.369, 0.353];
 const RULE: Rgb = [0.863, 0.847, 0.808];
 const MARGIN = 56.69;
-const FRAME: Frame = { width: A4.width, height: A4.height, top: 72, bottom: A4.height - 60, left: MARGIN, right: A4.width - MARGIN, labelWidth: 140, gap: 12, ruleColor: RULE };
+const BRAND = 'Mezq';
+/** The running header: the wordmark, large on the first page and small on the rest, the title line, and the notice when there is one. */
+const HEADER = { top: 30, firstLogo: 24, logo: 10, noticeLeading: 10.5 };
 
 /** `{name}` placeholders filled in one pass over the template: a value is never read as a template. */
 export function fill(template: string, params: Record<string, string | number>): string {
@@ -124,10 +127,43 @@ const getAt = (value: unknown, path: string): unknown =>
 
 /** The report of an approved QA review in one language: the PDF's bytes and their hashes. */
 export function renderReport(model: ReportModelV1, locale: Locale): RenderedReport {
-  const { sans, sansBold, mono, icc } = loadAssets();
-  const fonts = { sans: new FontUse(sans, 'F1'), bold: new FontUse(sansBold, 'F2'), mono: new FontUse(mono, 'F3') };
+  const { icc } = loadAssets();
   const t = REPORT_CATALOGS[locale];
   const contentSha256 = reportContentSha256(model);
+  // Two passes: the first counts what the header's notice says (characters without a glyph, strings
+  // shown with ActualText), the second draws with the header sized for that notice.
+  const counted = compose(model, locale, contentSha256, null);
+  const { pages, fonts } = compose(model, locale, contentSha256, noticeOf(t, counted.fonts));
+  const missingGlyphs = fonts.reduce((n, f) => n + f.missing, 0);
+  const title = `${BRAND} · ${t.title} · ${model.case.reference}`;
+  const bytes = writePdf({
+    pages: pages.map((page) => page.content),
+    fonts,
+    icc,
+    id: contentSha256.slice(0, 32),
+    title,
+    language: PDF_LANGUAGE[locale],
+    producer: `Mezq ${REPORT_TEMPLATE_VERSION}`,
+    createdAt: model.signatures.approval.signedAt,
+    mezq: { aiContent: true, contentSha256, recordSha256: model.review.recordSha256, reportTemplateVersion: REPORT_TEMPLATE_VERSION },
+  });
+  return { bytes, fileSha256: createHash('sha256').update(bytes).digest('hex'), contentSha256, missingGlyphs, pages: pages.length };
+}
+
+const plural = (forms: { one: string; other: string }, count: number) => fill(count === 1 ? forms.one : forms.other, { count });
+
+/** What the header warns about, or null: characters without a glyph, those extracted as U+FFFD, and what extraction does not keep. */
+function noticeOf(t: ReportCatalog, fonts: FontUse[]): string | null {
+  const [missing, substituted, spans] = ['missing', 'substituted', 'spans'].map((k) => fonts.reduce((n, f) => n + f[k as 'missing' | 'substituted' | 'spans'], 0)) as [number, number, number];
+  const parts = [...(missing ? [plural(t.notice.missing, missing)] : []), ...(substituted ? [plural(t.notice.substituted, substituted)] : []), ...(spans ? [t.notice.extraction] : [])];
+  return parts.length ? parts.join(' ') : null;
+}
+
+/** The report laid out on pages with fresh fonts (each render registers its own glyphs), the header's notice drawn when given. */
+function compose(model: ReportModelV1, locale: Locale, contentSha256: string, notice: string | null): { pages: Page[]; fonts: FontUse[] } {
+  const { sans, sansBold, mono } = loadAssets();
+  const fonts = { sans: new FontUse(sans, 'F1'), bold: new FontUse(sansBold, 'F2'), mono: new FontUse(mono, 'F3') };
+  const t = REPORT_CATALOGS[locale];
 
   const style = (font: FontUse, size: number, color: Rgb = INK): Style => ({ font, size, color });
   const S = {
@@ -148,11 +184,13 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   const h1 = (text: string) => blocks.push({ kind: 'text', runs: [run(text, S.h1)], before: 20, keep: true }, { kind: 'rule', keep: true });
   const h2 = (...runs: Run[]) => blocks.push({ kind: 'text', runs, before: 12, keep: true });
   const p = (runs: Run[] | string, before = 4) => blocks.push({ kind: 'text', runs: typeof runs === 'string' ? [run(runs)] : runs, before });
-  const note = (text: string, keep = false) => blocks.push({ kind: 'text', runs: [run(text, S.note)], before: 2, keep });
+  /** A note; `keep` holds it, whole, with what follows. */
+  const note = (text: string, keep = false) => blocks.push({ kind: 'text', runs: [run(text, S.note)], before: 2, keep, whole: keep });
   const kv = (label: string, value: Run[] | string) => blocks.push({ kind: 'row', label: [run(label, S.label)], value: typeof value === 'string' ? [run(value)] : value, before: 3 });
   const kvMono = (label: string, value: string) => kv(label, [run(value, S.mono)]);
   const caption = (label: string) => blocks.push({ kind: 'text', runs: [run(label, S.label)], before: 4, keep: true });
-  const quote = (text: string, before = 2, keep = false) => blocks.push({ kind: 'text', runs: [run(fill(t.quoted, { text }))], before, quote: true, keep });
+  /** A quote under a left rule, whole; `keep` holds it with what follows. */
+  const quote = (text: string, before = 2, keep = false) => blocks.push({ kind: 'text', runs: [run(fill(t.quoted, { text }))], before, quote: true, keep, whole: keep });
 
   const none = t.none;
   const orNone = (value: string | null | undefined) => (value === null || value === undefined || value === '' ? none : value);
@@ -160,6 +198,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   const name = (person: ReportPerson) => person.name ?? fill(t.unnamed, { id: person.userId });
   const personRole = (person: ReportPerson, role: Role) => fill(t.person, { name: name(person), role: t.roles[role] });
   const hashed = (template: string, version: string | number | null, hash: string | null) => (version === null || hash === null ? none : fill(template, { version, hash }));
+  const proposalValue = (v: string) => (t.proposals.values as Record<string, string>)[v] ?? v;
 
   const fieldLabel = (path: string): string => {
     const fields = t.content.fields as Record<string, string>;
@@ -176,25 +215,21 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     typeof value !== 'string' || value === '' ? [run(none)] : [run(kind === 'text' || kind === 'date' ? value : ((t.content.options[kind] as Record<string, string>)[value] ?? value))];
   const documentName = (versionId: string) => model.revision.documents.find((d) => d.versionId === versionId)?.name ?? versionId;
 
+  /** A rule's text: its parameters in words. A placeholder the result does not carry throws (fill), never prints blank. */
   const ruleText = (key: RuleMessageKey, params: Record<string, string | number>, target: string | null): string => {
     const [, , ruleId, outcome] = key.split('.') as [string, string, keyof ReportCatalog['rules'], 'passed' | 'failed' | 'not_applicable'];
-    const word = (value: string | number | undefined, labels: Record<string, string>) => (value === undefined ? '' : (labels[String(value)] ?? String(value)));
-    const field = (value: string | number | undefined) => (value === undefined ? '' : fieldLabel(String(value)));
-    return fill(t.rules[ruleId][outcome], {
-      target: target === null ? '' : target.startsWith('document:') ? documentName(target.slice('document:'.length)) : fieldLabel(target),
-      role: word(params.role, t.documents.roles),
-      state: word(params.state, t.documents.states),
-      status: word(params.status, t.content.options.batchStatuses).toLowerCase(),
-      classification: word(params.classification, t.content.options.classifications).toLowerCase(),
-      earlier: field(params.earlier),
-      later: field(params.later),
-      earlierDate: String(params.earlierDate ?? ''),
-      laterDate: String(params.laterDate ?? ''),
-      from: String(params.from ?? ''),
-      to: String(params.to ?? ''),
-      days: String(params.days ?? ''),
-      maxDays: String(params.maxDays ?? ''),
-    });
+    const word = (value: string | number, labels: Record<string, string>) => labels[String(value)] ?? String(value);
+    const words: Record<string, (value: string | number) => string> = {
+      role: (v) => word(v, t.documents.roles),
+      state: (v) => word(v, t.documents.states),
+      status: (v) => word(v, t.content.options.batchStatuses).toLowerCase(),
+      classification: (v) => word(v, t.content.options.classifications).toLowerCase(),
+      earlier: (v) => fieldLabel(String(v)),
+      later: (v) => fieldLabel(String(v)),
+    };
+    const filled: Record<string, string | number> = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, words[k]?.(v) ?? v]));
+    if (target !== null) filled.target = target.startsWith('document:') ? documentName(target.slice('document:'.length)) : fieldLabel(target);
+    return fill(t.rules[ruleId][outcome], filled);
   };
 
   const anchorText = (a: ReportAnchor): string => {
@@ -213,7 +248,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   };
 
   const citation = (c: ReportCitation, fromModel: boolean) => {
-    // A quote stays on the page of its anchor, attribution and note.
+    // A quote, its anchor, its attribution and its note never part across pages (unless they fill more than one).
     quote(c.quote, 6, true);
     note(anchorText(c.anchor), true);
     // ICH asks that a modified text says so (CRP-D2): the extract is marked, with ICH's attribution in full.
@@ -221,10 +256,31 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     note(fromModel ? t.findings.citationNote : t.findings.manualCitationNote);
   };
 
-  // ----- Title and 1. Summary -----
+  // ----- Title and 1. Summary, with what was decided -----
   blocks.push({ kind: 'text', runs: [run(t.title, S.title)] });
   p([run(`${model.organization.name} · ${model.case.reference} · ${fill(t.summary.revisionValue, { number: model.revision.number })}`, S.strong)], 6);
   h1(t.sections.summary);
+  const dd = t.decided;
+  const count = <T,>(items: T[], test: (item: T) => boolean) => items.filter(test).length;
+  const decided = model.findings.flatMap((f) => (f.decision ? [f.decision.decision] : []));
+  h2(run(dd.title, S.h2));
+  kv(dd.findings, fill(dd.findingsValue, { total: model.findings.length, model: count(model.findings, (f) => f.origin === 'model'), rule: count(model.findings, (f) => f.origin === 'rule'), manual: count(model.findings, (f) => f.origin === 'manual') }));
+  kv(dd.decisions, fill(dd.decisionsValue, { accepted: count(decided, (d) => d === 'accepted'), rejected: count(decided, (d) => d === 'rejected'), corrected: count(decided, (d) => d === 'corrected') }));
+  const recommendation = model.proposals.find((proposal) => proposal.section === 'recommendation');
+  kv(
+    dd.recommendation,
+    recommendation
+      ? [
+          run(`${t.marks.ai} · `, S.strong),
+          run(
+            recommendation.decision.correctedValue === null
+              ? fill(dd.recommendationValue, { value: proposalValue(recommendation.aiValue), decision: t.decisions.values[recommendation.decision.decision] })
+              : fill(dd.recommendationCorrected, { value: proposalValue(recommendation.aiValue), decision: t.decisions.values[recommendation.decision.decision], corrected: proposalValue(recommendation.decision.correctedValue) }),
+          ),
+        ]
+      : none,
+  );
+  h2(run(t.summary.identification, S.h2));
   const header = model.revision.content.header;
   kv(t.summary.organization, model.organization.name);
   kvMono(t.summary.case, model.case.reference);
@@ -243,7 +299,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   kvMono(t.summary.auditEvent, model.auditHead.eventId);
   kv(t.summary.contentLanguage, t.languages[header.language]);
   note(t.summary.originalLanguage);
-  for (const text of t.notice) p([run(text, S.strong)], 6);
+  for (const text of t.disclaimer) p([run(text, S.strong)], 6);
 
   // ----- 2. Signatures and submissions -----
   h1(t.sections.signatures);
@@ -254,14 +310,16 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     kv(t.signatures.role, t.roles[s.signerRole]);
     kv(t.signatures.signedAt, instant(s.signedAt));
     kv(t.signatures.method, t.signatures.methods[s.method]);
-    kv(t.signatures.meaningVersion, [run(fill(t.signatures.meaningVersionValue, { code: s.meaningCode, version: s.meaningVersion, language: t.languages[s.meaningLocale] }), S.mono)]);
+    kv(t.signatures.meaningVersion, fill(t.signatures.meaningVersionValue, { version: s.meaningVersion, language: t.languages[s.meaningLocale] }));
     caption(t.signatures.meaning);
     quote(s.meaningText, 2, true);
+    caption(t.signatures.declaration);
     quote(signatureDeclaration(s.declarationVersion, s.meaningLocale), 2, true);
     note(fill(t.signatures.signedText, { language: t.languages[s.meaningLocale] }));
     if (s.meaningLocale !== locale) {
-      caption(t.signatures.translation);
+      caption(t.signatures.translatedMeaning);
       quote(signatureMeaningText(s.meaningCode, s.meaningVersion, locale, { ref: model.case.reference, n: model.revision.number }), 2, true);
+      caption(t.signatures.translatedDeclaration);
       quote(signatureDeclaration(s.declarationVersion, locale), 2, true);
       note(t.signatures.translationNote);
     }
@@ -283,7 +341,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
   // ----- 3. Snapshot: content, documents by reference, rule run -----
   h1(t.sections.snapshot);
-  note(t.summary.originalLanguage);
+  note(t.summary.originalLanguage, true);
   for (const { section, rows } of CONTENT) {
     h2(run(t.content.sections[section], S.h2));
     for (const row of rows) {
@@ -299,7 +357,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     }
   }
   h2(run(t.documents.title, S.h2));
-  note(t.documents.byReference);
+  note(t.documents.byReference, true);
   if (!model.revision.documents.length) p(t.documents.none);
   for (const d of model.revision.documents) {
     kv([t.documents.roles[d.role], ...(d.evidenceKind ? [t.documents.evidenceKinds[d.evidenceKind]] : [])].join(' · '), [run(d.name, S.strong)]);
@@ -308,7 +366,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     kv(t.documents.context, t.documents.contexts[d.context]);
   }
   h2(run(t.ruleRun.title, S.h2));
-  kv(t.ruleRun.ruleset, [run(fill(t.ruleRun.rulesetValue, { version: model.ruleRun.rulesetVersion, hash: model.ruleRun.rulesetSha256 }), S.mono)]);
+  kvMono(t.ruleRun.ruleset, fill(t.ruleRun.rulesetValue, { version: model.ruleRun.rulesetVersion, hash: model.ruleRun.rulesetSha256 }));
   kvMono(t.ruleRun.inputSha256, model.ruleRun.inputSha256);
   kv(t.ruleRun.submittedAt, instant(model.ruleRun.submittedAt));
   caption(t.ruleRun.failed);
@@ -337,11 +395,14 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   kv(e.language, t.languages[ev.language]);
   kvMono(e.run, ev.runId);
   kvMono(e.profile, hashed(e.versionValue, ev.profile.id, ev.profile.hash));
-  for (const c of ev.calls) kv(fill(e.call, { attempt: c.attempt }), [run(fill(e.callValue, { status: c.status, provider: orNone(c.provider), model: orNone(c.model) }), S.mono)]);
+  for (const c of ev.calls) {
+    const status = (e.callStatuses as Record<string, string>)[c.status] ?? c.status;
+    kv(fill(e.call, { attempt: c.attempt }), fill(e.callValue, { status, provider: orNone(c.provider), model: orNone(c.model) }));
+  }
   kvMono(e.prompt, hashed(e.versionValue, ev.prompt.version, ev.prompt.sha256));
   kvMono(e.outputSchema, hashed(e.versionValue, ev.outputSchema.version, ev.outputSchema.sha256));
   kvMono(e.retrieval, ev.retrievalVersion);
-  kv(e.corpusRelease, [run(fill(e.corpusReleaseValue, { number: ev.corpusRelease.number, hash: ev.corpusRelease.manifestSha256 }), S.mono)]);
+  kvMono(e.corpusRelease, fill(e.corpusReleaseValue, { number: ev.corpusRelease.number, hash: ev.corpusRelease.manifestSha256 }));
   kvMono(e.ruleset, hashed(e.versionValue, ev.ruleset.version, ev.ruleset.sha256));
   kvMono(e.snapshotSha256, ev.snapshotSha256);
   kvMono(e.inputSha256, ev.inputSha256);
@@ -352,14 +413,14 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
   // ----- 5. Section proposals -----
   h1(t.sections.proposals);
+  note(t.aiContent, true);
   const d = t.decisions;
   if (!model.proposals.length) p(t.proposals.none);
   for (const proposal of model.proposals) {
-    const value = (v: string) => (t.proposals.values as Record<string, string>)[v] ?? v;
     h2(run(`${t.marks.ai} · `, S.h2), run(t.proposals.sections[proposal.section], S.h2));
-    kv(t.proposals.aiValue, [run(`${t.marks.ai} · `, S.strong), run(value(proposal.aiValue))]);
+    kv(t.proposals.aiValue, [run(`${t.marks.ai} · `, S.strong), run(proposalValue(proposal.aiValue))]);
     kv(d.decision, d.values[proposal.decision.decision]);
-    if (proposal.decision.correctedValue !== null) kv(t.proposals.correctedValue, value(proposal.decision.correctedValue));
+    if (proposal.decision.correctedValue !== null) kv(t.proposals.correctedValue, proposalValue(proposal.decision.correctedValue));
     kv(d.comment, orNone(proposal.decision.comment));
     kv(d.decidedBy, personRole(proposal.decision.decidedBy, proposal.decision.decidedRole));
     kv(d.decidedAt, instant(proposal.decision.decidedAt));
@@ -367,6 +428,7 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
   // ----- 6. Findings -----
   h1(t.sections.findings);
+  note(t.aiContent, true);
   const f = t.findings;
   if (!model.findings.length) p(f.none);
   model.findings.forEach((finding: ReportFinding, i) => {
@@ -377,11 +439,11 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
     kv(f.kind, f.kinds[finding.kind]);
     kv(f.severity, f.severities[finding.severity]);
     if (finding.downgraded) {
-      kv(f.insufficient, [run(f.insufficient, S.strong)]);
+      p([run(f.insufficient, S.strong)]);
       note(f.insufficientNote);
     }
     const statement = finding.messageKey ? ruleText(finding.messageKey, finding.params ?? {}, finding.ruleRef?.target ?? null) : orNone(finding.statement);
-    kv(f.statement, statement);
+    kv(finding.decision?.decision === 'corrected' ? f.statementOriginal : f.statement, statement);
     if (finding.citations.length) caption(f.citations);
     for (const c of finding.citations) citation(c, finding.origin !== 'manual');
     if (finding.decision) {
@@ -401,7 +463,8 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
   // ----- 7. Questions and 8. Verification -----
   h1(t.sections.questions);
-  note(t.questions.note);
+  note(t.aiContent, true);
+  note(t.questions.note, true);
   if (!model.questions.length) p(none);
   for (const q of model.questions) p([run(`${t.marks.ai} · `, S.strong), run(q)]);
   h1(t.sections.verification);
@@ -409,26 +472,31 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
   p([run(fill(t.verification[1] as string, { hash: contentSha256 }))]);
   p(fill(t.verification[2] as string, { seq: model.auditHead.seq }));
 
-  let missingGlyphs = -1;
-  const pages = layOut(blocks, FRAME, (page, number, count) => {
-    // The body is drawn before any header: the count is final.
-    if (missingGlyphs < 0) missingGlyphs = fonts.sans.missing + fonts.bold.missing + fonts.mono.missing;
-    page.text(MARGIN, 40, `${t.title} · ${model.case.reference}`, S.running);
-    if (missingGlyphs > 0) page.text(MARGIN, 52, fill(t.missingGlyphs, { count: missingGlyphs }), S.warning);
-    page.line(MARGIN, 58, A4.width - MARGIN, 58, 0.5, RULE);
-    page.text(MARGIN, A4.height - 34, fill(t.footer, { reference: model.case.reference, number: model.revision.number, hash: contentSha256.slice(0, 12), page: number, pages: count }), S.running);
+  // ----- Running header and footer -----
+  const width = A4.width - 2 * MARGIN;
+  const noticeLines: Line[] = notice === null ? [] : breakLines([run(notice, S.warning)], width);
+  const ruleAt = (logo: number) => HEADER.top + logo + 6 + noticeLines.length * HEADER.noticeLeading + 2;
+  const frame: Frame = {
+    width: A4.width,
+    height: A4.height,
+    firstTop: ruleAt(HEADER.firstLogo) + 14,
+    top: ruleAt(HEADER.logo) + 14,
+    bottom: A4.height - 60,
+    left: MARGIN,
+    right: A4.width - MARGIN,
+    labelWidth: 140,
+    gap: 12,
+    ruleColor: RULE,
+  };
+  const running = `${BRAND} · ${t.title} · ${model.case.reference}`;
+  const pages = layOut(blocks, frame, (page, number, count) => {
+    const logo = number === 1 ? HEADER.firstLogo : HEADER.logo;
+    page.graphics(wordmark(MARGIN, HEADER.top, logo, A4.height), 'header');
+    const baseline = HEADER.top + (logo * WORDMARK_BOX.ascent) / WORDMARK_BOX.height;
+    page.text(A4.width - MARGIN - S.running.font.width(running, S.running.size), baseline, running, S.running, 'header');
+    noticeLines.forEach((line, i) => drawLine(page, line, MARGIN, HEADER.top + logo + 6 + i * HEADER.noticeLeading, 'header'));
+    page.line(MARGIN, ruleAt(logo), A4.width - MARGIN, ruleAt(logo), 0.5, RULE, 'header');
+    page.text(MARGIN, A4.height - 34, fill(t.footer, { reference: model.case.reference, number: model.revision.number, hash: contentSha256.slice(0, 12), page: number, pages: count }), S.running, 'footer');
   });
-
-  const bytes = writePdf({
-    pages: pages.map((page) => page.content),
-    fonts: [fonts.sans, fonts.bold, fonts.mono],
-    icc,
-    id: contentSha256.slice(0, 32),
-    title: `${t.title} · ${model.case.reference}`,
-    language: PDF_LANGUAGE[locale],
-    producer: `Mezq ${REPORT_TEMPLATE_VERSION}`,
-    createdAt: model.signatures.approval.signedAt,
-    mezq: { aiContent: true, contentSha256, recordSha256: model.review.recordSha256, reportTemplateVersion: REPORT_TEMPLATE_VERSION },
-  });
-  return { bytes, fileSha256: createHash('sha256').update(bytes).digest('hex'), contentSha256, missingGlyphs, pages: pages.length };
+  return { pages, fonts: [fonts.sans, fonts.bold, fonts.mono] };
 }

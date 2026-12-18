@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { breakLines, layOut, type Block, type Frame, type Style } from './layout.ts';
 import { subsetTrueType } from './subset.ts';
-import { compact, pdfStreams, pdfText } from './testing.ts';
-import { FontUse } from './text.ts';
+import { flat, pdfStreams, pdfText } from './testing.ts';
+import { FontUse, MAX_DISTINCT_MISSING } from './text.ts';
 import { readTrueType } from './truetype.ts';
-import { A4, writePdf } from './writer.ts';
+import { WORDMARK_PATHS } from './wordmark.ts';
+import { A4, textString, writePdf } from './writer.ts';
 
 const read = (name: string) => readFileSync(new URL(`fonts/${name}`, import.meta.url));
 const SANS = readTrueType(read('IBMPlexSans-Regular.ttf'));
@@ -13,14 +14,16 @@ const SEMIBOLD = readTrueType(read('IBMPlexSans-SemiBold.ttf'));
 const MONO = readTrueType(read('IBMPlexMono-Regular.ttf'));
 const ICC = read('sRGB2014.icc');
 
-const FRAME: Frame = { width: A4.width, height: A4.height, top: 60, bottom: A4.height - 60, left: 50, right: A4.width - 50, labelWidth: 140, gap: 12, ruleColor: [0.8, 0.8, 0.8] };
+const FRAME: Frame = { width: A4.width, height: A4.height, firstTop: 60, top: 60, bottom: A4.height - 60, left: 50, right: A4.width - 50, labelWidth: 140, gap: 12, ruleColor: [0.8, 0.8, 0.8] };
+/** A frame whose pages hold `lines` lines of 10 pt text (14 pt each) and nothing more. */
+const linesFrame = (lines: number): Frame => ({ ...FRAME, firstTop: 60, top: 60, bottom: 60 + lines * 14 + 1 });
 
-/** A PDF of one paragraph per text, in Plex Sans at 10 pt. */
-function draw(texts: string[], frame: Frame = FRAME) {
+/** A PDF of the blocks (a string is a paragraph), in Plex Sans at 10 pt. */
+function draw(content: (string | ((style: Style) => Block))[], frame: Frame = FRAME) {
   const font = new FontUse(SANS, 'F1');
   const style: Style = { font, size: 10, color: [0, 0, 0] };
   const pages = layOut(
-    texts.map((text): Block => ({ kind: 'text', runs: [{ text, style }], before: 4 })),
+    content.map((c): Block => (typeof c === 'string' ? { kind: 'text', runs: [{ text: c, style }], before: 4 } : c(style))),
     frame,
     () => {},
   );
@@ -37,29 +40,50 @@ function draw(texts: string[], frame: Frame = FRAME) {
   });
   return { bytes, pages, font };
 }
+const contentOf = (bytes: Uint8Array) => pdfStreams(bytes).map((s) => s.data.toString('latin1')).join('\n');
 
 /** The characters QA texts use most (stage E5, «Fuentes y Unicode»), and basic Greek. */
 const QA_CHARACTERS = 'áéíóúüñÁÉÍÓÚÑ¿¡€≤≥µ±°×÷“”‘’«»–—…→';
 const GREEK = 'αβγδεζηθικλμνξοπρςστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ';
 
 describe('the PDF writer', () => {
-  it('gives back the QA characters and Greek exactly, each with its glyph', async () => {
+  it('gives back the QA characters and Greek exactly, each with its glyph and no ActualText', async () => {
     const text = 'Temperatura ≤ 25 °C ± 2 °C; 5 µg → «válido» “sic” ‘x’ – — … ¿¡€×÷ áéíóúüñÁÉÍÓÚÑ';
     const { bytes, font } = draw([text, GREEK]);
     const { pages } = await pdfText(bytes);
     expect(pages.join('')).toContain(text);
     expect(pages.join('')).toContain(GREEK);
-    expect(font.missing).toBe(0);
+    expect([font.missing, font.spans]).toEqual([0, 0]);
   });
 
-  it('draws a character without a glyph as .notdef inside an ActualText span, extracts it exactly and counts it', async () => {
+  it('draws characters without a glyph as .notdef, extracts them exactly, counts them and keeps the string whole in ActualText', async () => {
     const text = 'Lote 漢-1 revisado 😀 por QA';
     const { bytes, font } = draw([text]);
     expect((await pdfText(bytes)).pages.join('')).toContain(text);
-    expect(font.missing).toBe(2);
-    const content = pdfStreams(bytes).map((s) => s.data.toString('latin1')).join('\n');
-    expect(content).toContain('/Span << /ActualText <FEFF6F22> >> BDC');
-    expect(content).toContain('/Span << /ActualText <FEFFD83DDE00> >> BDC');
+    expect([font.missing, font.substituted]).toEqual([2, 0]);
+    expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
+  });
+
+  // What extraction does not keep (EXP-D2): pdf.js drops format characters (Cf), even those with a
+  // glyph, and gives right-to-left text in its visual order. The original is whole in ActualText.
+  it.each([
+    ['a zero width joiner', 'A\u200DB', 'AB'],
+    ['a soft hyphen', 'soft\u00ADhyphen', 'softhyphen'],
+    ['right-to-left text', 'Lote שלום עולם 5', '5 םלוע םולש Lote'],
+  ])('keeps %s whole in ActualText, and extraction gives it as pdf.js reads it', async (_, text, extracted) => {
+    const { bytes } = draw([text]);
+    expect((await pdfText(bytes)).pages.join('').trim()).toBe(extracted);
+    expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
+  });
+
+  it(`gives its own CID to ${MAX_DISTINCT_MISSING} distinct characters without a glyph, and the next ones the U+FFFD substitute, with the original in ActualText`, async () => {
+    const distinct = Array.from({ length: MAX_DISTINCT_MISSING }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+    const past = String.fromCodePoint(0x4e00 + MAX_DISTINCT_MISSING);
+    const { bytes, font } = draw([distinct, `${past} ${distinct.slice(0, 1)} ${past}`]);
+    expect([font.missing, font.substituted]).toEqual([MAX_DISTINCT_MISSING + 3, 2]);
+    const text = (await pdfText(bytes)).pages.join('');
+    expect(flat(text).replace(/ /g, '')).toBe(`${distinct}\uFFFD${distinct.slice(0, 1)}\uFFFD`);
+    expect(contentOf(bytes)).toContain(`/ActualText ${textString(`${past} ${distinct.slice(0, 1)} ${past}`)}`);
   });
 
   it('cannot be broken by text that looks like PDF syntax', async () => {
@@ -80,29 +104,64 @@ describe('the PDF writer', () => {
     expect(texts.slice(1, -2).join('')).toBe(`${hash}tres`);
     expect(texts.slice(1, -3).every((t) => /^f+$/.test(t))).toBe(true);
     expect(texts.slice(-2)).toEqual(['', 'cuatro']);
-    expect(lines.length).toBeGreaterThan(4);
     expect(lines.every((l) => l.words.reduce((x, w) => x + w.space + w.width, 0) <= 200)).toBe(true);
     const words = Array.from({ length: 400 }, (_, i) => `palabra${i}`).join(' ');
-    const text = (await pdfText(draw([words, hash]).bytes)).pages.join('\n');
-    expect(compact(text)).toContain(compact(words) + hash);
+    const { pages } = await pdfText(draw([words]).bytes);
+    expect(flat(pages.join(' '))).toBe(words);
   });
 
-  it('keeps the first two lines of a paragraph together at the foot of a page', () => {
-    // Room for five lines of 14 pt: four one-line paragraphs leave one, and a three-line paragraph does not start there.
-    const frame = { ...FRAME, top: 0, bottom: 5 * 14 + 1 };
-    const { pages } = draw(['a', 'b', 'c', 'd', 'e\nf\ng'], frame);
-    expect(pages.map((p) => p.content.match(/BT /g)?.length)).toEqual([4, 3]);
+  it('measures each character of a long token once (a run of combining marks)', { timeout: 2000 }, () => {
+    const style: Style = { font: new FontUse(SANS, 'F1'), size: 10, color: [0, 0, 0] };
+    const token = `${'a'.repeat(100)}${'\u0332'.repeat(100_000)}`;
+    const lines = breakLines([{ text: token, style }], 200);
+    expect(lines.map((l) => l.words.map((w) => w.text).join('')).join('')).toBe(token);
   });
 
-  it('never leaves the last line of a paragraph alone at the head of a page', () => {
-    const frame = { ...FRAME, top: 0, bottom: 3 * 14 + 1 };
-    const { pages } = draw(['a\nb\nc\nd'], frame);
-    expect(pages.map((p) => p.content.match(/BT /g)?.length)).toEqual([2, 2]);
+  it('keeps the first two lines of a paragraph together at the foot of a page', async () => {
+    // Room for five lines: four one-line paragraphs leave one, and a three-line paragraph does not start there.
+    const { bytes } = draw(['a', 'b', 'c', 'd', 'e\nf\ng'], { ...linesFrame(5), bottom: 60 + 4 * 18 + 14 + 1 });
+    expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a b c d', 'e f g']);
+  });
+
+  it('never leaves the last line of a paragraph alone at the head of a page', async () => {
+    const { bytes } = draw(['a\nb\nc\nd'], linesFrame(3));
+    expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a b', 'c d']);
+  });
+
+  /** A quote, its anchor and its attribution kept whole with what follows, then its note: as render.ts draws a citation. */
+  const quoted: ((style: Style) => Block)[] = [
+    (style) => ({ kind: 'text', runs: [{ text: 'q1\nq2\nq3', style }], before: 4, quote: true, keep: true, whole: true }),
+    (style) => ({ kind: 'text', runs: [{ text: 'ancla', style }], before: 4, keep: true, whole: true }),
+    (style) => ({ kind: 'text', runs: [{ text: 'atribución', style }], before: 4, keep: true, whole: true }),
+    (style) => ({ kind: 'text', runs: [{ text: 'nota', style }], before: 4 }),
+  ];
+
+  it('moves a quote with its anchor, attribution and note whole to the next page when it fits on one', async () => {
+    // Eight lines a page: three one-line paragraphs, then six lines that must stay together.
+    const { bytes } = draw(['a', 'b', 'c', ...quoted], { ...linesFrame(8), bottom: 60 + 8 * 18 + 1 });
+    expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a b c', 'q1 q2 q3 ancla atribución nota']);
+  });
+
+  it('splits such a group only when it does not fit on an empty page, keeping together the most of its end that does', async () => {
+    const { bytes } = draw(['a', ...quoted], { ...linesFrame(4), bottom: 60 + 4 * 18 + 1 });
+    expect((await pdfText(bytes)).pages.map(flat)).toEqual(['a q1 q2', 'q3 ancla atribución nota']);
   });
 
   it('gives the same bytes for the same input', () => {
     const text = 'Desviación 2026-14 · µg ≤ 5';
     expect(Buffer.from(draw([text]).bytes).equals(Buffer.from(draw([text]).bytes))).toBe(true);
+  });
+});
+
+describe('the wordmark', () => {
+  it('is the paths, fills and offsets of mezq-wordmark-dark.svg', () => {
+    const svg = readFileSync(new URL('../../../../../web/public/brand/mezq-wordmark-dark.svg', import.meta.url), 'utf8');
+    const paths = [...svg.matchAll(/<g fill="(#[0-9a-f]{6})">([\s\S]*?)<\/g>/g)].flatMap(([, fill, group]) =>
+      [...(group as string).matchAll(/<path d="([^"]+)" transform="translate\((\d+) 0\)"\/>/g)].map(([, d, dx]) => ({ fill, dx: Number(dx), d })),
+    );
+    expect(svg).toContain('viewBox="0 0 2630 732"');
+    expect(svg).toContain('translate(0 532) scale(1 -1)');
+    expect(WORDMARK_PATHS).toEqual(paths);
   });
 });
 
