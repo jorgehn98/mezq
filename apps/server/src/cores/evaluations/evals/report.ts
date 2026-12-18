@@ -156,7 +156,8 @@ export function renderMarkdown(report: Report, name: string): string {
     '',
     '| Metric | Value | Basis | Threshold | Within |',
     '|---|---|---|---|---|',
-    ...report.comparisons.map((c) => `| ${c.metric} | ${show(c.value)} | ${basisFor(c.metric)} | ${c.min !== null ? `≥ ${c.min}` : `≤ ${c.max}`} | ${show(c.passed)} |`),
+    // A thresholded metric without a value cannot be judged: it does not pass (compare()).
+    ...report.comparisons.map((c) => `| ${c.metric} | ${show(c.value)} | ${basisFor(c.metric)} | ${c.min !== null ? `≥ ${c.min}` : `≤ ${c.max}`} | ${c.passed === null ? 'not evaluable: fails' : String(c.passed)} |`),
     '',
     '## Metrics',
     '',

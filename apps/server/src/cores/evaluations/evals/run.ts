@@ -21,7 +21,7 @@ import { addAccount } from '../../identity/testing.ts';
 import { chunksOf, DIMENSIONS, extractText, ingest, storeEmbeddings, type SourceChunk } from '../../knowledge/index.ts';
 import { addMember, addOrganization } from '../../organizations/testing.ts';
 import { COMPLETION_PROFILE } from '../actions.ts';
-import { createEvaluations, evaluationForReview, RUN_JOB, type CorpusReader } from '../index.ts';
+import { createEvaluations, evaluationForReview, RECONCILE_JOB, RUN_JOB, type CorpusReader } from '../index.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from '../output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from '../prompt.ts';
 import { RETRIEVAL_VERSION } from '../queries.ts';
@@ -304,7 +304,8 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
   const app = new pg.Pool({ connectionString: urls.app, max: 6 });
   const owner = new pg.Pool({ connectionString: urls.admin, max: 2 });
   try {
-    const stale = await removeParkedJobs(owner, new Date(Date.now() - STALE_PARKED_MS));
+    // Only the evaluations' kinds: other parked or far-future jobs on the stack are not the harness'.
+    const stale = await removeParkedJobs(owner, [RUN_JOB, RECONCILE_JOB], new Date(Date.now() - STALE_PARKED_MS));
     if (stale > 0) log(`removed ${stale} parked jobs left by interrupted runs`);
     const db = schemaDb<EvaluationsDB>(app, 'evaluations');
     const corpus = syntheticCorpus(dataset.corpus);

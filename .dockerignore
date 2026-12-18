@@ -22,6 +22,8 @@ tools
 # Tests and their helpers are not part of the image.
 **/*.test.ts
 **/testing
+**/testing.ts
+**/*-testing.ts
 apps/web/test
 # The evals harness (runner, synthetic dataset, reports) runs on the local stack only (EVL-D9).
 apps/server/src/cores/evaluations/evals

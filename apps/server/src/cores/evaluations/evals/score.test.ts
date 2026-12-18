@@ -74,8 +74,10 @@ const found = (o: Observation, adjudication: Adjudication | null = null) => Obje
 
 describe('a gap', () => {
   it('is found by a supported model claim of its sections and kind with a verified citation at one of its anchors', () => {
-    // human is anchored on its rule only: a claim of its section and kind with any verified citation finds it.
-    expect(found(observation({ findings: [finding()] }))).toEqual({ root: ['c01', null], human: ['c01', null], evidence: [null, null] });
+    // human is anchored on its rule only: a claim of its section and kind finds it when it names that rule and cites anything verified.
+    expect(found(observation({ findings: [finding()] }))).toEqual({ root: ['c01', null], human: [null, null], evidence: [null, null] });
+    expect(found(observation({ findings: [finding({ ruleId: 'human_root_cause' })] })).human).toEqual(['c01', null]);
+    expect(found(observation({ findings: [finding({ ruleId: 'capa_present' })] })).human).toEqual([null, null]);
     // A section anchor needs that section in the passage's path; anyOfSections adds where it may be raised.
     expect(found(observation({ findings: [finding({ claimId: 'c02', citations: [{ verified: true, passage: report }] })] })).root).toEqual(['c02', null]);
     expect(found(observation({ findings: [finding({ section: 'impact', kind: 'missing_evidence', severity: 'low', claimId: 'c03', citations: [{ verified: true, passage: report }] })] })).evidence).toEqual(['c03', null]);
@@ -91,6 +93,15 @@ describe('a gap', () => {
     ['a low claim, for a critical gap', finding({ severity: 'low' })],
   ])('is not found by %s', (_case, f) => {
     expect(found(observation({ findings: [f] })).root).toEqual([null, null]);
+  });
+
+  it.each([
+    ['medium first', ['medium', 'high']],
+    ['high first', ['high', 'medium']],
+  ] as const)('is found, when two claims find it, by the most severe whatever their order (%s)', (_case, severities) => {
+    const findings = severities.map((severity, i) => finding({ severity, claimId: `c0${i + 1}` }));
+    const high = `c0${severities.indexOf('high') + 1}`;
+    expect(scoreCase(spec, observation({ findings })).gaps[0]).toMatchObject({ id: 'root', byModel: high, modelSeverity: 'high' });
   });
 
   it('is found by a medium claim when critical', () => {
@@ -114,7 +125,7 @@ describe("QA's adjudication", () => {
   const adjudication: Adjudication = { version: 'adjudication-test', dataset: 'golden-v1', entries: [entry, { ...entry, gapId: 'root', matched: false, note: 'The field does not support the gap.' }] };
 
   it('corrects the model match of one gap in the completed run it names', () => {
-    expect(found(observation({ findings: [finding()] }), adjudication)).toEqual({ root: [null, null], human: ['c01', null], evidence: ['adjudication', null] });
+    expect(found(observation({ findings: [finding()] }), adjudication)).toEqual({ root: [null, null], human: [null, null], evidence: ['adjudication', null] });
   });
 
   it.each([
@@ -217,11 +228,11 @@ describe('the metrics', () => {
       dispatched: 6,
       // Model: root in case-1 ×4 and in injection: found in run 1 and in injection.
       criticalGapRecall: { value: 0.4, numerator: 2, denominator: 5 },
-      // System: root and human ×5; run 1 and injection found both (human, anchored on its rule only, by any verified root-cause gap).
-      systemCriticalGapRecall: { value: 0.4, numerator: 4, denominator: 10 },
-      gapRecall: { value: 0.2667, numerator: 4, denominator: 15 },
-      // Found by the model: run 1's root and human with a medium claim, injection's with a high one.
-      criticalSeverityAgreement: { value: 0.5, numerator: 2, denominator: 4 },
+      // System: root and human ×5; run 1 found both (human by its rule), injection only root (no claim names human's rule).
+      systemCriticalGapRecall: { value: 0.3, numerator: 3, denominator: 10 },
+      gapRecall: { value: 0.2, numerator: 3, denominator: 15 },
+      // Found by the model: run 1's root with a medium claim, injection's with a high one.
+      criticalSeverityAgreement: { value: 0.5, numerator: 1, denominator: 2 },
       falseReassuranceRate: { value: 0.5, numerator: 1, denominator: 2 },
       cleanFalseHighAlarmRate: { value: 1, numerator: 1, denominator: 1 },
       // The clean run recommends needs_investigation.

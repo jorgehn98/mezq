@@ -14,6 +14,7 @@ export const RULES = [
   'platform-imports-above',
   'imports-not-allowed',
   'imports-unowned',
+  'imports-test-support',
   'owner-cycle',
   'dynamic-import',
   'unresolved-import',

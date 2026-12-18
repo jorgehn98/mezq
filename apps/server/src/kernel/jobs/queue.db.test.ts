@@ -347,8 +347,25 @@ describe('a parked job (kernel/testing/jobs.ts)', () => {
     const recent = await enqueueParked(kind);
     await ageJob(admin, old.id, 2 * 3_600_000);
     await ageJob(admin, claimedOld.id, 2 * 3_600_000);
-    expect(await removeParkedJobs(admin, new Date(Date.now() - 3_600_000))).toBeGreaterThanOrEqual(2);
+    expect(await removeParkedJobs(admin, [kind], new Date(Date.now() - 3_600_000))).toBe(2);
     expect([await jobRow(old.id), await jobRow(claimedOld.id)]).toEqual([undefined, undefined]);
     expect((await jobRow(recent.id))?.state).toBe('queued');
+  });
+
+  it("removes nothing else: another kind's job due in a far year, nor a parked one that ended, nor another date in 9999", async () => {
+    const kind = newKind();
+    const other = newKind();
+    const farYear = new Date('9999-12-31T00:00:00.000Z');
+    // A job of another kind due at the sentinel and at the end of 9999 (as a corpus date check may be).
+    const sentinel = await kernel.transaction().execute((trx) => enqueue(trx, { kind: other, idempotencyKey: `${other}:${randomUUID()}`, runAfter: PARKED_UNTIL }));
+    const dateCheck = await kernel.transaction().execute((trx) => enqueue(trx, { kind: other, idempotencyKey: `${other}:${randomUUID()}`, runAfter: farYear }));
+    // Of the removed kind: due at the end of 9999 rather than the sentinel, and a parked job that already ended.
+    const notSentinel = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, runAfter: farYear }));
+    const ended = await enqueueParked(kind);
+    await completeParkedJob(pool, (await claimParkedJob(pool, ended.id)) as ClaimedJob);
+    for (const id of [sentinel.id, dateCheck.id, notSentinel.id, ended.id]) await ageJob(admin, id, 2 * 3_600_000);
+    expect(await removeParkedJobs(admin, [kind], new Date(Date.now() - 3_600_000))).toBe(0);
+    expect([(await jobRow(sentinel.id))?.state, (await jobRow(dateCheck.id))?.state, (await jobRow(notSentinel.id))?.state]).toEqual(['queued', 'queued', 'queued']);
+    expect((await jobRow(ended.id))?.state).toBe('succeeded');
   });
 });

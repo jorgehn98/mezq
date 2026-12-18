@@ -55,6 +55,11 @@ describe('a report', () => {
     expect(markdown).toContain('| costP95MicroUsd | — | n = 0 |');
   });
 
+  it('shows a thresholded metric without a value as not evaluable, which fails', () => {
+    const comparisons = [{ metric: 'cleanFalseHighAlarmRate' as const, value: null, min: null, max: 0.05, passed: null }];
+    expect(renderMarkdown({ ...reportOf(manifestFor('fake', rest)), comparisons }, 'name')).toContain('| cleanFalseHighAlarmRate | — | 0/0 | ≤ 0.05 | not evaluable: fails |');
+  });
+
   it("of a replay names its source and the source's mode", () => {
     const manifest = manifestFor('replay', { ...rest, replayOf: { file: 'golden-v1-fake-reference.json', sha256: 'e'.repeat(64), mode: 'fake' } });
     expect(renderMarkdown(reportOf(manifest), 'name')).toContain(`| Replay of | golden-v1-fake-reference.json (a fake report), sha256 ${'e'.repeat(64)} |`);

@@ -190,6 +190,34 @@ const cases: Case[] = [
     to: 'apps/server/src/kernel/db.ts',
   },
   {
+    // Code the image ships never imports test support: a testing folder or module, or a declared test-only folder.
+    rule: 'imports-test-support',
+    files: { [`${id}/testing/helpers.ts`]: 'export const h = 1;\n', [`${id}/uses-helpers.ts`]: "import { h } from './testing/helpers.ts';\nexport const u = h;\n" },
+    from: `${id}/uses-helpers.ts`,
+    to: `${id}/testing/helpers.ts`,
+  },
+  {
+    rule: 'imports-test-support',
+    files: { [`${id}/testing.ts`]: 'export const h = 1;\n', [`${id}/uses-module.ts`]: "import { h } from './testing.ts';\nexport const u = h;\n" },
+    from: `${id}/uses-module.ts`,
+    to: `${id}/testing.ts`,
+  },
+  {
+    rule: 'imports-test-support',
+    files: { [`${id}/auth-testing.ts`]: 'export const h = 1;\n', [`${id}/uses-auth.ts`]: "import { h } from './auth-testing.ts';\nexport const u = h;\n" },
+    from: `${id}/uses-auth.ts`,
+    to: `${id}/auth-testing.ts`,
+  },
+  {
+    rule: 'imports-test-support',
+    files: { [`${id}/harness/run.ts`]: 'export const r = 1;\n', [`${id}/uses-harness.ts`]: "import { r } from './harness/run.ts';\nexport const u = r;\n" },
+    patch: (map) => {
+      map.testOnly = [`${id}/harness`];
+    },
+    from: `${id}/uses-harness.ts`,
+    to: `${id}/harness/run.ts`,
+  },
+  {
     rule: 'unresolved-import',
     files: { [`${id}/missing.ts`]: "export { x } from './nowhere.ts';\n" },
     from: `${id}/missing.ts`,

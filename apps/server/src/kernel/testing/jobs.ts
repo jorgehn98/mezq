@@ -68,13 +68,17 @@ export async function reparkJob(pool: pg.Pool, job: ClaimedJob): Promise<void> {
 }
 
 /**
- * Removes the parked jobs, queued or claimed, that nothing has touched since `before`: what
- * interrupted runs left behind. As the tables' owner (no command deletes jobs). Returns how many.
+ * Removes the parked jobs of `kinds` that interrupted runs left behind: still queued at exactly
+ * PARKED_UNTIL, or claimed with their lease at exactly PARKED_UNTIL, and untouched since `before`.
+ * Nothing else: not another kind's job due in a far year (a corpus date check may be), not a parked
+ * job that already ended. As the tables' owner (no command deletes jobs). Returns how many.
  */
-export async function removeParkedJobs(ownerPool: pg.Pool, before: Date): Promise<number> {
+export async function removeParkedJobs(ownerPool: pg.Pool, kinds: readonly string[], before: Date): Promise<number> {
+  if (kinds.length === 0) return 0;
   const result = await schemaDb<KernelDB>(ownerPool, 'kernel')
     .deleteFrom('jobs')
-    .where((w) => w.or([w('run_after', '>=', PARKED_UNTIL), w('lease_until', '>=', PARKED_UNTIL)]))
+    .where('kind', 'in', kinds)
+    .where((w) => w.or([w.and([w('state', '=', 'queued'), w('run_after', '=', PARKED_UNTIL)]), w.and([w('state', '=', 'running'), w('lease_until', '=', PARKED_UNTIL)])]))
     .where('updated_at', '<', before)
     .executeTakeFirst();
   return Number(result.numDeletedRows);

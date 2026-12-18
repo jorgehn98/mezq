@@ -140,13 +140,21 @@ type PassageAnchor = Exclude<Anchor, { rule: RuleId }>;
 /**
  * Whether a model finding finds a gap: supported, of its sections and kind, high or medium for a
  * critical gap, with a verified citation at one of its anchors. A gap anchored on rules only has no
- * passage to point to: any verified citation does.
+ * passage to point to: the claim names one of those rules (ruleRef) and cites anything verified.
  */
 function modelFinds(gap: ExpectedGap, f: ObservedFinding): boolean {
   if (!supported(f) || !sectionsOf(gap).includes(f.section) || f.kind !== gap.kind) return false;
   if (gap.critical && f.severity === 'low') return false;
   const anchors = gap.anyOfAnchors.filter((a): a is PassageAnchor => !('rule' in a));
-  return f.citations.some((c) => c.verified && c.passage !== null && (anchors.length === 0 || anchors.some((a) => anchorHolds(a, c.passage as PassageRef))));
+  if (anchors.length === 0) return f.ruleId !== null && gap.anyOfAnchors.some((a) => 'rule' in a && a.rule === f.ruleId) && f.citations.some((c) => c.verified);
+  return f.citations.some((c) => c.verified && c.passage !== null && anchors.some((a) => anchorHolds(a, c.passage as PassageRef)));
+}
+
+const SEVERITY_RANK: Record<FindingSeverity, number> = { high: 0, medium: 1, low: 2 };
+
+/** The model's claim that finds a gap: of those that do, the most severe, then the first in output order (so the order never decides). */
+function bestClaim(gap: ExpectedGap, findings: readonly ObservedFinding[]): ObservedFinding | undefined {
+  return findings.filter((f) => modelFinds(gap, f)).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])[0];
 }
 
 /** Where a passage is, in the dataset's terms (no content): a field path, a document and section, or a corpus passage. */
@@ -197,7 +205,7 @@ export function scoreCase(spec: CaseSpec, observation: Observation, adjudication
     const byRule = rule ? `rule:${rule.ruleId}` : null;
     const correction = corrections.find((e) => e.gapId === gap.id);
     if (correction) return { id: gap.id, critical: gap.critical, ruleCovered, byRule, byModel: correction.matched ? 'adjudication' : null, modelSeverity: null, adjudicated: true };
-    const claim = findings.find((f) => modelFinds(gap, f));
+    const claim = bestClaim(gap, findings);
     return { id: gap.id, critical: gap.critical, ruleCovered, byRule, byModel: claim?.claimId ?? null, modelSeverity: claim?.severity ?? null, adjudicated: false };
   });
   const model = findings.filter((f) => f.origin === 'model');
