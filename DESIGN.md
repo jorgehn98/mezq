@@ -131,6 +131,9 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 - **Error de página:** `StatusPage` con código, título claro, qué hacer y una salida ("Reintentar" para errores, "Ir al inicio" para 404). Sin detalles técnicos ni identificadores internos.
 - **Errores en línea** (formularios, acciones): texto `danger` junto al control afectado, con `aria-describedby`; se describe qué pasó y cómo resolverlo.
 - **Estados de dominio:** `Badge` según la tabla de §3. Las decisiones humanas ("Decisión de QA: pendiente") se muestran siempre con etiqueta y valor.
+- **Contenido generado por IA** (decisión 0006, AI Act art. 50): todo resultado de una evaluación empieza con una franja fija (`role="note"`, superficie y borde `info`, chip «IA») que dice que es una propuesta para revisión humana y que no cierra ni libera nada. Cada hallazgo o valor del modelo lleva el chip «IA» (`neutral`) y cada hallazgo de reglas, «Regla» (`outline`). Nunca latón, "sparkles" ni otro color propio de la IA.
+- **Citas:** la cita literal va bajo un filete izquierdo (`border-l-2`), con su handle en mono, su ancla (campo, documento y versión, sección y página, o fuente del corpus con edición, estado y atribución) y la nota «cita textual comprobada; su pertinencia la juzga el revisor». «Ver el pasaje» (botón `ghost` con `aria-expanded`) despliega el pasaje en un pozo `muted`, con la frase en `<mark>`: superficie `warning` y subrayado `warning`, para que el resaltado no dependa solo del color. Sin posición comprobada, el pasaje se muestra sin resaltar.
+- **Evidencia insuficiente:** chip `neutral` con su texto. Una afirmación que el modelo no apoyó con texto real no muestra su enunciado, su tipo ni su severidad; una sección sin evidencia comprobada no muestra su valor.
 
 ## 10. Movimiento
 

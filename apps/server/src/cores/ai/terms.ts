@@ -1,7 +1,9 @@
 import { reasonText } from '@mezq/contracts/auth';
 import { sql, type Kysely, type Transaction } from 'kysely';
+import type pg from 'pg';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
-import { TENANT_PREDICATE } from '../../kernel/tenant.ts';
+import { schemaDb } from '../../kernel/db.ts';
+import { TENANT_PREDICATE, withTenant } from '../../kernel/tenant.ts';
 import { defineAction, record, type AuditActor } from '../audit/index.ts';
 import { AiError } from './errors.ts';
 import { createPseudonymizer, firstTermIn, validatePseudonymTerms } from './pseudonymize.ts';
@@ -108,5 +110,20 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
   });
   return 'done';
 }
+
+/**
+ * The list's read and its replacement for one organization, each in its own transaction of that
+ * organization's scope as the member who acts: the organization's administration (T23; the route
+ * decides who).
+ */
+export function organizationPseudonymTerms(pool: pg.Pool) {
+  const db = schemaDb<AiDB>(pool, 'ai');
+  return {
+    list: (organizationId: string, userId: string) => withTenant(db, organizationId, userId, (trx) => pseudonymTerms(trx, organizationId)),
+    replace: (change: PseudonymTermsChange) => withTenant(db, change.organizationId, change.actor.userId, (trx) => setPseudonymTerms(trx, change)),
+  };
+}
+
+export type OrganizationPseudonymTerms = ReturnType<typeof organizationPseudonymTerms>;
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

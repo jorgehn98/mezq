@@ -17,9 +17,29 @@ import { RETRIEVAL_PARAMS } from './snapshot.ts';
 // For the end-to-end tests of the evaluation tab (T23): a finished evaluation of a submitted case
 // without the model, the worker or the corpus. It goes through the case's channels as the core does
 // (beginEvaluation marks the case, endEvaluation ends it) and writes the evaluation's rows in the
-// organization's scope as mezq_app. Synthetic: one passage, the case's title, cited once verified.
+// organization's scope as mezq_app. Synthetic: two passages (the case's title and its event's
+// description), and in a completed one a rule's finding, a claim of the model cited once verified on
+// part of the description, and a claim whose only citation is not in the text (downgraded).
 
 export type SeededState = 'completed' | 'failed' | 'outcome_unknown';
+
+/** What a completed seed says, in the case's language. Data of the model, not interface text. */
+const SEEDED = {
+  es: {
+    supported: 'La descripción del suceso sitúa el defecto antes de la liberación del lote.',
+    downgraded: 'El impacto en otros lotes no está descartado.',
+    unverifiedQuote: 'El cabezal se cambió en todos los equipos de la planta.',
+    question: '¿Se revisaron los lotes fabricados con el mismo cabezal?',
+    description: 'En el control en proceso se ven cajas con el número de lote impreso de forma ilegible. Las cajas no han salido de la línea.',
+  },
+  en: {
+    supported: 'The event description places the defect before the batch was released.',
+    downgraded: 'The impact on other batches is not ruled out.',
+    unverifiedQuote: 'The print head was replaced on every line of the site.',
+    question: 'Were the batches printed with the same head reviewed?',
+    description: 'During the in-process check some cartons show an illegible batch number. The cartons have not left the line.',
+  },
+} as const;
 
 /**
  * Seeds one evaluation of the case's submitted revision in `state`, requested by `userId` (who must
@@ -42,7 +62,12 @@ export async function seedEvaluation(
       const snapshotId = randomUUID();
       const passageId = randomUUID();
       const language = start.content.header.language;
+      const text = SEEDED[language];
       const title = start.content.header.title ?? 'Synthetic deviation title for the tests';
+      const description = start.content.event.description ?? text.description;
+      // The cited phrase: the description's first sentence, so the highlight is part of the passage.
+      const quote = description.split('. ')[0] as string;
+      const descriptionId = randomUUID();
       const finishedAt = now();
       const completed = input.state === 'completed';
       await trx
@@ -64,12 +89,13 @@ export async function seedEvaluation(
           current_run_id: runId,
         })
         .execute();
-      const claim = { id: 'c01', kind: 'observation' as const, severity: 'low' as const, statement: 'Seeded claim for the tests', citations: [{ ref: 'P001', quote: title }], ruleRef: null };
+      const claim = { id: 'c01', kind: 'observation' as const, severity: 'low' as const, statement: text.supported, citations: [{ ref: 'P002', quote }], ruleRef: null };
+      const weak = { id: 'c02', kind: 'risk' as const, severity: 'medium' as const, statement: text.downgraded, citations: [{ ref: 'P002', quote: text.unverifiedQuote }], ruleRef: null };
       const output: EvaluationOutputV1 = {
         language,
         sections: {
-          classification: { status: 'assessed', proposed: null, claims: [claim] },
-          impact: { status: 'insufficient_evidence', claims: [] },
+          classification: { status: 'assessed', proposed: 'minor', claims: [claim] },
+          impact: { status: 'assessed', claims: [weak] },
           missingEvidence: { claims: [] },
           contradictions: { claims: [] },
           rootCause: { status: 'insufficient_evidence', strength: null, claims: [] },
@@ -77,10 +103,20 @@ export async function seedEvaluation(
           effectiveness: { status: 'insufficient_evidence', claims: [] },
           recommendation: { status: 'insufficient_evidence', proposal: null, claims: [] },
         },
-        questions: [],
+        questions: [text.question],
       };
-      const sections: SectionView[] = [{ section: 'classification', status: 'assessed', value: null }];
-      const counts: RunCounts = { claims: 1, citations: 1, verifiedCitations: 1, downgradedClaims: 0, ruleFindings: 0 };
+      // As verification leaves them (EVL-D5): impact had no verified citation, so it is insufficient.
+      const sections: SectionView[] = [
+        { section: 'classification', status: 'assessed', value: 'minor' },
+        { section: 'impact', status: 'insufficient_evidence', value: null },
+        { section: 'missing_evidence', status: null, value: null },
+        { section: 'contradictions', status: null, value: null },
+        { section: 'root_cause', status: 'insufficient_evidence', value: null },
+        { section: 'capa', status: 'insufficient_evidence', value: null },
+        { section: 'effectiveness', status: 'insufficient_evidence', value: null },
+        { section: 'recommendation', status: 'insufficient_evidence', value: null },
+      ];
+      const counts: RunCounts = { claims: 2, citations: 2, verifiedCitations: 1, downgradedClaims: 1, ruleFindings: 1 };
       await trx
         .insertInto('runs')
         .values({
@@ -159,15 +195,44 @@ export async function seedEvaluation(
           tokens: Math.ceil(title.length / 4),
         })
         .execute();
+      await trx
+        .insertInto('passages')
+        .values({
+          id: descriptionId,
+          organization_id: input.organizationId,
+          snapshot_id: snapshotId,
+          handle: 'P002',
+          kind: 'case_field',
+          path: 'event.description',
+          ordinal: 0,
+          section_path: [],
+          content: description,
+          content_sha256: sha256Hex(description),
+          sent: description,
+          sent_sha256: sha256Hex(description),
+          provenance: '[]',
+          tokens: Math.ceil(description.length / 4),
+        })
+        .execute();
       if (completed) {
-        const findingId = randomUUID();
+        const [rule, supported, downgraded] = [randomUUID(), randomUUID(), randomUUID()];
+        const base = { organization_id: input.organizationId, run_id: runId };
         await trx
           .insertInto('findings')
-          .values({ id: findingId, organization_id: input.organizationId, run_id: runId, ordinal: 1, origin: 'model', section: 'classification', kind: 'observation', severity: 'low', statement: claim.statement, support: 'supported', downgraded: false, ai_generated: true, claim_id: 'c01' })
+          .values([
+            // A rule's finding comes first, with its catalog key and no statement (EVL-D5).
+            { ...base, id: rule, ordinal: 1, origin: 'rule', section: 'effectiveness', kind: 'gap', severity: 'medium', statement: null, message_key: 'cases.rules.capa_effectiveness.failed', params: '{}', rule_id: 'capa_effectiveness', rule_target: null, support: 'supported', downgraded: false, ai_generated: false, claim_id: null },
+            { ...base, id: supported, ordinal: 2, origin: 'model', section: 'classification', kind: 'observation', severity: 'low', statement: claim.statement, support: 'supported', downgraded: false, ai_generated: true, claim_id: 'c01' },
+            { ...base, id: downgraded, ordinal: 3, origin: 'model', section: 'impact', kind: 'risk', severity: 'medium', statement: weak.statement, support: 'insufficient_evidence', downgraded: true, ai_generated: true, claim_id: 'c02' },
+          ])
           .execute();
+        const at = description.indexOf(quote);
         await trx
           .insertInto('citations')
-          .values({ id: randomUUID(), organization_id: input.organizationId, finding_id: findingId, ordinal: 1, passage_handle: 'P001', passage_id: passageId, quote: title, verified: true, match_start: 0, match_end: title.length })
+          .values([
+            { id: randomUUID(), organization_id: input.organizationId, finding_id: supported, ordinal: 1, passage_handle: 'P002', passage_id: descriptionId, quote, verified: true, match_start: at, match_end: at + quote.length },
+            { id: randomUUID(), organization_id: input.organizationId, finding_id: downgraded, ordinal: 1, passage_handle: 'P002', passage_id: descriptionId, quote: weak.citations[0]?.quote ?? '', verified: false, match_start: null, match_end: null },
+          ])
           .execute();
       }
       await endEvaluation(trx, input.organizationId, input.caseId, input.revisionId, completed ? { kind: 'completed', evaluationId } : { kind: 'not_completed' });

@@ -7,9 +7,10 @@ import { pathLabel } from './fields.ts';
 /**
  * The text of one rule result (CAS-D6): its catalog entry by rule and outcome, its parameters in
  * words (field labels, document roles, states, classifications, days in the interface language) and
- * its target named. Results carry identifiers only; the words come from here.
+ * its target named. Results carry identifiers only; the words come from here. An evaluation's rule
+ * finding (E4) is said with the same words.
  */
-export function ruleText(m: Messages, locale: Locale, result: RuleResult, documentName: (versionId: string) => string): string {
+export function ruleText(m: Messages, locale: Locale, result: Pick<RuleResult, 'ruleId' | 'outcome' | 'params' | 'target'>, documentName: (versionId: string) => string): string {
   const t = m.app.cases;
   const text = t.rules[result.ruleId][result.outcome];
   const p = result.params;

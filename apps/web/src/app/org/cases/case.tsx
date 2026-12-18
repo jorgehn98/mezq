@@ -28,7 +28,7 @@ type Action = 'reopen' | 'withdraw' | 'reassign';
 
 /**
  * `/app/o/:slug/cases/:caseId`: one case, its header and the commands the API says the user may run
- * (reopen, withdraw, reassign, each with a reason), over its content, history and audit trail.
+ * (reopen, withdraw, reassign, each with a reason), over its content, AI evaluation, history and audit trail.
  */
 export default function CasePage() {
   const m = useMessages();
@@ -120,6 +120,7 @@ export default function CasePage() {
   const actions: Action[] = [...(p.reopen ? (['reopen'] as const) : []), ...(p.reassign ? (['reassign'] as const) : []), ...(p.withdraw ? (['withdraw'] as const) : [])];
   const tabs = [
     { to: '', label: t.tabs.content, end: true },
+    { to: 'evaluation', label: t.tabs.evaluation },
     { to: 'history', label: t.tabs.history },
     { to: 'audit', label: t.tabs.audit },
   ];

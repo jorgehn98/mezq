@@ -21,8 +21,11 @@ import { CORPUS, type CorpusReader } from './snapshot.ts';
 export interface EvaluationsOptions {
   /** The mezq_app pool. */
   pool: pg.Pool;
-  /** The AI gateway: embeddings for the queries, the one generation call per run. */
-  ai: Pick<Ai, 'embed' | 'complete'>;
+  /**
+   * The AI gateway: embeddings for the queries, the one generation call per run. Without it (no
+   * OpenRouter key) the reads still answer and every request or rerun is `ai_unavailable` (T23).
+   */
+  ai?: Pick<Ai, 'embed' | 'complete'>;
   /** For tests: the corpus is one active release for the whole platform (EVL-D8). */
   corpus?: CorpusReader;
 }
@@ -32,10 +35,10 @@ export type Requested = { evaluationId: string; runId: string; state: Evaluation
 
 /**
  * Why a request or a rerun is refused: the case's own refusals (beginEvaluation, CAS-D8, CAS-D11),
- * a missing reason, an idempotency key used for something else, the month's budget, or an
- * evaluation that is not failed or unknown (rerun).
+ * a missing reason, an idempotency key used for something else, the month's budget, an evaluation
+ * that is not failed or unknown (rerun), or a server without the AI gateway.
  */
-export type EvaluationRefusal = 'invalid' | 'not_found' | 'forbidden' | 'not_ready' | 'stale' | 'in_progress' | 'reason_required' | 'key_reused' | 'budget_exhausted' | 'not_rerunnable';
+export type EvaluationRefusal = 'invalid' | 'not_found' | 'forbidden' | 'not_ready' | 'stale' | 'in_progress' | 'reason_required' | 'key_reused' | 'budget_exhausted' | 'not_rerunnable' | 'ai_unavailable';
 
 /** A refusal decided after the case was marked: thrown so the transaction rolls back. */
 class Refused extends Error {
@@ -118,6 +121,9 @@ export function createEvaluations(options: EvaluationsOptions) {
   }
 
   return {
+    /** Whether this server can run evaluations: false without the AI gateway (no OpenRouter key). */
+    aiAvailable: options.ai !== undefined,
+
     /**
      * Asks for an evaluation of a case's submitted revision (stage E4, «Ciclo, valla y leases» 1, 2
      * and 9), in one transaction: the same key for the same case and revision gives back the same
@@ -129,6 +135,7 @@ export function createEvaluations(options: EvaluationsOptions) {
      */
     async request(input: { organizationId: string; caseId: string; revisionId: string; idempotencyKey: string; reason?: string | null; actor: Actor; ctx: RequestContext }): Promise<Requested | EvaluationRefusal> {
       const { organizationId, caseId, revisionId, idempotencyKey, actor } = input;
+      if (!options.ai) return 'ai_unavailable';
       if (!KEY.test(idempotencyKey)) return 'invalid';
       const parsedReason = input.reason == null || input.reason.trim() === '' ? null : reasonText.safeParse(input.reason);
       if (parsedReason && !parsedReason.success) return 'invalid';
@@ -199,6 +206,7 @@ export function createEvaluations(options: EvaluationsOptions) {
      */
     async rerun(input: { organizationId: string; evaluationId: string; idempotencyKey: string; reason: string; actor: Actor; ctx: RequestContext }): Promise<Requested | EvaluationRefusal> {
       const { organizationId, evaluationId, idempotencyKey, actor } = input;
+      if (!options.ai) return 'ai_unavailable';
       if (!KEY.test(idempotencyKey)) return 'invalid';
       const parsed = reasonText.safeParse(input.reason ?? '');
       if (!parsed.success) return input.reason == null || String(input.reason).trim() === '' ? 'reason_required' : 'invalid';
@@ -260,6 +268,7 @@ export function createEvaluations(options: EvaluationsOptions) {
 
     /** The kinds of the evaluations' own worker lane (main.ts); never the server's general worker. */
     jobKinds() {
+      if (!options.ai) throw new Error('the evaluations worker needs the AI gateway');
       return evaluationJobs({ db, ai: options.ai, corpus });
     },
   };

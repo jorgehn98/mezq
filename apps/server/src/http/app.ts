@@ -3,10 +3,11 @@ import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
-import { platformBudget } from '../cores/ai/index.ts';
+import { platformBudget, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
 import type { Corpus } from '../cores/corpus/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
+import type { Evaluations } from '../cores/evaluations/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
 import { authRoutes } from './auth.ts';
@@ -46,9 +47,13 @@ export interface AppOptions {
   corpus?: Corpus;
   /** The deviation cases; their routes live under the organization routes. */
   cases?: Cases;
+  /** The cases' evaluations; their routes live under a case's. */
+  evaluations?: Evaluations;
+  /** The organizations' terms to pseudonymize, for their administration. */
+  terms?: OrganizationPseudonymTerms;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases, evaluations, terms }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -75,7 +80,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus, pool && platformBudget(pool)));
     if (organizations) {
       app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
-      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets, cases }));
+      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets, cases, evaluations, terms }));
     }
   }
   // Unknown API paths stay API 404s, never the web app's HTML.

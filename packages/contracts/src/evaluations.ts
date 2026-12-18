@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { reasonText } from './auth.ts';
 import { CLASSIFICATIONS, RULE_IDS, RULE_SEVERITIES, type CaseDocumentRole, type CaseMember, type RuleId, type RuleMessageKey } from './cases.ts';
 import { LOCALES, type Locale } from './locale.ts';
 
@@ -393,3 +394,40 @@ export type EvaluationManifest = {
   }[];
   costMicroUsd: number;
 };
+
+// ----- /api/orgs/:slug/cases/:caseId/evaluations (T23): the bodies and queries the server validates -----
+
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+/** The client's key of one order (a UUID made when the dialog opens): the same key gives back the same evaluation or run. */
+export const idempotencyKey = z.string().regex(/^[\x21-\x7e]{1,200}$/);
+
+/** The history of a case's evaluations, or of one revision's. */
+export const evaluationsQuery = z.strictObject({ revisionId: uuid.optional() });
+
+/** Ask for an evaluation of the case's submitted revision; the reason is required when that revision was evaluated before. */
+export const evaluationRequest = z.strictObject({ revisionId: uuid, idempotencyKey, reason: reasonText.optional() });
+export type EvaluationRequest = z.infer<typeof evaluationRequest>;
+
+/** Run a failed or unknown evaluation again, always with a reason. */
+export const rerunRequest = z.strictObject({ idempotencyKey, reason: reasonText });
+export type RerunRequest = z.infer<typeof rerunRequest>;
+
+/** The answer to an order (202): the evaluation it made, or the one its key already made (`created: false`). */
+export type EvaluationRequested = { evaluationId: string; created: boolean };
+
+/** The launch dialog's estimate, and whether the server can evaluate at all (no OpenRouter key: `aiAvailable` false). */
+export type EvaluationEstimateView = EvaluationEstimate & { aiAvailable: boolean };
+
+/** The refusals of the evaluation routes, as their `error`. */
+export type EvaluationApiError =
+  | 'invalid_request'
+  | 'not_found'
+  | 'forbidden'
+  | 'not_ready'
+  | 'stale'
+  | 'in_progress'
+  | 'budget_exhausted'
+  | 'not_rerunnable'
+  | 'reason_required'
+  | 'key_reused'
+  | 'ai_unavailable';

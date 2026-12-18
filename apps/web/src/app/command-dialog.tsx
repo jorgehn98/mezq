@@ -20,6 +20,8 @@ export interface Command {
   valid?: () => boolean;
   run: (reason: string) => Promise<unknown>;
   onDone: (result: unknown) => void;
+  /** A command's own words for a refusal; undefined leaves it to the API's code (errorText). */
+  errorText?: (error: unknown) => string | undefined;
 }
 
 /** Confirms one command, with its reason when audited, and shows the API's refusal in place. */
@@ -57,7 +59,7 @@ function CommandForm({ command, onClose }: { command: Command; onClose: () => vo
     <form noValidate onSubmit={submit} className="grid gap-4">
       <DialogTitle>{command.title}</DialogTitle>
       <DialogDescription>{command.text}</DialogDescription>
-      {run.error && <FormMessage tone="error">{errorText(m, run.error)}</FormMessage>}
+      {run.error && <FormMessage tone="error">{command.errorText?.(run.error) ?? errorText(m, run.error)}</FormMessage>}
       {command.extra}
       {command.reason && (
         <Field label={m.app.reason} hint={m.app.reasonHint} error={invalid ? m.auth.fields.reason : undefined}>
