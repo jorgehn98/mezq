@@ -29,4 +29,13 @@ export {
 export { guardrailDrift, keyAssigned, loadGuardrailSpec, type GuardrailSpec } from './guardrail.ts';
 export { OPENROUTER_BASE_URL, type Fetch } from './openrouter.ts';
 export { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile, type ProfileId } from './profiles.ts';
-export { identityPseudonymizer, type Pseudonymizer } from './pseudonymize.ts';
+export {
+  createPseudonymizer,
+  identityPseudonymizer,
+  PSEUDONYM_LIMITS,
+  PSEUDONYM_SCHEME_VERSION,
+  validatePseudonymTerms,
+  type Pseudonymizer,
+  type PseudonymTermIssue,
+  type TermPseudonymizer,
+} from './pseudonymize.ts';

@@ -18,6 +18,7 @@
 | 0013 | [Único origen, sesión opaca y RLS por organización](0013-bff-opaque-session-tenant-rls.md) | accepted |
 | 0014 | [E2: documentos, conocimiento, corpus e IA sobre el kernel](0014-e2-documents-knowledge-ai.md) | accepted |
 | 0015 | [E3: expedientes de desviación y reglas deterministas](0015-e3-cases-rules.md) | accepted |
+| 0016 | [E4: evaluación con IA de un expediente enviado](0016-e4-evaluation.md) | accepted |
 
 ## Logs de decisiones por core
 
@@ -29,6 +30,7 @@
 - [`documents`](documents.md) (`DOC-D*`)
 - [`corpus`](corpus.md) (`CRP-D*`)
 - [`cases`](cases.md) (`CAS-D*`)
+- [`evaluations`](evaluations.md) (`EVL-D*`)
 
 ## Pendiente
 
