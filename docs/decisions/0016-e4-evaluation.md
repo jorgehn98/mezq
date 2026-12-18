@@ -16,7 +16,7 @@ E4 evalúa la revisión enviada de un expediente de desviación (E3) con un mode
 * Validación de todo o nada de la salida, como el legacy: una cita mala rechaza la evaluación entera.
 
 ## Decision outcome
-Elegida la primera. Una llamada es más barata, más fácil de reservar en el presupuesto y de reproducir que varias o un agente, y la recuperación determinista se versiona y se puede repetir byte a byte. La verificación por afirmación conserva lo que el modelo sí apoyó con texto real: una cita mala degrada su afirmación a «evidencia insuficiente» en lugar de tirar la ejecución (y su coste).
+Elegida la primera. Una llamada es más barata, más fácil de reservar en el presupuesto y de reproducir que varias o un agente, y la recuperación determinista se versiona y se puede repetir byte a byte. La verificación por afirmación conserva lo que el modelo sí apoyó con texto real: una afirmación se degrada a «evidencia insuficiente» solo cuando no tiene ninguna cita válida, y una cita mala no tira la ejecución (ni su coste).
 
 ### Decisiones del propietario (2026-12-18)
 - **Reevaluar.** Se puede reevaluar la misma revisión con motivo auditado. Todas las evaluaciones quedan visibles y el PDF de E5 las lista todas.
