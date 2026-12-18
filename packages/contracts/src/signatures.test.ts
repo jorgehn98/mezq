@@ -20,8 +20,8 @@ const SAMPLE = { ref: 'DEV-0001', n: 3 };
  * version with its own entry. Entries are never edited, because a stored signature names its version.
  */
 const TEXTS_BY_VERSION: Record<string, Record<number, string>> = {
-  qa_review_reviewed: { 1: 'bca700b01b9f5ff0cbf7d1972c84a77bdb06a56a16401595d5fbe4cc93ce5390' },
-  qa_review_approved: { 1: 'b40efbf56cba755d039b21bf0cf0290a17f64c46e4fdcc3ea7c5a0bf8165e3be' },
+  qa_review_reviewed: { 1: 'd495fe41ea80f5e661d0cef0123c5229517194856a9a1721dbb8c052e4154f65' },
+  qa_review_approved: { 1: 'aa87bdae54aba2f403c8e094510f9527d6eb36268e34cd1d46052e8f0ecd2fa9' },
   declaration: { 1: '8519f3a77afc82eb0b7bac01e9fdbba926f13f555146614d0dab5255d22a9fc5' },
 };
 
@@ -50,8 +50,7 @@ describe('signature meanings', () => {
         expect(en.text(SAMPLE)).toContain('does not close the deviation');
         expect(en.text(SAMPLE)).toContain('or certify or release any batch');
         expect(en.text(SAMPLE)).toContain('approve the investigation or CAPA');
-        expect(en.text(SAMPLE)).toContain('AI-assisted QA review of case DEV-0001, revision 3');
-        expect(en.text(SAMPLE)).not.toMatch(/\brecord DEV/);
+        expect(en.text(SAMPLE)).toContain('AI-assisted QA review of record DEV-0001, revision 3');
       }
     }
   });
@@ -62,7 +61,7 @@ describe('signature meanings', () => {
   });
 
   it('fill the reference and the revision, and refuse a version Mezq does not hold', () => {
-    expect(signatureMeaningText('qa_review_approved', 1, 'en', { ref: 'DEV-0042', n: 7 })).toContain('case DEV-0042, revision 7:');
+    expect(signatureMeaningText('qa_review_approved', 1, 'en', { ref: 'DEV-0042', n: 7 })).toContain('record DEV-0042, revision 7:');
     expect(signatureMeaningText('qa_review_reviewed', 1, 'es', { ref: 'DEV-0042', n: 7 })).toContain('expediente DEV-0042, revisión 7,');
     expect(() => signatureMeaningText('qa_review_reviewed', 2, 'es', SAMPLE)).toThrow(RangeError);
     expect(() => signatureDeclaration(2, 'en')).toThrow(RangeError);

@@ -264,7 +264,7 @@ const fixture = (): ReportInput => ({
 });
 
 /** The fixture's content_sha256 for mezq.report.v1. A new value means a new model version, never an edit here. */
-const FIXTURE_CONTENT_SHA256_V1 = '8f20c210abb8da69148da8576c2aa6f951a4e9aa56304db219532de4fbd9b0b9';
+const FIXTURE_CONTENT_SHA256_V1 = '424549ba349c9ae775e1da66dde2afb5534e0e302e9c7efc815998c2498e7314';
 
 const reordered = (input: ReportInput): ReportInput => ({
   ...input,

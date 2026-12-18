@@ -35,7 +35,7 @@ export const SIGNATURE_MEANINGS = {
       en: {
         label: 'Reviewed by',
         text: ({ ref, n }) =>
-          `I confirm that I have reviewed every finding of the AI-assisted QA review of case ${ref}, revision ${n}, and I take responsibility for the recorded decisions. This signature does not close the deviation, approve the investigation or CAPA, or certify or release any batch.`,
+          `I confirm that I have reviewed every finding of the AI-assisted QA review of record ${ref}, revision ${n}, and I take responsibility for the recorded decisions. This signature does not close the deviation, approve the investigation or CAPA, or certify or release any batch.`,
       },
     },
   },
@@ -49,7 +49,7 @@ export const SIGNATURE_MEANINGS = {
       en: {
         label: 'Approved by',
         text: ({ ref, n }) =>
-          `I approve the AI-assisted QA review of case ${ref}, revision ${n}: I have reviewed the findings and the recorded decisions. This signature does not close the deviation, approve the investigation or CAPA in the organisation's quality system, or certify or release any batch.`,
+          `I approve the AI-assisted QA review of record ${ref}, revision ${n}: I have reviewed the findings and the recorded decisions. This signature does not close the deviation, approve the investigation or CAPA in the organisation's quality system, or certify or release any batch.`,
       },
     },
   },
