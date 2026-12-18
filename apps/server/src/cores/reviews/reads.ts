@@ -10,6 +10,7 @@ import {
   type ReviewPermissions,
   type ReviewRecordV1,
   type ReviewSummary,
+  type ReviewTabView,
   type ReviewView,
   type ReviewViewState,
   type SignatureView,
@@ -18,6 +19,7 @@ import {
 import type { Selectable, Transaction } from 'kysely';
 import type { Decisions } from '../../kernel/db/types/reviews.ts';
 import { caseHeader, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
+import { evaluationForReview } from '../evaluations/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { ReviewIntegrityError, reviewsView, UUID } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, isSuperseded, submitStateRefusal } from './checks.ts';
@@ -230,6 +232,40 @@ export async function reviewView<DB>(trx: Transaction<DB>, organizationId: strin
     recordSha256,
     permissions,
     refusals,
+  };
+}
+
+/**
+ * What the «Revisión» tab reads (`GET …/review`): the shown QA review (reviewView) and, for the
+ * case's current evaluation, what the reading user may do and the progress of its targets. When that
+ * evaluation's review is the one shown, they are its own; when none was opened on it yet, they are
+ * what the first command would meet (REV-D1: a decision or a manual finding opens it), from the same
+ * checks. Undefined when the organization has no such case.
+ */
+export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string): Promise<ReviewTabView | undefined> {
+  const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
+  if (!access) return undefined;
+  const review = (await reviewView(trx, organizationId, caseId, userId)) ?? null;
+  const evaluationId = access.case.evaluationId;
+  if (review && evaluationId !== null && review.evaluationId === evaluationId) {
+    return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress };
+  }
+  // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
+  const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
+  const evaluation = evaluationId === null ? undefined : await evaluationForReview(trx, organizationId, evaluationId);
+  const completed = evaluation?.evaluation.state === 'completed' && evaluation.evaluation.currentRun.state === 'completed';
+  const total = completed ? targetsOf(evaluation).length : 0;
+  const decide = editing ?? (completed ? null : 'not_reviewable');
+  const submit = evaluationId === null ? decide : (submitStateRefusal(access, undefined, evaluationId) ?? (total > 0 ? 'undecided' : 'not_reviewable'));
+  const approval = approvalStateRefusal(access, undefined);
+  const answers: Record<keyof ReviewPermissions, ReviewErrorCode | null> = { decide, addManualFinding: decide, retractManualFinding: decide, submit, return: approval, approve: approval };
+  const keys = Object.keys(answers) as (keyof ReviewPermissions)[];
+  return {
+    evaluationId,
+    review,
+    permissions: Object.fromEntries(keys.map((k) => [k, answers[k] === null])) as ReviewPermissions,
+    refusals: Object.fromEntries(keys.flatMap((k) => (answers[k] === null ? [] : [[k, answers[k]]]))),
+    progress: { decided: 0, total },
   };
 }
 

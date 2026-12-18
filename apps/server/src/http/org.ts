@@ -23,14 +23,18 @@ import type { AiBudgetView } from '@mezq/contracts/ai';
 import type { OrganizationBudgets, OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
 import type { Evaluations } from '../cores/evaluations/index.ts';
+import type { Exports } from '../cores/exports/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
+import type { Reviews } from '../cores/reviews/index.ts';
 import { readBody } from './auth.ts';
 import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes } from './cases.ts';
 import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
 import { evaluationRoutes, PSEUDONYM_TERMS_BODY_LIMIT, PSEUDONYM_TERMS_PATH, pseudonymTermRoutes } from './evaluations.ts';
 import { commandAnswer, failOrg, readQuery } from './ops.ts';
+import { reportRoutes } from './reports.ts';
+import { reviewRoutes } from './reviews.ts';
 import type { SessionEnv } from './session.ts';
 
 export type OrgEnv = { Variables: SessionEnv['Variables'] & { membership: Membership } };
@@ -46,6 +50,10 @@ export interface OrgExtras {
   evaluations?: Evaluations;
   /** The organization's terms to pseudonymize, for its administration (AI-D8). */
   terms?: OrganizationPseudonymTerms;
+  /** The AI-assisted QA reviews of the cases (decision 0017); their routes live under the case's. */
+  reviews?: Reviews;
+  /** The PDF reports of approved QA reviews (EXP-D5); their routes live under the case's. */
+  reports?: Exports;
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -228,7 +236,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
 
   // ----- The organization's AI budget and its use this month (administrators, AI-D4) -----
 
-  const { budgets, documents, cases, evaluations, terms } = extras;
+  const { budgets, documents, cases, evaluations, terms, reviews, reports } = extras;
   if (budgets) org.get('/:slug/ai-budget', allow(ADMIN), async (c) => c.json<AiBudgetView>(await budgets.overview(scope(c).orgId)));
 
   // ----- The organization's terms to pseudonymize (administrators, AI-D8) -----
@@ -243,6 +251,8 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
 
   // Evaluations first: their paths are under a case's.
   if (cases && evaluations) org.route('/:slug/cases/:caseId/evaluations', evaluationRoutes(evaluations, cases));
+  if (cases && reviews) org.route('/:slug/cases/:caseId', reviewRoutes(reviews));
+  if (cases && reports) org.route('/:slug/cases/:caseId', reportRoutes(reports));
   if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations));
 
   return org as unknown as Hono<SessionEnv>;

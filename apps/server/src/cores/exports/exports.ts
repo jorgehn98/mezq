@@ -15,6 +15,7 @@ import { reviewAccess } from '../cases/index.ts';
 import { approvalOf } from '../reviews/index.ts';
 import type { RequestContext } from '../identity/index.ts';
 import { actions, EXPORTS_BUCKET, RENDER_ATTEMPTS, RENDER_JOB, UUID, type Actor, type Trx } from './actions.ts';
+import { listReports } from './channels.ts';
 import { reportJobKinds } from './jobs.ts';
 import { REPORT_TEMPLATE_VERSION } from './report/render.ts';
 
@@ -162,6 +163,11 @@ export function createExports(options: ExportsOptions) {
       }
       const authorized = role;
       return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, () => recordMismatch(authorized)) };
+    },
+
+    /** The reports of a case for the «Informe» panel (listReports), in the reader's scope; undefined when the organization has no such case. */
+    listReports(organizationId: string, userId: string, caseId: string) {
+      return withTenant(db, organizationId, userId, (trx) => listReports(trx, organizationId, caseId));
     },
 
     /** The job kinds of this core, each with its failure handler, so no report is left pending (EXP-D5). */

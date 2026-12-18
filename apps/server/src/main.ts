@@ -119,12 +119,11 @@ const cases = pool && documents ? createCases({ pool }) : undefined;
 // (the history, a result) and every request or rerun answers ai_unavailable (T23); no worker runs them.
 const evaluations = pool && cases ? createEvaluations({ pool, ai: embedder }) : undefined;
 if (!evaluations?.aiAvailable) console.warn('OPENROUTER_API_KEY or the library not set: evaluations cannot run');
-// QA reviews (decision 0017) review the evaluations and sign with identity's re-authentication. Its
-// routes arrive with T30.
+// QA reviews (decision 0017) review the evaluations and sign with identity's re-authentication.
 const reviews = pool && evaluations && identity ? createReviews({ pool, identity }) : undefined;
 if (!reviews) console.warn('the evaluations or the login are off: QA reviews are off');
 // The PDF reports of approved QA reviews (EXP-D5): the exports core handles the notice reviews queues
-// on approval (reviews.approved) and stores the PDFs in Storage, beside the library. Routes with T30.
+// on approval (reviews.approved) and stores the PDFs in Storage, beside the library.
 const reports = pool && reviews && documentServices ? createExports({ pool, store: documentServices.store }) : undefined;
 // The organizations' terms to pseudonymize (AI-D8), read and replaced by their administration.
 const terms = pool ? organizationPseudonymTerms(pool) : undefined;
@@ -149,7 +148,7 @@ const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations
 // extraction and the mail never wait behind it.
 const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

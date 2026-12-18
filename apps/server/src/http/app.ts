@@ -8,8 +8,10 @@ import type { Cases } from '../cores/cases/index.ts';
 import type { Corpus } from '../cores/corpus/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Evaluations } from '../cores/evaluations/index.ts';
+import type { Exports } from '../cores/exports/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
+import type { Reviews } from '../cores/reviews/index.ts';
 import { authRoutes } from './auth.ts';
 import { identityOpsRoutes } from './auth-ops.ts';
 import { CORPUS_UPLOAD_PATH, corpusRoutes } from './corpus-ops.ts';
@@ -51,9 +53,13 @@ export interface AppOptions {
   evaluations?: Evaluations;
   /** The organizations' terms to pseudonymize, for their administration. */
   terms?: OrganizationPseudonymTerms;
+  /** The cases' QA reviews and signatures; their routes live under a case's. */
+  reviews?: Reviews;
+  /** The PDF reports of approved QA reviews; their routes live under a case's. */
+  reports?: Exports;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases, evaluations, terms }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -80,7 +86,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus, pool && platformBudget(pool)));
     if (organizations) {
       app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
-      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets, cases, evaluations, terms }));
+      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets, cases, evaluations, terms, reviews, reports }));
     }
   }
   // Unknown API paths stay API 404s, never the web app's HTML.
