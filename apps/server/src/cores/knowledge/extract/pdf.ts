@@ -202,7 +202,7 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
         const level = headingOf(line);
         if (level !== undefined) {
           flush();
-          builder.add(line.text, { kind: 'heading', level, page: number });
+          builder.add(line.text, { kind: 'heading', level, page: number, ...(titles.size > 0 ? {} : { inferred: true }) });
           previous = undefined;
           continue;
         }

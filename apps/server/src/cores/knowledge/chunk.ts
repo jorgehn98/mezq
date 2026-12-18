@@ -58,7 +58,8 @@ function cutLength(text: string, at: number, room: number): number {
  * that continues the sections (one more than the last) is a section; one that goes back (a list
  * restarting at 1 under «5 Procedimiento») starts a list of steps, and the next numbers continue it.
  * When a step's number is also the next section's, the shorter text (four words or fewer) is the
- * section. Only top-level numbers (`6`, not `6.1`) are judged; a subsection ends any list.
+ * section. Only top-level numbers (`6`, not `6.1`) are judged; a subsection ends any list. Only
+ * headings inferred from their numbering pass through here: a DOCX style or a PDF bookmark is kept.
  */
 function numbering() {
   let section = 0;
@@ -142,7 +143,8 @@ export function chunk(extraction: Extraction): Chunk[] {
   const room = (from: number) => (start < 0 ? MAX_CHARS_PER_CHUNK : MAX_CHARS_PER_CHUNK - (from - start));
 
   for (const block of extraction.blocks) {
-    const heading = block.kind === 'heading' && block.end - block.start <= MAX_CHARS_PER_CHUNK && kindOf(text.slice(block.start, block.end)) === 'section';
+    // Only a heading inferred from its numbering may be a step; a declared one keeps its level.
+    const heading = block.kind === 'heading' && block.end - block.start <= MAX_CHARS_PER_CHUNK && (!block.inferred || kindOf(text.slice(block.start, block.end)) === 'section');
     if (heading) {
       if (body > 0 || block.end - block.start > room(block.start)) flush();
       const level = Math.max(1, block.level ?? 1);

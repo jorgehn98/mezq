@@ -9,13 +9,13 @@ const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile
 
 const fixture = (name: string) => readFileSync(new URL(`./testing/fixtures/${name}`, import.meta.url));
 
-/** An extraction of DOCX-like blocks from [kind, text, level?] triples. */
-function blocks(...items: [Block['kind'], string, number?][]): Extraction {
+/** An extraction of DOCX-like blocks from [kind, text, level?, inferred?] tuples (inferred: a heading by its numbering). */
+function blocks(...items: [Block['kind'], string, number?, boolean?][]): Extraction {
   let text = '';
   const out: Block[] = [];
-  items.forEach(([kind, value, level], i) => {
+  items.forEach(([kind, value, level, inferred], i) => {
     if (text) text += '\n\n';
-    out.push({ kind, start: text.length, end: text.length + value.length, paragraph: i + 1, ...(level ? { level } : {}) });
+    out.push({ kind, start: text.length, end: text.length + value.length, paragraph: i + 1, ...(level ? { level } : {}), ...(inferred ? { inferred } : {}) });
     text += value;
   });
   return { format: 'docx', status: 'complete', text, blocks: out, pages: null, pagesWithoutText: [] };
@@ -102,11 +102,11 @@ describe('chunk', () => {
 
   it('reads the numbered steps of a procedure as its text, not as sections, and the next section as one', () => {
     const x = blocks(
-      ['heading', '5 Procedimiento', 1],
-      ['heading', '1 Abrir la válvula de purga', 1],
-      ['heading', '2 Registrar la temperatura en el formulario', 1],
-      ['heading', '3 Cerrar la válvula', 1],
-      ['heading', '6 Registros', 1],
+      ['heading', '5 Procedimiento', 1, true],
+      ['heading', '1 Abrir la válvula de purga', 1, true],
+      ['heading', '2 Registrar la temperatura en el formulario', 1, true],
+      ['heading', '3 Cerrar la válvula', 1, true],
+      ['heading', '6 Registros', 1, true],
       ['paragraph', 'Se archivan con el lote.'],
     );
     const chunks = chunk(x);
@@ -117,11 +117,16 @@ describe('chunk', () => {
   });
 
   it('tells a step that reaches the next section’s number from that section by its length', () => {
-    const steps = ['1 Abrir la válvula de purga', '2 Esperar diez minutos', '3 Leer el manómetro', '4 Anotar la lectura', '5 Cerrar la válvula'].map((s): [Block['kind'], string, number] => ['heading', s, 1]);
-    const section = chunk(blocks(['heading', '5 Procedimiento', 1], ...steps, ['heading', '6 Registros', 1], ['paragraph', 'Se archivan.']));
+    const steps = ['1 Abrir la válvula de purga', '2 Esperar diez minutos', '3 Leer el manómetro', '4 Anotar la lectura', '5 Cerrar la válvula'].map((s): [Block['kind'], string, number, boolean] => ['heading', s, 1, true]);
+    const section = chunk(blocks(['heading', '5 Procedimiento', 1, true], ...steps, ['heading', '6 Registros', 1, true], ['paragraph', 'Se archivan.']));
     expect(section.map((c) => c.sectionPath)).toEqual([['5 Procedimiento'], ['6 Registros']]);
-    const step = chunk(blocks(['heading', '5 Procedimiento', 1], ...steps, ['heading', '6 Retirar las muestras de la cámara', 1], ['paragraph', 'Se archivan.']));
+    const step = chunk(blocks(['heading', '5 Procedimiento', 1, true], ...steps, ['heading', '6 Retirar las muestras de la cámara', 1, true], ['paragraph', 'Se archivan.']));
     expect(step.map((c) => c.sectionPath)).toEqual([['5 Procedimiento']]);
+  });
+
+  it('keeps the level a document declares (a DOCX style, a PDF bookmark), numbers or not', () => {
+    const x = blocks(['heading', '5 Procedimiento', 1], ['heading', '1 Preparación', 2], ['paragraph', 'Se reúnen los equipos.']);
+    expect(chunk(x).map((c) => c.sectionPath)).toEqual([['5 Procedimiento', '1 Preparación']]);
   });
 
   it('gives a document without text no chunks', () => {

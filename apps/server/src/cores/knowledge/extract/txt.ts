@@ -12,7 +12,7 @@ export function extractTxt(bytes: Uint8Array, profile: AnchorProfile): Extractio
   for (const raw of decoded.split(/\n[\t ]*\n/)) {
     const line = raw.trim();
     const level = line.includes('\n') ? undefined : headingLevel(line, profile);
-    if (builder.add(raw, { kind: level === undefined ? 'paragraph' : 'heading', paragraph: number + 1, ...(level === undefined ? {} : { level }) })) number++;
+    if (builder.add(raw, { kind: level === undefined ? 'paragraph' : 'heading', paragraph: number + 1, ...(level === undefined ? {} : { level, inferred: true }) })) number++;
   }
   const text = builder.text;
   return { format: 'txt', status: text === '' ? 'requires_ocr' : 'complete', text, blocks: builder.blocks, pages: null, pagesWithoutText: [] };

@@ -24,6 +24,12 @@ export interface Block {
   end: number;
   /** Headings only: 1 is the top level. */
   level?: number;
+  /**
+   * Headings only: recognized by its numbering (the anchor profile, in text or a PDF without
+   * bookmarks), not declared by the document (a DOCX style, a PDF bookmark). Only these can turn out
+   * to be the numbered steps of a procedure (KNW-D4).
+   */
+  inferred?: boolean;
   /** PDF: the physical page (1-based) the block is on; a paragraph that crosses pages is two blocks. */
   page?: number;
   /** DOCX and TXT: the block's number in the document (1-based), the anchor of a citation. */
