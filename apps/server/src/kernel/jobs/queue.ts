@@ -70,6 +70,28 @@ export async function enqueue<DB>(
   return { id: existing.id, created: false };
 }
 
+/**
+ * What a claim or a failure reconciliation may take (decision 0004). Without it, any due job of the
+ * kind, as the server's workers do.
+ */
+export interface ClaimScope {
+  /** Only this organization's jobs, never another's: for tests and the evals harness, which share the queue. */
+  organizationId?: string;
+  /**
+   * A lane lock to yield to: while another session holds it exclusively (a test or the evals harness,
+   * holdLane in kernel/testing/jobs.ts), nothing is taken. Tried as a shared transaction lock, so it
+   * never waits and works through the transaction pooler.
+   */
+  yieldTo?: string;
+}
+
+/** Whether a scoped claim may go on: false while the lane it yields to is held. */
+async function laneOpen<DB>(trx: Transaction<DB>, scope: ClaimScope): Promise<boolean> {
+  if (scope.yieldTo === undefined) return true;
+  const { rows } = await sql<{ open: boolean }>`select pg_try_advisory_xact_lock_shared(hashtextextended(${scope.yieldTo}, 0)) as open`.execute(trx);
+  return rows[0]?.open === true;
+}
+
 // Leases use the wall clock at the moment of the statement, not now(): now() is when the transaction
 // started, so a claim that waited on a lock longer than the lease would otherwise grant an expired one.
 const clock = sql<Date>`clock_timestamp()`;
@@ -80,8 +102,10 @@ const clockPlus = (ms: number) => sql<Date>`clock_timestamp() + ${ms}::int * int
  * Concurrent claimers skip each other's locked rows, so a job is never handed out twice at once.
  * Lease times use the database clock so that replicas with skewed clocks agree.
  */
-export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<ClaimedJob | undefined> {
+export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimScope = {}): Promise<ClaimedJob | undefined> {
+  const organization = scope.organizationId;
   return db.transaction().execute(async (trx) => {
+    if (!(await laneOpen(trx, scope))) return undefined;
     // A lease that expired on the last allowed attempt ends the job instead of running it again.
     await trx
       .updateTable('jobs')
@@ -96,6 +120,7 @@ export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<Clai
       .where('state', '=', 'running')
       .where('lease_until', '<', clock)
       .whereRef('attempts', '>=', 'max_attempts')
+      .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
       .execute();
 
     const row = await trx
@@ -112,6 +137,7 @@ export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<Clai
           .selectFrom('jobs')
           .select('id')
           .where('kind', '=', kind)
+          .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
           // The clock moves between the two statements, so a last attempt whose lease ends after the
           // first one would otherwise be claimed again past max_attempts; the next claim ends it.
           .whereRef('attempts', '<', 'max_attempts')
@@ -284,16 +310,20 @@ export async function reconcileFailures(
   handle: (job: FailedJob) => Promise<void>,
   onError: (error: unknown) => void,
   limit = 20,
+  scope: ClaimScope = {},
 ): Promise<number> {
+  const organization = scope.organizationId;
   let handled = 0;
   for (let tried = 0; tried < limit; tried++) {
     const outcome = await db.transaction().execute(async (trx) => {
+      if (!(await laneOpen(trx, scope))) return 'none';
       const row = await trx
         .selectFrom('jobs')
         .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'last_error_code', 'failure_attempts'])
         .where('kind', '=', kind)
         .where('state', 'in', ['failed', 'dead'])
         .where('failure_handled_at', 'is', null)
+        .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
         .where((w) => w.or([w('failure_retry_after', 'is', null), w('failure_retry_after', '<=', clock)]))
         .orderBy('updated_at')
         .orderBy('id')

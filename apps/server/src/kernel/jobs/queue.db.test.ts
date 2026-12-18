@@ -7,6 +7,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
+import { holdLane } from '../testing/jobs.ts';
 import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -281,5 +282,53 @@ describe('reconcileFailures', () => {
     expect(await complete(kernel, (await claim(kernel, kind, 60_000)) as ClaimedJob)).toBe(true);
     expect(await claim(kernel, kind, 60_000)).toBeDefined(); // running; the third stays queued
     expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError)).toBe(0);
+  });
+});
+
+describe('a scoped claim (ClaimScope)', () => {
+  const failOnError = (error: unknown) => {
+    throw error;
+  };
+  const enqueueFor = (kind: string, organizationId: string, extra: { maxAttempts?: number } = {}) =>
+    kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, organizationId, ...extra }));
+  const handled = async (id: string) => (await admin.query<{ handled: boolean }>('select failure_handled_at is not null as handled from kernel.jobs where id = $1', [id])).rows[0]?.handled;
+
+  it("to an organization takes only its jobs, and leaves another's queued, expired and failed ones as they were", async () => {
+    const kind = newKind();
+    const mine = randomUUID();
+    const other = randomUUID();
+    const queued = await enqueueFor(kind, other);
+    const expired = await enqueueFor(kind, other, { maxAttempts: 1 });
+    const failed = await enqueueFor(kind, other);
+    await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unavailable' where id = $1", [failed.id]);
+    // The other organization's last lease runs out: an unscoped claim would end it dead.
+    await admin.query("update kernel.jobs set state = 'running', attempts = 1, claim_token = gen_random_uuid(), lease_until = now() - interval '1 second' where id = $1", [expired.id]);
+    const own = await enqueueFor(kind, mine);
+
+    expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toMatchObject({ id: own.id, organizationId: mine });
+    expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toBeUndefined();
+    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { organizationId: mine })).toBe(0);
+    expect(await jobRow(queued.id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
+    expect((await jobRow(expired.id))?.state).toBe('running');
+    expect([(await jobRow(failed.id))?.state, await handled(failed.id)]).toEqual(['failed', false]);
+  });
+
+  it('yielding to a lane takes nothing while another session holds the lane, and claims once it is free', async () => {
+    const kind = newKind();
+    const lane = `test.lane.${randomUUID()}`;
+    const { id } = await enqueueOne(kind);
+    const failed = await enqueueOne(kind);
+    await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unavailable' where id = $1", [failed.id]);
+    const holder = await holdLane(urls.app, lane);
+    try {
+      expect(await claim(kernel, kind, 60_000, { yieldTo: lane })).toBeUndefined();
+      expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { yieldTo: lane })).toBe(0);
+      expect(await jobRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
+      expect(await handled(failed.id)).toBe(false);
+    } finally {
+      await holder.release();
+    }
+    expect(await claim(kernel, kind, 60_000, { yieldTo: lane })).toMatchObject({ id });
+    expect(await reconcileFailures(kernel, kind, () => Promise.resolve(), failOnError, 20, { yieldTo: lane })).toBe(1);
   });
 });

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import type { ClaimedJob } from '../../kernel/jobs/queue.ts';
-import { startJobWorker, type JobHandler, type JobKind } from '../../kernel/jobs/worker.ts';
+import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
@@ -30,15 +30,14 @@ import { addMember, addOrganization } from '../organizations/testing.ts';
 import { ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS } from './actions.ts';
 import { queriesFor } from './queries.ts';
 import { createEvaluations, evaluationForReview, evaluationManifest, listEvaluations, RECONCILE_JOB, RUN_JOB, verifyQuote, type CorpusReader, type Evaluations } from './index.ts';
-import { holdRunLane } from './testing.ts';
 
 // The evaluations core on the local stack as mezq_app (stage E4, SC-11, SC-12; EVL-D1, EVL-D8):
 // requests and their idempotency, the snapshot frozen with its passages copied, the dispatch fence
 // with its token, the one generation call on the fake OpenRouter, citations, findings, the case's
 // mark, audit events without content, reruns and the reconciliation of ai.calls, the lanes of the
-// workers, isolation and immutability. Each test makes its own organization. The jobs of
-// evaluations run only in this file's workers, and each test's worker runs only its organization's
-// (a job of another organization, left by an earlier run, is done without being run). The corpus is
+// workers, isolation and immutability. Each test makes its own organization, and its workers,
+// claims and failure reconciliations take only that organization's jobs (ClaimScope, decision
+// 0004): another's, of a test running at the same time or of the evals harness, are never touched. The corpus is
 // one active release for the whole platform, activated by corpus.db.test.ts in parallel, so each
 // test passes its own reader (EVL-D8); corpus search itself is tested there.
 
@@ -46,13 +45,8 @@ vi.setConfig({ testTimeout: 90_000 });
 
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
-// The run jobs' lane is shared with the evals harness (evals.db.test.ts): one of them at a time.
-let runLane: Awaited<ReturnType<typeof holdRunLane>> | undefined;
-beforeAll(async () => {
-  runLane = await holdRunLane(urls.app);
-  await platformBudget(owner);
-}, 600_000);
-afterAll(() => Promise.all([app.end(), owner.end(), runLane?.release()]));
+afterAll(() => Promise.all([app.end(), owner.end()]));
+beforeAll(() => platformBudget(owner));
 const db = schemaDb<EvaluationsDB>(app, 'evaluations');
 const cases = createCases({ pool: app });
 const ctx = { ip: '192.0.2.1', requestId: 'req-evaluations' };
@@ -160,15 +154,9 @@ function setup(options: { reader?: CorpusReader; timeoutMs?: number } = {}) {
   return { fake, ai, evaluations };
 }
 
-/** The core's kinds for one organization only. */
-function lane(evaluations: Evaluations, organizationId: string): Record<string, JobHandler | JobKind> {
-  const kinds = evaluations.jobKinds();
-  const mine = (job: { organizationId: string | null }) => job.organizationId === organizationId;
-  return {
-    [RUN_JOB]: { run: (job, signal) => (mine(job) ? kinds[RUN_JOB].run(job, signal) : Promise.resolve()), onFailure: (job) => (mine(job) ? kinds[RUN_JOB].onFailure(job) : Promise.resolve()) },
-    [RECONCILE_JOB]: (job, signal) => (mine(job) ? kinds[RECONCILE_JOB](job, signal) : Promise.resolve()),
-  };
-}
+/** A worker of the core's kinds for one organization only. */
+const laneWorker = (evaluations: Evaluations, organizationId: string, options: { leaseMs?: number; heartbeatMs?: number } = {}) =>
+  startJobWorker(app, evaluations.jobKinds(), { idleMs: 20, organizationId, ...options });
 
 const TERMINAL = ['completed', 'failed', 'outcome_unknown'];
 
@@ -187,7 +175,7 @@ async function runRow(runId: string) {
 
 /** Runs the organization's evaluation jobs on a worker of their own until the evaluation is finished. */
 async function settle(evaluations: Evaluations, organizationId: string, evaluationId: string) {
-  const worker = startJobWorker(app, lane(evaluations, organizationId), { idleMs: 20 });
+  const worker = laneWorker(evaluations, organizationId);
   try {
     for (let tries = 0; tries < 600; tries++) {
       const row = await evaluationRow(evaluationId);
@@ -209,12 +197,12 @@ async function until(check: () => Promise<boolean>, what: string) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-/** Claims the run job of this organization (jobs of others, left by earlier runs, are skipped and left to expire). */
+/** Claims the run job of this organization, waiting a bounded time for one to be due. */
 async function claimFor(organizationId: string, leaseMs: number): Promise<ClaimedJob> {
   for (let tries = 0; tries < 50; tries++) {
-    const job = await claimJob(app, RUN_JOB, leaseMs);
-    if (job?.organizationId === organizationId) return job;
-    if (!job) await sleep(20);
+    const job = await claimJob(app, RUN_JOB, leaseMs, organizationId);
+    if (job) return job;
+    await sleep(20);
   }
   throw new Error('no run job of this organization');
 }
@@ -337,7 +325,7 @@ describe('an evaluation', () => {
     expect(requested).toMatchObject({ state: 'queued', created: true });
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: true });
 
-    const worker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
+    const worker = laneWorker(evaluations, w.org);
     try {
       await until(async () => (await evaluationRow(requested.evaluationId))?.state === 'dispatched', 'the dispatch');
       // The answer cites what was frozen: the description, the linked report and the corpus.
@@ -496,7 +484,6 @@ describe('an evaluation', () => {
     const handlers: Record<string, JobKind> = {
       [RUN_JOB]: {
         run: (job, signal) => {
-          if (job.organizationId !== w.org) return Promise.resolve();
           const running = kinds[RUN_JOB].run(job, signal);
           settled = running.then(() => 'succeeded', (error: unknown) => error);
           return running;
@@ -504,7 +491,7 @@ describe('an evaluation', () => {
         onFailure: () => Promise.resolve(),
       },
     };
-    const worker = startJobWorker(app, handlers, { leaseMs: SHORT_LEASE_MS, heartbeatMs: 60_000, idleMs: 20 });
+    const worker = startJobWorker(app, handlers, { leaseMs: SHORT_LEASE_MS, heartbeatMs: 60_000, idleMs: 20, organizationId: w.org });
     try {
       await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
       await pastShortLease();
@@ -541,7 +528,7 @@ describe('an evaluation', () => {
     // Time passes: the job is due and the attempt was reserved longer ago than any attempt lasts.
     await makeDue(app, reconcile?.id as string);
     await ageDispatched(owner, run?.ai_request_id as string, ATTEMPT_IN_FLIGHT_MS + 1_000);
-    const worker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
+    const worker = laneWorker(evaluations, w.org);
     try {
       await until(async () => (await jobsOf(app, RECONCILE_JOB, requested.runId))[0]?.state === 'succeeded', 'the reconciliation');
     } finally {
@@ -567,7 +554,7 @@ describe('an evaluation', () => {
     const [reconcile] = await jobsOf(app, RECONCILE_JOB, requested.runId);
     // Run early, while the attempt is still newer than any attempt can last: it stays dispatched.
     await makeDue(app, reconcile?.id as string);
-    const worker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
+    const worker = laneWorker(evaluations, w.org);
     try {
       await until(async () => (await jobsOf(app, RECONCILE_JOB, requested.runId))[0]?.state === 'succeeded', 'the reconciliation');
     } finally {
@@ -674,9 +661,9 @@ describe('an evaluation', () => {
       expect(await claimFor(w.org, 1)).toMatchObject({ attempt });
       await sleep(20);
     }
-    await claimJob(app, RUN_JOB, 1);
-    const onFailure = (lane(evaluations, w.org)[RUN_JOB] as JobKind).onFailure;
-    await reconcileJobFailures(app, RUN_JOB, onFailure);
+    await claimJob(app, RUN_JOB, 1, w.org);
+    const onFailure = evaluations.jobKinds()[RUN_JOB].onFailure;
+    await reconcileJobFailures(app, RUN_JOB, onFailure, w.org);
     expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown', error_code: 'outcome_unknown' });
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
     expect(await jobsOf(app, RECONCILE_JOB, requested.runId)).toHaveLength(1);
@@ -700,8 +687,8 @@ describe('an evaluation', () => {
       expect(await claimFor(w.org, 1)).toMatchObject({ attempt });
       await sleep(20);
     }
-    await claimJob(app, RUN_JOB, 1);
-    await reconcileJobFailures(app, RUN_JOB, (lane(evaluations, w.org)[RUN_JOB] as JobKind).onFailure);
+    await claimJob(app, RUN_JOB, 1, w.org);
+    await reconcileJobFailures(app, RUN_JOB, evaluations.jobKinds()[RUN_JOB].onFailure, w.org);
     expect(await runRow(requested.runId)).toMatchObject({ state: 'failed', error_code: 'lease_expired' });
     expect(await evaluationRow(requested.evaluationId)).toMatchObject({ state: 'failed' });
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
@@ -1119,8 +1106,8 @@ describe('the evaluations lane', () => {
     const documents = createDocuments({ pool: app, store: createObjectStore(localStorageConfig()), clamd: localClamd(), scanAttempts: 1 });
     const uploader = { ...w.actor, role: 'qa_reviewer' };
     // As main.ts: the evaluations' lane, and the general worker without their kinds.
-    const evaluationWorker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
-    const general = startJobWorker(app, { [SCAN_JOB]: documents.jobKinds()[SCAN_JOB] as JobKind }, { idleMs: 20 });
+    const evaluationWorker = laneWorker(evaluations, w.org);
+    const general = startJobWorker(app, { [SCAN_JOB]: documents.jobKinds()[SCAN_JOB] as JobKind }, { idleMs: 20, organizationId: w.org });
     try {
       // The evaluation's lane is held by the generation before the upload exists.
       await until(async () => (await evaluationRow(requested.evaluationId))?.state === 'dispatched', 'the dispatch');

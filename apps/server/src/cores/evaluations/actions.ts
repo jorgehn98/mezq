@@ -13,6 +13,12 @@ export type Trx = Transaction<EvaluationsDB>;
 export const RUN_JOB = 'evaluations.run';
 /** Settles the ai.calls of a run whose outcome is unknown and that nobody else will settle (AI-D4). */
 export const RECONCILE_JOB = 'evaluations.reconcile';
+/**
+ * The evaluations' worker lane (decision 0004, ClaimScope): the server's lane yields to it, and the
+ * evals harness holds it exclusively while it runs (EVL-D9), so a server with a real key on the same
+ * database never takes the harness' jobs to the model.
+ */
+export const RUN_LANE_LOCK = 'mezq.evaluations.run-lane';
 /** Attempts of a run's job: a retry repeats the freeze, never a dispatched call (the fence). */
 export const RUN_ATTEMPTS = 3;
 

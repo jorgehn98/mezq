@@ -6,7 +6,7 @@ import { createAi, defaultBudgetFromEnv, organizationBudgets } from './cores/ai/
 import { createCases } from './cores/cases/index.ts';
 import { createCorpus } from './cores/corpus/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
-import { createEvaluations } from './cores/evaluations/index.ts';
+import { createEvaluations, RUN_LANE_LOCK } from './cores/evaluations/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
@@ -136,7 +136,8 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, mailer })) : undefined;
 // Evaluations on a lane of their own: a run holds its worker for minutes (AI-D1), and the scans, the
 // extraction and the mail never wait behind it.
-const evaluationWorker = pool && evaluations ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
+// It yields to the evals harness' lane (EVL-D9), which runs only on the local stack.
+const evaluationWorker = pool && evaluations ? startJobWorker(pool, evaluations.jobKinds(), { yieldTo: RUN_LANE_LOCK }) : undefined;
 
 const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);

@@ -57,6 +57,10 @@ export interface WorkerOptions {
   idleMs?: number;
   /** Receives infrastructure errors (database unavailable, lost writes). */
   onError?: (error: unknown) => void;
+  /** Only this organization's jobs and failures (queue.ts, ClaimScope): tests and the evals harness. */
+  organizationId?: string;
+  /** A lane lock this worker yields to while a test or the evals harness holds it (queue.ts, ClaimScope). */
+  yieldTo?: string;
 }
 
 /**
@@ -114,6 +118,7 @@ export function runWorker(
   const heartbeatMs = options.heartbeatMs ?? Math.floor(leaseMs / 3);
   const idleMs = options.idleMs ?? 1_000;
   const onError = options.onError ?? logError;
+  const scope = { organizationId: options.organizationId, yieldTo: options.yieldTo };
   const stopping = new AbortController();
   // The job execute() is working on, for a stop() that gives up waiting on it.
   let current: Run | undefined;
@@ -187,7 +192,7 @@ export function runWorker(
         for (const [kind, entry] of Object.entries(handlers)) {
           if (stopping.signal.aborted) break;
           // claim() also ends jobs whose last lease expired, which the reconciliation below hands on.
-          const job = await claim(db, kind, leaseMs);
+          const job = await claim(db, kind, leaseMs, scope);
           if (job) {
             worked = true;
             const run: Run = { job, phase: 'starting', stopHeartbeats: () => undefined };
@@ -201,7 +206,7 @@ export function runWorker(
           // Each kind's reconciliation on its own: a failing one never holds up the next kind.
           if (typeof entry !== 'function' && !stopping.signal.aborted) {
             try {
-              if ((await reconcileFailures(db, kind, entry.onFailure, onError)) > 0) worked = true;
+              if ((await reconcileFailures(db, kind, entry.onFailure, onError, 20, scope)) > 0) worked = true;
             } catch (error) {
               onError(error);
             }

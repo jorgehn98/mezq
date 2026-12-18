@@ -8,7 +8,8 @@ import { now } from '../../kernel/clock.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { PROFILES, profileHash } from '../ai/index.ts';
 import { beginEvaluation, endEvaluation } from '../cases/index.ts';
-import { COMPLETION_PROFILE } from './actions.ts';
+import { holdLane } from '../../kernel/testing/jobs.ts';
+import { COMPLETION_PROFILE, RUN_LANE_LOCK } from './actions.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
@@ -178,19 +179,8 @@ export async function seedEvaluation(
   }
 }
 /**
- * Holds the evaluations' worker lane of the local stack until `release()`: a session advisory lock
- * that evaluations.db.test.ts and the evals harness (evals/run.ts) take for as long as their workers
- * run. Each worker completes the run jobs of other organizations without running them (they are
- * left by earlier runs), so two of them at once would complete each other's jobs.
+ * Holds the evaluations' worker lane of the local stack exclusively until `release()` (RUN_LANE_LOCK):
+ * the evals harness takes it while it runs, so the server's lane, which yields to it, never takes the
+ * harness' jobs (EVL-D9).
  */
-export async function holdRunLane(url: string): Promise<{ release: () => Promise<void> }> {
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-  try {
-    await client.query("select pg_advisory_lock(hashtextextended('mezq.tests.evaluations.run-lane', 0))");
-  } catch (error) {
-    await client.end();
-    throw error;
-  }
-  return { release: () => client.end() };
-}
+export const holdRunLane = (url: string) => holdLane(url, RUN_LANE_LOCK);
