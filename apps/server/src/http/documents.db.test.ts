@@ -76,12 +76,14 @@ const versionOf = async (member: Member, slug: string, documentId: string, versi
 /** The version once `done` says so, running the worker meanwhile. */
 async function until(member: Member, slug: string, documentId: string, versionId: string, done = (v: VersionView) => !['uploading', 'receiving', 'scanning'].includes(v.state), on = h): Promise<VersionView> {
   return on.runJobs(async () => {
-    for (let tries = 0; tries < 600; tries++) {
-      const version = await versionOf(member, slug, documentId, versionId);
-      if (version && done(version)) return version;
+    let last: VersionView | undefined;
+    for (let tries = 0; tries < 450; tries++) {
+      last = await versionOf(member, slug, documentId, versionId);
+      if (last && done(last)) return last;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error('the version did not settle');
+    // Where it stopped, before the test's own timeout hides it.
+    throw new Error(`the version did not settle: ${last?.state ?? 'missing'} ${last?.failure?.code ?? ''}`);
   });
 }
 

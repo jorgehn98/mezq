@@ -61,8 +61,12 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
   // No retries here: a streamed body cannot be sent twice, and the jobs that call storage retry.
   const client = new AwsClient({ ...config, service: 's3', retries: 0 });
   const send = async (target: string, init: RequestInit): Promise<Response> => {
+    // Signed without the signal, which goes to fetch itself: a signal given to `new Request()` (what
+    // aws4fetch's own fetch does) is followed only weakly, so an AbortSignal.timeout() that nothing
+    // else holds can be garbage-collected and its deadline never fires (storage.test.ts).
+    const { signal, ...unsigned } = init;
     try {
-      return await client.fetch(endpoint + target, init);
+      return await fetch(await client.sign(endpoint + target, unsigned), { signal });
     } catch (error) {
       if (init.signal?.aborted) throw error;
       throw new StorageError(null);
