@@ -338,8 +338,8 @@
             "command": "all",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           },
           "texts_corpus_read": {
             "command": "select",
@@ -361,8 +361,8 @@
             "command": "all",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           },
           "chunks_corpus_read": {
             "command": "select",
@@ -384,8 +384,8 @@
             "command": "all",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           },
           "embeddings_corpus_read": {
             "command": "select",

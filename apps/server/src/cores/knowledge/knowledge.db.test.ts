@@ -5,7 +5,7 @@ import type { Transaction } from 'kysely';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { DB as KnowledgeDB } from '../../kernel/db/types/knowledge.ts';
 import { schemaDb } from '../../kernel/db.ts';
-import { withTenant } from '../../kernel/tenant.ts';
+import { withPlatform, withTenant, withUser } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { openZip } from '../../kernel/files.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
@@ -25,7 +25,7 @@ const PROFILE = 'embedding-titan-v2-1024';
 
 type Trx = Transaction<KnowledgeDB>;
 const inOrg = <T>(org: string, fn: (trx: Trx) => Promise<T>) => withTenant(db, org, null, fn);
-const inPlatform = <T>(fn: (trx: Trx) => Promise<T>) => db.transaction().execute(fn);
+const inPlatform = <T>(fn: (trx: Trx) => Promise<T>) => withPlatform(db, null, fn);
 /** A unit vector along `axis`, with a little of `towards` mixed in. */
 const unit = (axis: number, towards?: number) => Array.from({ length: DIMENSIONS }, (_, i) => (i === axis ? 1 : i === towards ? 0.5 : 0));
 const source = (): SourceRef => ({ kind: 'document_version', id: randomUUID() });
@@ -207,6 +207,24 @@ describe('the corpus', () => {
     expect(await plan('corpus')).toContain('embeddings_corpus_hnsw_idx');
     // An organization's vectors are compared exactly: the approximate index never serves them.
     expect(await plan('tenant')).not.toContain('hnsw');
+  });
+});
+
+describe('the platform’s scope', () => {
+  it('writes the corpus outside any organization only without a user, or with one through withPlatform (an operator)', async () => {
+    const extraction = await txt('Article 47\n\nThe principles of good manufacturing practice.');
+    const write = (scope: <T>(fn: (trx: Trx) => Promise<T>) => Promise<T>) =>
+      scope((trx) => ingest(trx, { organizationId: null, source: { kind: 'corpus_version', id: randomUUID() }, title: 'Directive', extraction })).then(
+        () => 'written',
+        () => 'refused',
+      );
+    const operator = randomUUID();
+    expect(await write((fn) => db.transaction().execute(fn))).toBe('written');
+    expect(await write((fn) => withPlatform(db, operator, fn))).toBe('written');
+    // A user's own scope (before choosing an organization) is no platform scope.
+    expect(await write((fn) => withUser(db, operator, fn))).toBe('refused');
+    // It still reads the corpus, as every scope does.
+    expect((await withUser(db, operator, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice' }))).length).toBeGreaterThan(0);
   });
 });
 
