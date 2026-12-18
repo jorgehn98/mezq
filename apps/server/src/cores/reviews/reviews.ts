@@ -29,6 +29,7 @@ import {
   targetKey,
   targetsOf,
   undecided,
+  verifiedManualPassages,
   verifySubmissions,
   type Evaluated,
   type ReviewRow,
@@ -184,11 +185,17 @@ export function createReviews(options: ReviewsOptions) {
     }
   }
 
-  /** The rows, the context and the verified submissions of a located QA review. */
+  /**
+   * The rows, the context and the verified submissions of a located QA review, with the passages its
+   * manual quotes name checked against their content: in the pre-flight and again in the signature's
+   * (or the return's) transaction.
+   */
   async function prepared(trx: Trx, t: Target, located: Located & { review: ReviewRow }): Promise<Prepared> {
     const rows = await reviewRows(trx, t.organizationId, located.review);
     const ev = await evaluated(trx, t.organizationId, located.review);
-    return { located, rows, ev, submissions: verifySubmissions(t.organizationId, located.access.case.reference, ev, rows) };
+    const submissions = verifySubmissions(t.organizationId, located.access.case.reference, ev, rows);
+    await verifiedManualPassages(trx, t.organizationId, rows);
+    return { located, rows, ev, submissions };
   }
 
   /**

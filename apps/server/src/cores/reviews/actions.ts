@@ -14,9 +14,10 @@ export const reviewsView = <DB>(trx: Transaction<DB>) => (trx as unknown as Kyse
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * The notice an approval queues in its own transaction (`reviews.approved:<signatureId>`, subject
- * the approval signature): exports registers its handler (EXP-D*), as organizations does for
- * identity's access events (IDN-D11). This core has none.
+ * The notice an approval queues in its own transaction (`reviews.approved:<signatureId>`, one per
+ * approval signature), whose subject is the approved QA review, the id `reviewForReport` reads
+ * (REV-D6): exports registers its handler, as organizations does for identity's access events
+ * (IDN-D11). This core has none.
  */
 export const REVIEW_APPROVED_JOB = 'reviews.approved';
 

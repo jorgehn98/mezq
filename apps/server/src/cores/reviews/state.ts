@@ -1,4 +1,4 @@
-import type { EvaluationManifest, EvaluationReview, EvaluationView, FindingKind, FindingSection, FindingSeverity } from '@mezq/contracts/evaluations';
+import type { EvaluationManifest, EvaluationReview, EvaluationView, FindingKind, FindingSection, FindingSeverity, SnapshotPassageView } from '@mezq/contracts/evaluations';
 import type { Locale } from '@mezq/contracts';
 import type { Role } from '@mezq/contracts/orgs';
 import {
@@ -18,7 +18,7 @@ import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Decisions, ManualCitations, ManualFindingRetractions, ManualFindings, Returns, Reviews, Signatures, Submissions } from '../../kernel/db/types/reviews.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { revisionSnapshot, ruleRun, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations } from '../evaluations/index.ts';
+import { evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
 import { ReviewIntegrityError, reviewsView } from './actions.ts';
 import { buildReviewRecord, proposalsOf, ReviewRecordError, reviewRecordSha256, type RecordDecision, type RecordManualFinding } from './record.ts';
 
@@ -100,6 +100,25 @@ export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string
   const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
   if (!run) throw new ReviewIntegrityError(review.id, `the rule run of evaluation ${review.evaluation_id} is missing`);
   return { revision, ruleRun: run, evaluation, manifest, evaluationsOfRevision, requesters };
+}
+
+/**
+ * The passages the manual quotes name, by id, each checked (REV-D6): of the reviewed evaluation's
+ * snapshot, with the handle the quote names, and with a content whose SHA-256, recomputed here, is
+ * the `passage_content_sha256` signed with the quote (not only the hash its row says). Every read
+ * and the preparation of every signature and return go through it. ReviewIntegrityError otherwise.
+ */
+export async function verifiedManualPassages<DB>(trx: Transaction<DB>, organizationId: string, rows: ReviewRows): Promise<Map<string, SnapshotPassageView>> {
+  const ids = rows.citations.map((c) => c.passage_id);
+  const passages = ids.length === 0 ? [] : await passagesByIds(trx, organizationId, rows.review.evaluation_id, ids);
+  const byId = new Map(passages.map((p) => [p.id, p]));
+  for (const c of rows.citations) {
+    const passage = byId.get(c.passage_id);
+    if (!passage || passage.handle !== c.passage_handle || passage.contentSha256 !== c.passage_content_sha256 || sha256Hex(passage.content) !== c.passage_content_sha256) {
+      throw new ReviewIntegrityError(rows.review.id, `the passage of a quote of manual finding ${c.manual_finding_id} does not match`);
+    }
+  }
+  return byId;
 }
 
 /** What a reviewer decides: every finding of the reviewed run and every proposal that kept a value (REV-D2). */

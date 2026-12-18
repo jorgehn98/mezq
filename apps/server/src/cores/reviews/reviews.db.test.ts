@@ -32,7 +32,7 @@ import { acceptingIdentity, ok, SEEDED_SECRETS, shownMeaning } from './testing.t
 vi.setConfig({ testTimeout: 180_000 });
 
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
-const owner = new pg.Pool({ connectionString: urls.admin, max: 2 });
+const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
 afterAll(() => Promise.all([app.end(), owner.end()]));
 const db = schemaDb<ReviewsDB>(app, 'reviews');
 const identity = createIdentity({ pool: app, auth, publicOrigin: 'https://mezq.test', failureFloorMs: 0 });
@@ -881,5 +881,64 @@ describe('review fixes of PR #24', () => {
     expect(await approveAs(y)).toEqual({ error: 'same_person' });
     await reassign(y, w.reviewer, w.approver);
     ok(await approveAs(w.approver));
+  });
+});
+
+describe('second review of PR #24', () => {
+  it('a direct insert racing a submission waits for the QA review and is refused once it is submitted', async () => {
+    const w = await world();
+    await decideAll(w, w.reviewer);
+    const reviewId = (await view(w, w.reviewer)).id;
+    const holder = await owner.connect();
+    const inserter = await owner.connect();
+    try {
+      const pid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
+      // A submission in flight: the QA review's row is locked and already says submitted, not yet committed.
+      await holder.query('begin');
+      await holder.query('select id from reviews.reviews where id = $1 for update', [reviewId]);
+      await holder.query("update reviews.reviews set state = 'submitted' where id = $1", [reviewId]);
+      const late = inserter
+        .query("insert into reviews.manual_findings (id, organization_id, review_id, section, kind, severity, statement, created_by, created_role) values ($1, $2, $3, 'capa', 'gap', 'low', 'Tarde', $4, 'qa_reviewer')", [
+          randomUUID(),
+          w.org,
+          reviewId,
+          w.reviewer.userId,
+        ])
+        .then(
+          () => 'inserted',
+          (error: Error) => error.message,
+        );
+      try {
+        await blockedBy(pid, 1);
+      } finally {
+        await holder.query('commit');
+      }
+      expect(await late).toMatch(/only while open/);
+    } finally {
+      holder.release();
+      inserter.release();
+    }
+  });
+
+  it('a passage altered between the pre-flight and the approval’s transaction refuses it: no signature and no notice', async () => {
+    const w = await world();
+    ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
+    await decideAll(w, w.reviewer);
+    const submitted = ok(await submit(w, w.reviewer));
+    const passageId = (await view(w, w.approver)).manualFindings[0]?.citations[0]?.passageId as string;
+    const tampering = createReviews({
+      pool: app,
+      identity: {
+        async verifyCredentials(userId) {
+          const checked = await acceptingIdentity.verifyCredentials(userId);
+          await tamperPassageContent(passageId, 'Registro de desviación. Las cajas afectadas se liberaron sin avisar a calidad.');
+          return checked;
+        },
+      },
+    });
+    await expect(tampering.approve({ ...w.as(w.approver), request: { expectedRecordSha256: submitted.recordSha256, ...signing('approval') } })).rejects.toBeInstanceOf(ReviewIntegrityError);
+    expect(await caseState(w)).toBe('in_approval');
+    expect((await owner.query("select id from reviews.signatures where submission_id = $1 and kind = 'approval'", [submitted.submissionId])).rows).toEqual([]);
+    expect(await queuedJobs(REVIEW_APPROVED_JOB, submitted.reviewId)).toEqual([]);
   });
 });

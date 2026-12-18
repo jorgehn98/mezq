@@ -26,7 +26,7 @@ export async function accountActive<DB>(trx: Transaction<DB>, userId: string): P
  * write commits (activeMemberRoles' `hold`), of an account that is not deactivated; null otherwise.
  * `hold: false` only reads them, for a read-only transaction that decides nothing for good.
  */
-export async function rolesForWrite<DB>(trx: Transaction<DB>, organizationId: string, userId: string, hold = true): Promise<Role[] | null> {
+export async function rolesForWrite<DB>(trx: Transaction<DB>, organizationId: string, userId: string, { hold }: { hold: boolean } = { hold: true }): Promise<Role[] | null> {
   if (!UUID.test(userId)) return null;
   const roles = await activeMemberRoles(trx, organizationId, userId, { hold });
   return roles !== null && (await accountActive(trx, userId)) ? roles : null;

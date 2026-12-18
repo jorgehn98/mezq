@@ -18,9 +18,7 @@ import {
 import type { Selectable, Transaction } from 'kysely';
 import type { Decisions } from '../../kernel/db/types/reviews.ts';
 import { caseHeader, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
-import { passagesByIds } from '../evaluations/index.ts';
 import { userProfiles } from '../identity/index.ts';
-import { sha256Hex } from '../../kernel/hash.ts';
 import { ReviewIntegrityError, reviewsView, UUID } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, isSuperseded, submitStateRefusal } from './checks.ts';
 import { reviewRecordSha256 } from './record.ts';
@@ -34,6 +32,7 @@ import {
   targetOfRow,
   targetsOf,
   undecided,
+  verifiedManualPassages,
   verifySubmissions,
   type Evaluated,
   type ReviewRow,
@@ -83,9 +82,8 @@ const decisionView = (member: (id: string) => CaseMember) => (d: Selectable<Deci
 
 /** The manual findings with their quotes and the passages they name, each checked against the hash stored with the quote. */
 async function manualFindingViews<DB>(trx: Transaction<DB>, organizationId: string, rows: ReviewRows, member: (id: string) => CaseMember): Promise<{ views: ManualFindingView[]; passages: SnapshotPassageView[] }> {
-  const ids = rows.citations.map((c) => c.passage_id);
-  const passages = ids.length === 0 ? [] : await passagesByIds(trx, organizationId, rows.review.evaluation_id, ids);
-  const byId = new Map(passages.map((p) => [p.id, p]));
+  const byId = await verifiedManualPassages(trx, organizationId, rows);
+  const passages = [...byId.values()].sort((a, b) => (a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0));
   const retracted = new Map(rows.retractions.map((r) => [r.manual_finding_id, r]));
   const views = rows.manualFindings.map((m): ManualFindingView => {
     const r = retracted.get(m.id);
@@ -102,11 +100,7 @@ async function manualFindingViews<DB>(trx: Transaction<DB>, organizationId: stri
       citations: rows.citations
         .filter((c) => c.manual_finding_id === m.id)
         .map((c) => {
-          // The passage's content itself must still give the hash the quote was signed with, not only its stored hash.
-          const passage = byId.get(c.passage_id);
-          if (!passage || passage.handle !== c.passage_handle || passage.contentSha256 !== c.passage_content_sha256 || sha256Hex(passage.content) !== c.passage_content_sha256) {
-            throw new ReviewIntegrityError(rows.review.id, `the passage of a quote of manual finding ${m.id} does not match`);
-          }
+          const passage = byId.get(c.passage_id) as SnapshotPassageView;
           return {
             ordinal: c.ordinal,
             evaluationId: c.evaluation_id,

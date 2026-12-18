@@ -323,7 +323,7 @@ export interface ReviewAccess {
 export async function reviewAccess<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string, options: { lock: boolean }): Promise<ReviewAccess | undefined> {
   const row = await caseRow(trx, organizationId, caseId, options.lock);
   if (!row) return undefined;
-  const roles = (await rolesForWrite(trx, organizationId, userId, options.lock)) ?? [];
+  const roles = (await rolesForWrite(trx, organizationId, userId, { hold: options.lock })) ?? [];
   return {
     case: headerOf(row),
     isEditor: isEditor(row, userId),
