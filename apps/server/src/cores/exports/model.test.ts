@@ -361,6 +361,8 @@ describe('the report model', () => {
     ['an evaluation of the record left out', (input) => ({ ...input, evaluations: input.evaluations.filter((e) => e.id !== FAILED_EVALUATION) })],
     ['an evaluation twice', (input) => ({ ...input, evaluations: [...input.evaluations, reviewed] })],
     ['an evaluation the record does not list', (input) => ({ ...input, evaluations: [...input.evaluations, evaluationView(u(99), 'failed', '2026-12-18T09:45:00.000Z', run(1, 'failed', 'refused'))] })],
+    ['an evaluation asked for by someone else than the record says', (input) => ({ ...input, evaluations: input.evaluations.map((e) => (e.id === FAILED_EVALUATION ? { ...e, requestedBy: { userId: APPROVER, displayName: 'Person 2' } } : e)) })],
+    ['an evaluation asked for at another instant than the record says', (input) => ({ ...input, evaluations: input.evaluations.map((e) => (e.id === FAILED_EVALUATION ? { ...e, requestedAt: '2026-12-18T09:00:00.001Z' } : e)) })],
     ['an evaluation of another revision', (input) => ({ ...input, evaluations: input.evaluations.map((e) => (e.id === FAILED_EVALUATION ? { ...e, revisionId: u(98) } : e)) })],
     ['a first submission that chains a record', (input) => ({ ...input, submissions: input.submissions.map((s) => (s.number === 1 ? { ...s, previousRecordSha256: h('x') } : s)) })],
     ['a submission that does not chain the one before', (input) => ({ ...input, submissions: input.submissions.map((s) => (s.number === 2 ? { ...s, previousRecordSha256: h('x') } : s)) })],

@@ -181,8 +181,9 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
       return x[0] - y[0] || byText(x[1], y[1]) || byText(x[2], y[2]);
     });
 
-  const signedEvaluations = record.evaluationsOfRevision.map((e) => e.id).sort(byText);
-  const givenEvaluations = input.evaluations.map((e) => e.id).sort(byText);
+  // The same evaluations as the record, each with the three fields it signed: id, who asked and when.
+  const signedEvaluations = record.evaluationsOfRevision.map((e) => canonicalJson([e.id, e.requestedBy, e.requestedAt])).sort(byText);
+  const givenEvaluations = input.evaluations.map((e) => canonicalJson([e.id, e.requestedBy.userId, iso(e.requestedAt, `evaluation ${e.id}`)])).sort(byText);
   if (canonicalJson(givenEvaluations) !== canonicalJson(signedEvaluations)) fail(`the evaluations given are not the ${signedEvaluations.length} of record ${recordSha256}`);
   const evaluations = input.evaluations
     .map((e) => {

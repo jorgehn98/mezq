@@ -221,7 +221,8 @@ export function instantText(value: Date | string): string | undefined {
   const text = Number.isNaN(date.getTime()) ? '' : date.toISOString();
   return INSTANT.test(text) && (typeof value !== 'string' || value === text) ? text : undefined;
 }
-const instant = z.string().regex(INSTANT);
+/** As instantText reads it: the form and a day that exists (`2026-02-30T…` is refused). */
+const instant = z.string().refine((text) => instantText(text) === text, 'an instant in UTC with milliseconds');
 const role = z.enum(ROLES);
 const comment = z.string().min(1);
 

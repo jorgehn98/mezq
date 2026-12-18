@@ -1,5 +1,5 @@
 import type { EvaluationManifest } from '@mezq/contracts/evaluations';
-import { reviewRecordV1 } from '@mezq/contracts/reviews';
+import { reviewRecordV1, type ReviewRecordV1 } from '@mezq/contracts/reviews';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../../kernel/hash.ts';
 import { buildReviewRecord, reviewRecordSha256, ReviewRecordError, type RecordDecision, type ReviewRecordInput } from './record.ts';
@@ -242,6 +242,23 @@ describe('the canonical review record', () => {
       decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: RULE_FINDING }, { supersedesId: u(31), decision: 'rejected', comment: 'Changed my mind.', decidedAt: '2026-12-18T11:30:00.000Z' })],
     });
     expect(buildReviewRecord(superseding(fixture())).findings[0]?.decision).toMatchObject({ id: u(37), decision: 'rejected' });
+  });
+
+  it('takes what happened at the submission\'s very instant (<=)', () => {
+    const atSubmission = (input: ReviewRecordInput): ReviewRecordInput => ({
+      ...input,
+      decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: RULE_FINDING }, { supersedesId: u(31), decision: 'rejected', comment: 'Changed my mind.', decidedAt: input.asOf })],
+    });
+    expect(buildReviewRecord(atSubmission(fixture())).findings[0]?.decision.id).toBe(u(37));
+    expect(buildReviewRecord({ ...atSubmission(fixture()), asOf: '2026-12-18T11:59:59.999Z' }).findings[0]?.decision.id).toBe(u(31));
+  });
+
+  it('is read back only with instants of the contract\'s form', () => {
+    const record = buildReviewRecord(fixture());
+    const [first, ...rest] = record.evaluationsOfRevision as [ReviewRecordV1['evaluationsOfRevision'][number], ...ReviewRecordV1['evaluationsOfRevision']];
+    for (const requestedAt of ['2026-02-30T09:00:00.000Z', '2026-12-18T09:00:00Z', '2026-12-18T10:00:00.000+01:00']) {
+      expect(reviewRecordV1.safeParse({ ...record, evaluationsOfRevision: [{ ...first, requestedAt }, ...rest] }).success, requestedAt).toBe(false);
+    }
   });
 
   it('cannot be hashed with a fractional number', () => {
