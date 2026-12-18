@@ -83,3 +83,7 @@ Log del core `organizations` (nivel 3, decisión 0012). Desarrolla las decisione
   - Con cuenta pero sin sesión activa, 401: el usuario inicia sesión y vuelve a aceptar.
 - Si la invitación se gasta entre la creación de la cuenta y la aceptación (otra pestaña, un reenvío o una revocación), la cuenta queda creada sin membresía y la respuesta es `invalid_invitation`; una invitación nueva la incorpora por el camino de cuenta existente. Ese caso (y un error inesperado en la aceptación) deja un aviso en el log solo con identificadores: `invitation acceptance failed after the account was created request=… user=… invitation_result=…`.
 - Varias aceptaciones a la vez de una misma invitación, o una aceptación frente a una revocación o un reenvío, terminan con un solo resultado aplicado (tests concurrentes).
+
+## ORG-D10. Nombre de la organización para E5 (T27)
+
+- `organizationName(trx, orgId)` da el nombre de la organización dentro del `withTenant` del llamante: la política de tenant solo deja ver la organización en ámbito, así que con otra da `undefined`. Lo usa el informe de E5.

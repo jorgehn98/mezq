@@ -50,6 +50,8 @@ const STATUS: Record<Exclude<CaseRefusal, 'invalid_reason'>, ContentfulStatusCod
   evaluation_in_progress: 409,
   already_submitted: 409,
   not_submitted: 409,
+  in_approval: 409,
+  review_approved: 409,
   reason_required: 422,
   invalid_content: 422,
   invalid_documents: 422,
@@ -57,6 +59,7 @@ const STATUS: Record<Exclude<CaseRefusal, 'invalid_reason'>, ContentfulStatusCod
   document_not_ready: 422,
   invalid_reviewer: 422,
   invalid_approver: 422,
+  approver_required: 422,
   same_person: 422,
 };
 // A reason the contract accepted and the core did not is a malformed request, as for the other commands.

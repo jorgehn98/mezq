@@ -285,6 +285,15 @@ export type CitedPassageView = {
   corpus: { sourceCode: string; sourceTitle: string; edition: string; language: string; state: string; licence: string; attribution: string } | null;
 };
 
+/**
+ * A passage of an evaluation's snapshot as E5 picks and shows it for a manual citation (EVL-D11):
+ * its anchor as a cited one has it, its id, its evaluation and the SHA-256 of its clear content.
+ */
+export type SnapshotPassageView = CitedPassageView & { id: string; evaluationId: string; contentSha256: string };
+
+/** A page of a snapshot's passages in handle order; `nextCursor` is the last handle shown while more follow. */
+export type SnapshotPassagePage = { items: SnapshotPassageView[]; nextCursor: string | null };
+
 export type CitationView = {
   id: string;
   passageHandle: string;

@@ -152,6 +152,15 @@ export async function activeMemberRoles<DB>(trx: Transaction<DB>, organizationId
 }
 
 /**
+ * The name of the organization in scope (ORG-D10), inside the caller's withTenant transaction (its
+ * tenant policy): for E5's report. Undefined for any other organization.
+ */
+export async function organizationName<DB>(trx: Transaction<DB>, organizationId: string): Promise<string | undefined> {
+  const view = (trx as unknown as Kysely<OrganizationsDB>).withoutPlugins().withSchema('organizations');
+  return (await view.selectFrom('organizations').select('name').where('id', '=', organizationId).executeTakeFirst())?.name;
+}
+
+/**
  * ORG-D3 for an administration command of another core (the terms to pseudonymize, AI-D8), inside
  * the caller's withTenant transaction: holds the organization row and the actor's membership (shared)
  * until the transaction ends, and answers whether the organization is still active and the actor

@@ -5,6 +5,7 @@ import type { DB as OrganizationsDB } from '../../kernel/db/types/organizations.
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
+import { organizationName } from './index.ts';
 
 // Row level security of the organizations tables, straight on Postgres as mezq_app (ORG-D4).
 
@@ -18,7 +19,7 @@ afterAll(() => Promise.all([appPool.end(), ownerPool.end()]));
 async function memberOfTwo() {
   const [a, b, user] = [randomUUID(), randomUUID(), randomUUID()];
   for (const id of [a, b]) {
-    await owner.insertInto('organizations').values({ id, slug: `rls-${id.slice(0, 8)}`, name: 'RLS', default_locale: 'es', status: 'active' }).execute();
+    await owner.insertInto('organizations').values({ id, slug: `rls-${id.slice(0, 8)}`, name: `RLS ${id.slice(0, 8)}`, default_locale: 'es', status: 'active' }).execute();
     await owner.insertInto('memberships').values({ id: randomUUID(), organization_id: id, user_id: user, roles: ['qa_reviewer'] }).execute();
     await owner.insertInto('membership_periods').values({ organization_id: id, user_id: user, started_at: new Date() }).execute();
   }
@@ -41,5 +42,11 @@ describe('organizations row level security', () => {
       periods: (await trx.selectFrom('membership_periods').select('organization_id').execute()).map((r) => r.organization_id).sort(),
     }));
     expect(mine).toEqual({ organizations: [a, b].sort(), memberships: [a, b].sort(), periods: [a, b].sort() });
+  });
+
+  it('organizationName gives the name of the organization in scope only (ORG-D10)', async () => {
+    const { a, b, user } = await memberOfTwo();
+    expect(await withTenant(app, a, user, (trx) => organizationName(trx, a))).toBe(`RLS ${a.slice(0, 8)}`);
+    expect(await withTenant(app, a, user, (trx) => organizationName(trx, b))).toBeUndefined();
   });
 });

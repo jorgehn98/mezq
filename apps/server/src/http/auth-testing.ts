@@ -38,11 +38,12 @@ interface Harness {
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
   /**
-   * Runs the identity and organizations job worker until `until` resolves; with `only`, just those
-   * kinds, so a test with a deadline never waits on jobs that earlier tests left due (a scan, an
-   * extraction).
+   * Runs the identity and organizations job worker until `until` resolves. With `organizationId`
+   * the worker takes only that organization's jobs (ClaimScope, decision 0004) and also runs the
+   * documents pipeline, which runs nowhere else: a test never takes another test's uploads, or
+   * those an earlier run left due an hour later (an upload's expiry), with its own options.
    */
-  runJobs: <T>(until: () => Promise<T>, only?: readonly string[]) => Promise<T>;
+  runJobs: <T>(until: () => Promise<T>, scope?: { organizationId: string }) => Promise<T>;
   end: () => Promise<void>;
 }
 
@@ -109,10 +110,9 @@ export function harness(options: HarnessOptions = {}): Harness {
     documents,
     corpus,
     authCalls: () => calls,
-    async runJobs(until, only) {
-      const all = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...documents?.jobKinds() };
-      const handlers = only ? Object.fromEntries(Object.entries(all).filter(([kind]) => only.includes(kind))) : all;
-      const worker = startJobWorker(pool, handlers, { idleMs: 50 });
+    async runJobs(until, scope) {
+      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...(scope ? documents?.jobKinds() : {}) };
+      const worker = startJobWorker(pool, handlers, { idleMs: 50, organizationId: scope?.organizationId });
       try {
         return await until();
       } finally {
