@@ -61,6 +61,8 @@ export interface Answer {
   gate?: Promise<void>;
   /** `usage.prompt_tokens` instead of the default. */
   promptTokens?: number;
+  /** Chat only: `usage.completion_tokens` instead of the default. */
+  completionTokens?: number;
   /** Embeddings only: the length of every vector, instead of the requested dimensions. */
   dimensions?: number;
   /** Chat only: the message content and finish reason. */
@@ -156,7 +158,7 @@ export function fakeOpenRouter(options: { embeddingRecords?: boolean } = {}) {
       id,
       model,
       choices: [{ ...base.choices[0], finish_reason: answer.finishReason ?? 'stop', message: { role: 'assistant', content: answer.content ?? '{}' } }],
-      usage: usage(answer, { prompt_tokens: answer.promptTokens ?? 10, completion_tokens: 15, total_tokens: 25 }),
+      usage: usage(answer, { prompt_tokens: answer.promptTokens ?? 10, completion_tokens: answer.completionTokens ?? 15, total_tokens: (answer.promptTokens ?? 10) + (answer.completionTokens ?? 15) }),
     });
   });
 

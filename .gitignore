@@ -13,3 +13,6 @@ playwright-report/
 supabase/.temp/
 supabase/.branches/
 .react-router/
+# Fake and replay runs of the evals harness (EVL-D9); the committed reference lives in evals/reference/.
+apps/server/src/cores/evaluations/evals/reports/*-fake-*
+apps/server/src/cores/evaluations/evals/reports/*-replay-*

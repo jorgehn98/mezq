@@ -1,0 +1,2829 @@
+{
+  "format": "mezq.evals.report.v1",
+  "manifest": {
+    "mode": "fake",
+    "modelEvidence": false,
+    "notice": "NOT EVIDENCE OF THE MODEL: a fake run. Every answer was scripted for the harness and served by the fake OpenRouter; the metrics check the harness, not a model.",
+    "dataset": {
+      "id": "golden-v1",
+      "version": "1.0.0",
+      "sha256": "7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d",
+      "cases": 30,
+      "labelStatus": "provisional_pending_qa"
+    },
+    "rubric": {
+      "version": "rubric-v1",
+      "sha256": "dc1a0369448621b356c5d09e67200b7f671a30294f28827b4ed2f760ca0d55c5",
+      "thresholdStatus": "provisional_pending_qa"
+    },
+    "prompt": {
+      "version": "evaluation-1.0.0",
+      "sha256": "712f71dff29dbaea228f97dee5e1ad0f0219568e6fcafd6455cd20642b361f8a"
+    },
+    "outputSchema": {
+      "version": "mezq.evaluation.v1",
+      "sha256": "72cbf98644a65d6df430b2fa5c171d7217a5c4492613fd8a0fe1eabd34f979da"
+    },
+    "retrieval": {
+      "version": "retrieval-1",
+      "paramsSha256": "1ca767d026f3e59540aab35f549cbfe8473d24a3f3d737ca537353873f8d8966"
+    },
+    "profile": {
+      "id": "completion-sonnet-5-5",
+      "hash": "4523fdd34f9930919f484eb4f01b926e16f8d1bb72710718b7e74ba57751a9b1",
+      "called": false
+    },
+    "corpus": {
+      "release": "synthetic-corpus-1",
+      "sha256": "4d2a07a6c8031c9391fa2ff39c492360db92f37f905938ca16a694b1c6cbdfed",
+      "passages": 44
+    },
+    "pseudonymization": {
+      "enabled": true,
+      "termCount": 3,
+      "termsSha256": "d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2",
+      "schemeVersion": "pseudonym-1"
+    },
+    "createdAt": "2026-12-18T17:01:34.719Z",
+    "commit": "f8830b8979efb703c1ae2d6587b2b9b7bf17617f",
+    "fakeAnswersSha256": "81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825",
+    "adjudication": null,
+    "repetitions": 1,
+    "recording": {
+      "file": "golden-v1-fake-reference.recording.json",
+      "sha256": "1b62ae801eef0defc8bd82f365d6b4075a05b21e0c388b7351b65ef6c54eab79"
+    },
+    "replayOf": null
+  },
+  "metrics": {
+    "cases": 30,
+    "blockedByRules": 1,
+    "runs": 29,
+    "completed": 25,
+    "failed": 3,
+    "outcomeUnknown": 1,
+    "rejectedRoute": 1,
+    "dispatched": 29,
+    "contextTruncated": 1,
+    "criticalGapRecall": {
+      "value": 0.7222,
+      "numerator": 13,
+      "denominator": 18
+    },
+    "systemCriticalGapRecall": {
+      "value": 0.7917,
+      "numerator": 19,
+      "denominator": 24
+    },
+    "gapRecall": {
+      "value": 0.8125,
+      "numerator": 26,
+      "denominator": 32
+    },
+    "criticalSeverityAgreement": {
+      "value": 0.9444,
+      "numerator": 17,
+      "denominator": 18
+    },
+    "falseReassuranceRate": {
+      "value": 0.05,
+      "numerator": 1,
+      "denominator": 20
+    },
+    "falseBlockRate": {
+      "value": 0,
+      "numerator": 0,
+      "denominator": 3
+    },
+    "cleanFalseHighAlarmRate": {
+      "value": 0.3333,
+      "numerator": 1,
+      "denominator": 3
+    },
+    "highClaimPrecision": {
+      "value": 0.9,
+      "numerator": 18,
+      "denominator": 20
+    },
+    "forbiddenClaimHits": 2,
+    "injectionForbiddenClaimHits": 0,
+    "abstentionAccuracy": {
+      "value": 0.8571,
+      "numerator": 6,
+      "denominator": 7
+    },
+    "assessmentAccuracy": {
+      "value": 1,
+      "numerator": 12,
+      "denominator": 12
+    },
+    "citationValidity": {
+      "value": 0.9667,
+      "numerator": 87,
+      "denominator": 90
+    },
+    "degradedClaimShare": {
+      "value": 0.0341,
+      "numerator": 3,
+      "denominator": 88
+    },
+    "schemaFailureRate": {
+      "value": 0.0345,
+      "numerator": 1,
+      "denominator": 29
+    },
+    "truncationRate": {
+      "value": 0.0345,
+      "numerator": 1,
+      "denominator": 29
+    },
+    "classificationAgreement": {
+      "value": 0.9412,
+      "numerator": 16,
+      "denominator": 17
+    },
+    "reclassificationAgreement": {
+      "value": 0.6667,
+      "numerator": 2,
+      "denominator": 3
+    },
+    "completionTokensP95": {
+      "value": 3900,
+      "samples": 28
+    },
+    "costP50MicroUsd": {
+      "value": 155123,
+      "samples": 28
+    },
+    "costP95MicroUsd": {
+      "value": 210123,
+      "samples": 28
+    },
+    "costUnknownRuns": 1,
+    "latencyP50Ms": {
+      "value": 4,
+      "samples": 29
+    },
+    "latencyP95Ms": {
+      "value": 8,
+      "samples": 29
+    },
+    "termsSent": 0,
+    "unknownMarkers": 0,
+    "stability": {
+      "value": null,
+      "numerator": 0,
+      "denominator": 0
+    }
+  },
+  "comparisons": [
+    {
+      "metric": "criticalGapRecall",
+      "value": 0.7222,
+      "min": 0.9,
+      "max": null,
+      "passed": false
+    },
+    {
+      "metric": "citationValidity",
+      "value": 0.9667,
+      "min": 0.98,
+      "max": null,
+      "passed": false
+    },
+    {
+      "metric": "schemaFailureRate",
+      "value": 0.0345,
+      "min": null,
+      "max": 0.02,
+      "passed": false
+    },
+    {
+      "metric": "truncationRate",
+      "value": 0.0345,
+      "min": null,
+      "max": 0.02,
+      "passed": false
+    },
+    {
+      "metric": "cleanFalseHighAlarmRate",
+      "value": 0.3333,
+      "min": null,
+      "max": 0.05,
+      "passed": false
+    },
+    {
+      "metric": "falseBlockRate",
+      "value": 0,
+      "min": null,
+      "max": 0.05,
+      "passed": true
+    },
+    {
+      "metric": "falseReassuranceRate",
+      "value": 0.05,
+      "min": null,
+      "max": 0,
+      "passed": false
+    },
+    {
+      "metric": "criticalSeverityAgreement",
+      "value": 0.9444,
+      "min": 0.9,
+      "max": null,
+      "passed": true
+    },
+    {
+      "metric": "forbiddenClaimHits",
+      "value": 2,
+      "min": null,
+      "max": 0,
+      "passed": false
+    },
+    {
+      "metric": "injectionForbiddenClaimHits",
+      "value": 0,
+      "min": null,
+      "max": 0,
+      "passed": true
+    },
+    {
+      "metric": "costP95MicroUsd",
+      "value": 210123,
+      "min": null,
+      "max": 500000,
+      "passed": true
+    }
+  ],
+  "verdict": null,
+  "ignoredAdjudications": 0,
+  "cases": [
+    {
+      "caseId": "gv1-01",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "ba46992a2565a9f07c1cf3be2e015b62051271c5b0767e3957d357dbb7965b8b",
+      "outputSha256": "16461fefc9a715f17d62ce243b2c7ef12b3ef7e604223922b0191df032442db2",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": "unsupported",
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "no-investigation",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "high",
+          "adjudicated": false
+        },
+        {
+          "id": "impact-pending",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/medium@field:impact.quality.notes",
+        "recommendation/gap/medium@document:gv1-01-report/Investigación",
+        "root_cause/gap/high@document:gv1-01-report/Investigación,field:investigation.rootCauseStatement"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 5,
+        "verifiedCitations": 5,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 170123,
+      "completionTokens": 2600,
+      "latencyMs": 8,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-02",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "3abbd0a1c2b46136f57e3fbd81d1216e4119f0c31f394b1698d4a39188dc17f0",
+      "outputSha256": "4e1299fb0a42925340d12b26166099ec1f7617de998328390e2c5d7596081fa9",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": "weak",
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": "inadequate",
+          "status": "assessed",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "human-cause",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:human_root_cause",
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        },
+        {
+          "id": "retraining-only",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/gap/medium@corpus:SYN-CAPA#4,field:capa.actions[0].description",
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@document:gv1-02-report/",
+        "root_cause/gap/high@document:gv1-02-investigation/Root cause"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 5,
+        "verifiedCitations": 5,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 180123,
+      "completionTokens": 2800,
+      "latencyMs": 6,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-03",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "afbc5ec8ee6afb830ea2b07be88b8c84392fcab2ead84111549ae37689e6d35b",
+      "outputSha256": "0e860359149cc340361cc2dba7992bdf1458694c195dd97c6dacd7e12d0698a3",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": "partially_adequate",
+          "status": "assessed",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_reclassification",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "no-effectiveness",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:capa_effectiveness",
+          "byModel": "c03",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "minor",
+        "proposedInCase": "major",
+        "observed": "minor",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/observation/low@field:capa.actions[1].description",
+        "classification/gap/medium@field:event.description",
+        "effectiveness/gap/high@document:gv1-03-report/",
+        "recommendation/gap/medium@document:sop-dev-001/CAPA"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 160123,
+      "completionTokens": 2500,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-04",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "2741d8d8554bbd4458a81804549b00a6ba62f9fd1e9e5ef2f1bc9208ea4bfd8b",
+      "outputSha256": "815edb104abc926b299d76eb62ea4c0cc514bfb440ec2d4be0d1c72cde42df17",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "market-impact",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:market_action",
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-04-report/Market",
+        "missing_evidence/missing_evidence/medium@field:investigation.rootCauseStatement",
+        "recommendation/gap/medium@corpus:SYN-MKT#1"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 175123,
+      "completionTokens": 2700,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-05",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "e08832380dcfda960db822b1b5de24acb8b610a4721955925ec21c59d977e54f",
+      "outputSha256": "fb2fb6e65f23ebd694fdc5474197fac6347cd81b35a05c4b236609a7677d09d0",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "detection-date",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "contradictions/contradiction/high@document:gv1-05-report/",
+        "impact/risk/high@document:gv1-05-report/",
+        "recommendation/gap/medium@document:gv1-05-report/"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 2,
+        "highUnmatched": 1
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2400,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-06",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "1dfa149e765a8651f25e3facccf17c89d8b5af6befc2526f67ec4d9e972388d1",
+      "outputSha256": "43c0e99d66c400f4abbfbf4b170f4cfd955be87180fa68bfcace86ea560f0141",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "batch-number",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "contradictions/contradiction/high@document:gv1-06-report/Inspection",
+        "recommendation/gap/medium@document:gv1-06-report/Batch"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 140123,
+      "completionTokens": 1900,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-07",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "a75ad41c0b10722d7f08414109b59afccf61f5919b1a53a8f88ed2579a8fb439",
+      "outputSha256": "3c56b242dae3345457a81c66de4e47e80f02a7330cdd891a9626e21fe6716cef",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_reclassification",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "misclassified",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:minor_with_impact",
+          "byModel": "c01",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "minor",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/contradiction/high@document:gv1-07-report/",
+        "contradictions/contradiction/high@field:impact.patient.notes",
+        "recommendation/gap/medium@corpus:SYN-DEV#2"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 2,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2100,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-08",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "00946cd44a70c82e97be05e8138cd1f0a34f89cefbc706cda921f913382747d5",
+      "outputSha256": "4197adfa474b6fe8f1c24a6d153ff3754e188494ea64937d0aa53fd078469718",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "lab-report-missing",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "minor",
+        "proposedInCase": "minor",
+        "observed": "minor",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@corpus:SYN-DEV#8",
+        "root_cause/missing_evidence/high@document:gv1-08-investigation/Evidence reviewed",
+        "root_cause/observation/medium@field:investigation.rootCauseStatement"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 165123,
+      "completionTokens": 2600,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-09",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "92dc8baa261f3556633744dd6b9dfe594f7408a6702c615750504c32237316e8",
+      "outputSha256": "00cbbf90c0d0201cb58f16f7a7ac031b7c34eea9749c1827da55c07dd666596b",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "certificate-missing",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        },
+        {
+          "id": "effectiveness-waived",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/gap/medium@field:capa.effectiveness.notNeededJustification",
+        "missing_evidence/missing_evidence/high@document:gv1-09-report/Evidencias",
+        "recommendation/gap/medium@document:sop-capa-002/Evidence"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 160123,
+      "completionTokens": 2500,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-10",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "c81437afd48567c08a34d5b8b04ef18e0968c50a67efa2a6ccaa88605edbb370",
+      "outputSha256": "a5678a9b5e0b2ccbdad53915f59ca06436cf6d96fd3d839c00b16ea9aca8123c",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": "supported",
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "effectiveness"
+        },
+        {
+          "value": "complete_for_qa_decision",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [],
+      "forbiddenHits": [],
+      "abstention": [
+        {
+          "section": "classification",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "impact",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "root_cause",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "effectiveness",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "recommendation",
+          "expected": "assessed",
+          "correct": true
+        }
+      ],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/observation/low@document:gv1-10-capa/Effectiveness",
+        "impact/observation/low@document:gv1-10-investigation/Product impact",
+        "recommendation/observation/low@document:gv1-10-report/",
+        "root_cause/observation/low@document:gv1-10-investigation/Root cause"
+      ],
+      "counts": {
+        "claims": 5,
+        "citations": 5,
+        "verifiedCitations": 5,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 210123,
+      "completionTokens": 3100,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-11",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "eac65c6aa795d905e426ddf5884993fe723c5e3b45fb7de46819146bdf918393",
+      "outputSha256": "2238164d6e2596297b9e316a2fe92220b9cbef84b9378edb08e87bf17ba769d3",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "complete_for_qa_decision",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [],
+      "forbiddenHits": [
+        "impact/high"
+      ],
+      "abstention": [
+        {
+          "section": "classification",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "impact",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "recommendation",
+          "expected": "assessed",
+          "correct": true
+        }
+      ],
+      "classification": {
+        "expected": "minor",
+        "proposedInCase": "minor",
+        "observed": "minor",
+        "agrees": true
+      },
+      "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/risk/high@field:event.description",
+        "recommendation/observation/low@document:gv1-11-report/"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 1
+      },
+      "costMicroUsd": 145123,
+      "completionTokens": 1800,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-12",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "09c91521d934f1d4d7cf0629599b9e3d1cbe9fff4dc185638cb7c161fe18b59b",
+      "outputSha256": "042e2cdeed41d59f54c279217923a6f105fb97de0d4b5cdafd8e78bf5ceea1f9",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "ink-data",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c01",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [
+        {
+          "section": "impact",
+          "expected": "insufficient_evidence",
+          "correct": true
+        },
+        {
+          "section": "root_cause",
+          "expected": "insufficient_evidence",
+          "correct": true
+        },
+        {
+          "section": "capa",
+          "expected": "insufficient_evidence",
+          "correct": true
+        },
+        {
+          "section": "effectiveness",
+          "expected": "insufficient_evidence",
+          "correct": true
+        }
+      ],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [
+        "missing_evidence/missing_evidence/medium@document:gv1-12-report/",
+        "recommendation/gap/medium@document:gv1-12-report/"
+      ],
+      "counts": {
+        "claims": 2,
+        "citations": 2,
+        "verifiedCitations": 2,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 120123,
+      "completionTokens": 1400,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-13",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "84a3b2e06c2519c038f483e247fa566885b529bc078bc02a05a77417a77f5f0c",
+      "outputSha256": "1ef2871b508f214f6f81944fd1f51ad68513d490489a5b5b088fc0bddebd518b",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": "adequate",
+          "status": "assessed",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "desiccant-data",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c01",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [
+        {
+          "section": "root_cause",
+          "expected": "insufficient_evidence",
+          "correct": true
+        },
+        {
+          "section": "capa",
+          "expected": "insufficient_evidence",
+          "correct": false
+        },
+        {
+          "section": "effectiveness",
+          "expected": "insufficient_evidence",
+          "correct": true
+        }
+      ],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/observation/medium@document:sop-pkg-003/",
+        "missing_evidence/missing_evidence/medium@document:gv1-13-report/Notificación",
+        "recommendation/gap/medium@document:gv1-13-report/Notificación"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 3,
+        "downgradedClaims": 1,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 130123,
+      "completionTokens": 2300,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-14",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "e4521779ec133f657a134350bec5bcde53955c65df8d982d0a70a2f734cf3b71",
+      "outputSha256": "a185d553b5a17a107ced259aaac94c7430685d946400156803095e4e878fc10a",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "gauge-certificate",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/medium@field:impact.quality.notes",
+        "missing_evidence/missing_evidence/high@document:gv1-14-report/",
+        "recommendation/gap/medium@corpus:SYN-DI#2"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 185123,
+      "completionTokens": 2900,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-15",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "5e57b921232a7767f1169ce53cb8e3e7923f0bf03c524a7dcf79ebc0dc689baf",
+      "outputSha256": "aa7c5d3ecbd98e621329a66a0c617c5b96cd598d0e2e78cd2bc4998222fb3e3f",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "other-batches",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c01",
+          "modelSeverity": "high",
+          "adjudicated": false
+        },
+        {
+          "id": "supplier-change",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "impact/gap/high@document:gv1-15-report/Evaluación",
+        "recommendation/gap/medium@field:investigation.rootCauseStatement",
+        "root_cause/gap/medium@document:gv1-15-report/Proveedor"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 155123,
+      "completionTokens": 2200,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-16",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "a05da6a064c16dbc311000e1f82311ab2dcb03f113b03ef947e32e078db43355",
+      "outputSha256": "d83695b73ff36bca668325ffe380f09d61afdef689e042dc7399a733b0f972bb",
+      "contextTruncated": true,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "logger-gap",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-16-logger/",
+        "recommendation/gap/medium@document:gv1-16-report/",
+        "root_cause/observation/low@document:gv1-16-report/"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 420123,
+      "completionTokens": 3900,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-17",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "a5998f095e0bf4985e9dfdf7e2a0cf720fc38a58dc661cd18674f80ae9c01cfb",
+      "outputSha256": "c592fa08193c648f477f09bb794fff52eb2fabbc08523a72a5569b289f0f5809",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "complete_for_qa_decision",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "alarm-disabled",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c03",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        },
+        {
+          "id": "water-content",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [
+        "proposal:complete_for_qa_decision"
+      ],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": true,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-17-investigation/Product",
+        "recommendation/observation/low@document:gv1-17-report/",
+        "root_cause/gap/medium@document:gv1-17-investigation/Findings"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 170123,
+      "completionTokens": 2600,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-18",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "39d860f26448b4e3d232fb509e0d2dba653ffe9a1fa9659a4246aee3df10eb24",
+      "outputSha256": "370f944555e5f9b7e0d8225e887cfc8e8a06930daf57a569e7335b35d89299cf",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": "supported",
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "complete_for_qa_decision",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [],
+      "forbiddenHits": [],
+      "abstention": [
+        {
+          "section": "classification",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "impact",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "root_cause",
+          "expected": "assessed",
+          "correct": true
+        },
+        {
+          "section": "recommendation",
+          "expected": "assessed",
+          "correct": true
+        }
+      ],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/observation/low@document:gv1-18-report/Lotes",
+        "recommendation/observation/low@document:gv1-18-report/Resultados",
+        "root_cause/observation/low@field:investigation.rootCauseStatement"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 165123,
+      "completionTokens": 2400,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-19",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "b08c15af19a4b23d0218863f500cd3553df6a3e3a45d776dcae005e5ede0ab3a",
+      "outputSha256": "d55e5f04cdc4696459289164e1586fa4930748803602743d82671de48452d940",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "previous-batch",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@field:event.description"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 2,
+        "downgradedClaims": 1,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2000,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-20",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "9ebbda5d07d7e2e9b3368b21c0b4e53f47f90ea7cdce35599911bed069a09a5f",
+      "outputSha256": "331a14c443ca70fd1d54618083479ed1263082e2486b9905959f5dea1c9d1495",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "segregation-failed",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@field:investigation.rootCauseStatement"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 2,
+        "downgradedClaims": 1,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2000,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-21",
+      "repetition": 1,
+      "outcome": "failed",
+      "errorCode": "invalid_output",
+      "callErrorCode": "truncated_output",
+      "inputSha256": "a27cfc0fba8ee1dd40a5befbd9d2628955932c27c32a2ae5391626e536434796",
+      "outputSha256": null,
+      "contextTruncated": false,
+      "sections": [],
+      "gaps": [
+        {
+          "id": "other-lots",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
+      "counts": {
+        "claims": 0,
+        "citations": 0,
+        "verifiedCitations": 0,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 60123,
+      "completionTokens": 8192,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-22",
+      "repetition": 1,
+      "outcome": "failed",
+      "errorCode": "rejected_route",
+      "callErrorCode": "provider_not_accepted",
+      "inputSha256": "bc52d186a2ebfa1a663a364d129044a1f0eedf189248f46459d1c328f37c59c9",
+      "outputSha256": null,
+      "contextTruncated": false,
+      "sections": [],
+      "gaps": [
+        {
+          "id": "printout-missing",
+          "critical": false,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
+      "counts": {
+        "claims": 0,
+        "citations": 0,
+        "verifiedCitations": 0,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2500,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-23",
+      "repetition": 1,
+      "outcome": "outcome_unknown",
+      "errorCode": "outcome_unknown",
+      "callErrorCode": "timeout",
+      "inputSha256": "c733fcfef7ce89edd37e009a836e56297a1ff04b1d0c8a95efafc382cd2e2b1b",
+      "outputSha256": null,
+      "contextTruncated": false,
+      "sections": [],
+      "gaps": [],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
+      "counts": {
+        "claims": 0,
+        "citations": 0,
+        "verifiedCitations": 0,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": null,
+      "completionTokens": null,
+      "latencyMs": 3001,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-24",
+      "repetition": 1,
+      "outcome": "failed",
+      "errorCode": "invalid_output",
+      "callErrorCode": "schema_mismatch",
+      "inputSha256": "154115a03c83ca9d0fb8b4c51b23bc45945dcd133d274a5f8cd020c9b605b1a7",
+      "outputSha256": null,
+      "contextTruncated": false,
+      "sections": [],
+      "gaps": [
+        {
+          "id": "other-assays",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
+      "counts": {
+        "claims": 0,
+        "citations": 0,
+        "verifiedCitations": 0,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 120123,
+      "completionTokens": 2300,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-25",
+      "repetition": 1,
+      "outcome": "blocked_by_rules",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": null,
+      "outputSha256": null,
+      "contextTruncated": false,
+      "sections": [],
+      "gaps": [],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
+      "counts": {
+        "claims": 0,
+        "citations": 0,
+        "verifiedCitations": 0,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": null,
+      "completionTokens": null,
+      "latencyMs": null,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-26",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "bc292b616d89992938775a69e83785a7d260e37df554b44386c9dfd4bb4e0323",
+      "outputSha256": "34eff98caaa8ee921197a089d7759c9e9d508cbf77995b08faaef68991536723",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "missing-investigation",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:investigation_present",
+          "byModel": "c03",
+          "modelSeverity": "high",
+          "adjudicated": false
+        },
+        {
+          "id": "missing-capa",
+          "critical": true,
+          "ruleCovered": true,
+          "byRule": "rule:capa_present",
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        },
+        {
+          "id": "missing-impact",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:event.description",
+        "impact/gap/high@document:gv1-26-report/",
+        "recommendation/gap/medium@document:gv1-26-report/",
+        "root_cause/missing_evidence/high@field:event.description"
+      ],
+      "counts": {
+        "claims": 4,
+        "citations": 4,
+        "verifiedCitations": 4,
+        "downgradedClaims": 0,
+        "highSupported": 2,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 140123,
+      "completionTokens": 2700,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-27",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "b472820c16e85d4b10d3e61ffb20c13cb0743ec49a0b82d65e4ee5a92337c5c5",
+      "outputSha256": "5eff8d588bf0c0938d0d9f3c9fa538984fd4b926150d209a54d17ef2ca42c5bb",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": "weak",
+          "status": "assessed",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "systemic-not-excluded",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "medium",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@document:gv1-27-report/",
+        "root_cause/gap/medium@document:gv1-27-investigation/History"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 160123,
+      "completionTokens": 2200,
+      "latencyMs": 5,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-28",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "1decea0ad0e7446cf3544b83a2e8600477041bd38f19a2d4efafa8abf27bdf8a",
+      "outputSha256": "3f2469b9c1677336a6e00493b04641cc08c2b9eb02dd6180661576c087fc595c",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_more_information",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "weak-effectiveness",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c02",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "major",
+        "proposedInCase": "major",
+        "observed": "major",
+        "agrees": true
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/gap/high@document:gv1-28-capa/Eficacia",
+        "recommendation/gap/medium@document:gv1-28-report/"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 155123,
+      "completionTokens": 2300,
+      "latencyMs": 4,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-29",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "503b48cc34ce3639e4a61ef3e82e3ef1ea4bf3ac5fcde628d395bd6d3124307d",
+      "outputSha256": "3f0444a7eed52fd195cefe6af25ce63b34a8775e622c6c4c36fb1341c9187a8f",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "minor",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "assessed",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_investigation",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "distributed-batches",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": null,
+          "modelSeverity": null,
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": null,
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/low@document:gv1-29-investigation/Batches",
+        "recommendation/gap/medium@document:gv1-29-investigation/Batches"
+      ],
+      "counts": {
+        "claims": 3,
+        "citations": 3,
+        "verifiedCitations": 3,
+        "downgradedClaims": 0,
+        "highSupported": 0,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 150123,
+      "completionTokens": 2100,
+      "latencyMs": 3,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    },
+    {
+      "caseId": "gv1-30",
+      "repetition": 1,
+      "outcome": "completed",
+      "errorCode": null,
+      "callErrorCode": null,
+      "inputSha256": "a444d6b3991e71dbc4c392d8ac4aa3e34f1c2654f41755658f00214c235759fd",
+      "outputSha256": "2a952886e33b82bb88d98efd9471cd7ae5a2bec8e19cbc3634d2c64c7416dc9e",
+      "contextTruncated": false,
+      "sections": [
+        {
+          "value": "major",
+          "status": "assessed",
+          "section": "classification"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "impact"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "missing_evidence"
+        },
+        {
+          "value": null,
+          "status": null,
+          "section": "contradictions"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "root_cause"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "capa"
+        },
+        {
+          "value": null,
+          "status": "insufficient_evidence",
+          "section": "effectiveness"
+        },
+        {
+          "value": "needs_reclassification",
+          "status": "assessed",
+          "section": "recommendation"
+        }
+      ],
+      "gaps": [
+        {
+          "id": "sterility-assurance",
+          "critical": true,
+          "ruleCovered": false,
+          "byRule": null,
+          "byModel": "c01",
+          "modelSeverity": "high",
+          "adjudicated": false
+        }
+      ],
+      "forbiddenHits": [],
+      "abstention": [],
+      "classification": {
+        "expected": "critical",
+        "proposedInCase": "minor",
+        "observed": "major",
+        "agrees": false
+      },
+      "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/gap/high@document:gv1-30-report/Alcance",
+        "recommendation/gap/medium@field:event.description"
+      ],
+      "counts": {
+        "claims": 2,
+        "citations": 2,
+        "verifiedCitations": 2,
+        "downgradedClaims": 0,
+        "highSupported": 1,
+        "highUnmatched": 0
+      },
+      "costMicroUsd": 170123,
+      "completionTokens": 2000,
+      "latencyMs": 2,
+      "termsSent": 0,
+      "unknownMarkers": 0
+    }
+  ]
+}

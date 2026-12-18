@@ -54,6 +54,11 @@ export interface OwnerMap {
    * 0014), which reaches whatever these extensions let PUBLIC run.
    */
   extensions?: string[];
+  /**
+   * Folders of test tooling besides the conventions (a `testing` folder, a `testing.ts` or
+   * `*-testing.ts` module, a `*.test.ts` file): what the image leaves out (.dockerignore) and code it ships never imports.
+   */
+  testOnly?: string[];
   owners: Record<string, Owner>;
 }
 

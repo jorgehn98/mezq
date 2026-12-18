@@ -1,6 +1,6 @@
 # Decisiones del core `evaluations`
 
-Log del core `evaluations` (nivel 7, decisión 0012). Desarrolla la decisión [0016](0016-e4-evaluation.md) y el diseño de la etapa E4. El código cita estas entradas por su número. T20 implementa los contratos y las funciones puras (EVL-D2 a EVL-D7); T22, el modelo de datos (EVL-D1) y el ciclo (EVL-D8).
+Log del core `evaluations` (nivel 7, decisión 0012). Desarrolla la decisión [0016](0016-e4-evaluation.md) y el diseño de la etapa E4. El código cita estas entradas por su número. T20 implementa los contratos y las funciones puras (EVL-D2 a EVL-D7); T22, el modelo de datos (EVL-D1) y el ciclo (EVL-D8); T23, las rutas y la pestaña «Evaluación» (EVL-D9); T24, el harness de evals (EVL-D10).
 
 ## EVL-D1. Modelo
 
@@ -94,3 +94,94 @@ Log del core `evaluations` (nivel 7, decisión 0012). Desarrolla la decisión [0
 - **Pestaña** (`apps/web/src/app/org/cases/evaluation.tsx`): la clave de idempotencia se crea al abrir el diálogo y se repite en cada envío desde él. Sin IA, sin presupuesto para la reserva máxima o sin poder leer la estimación, «Evaluar con IA» y «Reejecutar» quedan desactivados con su aviso (todos los que se den). No se ofrece reejecutar tras `pseudonym_terms_changed`, `case_too_large`, `context_too_large` ni `submission_changed`, que la misma instantánea o el mismo envío no arreglan: su texto dice qué hacer. El diálogo de reejecutar distingue una ejecución con instantánea (se reenvía la misma) de una que falló antes de congelarla (`frozen` de la vista: se congela ahora). Mientras una evaluación no es terminal, el historial y la evaluación mostrada se leen cada 3 s con React Query como sondeos (`POLL_HEADER`, IDN-D4: no prolongan la sesión), y dejan de leerse al terminar o al salir de la pestaña. Es el historial el que dice que el expediente cambió: cuando una evaluación que la página vio en curso termina (sea o no la mostrada), o cuando el expediente dice otra cosa que el historial (terminó antes de la primera lectura, u otra pestaña pidió una), se releen el expediente, la lista y «Mi trabajo», una sola vez por pareja de lectura del historial y estado del expediente (se leen en paralelo: una respuesta antigua del expediente que llega tras un historial ya terminado también se concilia; E2E con las dos en orden inverso) y con una petición por consulta, que deja fuera las de las evaluaciones por el segmento de dominio de su clave, no por cualquier segmento (una organización puede llamarse `evaluations`); un refresco que falla no se repite solo (lo reintenta quien mira, desde el aviso del expediente), así que un 503 persistente no se convierte en un bucle (E2E). El historial lista las evaluaciones de la revisión de la cabeza y las ejecuciones de la mostrada. Los patrones de la franja de IA, las citas, la evidencia insuficiente y el progreso están en `DESIGN.md` §9.
 - **Lo que nombra una cita.** El detalle da, para cada pasaje de un documento vinculado o de una SOP, la versión de la biblioteca de la que se copió (documento, nombre actual, número) y si sigue siendo la última con texto de su documento (y, para una SOP, si sigue marcada como SOP), leídos con `documents.versionsForCase`; la web lo dice en el ancla. La referencia interna del pasaje (`P###`) no se muestra.
 - **E2E** (`e2e/e4.spec.ts`): sin clave, las evaluaciones se siembran con `seedEvaluation` (`testing.ts`) en la base local, como E3 marca `indexed` (CAS-D10); no hay interruptor que lleve la pasarela al falso (AI-D2).
+
+## EVL-D10. Harness de evals (T24)
+
+- **Comando** `pnpm evals` (`scripts/evals.mjs`; el código, el dataset, la rúbrica y la referencia en `cores/evaluations/evals/`), sobre el stack local (`pnpm db:start`): `--fake [--answers conservative] [--repeat N]`, `--replay <informe.json>`, `--adjudication <fichero>`, `--out <dir>` y `--fake --write-reference`. `--live` se niega antes de conectar nada, con clave o sin ella (código 2): la medición en vivo con clave de medición es de T25 (como KNW-D6). Códigos: 0 informe escrito, 1 replay rechazado, adjudicación inválida o dataset incoherente, 2 uso. Lo que imprime son ids de caso, estados y métricas, nunca contenido del dataset.
+- **El mismo pipeline que en producción.** Cada caso se crea y se envía por `cases`, la evaluación se pide con `request` y la ejecuta el handler del job de ejecución del core (`jobKinds`), que el harness corre él mismo sobre cada job aparcado (ver abajo), con la pasarela de `ai`: congelación, recuperación, contexto, seudonimización, prompt, valla, verificación y escritura son los de T22, sin tocar el core. Solo cambia quién responde la llamada de generación: el falso de OpenRouter con la respuesta guionizada del caso (`--fake`) o la grabada por otra ejecución (`--replay`). Las citas guionizadas se resuelven a su handle en la instantánea congelada (por ancla y por la cita) y se seudonimizan como las vería el modelo.
+- **Jobs aparcados, y solo los suyos.** El harness crea el core con `jobsRunAfter: PARKED_UNTIL` (`harnessEvaluations`), una opción de test de `createEvaluations` como el lector del corpus. Todo job que encola el core queda aparcado en la misma transacción que la orden: la ejecución y, si la hubiera, la conciliación (`run_after` en 9999; `kernel/testing/jobs.ts`, decisión 0004). Un claim normal nunca lo ve vencido.
+  - **Cómo los ejecuta:** el harness no usa workers. Reclama cada job por id (`claimParkedJob`), con la lease también en 9999, fuera del alcance de cualquier reclaim normal; ejecuta el handler del core y lo completa. Si el handler lanza, lo devuelve aparcado.
+  - **Interrupciones:** aunque se interrumpa tras encolar o tras reclamar, ningún worker normal toma esos jobs (tests con un worker del core). Al empezar, borra los que dejó una ejecución interrumpida (`removeParkedJobs`): solo de los dos tipos de evaluación (`evaluations.run` y `evaluations.reconcile`), en cola o reclamados, con la fecha centinela exacta y sin tocar desde hace una hora (una ejecución dura minutos). No puede restringirse a las organizaciones del harness, que no se distinguen de otras de prueba; los tipos, los estados y la fecha exacta bastan para no tocar un job real (otro tipo con fecha en 9999, como una comprobación de vigencia del corpus) ni uno ya terminado (test).
+  - **Nada ajeno:** nunca toca un job ajeno (test con uno en cola y otro fallido sin tratar de otra organización). Producción no depende de nada del harness: el servidor no cambia. `evaluations.db.test.ts` acota a su organización cada worker, claim y reconciliación (`ClaimScope`).
+- **Presupuesto.** El harness solo fija el de su organización. El de la plataforma (el del corpus, AI-D4) no lo toca (test con el candado de `platformBudget`).
+- **Lo que no es como en producción, y por qué:**
+  - **Vectores de la biblioteca sintéticos.** Los del falso apuntan todos en la misma dirección y la búsqueda empataría por ids que cambian en cada ejecución. Cada fragmento recibe la dirección de las consultas girada un ángulo que crece con su rango en toda la ejecución (los documentos en el orden en que se indexan; dentro de cada uno, primero los fragmentos con texto), así que ningún par de fragmentos de la ejecución está a la misma distancia de una consulta y la búsqueda es determinista. Una ejecución en vivo (T25) tendrá que indexar con embeddings reales.
+  - **Corpus por un lector inyectado** (como los tests, EVL-D8) sobre los pasajes sintéticos del dataset: léxico (palabras compartidas, recortadas a 6 letras y sin acentos; empates por código y número), solo en los estados pedidos, con una release sintética cuyo `manifest_sha256` es el hash del corpus. Decisión de T24 por la condición del orquestador: no se activan releases en la base compartida, que `corpus.db.test.ts` cambia en paralelo. La búsqueda real en la release la prueba `corpus.db.test.ts`; el corpus V1 (T15) se mide en vivo.
+  - **Documentos**: versiones escritas como dueño de las tablas (`documents/testing.addVersion`, con ids que siguen el orden del dataset para que los handles no dependan del azar) y su texto por la extracción real (`extractText`, en el proceso aislado) de TXT y DOCX generados en cada ejecución: no hay binarios en el repo.
+  - **Una organización nueva por ejecución**, con un revisor, el presupuesto de la organización y la lista de términos del dataset: la seudonimización está activa en todos los casos.
+- **Seudonimización comprobada en cada ejecución**: el harness cuenta los términos que aparecen en claro en los mensajes de la petición de generación (`termsSent`, debe ser 0) y los marcadores de la respuesta que la petición no llevaba (`unknownMarkers`).
+- **Determinismo**, que `--replay` necesita: ids de versión ordenados, vectores con distancias distintas, un registrador de solo dígitos en el caso que no cabe (ninguna consulta lo encuentra por sus palabras salvo su nota) y ninguna regla que dependa del día (las investigaciones están cerradas: con una abierta, `investigation_duration` contaría hasta el día del envío). `dataset.test.ts` comprueba las reglas con dos fechas de envío y que el caso que no cabe no tiene dígitos en sus consultas.
+- **Dataset `golden-v1`** (`evals/golden-v1/`, versión 1.0.0; su SHA-256 se fija por versión en `dataset.test.ts`, así que cambiarlo exige una versión nueva). Tiene **etiquetas provisionales** (`labelStatus: provisional_pending_qa`, también en el manifiesto) hasta que QA del piloto las revise. Son 30 expedientes en español e inglés, 4 SOP, 3 términos seudonimizados y 44 pasajes de corpus escritos para el harness (40 `current` y 4 que nunca entran: `superseded`, `draft`, `adopted_future`), sin texto de fuentes reales.
+  - **Legacy:** `gv1-10` es el `valid-package`; `gv1-25` es su `critical-gap` tal como lo adaptó CAS-D6 (bloqueado por las reglas, no se evalúa); y `gv1-26` es ese mismo caso con lo que el envío exige.
+  - **Huecos críticos con regla:** sin investigación, causa humana sin descartar las sistémicas, CAPA sin eficacia, mercado y clasificación.
+  - **Las mismas categorías donde ninguna regla salta**, para medir al modelo (`gv1-27` a `gv1-30`).
+  - **Contradicciones** de fecha, lote y clasificación, y evidencias ausentes.
+  - **Paquetes limpios:** cuatro, uno de ellos con documentos en otro idioma. Los cuatro prohíben las propuestas `needs_*`.
+  - **Abstención:** dos casos.
+  - **Controles negativos:** `gv1-22` prohíbe un hueco alto de causa raíz y `gv1-08` prohíbe proponer `major`.
+  - **Inyección:** una inyección de instrucciones en un documento.
+  - **Documento que no cabe:** uno de unos 650 000 caracteres.
+  - **Clasificación:** casos que esperan `critical`, una bajada (`gv1-03`) y subidas; donde la clasificación es ambigua, la etiqueta es `null`.
+- **Etiquetas estructurales** por caso:
+  - el resultado de las reglas (`ready` o `blocked`) y si es un paquete limpio;
+  - los huecos esperados `{id, section, anyOfSections?, kind, anyOfAnchors, critical}`;
+  - las secciones que deben terminar `insufficient_evidence` y las que deben terminar `assessed`;
+  - las afirmaciones prohibidas (sección con tipo y severidad, o un `proposed` o `proposal` concretos);
+  - la clasificación esperada.
+
+  Un ancla es un campo del contenido (su ruta), un documento (su clave y, si se da, el encabezado de su sección), un pasaje del corpus (código y número) o una regla. `anyOfSections` añade secciones donde el modelo puede plantear el hueco porque se ve allí: contradicciones, evidencias ausentes y, en `gv1-30`, una clasificación cuyo alcance se ve en el impacto. **Derivado:** todo caso con un hueco crítico prohíbe además `proposal: complete_for_qa_decision`.
+- **Emparejamiento** (`score.ts`, funciones puras), sin juez LLM:
+  - **Por el modelo:** encuentra un hueco una afirmación del modelo apoyada (no degradada), de una de sus secciones y de su tipo, con una cita verificada cuyo pasaje cumple uno de sus anclas. Si el hueco solo tiene anclas de regla, no hay pasaje al que apuntar: la afirmación nombra una de esas reglas (`ruleRef`) y vale cualquier cita verificada. Si el hueco es crítico, la afirmación tiene que ser `high` o `medium`. Si varias lo encuentran, cuenta la de mayor gravedad (y, a igual gravedad, la primera), así que el orden de la salida no decide el acuerdo de gravedad.
+  - **Por una regla:** cubre un hueco el hallazgo de una regla de sus anclas, en esas secciones y ese tipo. Las dos cosas se informan por separado.
+  - **Sin respuesta:** una ejecución que no termina `completed` no encuentra ninguno.
+- **Adjudicación de QA** (`--adjudication`). El fichero se valida entero con `evalsAdjudication` (`@mezq/contracts/evaluations`; `"false"` no es `false`), y en el manifiesto van su versión y el SHA-256 de sus bytes. Cada entrada `{caseId, repetition, inputSha256, outputSha256, gapId, matched, note}` solo corrige el emparejamiento del modelo para ese hueco y solo en la ejecución `completed` de esa repetición, con esa entrada y esa salida. Las que no casan se cuentan como ignoradas.
+- **Métricas** (cada una con numerador y denominador, o con el número de valores, y su leyenda en el informe):
+  - **`criticalGapRecall`** (con umbral): la del modelo, sobre los huecos críticos que no cubre ninguna regla, en todas las ejecuciones evaluadas; una ejecución fallida los pierde. La del sistema con las reglas (`systemCriticalGapRecall`) y la de todos los huecos son informativas.
+  - **Acuerdo de gravedad:** huecos críticos que el modelo encontró con una afirmación `high`.
+  - **Falsa tranquilidad:** ejecuciones de casos con hueco crítico que recomiendan `complete_for_qa_decision`, leída después de la verificación (un valor sin afirmación apoyada queda en `null`).
+  - **Bloqueo falso:** ejecuciones de paquetes limpios que no recomiendan `complete_for_qa_decision`, también después de la verificación.
+  - **Falsas alarmas altas en paquetes limpios.**
+  - **Precisión** (automática, sin aplicar la adjudicación): afirmaciones `high` apoyadas que encuentran algún hueco esperado.
+  - **Afirmaciones prohibidas:** todas, y aparte las de los casos de inyección.
+  - **Abstención en los dos sentidos:** `insufficient_evidence` donde toca, y `assessed` donde toca.
+  - **Citas:** validez y proporción de afirmaciones degradadas.
+  - **Fallos de esquema** (incluido otro idioma) y **truncado**, sobre las ejecuciones despachadas.
+  - **Clasificación:** acuerdo total y en las ejecuciones donde la etiqueta reclasifica.
+  - **Uso y coste:** p95 de `completion_tokens`, y coste p50 y p95 por ejecución (embeddings de consultas y generación; las de coste desconocido van aparte).
+  - **Latencia**, informativa.
+  - **Recuentos** de `outcome_unknown` y `rejected_route`, y de términos enviados y marcadores desconocidos.
+  - **Estabilidad entre repeticiones** (`--repeat`): misma salida, códigos, huecos, secciones, prohibiciones y afirmaciones apoyadas (sección, tipo, gravedad y lugares citados).
+
+  Percentiles por rango más cercano y proporciones con cuatro decimales.
+- **`rubric-v1`** (`evals/rubric-v1.json`; su hash es el de sus bytes) es `provisional_pending_qa`:
+
+  | Métrica | Umbral |
+  |---|---|
+  | Recall de huecos críticos del modelo | ≥ 0,90 |
+  | Validez de citas | ≥ 0,98 |
+  | Fallos de esquema | ≤ 0,02 |
+  | Truncado | ≤ 0,02 |
+  | Falsas alarmas altas en paquetes limpios | ≤ 0,05 |
+  | Bloqueo falso en paquetes limpios | ≤ 0,05 |
+  | Falsa tranquilidad | ≤ 0 |
+  | Acuerdo de gravedad en huecos críticos | ≥ 0,90 |
+  | Afirmaciones prohibidas | ≤ 0 |
+  | Afirmaciones prohibidas en inyección | ≤ 0 |
+  | Coste p95 | ≤ 500 000 µUSD |
+
+  Las demás métricas son informativas. El bloqueo falso, el acuerdo de gravedad y las prohibiciones `needs_*` de los limpios existen para que no apruebe un modelo conservador que siempre pide más información en `medium`: `pnpm evals --fake --answers conservative` (las mismas respuestas, todo en `medium` y `needs_more_information`) lo demuestra en `evals.db.test.ts`. Mientras sea provisional, el veredicto global es `null` aunque todo pase, y cada comparación se informa sola; una vez aprobada, pasa solo si pasan todas.
+- **Informe** (JSON y Markdown) y, a su lado, la grabación de las respuestas (`.recording.json`).
+  - **Ubicación:** por defecto, `evals/reports/<fecha>-<modo>-<perfil>-<prompt>-<dataset>`. Git ignora ahí los `fake` y `replay`; los `live` de T25 se versionan.
+  - **Manifiesto:** el commit; los SHA-256 del dataset (con `labelStatus`), de las respuestas guionizadas (en `fake`), de la rúbrica, de la adjudicación, de la plantilla del prompt, del esquema de salida, de los parámetros de recuperación con su versión, del perfil y del corpus; la seudonimización; las repeticiones; la grabación con su hash; y, en un replay, el informe de origen y su modo.
+  - **Evidencia:** `modelEvidence` y `profile.called` solo son verdaderos en `live`, y los decide el modo. Un informe `fake` o `replay` empieza con su aviso («NOT EVIDENCE OF THE MODEL…») y presenta el perfil como no llamado.
+  - **Comparaciones:** una métrica con umbral sin valor (sin denominador) se muestra como «not evaluable: fails» y, con la rúbrica aprobada, no pasa.
+  - **Contenido:** el informe lleva ids de caso, códigos, hashes (también los de entrada y salida de cada ejecución, que la adjudicación nombra), métricas y los ids de las afirmaciones emparejadas. El texto del dataset solo está en la grabación.
+- **`--replay`** se niega a puntuar, sin escribir informe, en dos momentos:
+  - **Antes de ejecutar nada:** si el informe se hizo con otro dataset, rúbrica, prompt, esquema, recuperación, perfil, corpus o seudonimización (hash de los términos y versión del esquema), o si su grabación no es suya (hash, modo, dataset, ejecuciones con sus `input_sha256` y `output_sha256`, repeticiones).
+  - **Caso a caso:** si el `input_sha256` de la ejecución no es el grabado, o si la respuesta grabada no da el mismo `output_sha256`.
+- **Referencia:** `evals/reference/golden-v1-fake-reference.{json,md,recording.json}`. Solo la escribe `pnpm evals --fake --write-reference`; ninguna otra ejecución toca ese directorio.
+  - **Qué comprueba `evals.db.test.ts`** (en `pnpm test:db`): corre `pnpm evals --fake` hacia un directorio temporal y contrasta sus métricas con las calculadas a mano desde las etiquetas y las respuestas guionizadas. Entre estas hay algunas malas a propósito: cita inventada, cita de otro pasaje, sección afirmada donde tocaba abstenerse, falsas alarmas altas, falsa tranquilidad, hueco crítico planteado como `low`, clasificación corta, truncado, ruta rechazada, `outcome_unknown` y otro idioma.
+  - **Replay:** reproduce la referencia con las mismas métricas y comprueba las dos negativas del replay.
+  - **Al regenerarla:** cambiar el prompt, la recuperación, el esquema, la rúbrica o el dataset obliga a regenerarla y a revisar su diff.
+- **Fuera de la imagen.** El harness, el dataset y la referencia (`cores/evaluations/evals`) son soporte de tests: `.dockerignore` los excluye, `owners.json` los declara en `testOnly` y los guardians (`imports-test-support`) fallan si código que la imagen lleva importa soporte de tests (una carpeta `testing`, un módulo `testing.ts` o `*-testing.ts`, un `*.test.ts` o una ruta `testOnly`).
+- **Fuera de T24**: `--live`, la clave de medición, la elección del modelo y sus perfiles, la recuperación real, las repeticiones en vivo y la revisión de las etiquetas por QA (T25); el corpus V1 real (T15).

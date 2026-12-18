@@ -7,6 +7,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
+import { ageJob, claimParkedJob, completeParkedJob, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../testing/jobs.ts';
 import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -281,5 +282,90 @@ describe('reconcileFailures', () => {
     expect(await complete(kernel, (await claim(kernel, kind, 60_000)) as ClaimedJob)).toBe(true);
     expect(await claim(kernel, kind, 60_000)).toBeDefined(); // running; the third stays queued
     expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError)).toBe(0);
+  });
+});
+
+describe('a scoped claim (ClaimScope)', () => {
+  const failOnError = (error: unknown) => {
+    throw error;
+  };
+  const enqueueFor = (kind: string, organizationId: string, extra: { maxAttempts?: number } = {}) =>
+    kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, organizationId, ...extra }));
+  const handled = async (id: string) => (await admin.query<{ handled: boolean }>('select failure_handled_at is not null as handled from kernel.jobs where id = $1', [id])).rows[0]?.handled;
+
+  it("to an organization takes only its jobs, and leaves another's queued, expired and failed ones as they were", async () => {
+    const kind = newKind();
+    const mine = randomUUID();
+    const other = randomUUID();
+    const queued = await enqueueFor(kind, other);
+    const expired = await enqueueFor(kind, other, { maxAttempts: 1 });
+    const failed = await enqueueFor(kind, other);
+    await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unavailable' where id = $1", [failed.id]);
+    // The other organization's last lease runs out: an unscoped claim would end it dead.
+    await admin.query("update kernel.jobs set state = 'running', attempts = 1, claim_token = gen_random_uuid(), lease_until = now() - interval '1 second' where id = $1", [expired.id]);
+    const own = await enqueueFor(kind, mine);
+
+    expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toMatchObject({ id: own.id, organizationId: mine });
+    expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toBeUndefined();
+    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { organizationId: mine })).toBe(0);
+    expect(await jobRow(queued.id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
+    expect((await jobRow(expired.id))?.state).toBe('running');
+    expect([(await jobRow(failed.id))?.state, await handled(failed.id)]).toEqual(['failed', false]);
+  });
+});
+
+describe('a parked job (kernel/testing/jobs.ts)', () => {
+  const enqueueParked = (kind: string) => kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, runAfter: PARKED_UNTIL }));
+
+  it('is never taken by a normal claim, queued or once claimed by id, and only its holder ends it', async () => {
+    const kind = newKind();
+    const { id } = await enqueueParked(kind);
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    const job = await claimParkedJob(pool, id);
+    expect(job).toMatchObject({ id, attempt: 1 });
+    expect(await claimParkedJob(pool, id)).toBeUndefined();
+    // Its holder is gone: the parked lease never runs out for a normal claim, nor ends it dead.
+    expect(await claim(kernel, kind, 1)).toBeUndefined();
+    expect(await jobRow(id)).toEqual({ state: 'running', attempts: 1, last_error_code: null });
+    expect(await completeParkedJob(pool, job as ClaimedJob)).toBe(true);
+    expect((await jobRow(id))?.state).toBe('succeeded');
+  });
+
+  it('goes back parked when its holder could not run it', async () => {
+    const kind = newKind();
+    const { id } = await enqueueParked(kind);
+    await reparkJob(pool, (await claimParkedJob(pool, id)) as ClaimedJob);
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    expect(await claimParkedJob(pool, id)).toMatchObject({ id, attempt: 2 });
+  });
+
+  it('left behind is removed once nothing has touched it for a while, and a recent one stays', async () => {
+    const kind = newKind();
+    const old = await enqueueParked(kind);
+    const claimedOld = await enqueueParked(kind);
+    await claimParkedJob(pool, claimedOld.id);
+    const recent = await enqueueParked(kind);
+    await ageJob(admin, old.id, 2 * 3_600_000);
+    await ageJob(admin, claimedOld.id, 2 * 3_600_000);
+    expect(await removeParkedJobs(admin, [kind], new Date(Date.now() - 3_600_000))).toBe(2);
+    expect([await jobRow(old.id), await jobRow(claimedOld.id)]).toEqual([undefined, undefined]);
+    expect((await jobRow(recent.id))?.state).toBe('queued');
+  });
+
+  it("removes nothing else: another kind's job due in a far year, nor a parked one that ended, nor another date in 9999", async () => {
+    const kind = newKind();
+    const other = newKind();
+    const farYear = new Date('9999-12-31T00:00:00.000Z');
+    // A job of another kind due at the sentinel and at the end of 9999 (as a corpus date check may be).
+    const sentinel = await kernel.transaction().execute((trx) => enqueue(trx, { kind: other, idempotencyKey: `${other}:${randomUUID()}`, runAfter: PARKED_UNTIL }));
+    const dateCheck = await kernel.transaction().execute((trx) => enqueue(trx, { kind: other, idempotencyKey: `${other}:${randomUUID()}`, runAfter: farYear }));
+    // Of the removed kind: due at the end of 9999 rather than the sentinel, and a parked job that already ended.
+    const notSentinel = await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, runAfter: farYear }));
+    const ended = await enqueueParked(kind);
+    await completeParkedJob(pool, (await claimParkedJob(pool, ended.id)) as ClaimedJob);
+    for (const id of [sentinel.id, dateCheck.id, notSentinel.id, ended.id]) await ageJob(admin, id, 2 * 3_600_000);
+    expect(await removeParkedJobs(admin, [kind], new Date(Date.now() - 3_600_000))).toBe(0);
+    expect([(await jobRow(sentinel.id))?.state, (await jobRow(dateCheck.id))?.state, (await jobRow(notSentinel.id))?.state]).toEqual(['queued', 'queued', 'queued']);
+    expect((await jobRow(ended.id))?.state).toBe('succeeded');
   });
 });

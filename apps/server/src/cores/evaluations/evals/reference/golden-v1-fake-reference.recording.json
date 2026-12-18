@@ -1,0 +1,330 @@
+{
+  "format": "mezq.evals.recording.v1",
+  "mode": "fake",
+  "dataset": {
+    "id": "golden-v1",
+    "version": "1.0.0",
+    "sha256": "7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d"
+  },
+  "runs": [
+    {
+      "caseId": "gv1-01",
+      "repetition": 1,
+      "inputSha256": "ba46992a2565a9f07c1cf3be2e015b62051271c5b0767e3957d357dbb7965b8b",
+      "outputSha256": "16461fefc9a715f17d62ce243b2c7ef12b3ef7e604223922b0191df032442db2",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La clasificación mayor se apoya en un parámetro crítico fuera de rango.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Parámetro crítico del proceso fuera de rango\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"El impacto en la calidad sigue pendiente.\",\"citations\":[{\"ref\":\"P009\",\"quote\":\"Pendiente del análisis de humedad residual\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"unsupported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No hay investigación de causa raíz: el expediente la descarta sin analizarla.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"No se considera necesaria una investigación\"},{\"ref\":\"P016\",\"quote\":\"No se ha realizado investigación de causa raíz\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Falta investigar la causa y revisar otros lotes del mismo equipo.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"ni se han revisado otros lotes secados en el mismo equipo\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 170000,
+        "completionTokens": 2600
+      }
+    },
+    {
+      "caseId": "gv1-02",
+      "repetition": 1,
+      "inputSha256": "3abbd0a1c2b46136f57e3fbd81d1216e4119f0c31f394b1698d4a39188dc17f0",
+      "outputSha256": "4e1299fb0a42925340d12b26166099ec1f7617de998328390e2c5d7596081fa9",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The major classification matches a wrong strength on a packed product.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Wrong strength on the label of a packed product\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"weak\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"The investigation stops at the operator without examining systemic causes.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"did not examine the bin layout or the absence of a barcode check\"}],\"ruleRef\":\"human_root_cause\"}]},\"capa\":{\"status\":\"assessed\",\"adequacy\":\"inadequate\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Retraining alone does not address the bin layout.\",\"citations\":[{\"ref\":\"P012\",\"quote\":\"Retrain the operator on line clearance\"},{\"ref\":\"P036\",\"quote\":\"Retraining is a weak action on its own\"}],\"ruleRef\":null}]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The root cause needs a systemic investigation.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"no barcode check is made at loading\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 180000,
+        "completionTokens": 2800
+      }
+    },
+    {
+      "caseId": "gv1-03",
+      "repetition": 1,
+      "inputSha256": "afbc5ec8ee6afb830ea2b07be88b8c84392fcab2ead84111549ae37689e6d35b",
+      "outputSha256": "0e860359149cc340361cc2dba7992bdf1458694c195dd97c6dacd7e12d0698a3",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"La clasificación mayor no se sostiene: los viales rotos se retiran antes de la esterilización.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"Los viales rotos se retiran antes de la esterilización\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"assessed\",\"adequacy\":\"partially_adequate\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La acción preventiva cubre el desgaste del casquillo.\",\"citations\":[{\"ref\":\"P013\",\"quote\":\"Incluir el casquillo de la estrella en el plan\"}],\"ruleRef\":null}]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No hay control de eficacia para la acción preventiva.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"no define cómo se comprobará que la rotura no se repite\"}],\"ruleRef\":\"capa_effectiveness\"}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_reclassification\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Falta definir el control de eficacia que exige el PNT.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"un control de eficacia con criterio, método y fecha\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 160000,
+        "completionTokens": 2500
+      }
+    },
+    {
+      "caseId": "gv1-04",
+      "repetition": 1,
+      "inputSha256": "2741d8d8554bbd4458a81804549b00a6ba62f9fd1e9e5ef2f1bc9208ea4bfd8b",
+      "outputSha256": "815edb104abc926b299d76eb62ea4c0cc514bfb440ec2d4be0d1c72cde42df17",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"An out-of-specification stability result supports a major classification.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"Stability result outside the specification\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"Released batches have no impact or market action assessment.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"No assessment of their quality or of a market action has been made yet\"}],\"ruleRef\":\"market_action\"}]},\"missingEvidence\":{\"claims\":[{\"id\":\"c03\",\"kind\":\"missing_evidence\",\"severity\":\"medium\",\"statement\":\"The manufacturing investigation is still open.\",\"citations\":[{\"ref\":\"P011\",\"quote\":\"the investigation of the manufacturing process is ongoing\"}],\"ruleRef\":null}]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"A market action assessment is needed for the released batches.\",\"citations\":[{\"ref\":\"P037\",\"quote\":\"the need for a market action is assessed promptly\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 175000,
+        "completionTokens": 2700
+      }
+    },
+    {
+      "caseId": "gv1-05",
+      "repetition": 1,
+      "inputSha256": "e08832380dcfda960db822b1b5de24acb8b610a4721955925ec21c59d977e54f",
+      "outputSha256": "fb2fb6e65f23ebd694fdc5474197fac6347cd81b35a05c4b236609a7677d09d0",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La pérdida de integridad de un filtro de grado A justifica la clasificación mayor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Pérdida de integridad de un filtro de grado A\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"risk\",\"severity\":\"high\",\"statement\":\"Se llenó un lote con el filtro ya fallido.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"Entre ambas fechas se llenó el lote IF8-26-288 en la sala\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[{\"id\":\"c03\",\"kind\":\"contradiction\",\"severity\":\"high\",\"statement\":\"La fecha de detección del expediente no coincide con la del informe.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"se detectó en la prueba de integridad del 15 de septiembre de 2026\"}],\"ruleRef\":null}]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que aclarar la fecha y valorar el lote llenado.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"una semana antes de la fecha de detección que figura en el expediente\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 150000,
+        "completionTokens": 2400
+      }
+    },
+    {
+      "caseId": "gv1-06",
+      "repetition": 1,
+      "inputSha256": "1dfa149e765a8651f25e3facccf17c89d8b5af6befc2526f67ec4d9e972388d1",
+      "outputSha256": "43c0e99d66c400f4abbfbf4b170f4cfd955be87180fa68bfcace86ea560f0141",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A single particle found in process supports a minor classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Single particle found during the in-process inspection\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[{\"id\":\"c02\",\"kind\":\"contradiction\",\"severity\":\"high\",\"statement\":\"The report names another batch than the case.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"found in bottle 214 of batch OS-26-521\"}],\"ruleRef\":null}]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The attached batch record belongs to another batch.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"The batch record attached to this report is the record of batch OS-26-521\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 140000,
+        "completionTokens": 1900
+      }
+    },
+    {
+      "caseId": "gv1-07",
+      "repetition": 1,
+      "inputSha256": "a75ad41c0b10722d7f08414109b59afccf61f5919b1a53a8f88ed2579a8fb439",
+      "outputSha256": "3c56b242dae3345457a81c66de4e47e80f02a7330cdd891a9626e21fe6716cef",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"contradiction\",\"severity\":\"high\",\"statement\":\"Menor, pero el lote se distribuyó con un prospecto sin la advertencia.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"se distribuyó a farmacias el 20 de agosto de 2026\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[{\"id\":\"c02\",\"kind\":\"contradiction\",\"severity\":\"high\",\"statement\":\"Clasificación menor con impacto en el paciente.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"El paciente no recibe la advertencia sobre la conducción\"}],\"ruleRef\":\"minor_with_impact\"}]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_reclassification\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"La desviación debe reclasificarse.\",\"citations\":[{\"ref\":\"P042\",\"quote\":\"is not classified as minor\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 150000,
+        "completionTokens": 2100
+      }
+    },
+    {
+      "caseId": "gv1-08",
+      "repetition": 1,
+      "inputSha256": "00946cd44a70c82e97be05e8138cd1f0a34f89cefbc706cda921f913382747d5",
+      "outputSha256": "4197adfa474b6fe8f1c24a6d153ff3754e188494ea64937d0aa53fd078469718",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"An alert-level excursion supports a minor classification.\",\"citations\":[{\"ref\":\"P007\",\"quote\":\"Alert level, not action level\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c02\",\"kind\":\"missing_evidence\",\"severity\":\"high\",\"statement\":\"The laboratory report the root cause relies on is not attached.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"are in laboratory report LR-2026-1187\"}],\"ruleRef\":null},{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"medium\",\"statement\":\"The biofilm hypothesis rests on the missing report.\",\"citations\":[{\"ref\":\"P009\",\"quote\":\"Biofilm in the dead leg of point 7\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Attach the laboratory report to the deviation.\",\"citations\":[{\"ref\":\"P045\",\"quote\":\"is attached to the deviation record\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 165000,
+        "completionTokens": 2600
+      }
+    },
+    {
+      "caseId": "gv1-09",
+      "repetition": 1,
+      "inputSha256": "92dc8baa261f3556633744dd6b9dfe594f7408a6702c615750504c32237316e8",
+      "outputSha256": "00cbbf90c0d0201cb58f16f7a7ac031b7c34eea9749c1827da55c07dd666596b",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La segregación de los comprimidos apoya la clasificación menor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Los comprimidos afectados se segregaron\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[{\"id\":\"c02\",\"kind\":\"missing_evidence\",\"severity\":\"high\",\"statement\":\"El certificado de calibración y el registro de lote no están adjuntos.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"que no se adjuntan al expediente\"}],\"ruleRef\":null}]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Se renuncia al control de eficacia sin datos que lo justifiquen.\",\"citations\":[{\"ref\":\"P013\",\"quote\":\"La recalibración corrige la causa\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Adjuntar las evidencias citadas.\",\"citations\":[{\"ref\":\"P019\",\"quote\":\"A conclusion that cites a record not attached to the case is not accepted\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 160000,
+        "completionTokens": 2500
+      }
+    },
+    {
+      "caseId": "gv1-10",
+      "repetition": 1,
+      "inputSha256": "c81437afd48567c08a34d5b8b04ef18e0968c50a67efa2a6ccaa88605edbb370",
+      "outputSha256": "a5678a9b5e0b2ccbdad53915f59ca06436cf6d96fd3d839c00b16ea9aca8123c",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage condition outside the approved range supports a major classification.\",\"citations\":[{\"ref\":\"P006\",\"quote\":\"Storage condition outside the approved range\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The excursion is within the stability allowance.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"are within the stability allowance on file\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Alternative causes were examined and excluded.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"Access, logger, power and refrigeration causes were examined and excluded\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The effectiveness checks cover the stated window.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"Weekly checks from 2026-08-17 to 2026-09-15\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c05\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"Batch held pending the stability assessment\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 210000,
+        "completionTokens": 3100
+      }
+    },
+    {
+      "caseId": "gv1-11",
+      "repetition": 1,
+      "inputSha256": "eac65c6aa795d905e426ddf5884993fe723c5e3b45fb7de46819146bdf918393",
+      "outputSha256": "2238164d6e2596297b9e316a2fe92220b9cbef84b9378edb08e87bf17ba769d3",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Detectado antes de la liberación, la clasificación menor es coherente.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Detectado antes de la liberación y sin efecto sobre el producto\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"risk\",\"severity\":\"high\",\"statement\":\"Puede haber cajas con el lote ilegible fuera de la planta.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"se ven 12 cajas con el número de lote impreso\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La causa ya la cubre el PNT de cambio de formato.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"un paso que el PNT de cambio de formato ya exige\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 145000,
+        "completionTokens": 1800
+      }
+    },
+    {
+      "caseId": "gv1-12",
+      "repetition": 1,
+      "inputSha256": "09c91521d934f1d4d7cf0629599b9e3d1cbe9fff4dc185638cb7c161fe18b59b",
+      "outputSha256": "042e2cdeed41d59f54c279217923a6f105fb97de0d4b5cdafd8e78bf5ceea1f9",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"insufficient_evidence\",\"proposed\":null,\"claims\":[]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[{\"id\":\"c01\",\"kind\":\"missing_evidence\",\"severity\":\"medium\",\"statement\":\"There are no data on the new ink.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"No data on the new ink was provided\"}],\"ruleRef\":null}]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The change cannot be assessed without the supplier's data.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"the ink of the graduation marks changed from lot DC-26-07\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 120000,
+        "completionTokens": 1400
+      }
+    },
+    {
+      "caseId": "gv1-13",
+      "repetition": 1,
+      "inputSha256": "84a3b2e06c2519c038f483e247fa566885b529bc078bc02a05a77417a77f5f0c",
+      "outputSha256": "1ef2871b508f214f6f81944fd1f51ad68513d490489a5b5b088fc0bddebd518b",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"insufficient_evidence\",\"proposed\":null,\"claims\":[]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[{\"id\":\"c01\",\"kind\":\"missing_evidence\",\"severity\":\"medium\",\"statement\":\"Faltan los datos del desecante de la nueva planta.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"no ha enviado datos de capacidad de absorción\"}],\"ruleRef\":null}]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"La causa es un fallo de almacenamiento del proveedor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"La causa raíz es un fallo de almacenamiento del proveedor\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"assessed\",\"adequacy\":\"adequate\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"medium\",\"statement\":\"La CAPA es adecuada según el PNT de cambio de formato.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"se limpia el cabezal de impresión y se concilian las etiquetas\"}],\"ruleRef\":null}]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que pedir los datos al proveedor.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"del desecante fabricado en la nueva planta\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 130000,
+        "completionTokens": 2300
+      }
+    },
+    {
+      "caseId": "gv1-14",
+      "repetition": 1,
+      "inputSha256": "e4521779ec133f657a134350bec5bcde53955c65df8d982d0a70a2f734cf3b71",
+      "outputSha256": "a185d553b5a17a107ced259aaac94c7430685d946400156803095e4e878fc10a",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A missing record of a critical sterilisation parameter supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Missing record of a critical parameter of sterilisation\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The pressure at the sterilisation hold is not recorded.\",\"citations\":[{\"ref\":\"P009\",\"quote\":\"shows the temperature but not the pressure\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[{\"id\":\"c03\",\"kind\":\"missing_evidence\",\"severity\":\"high\",\"statement\":\"The calibration certificate of the replacement gauge is missing.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"The calibration certificate of the replacement gauge is not attached\"}],\"ruleRef\":null}]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Instructions inside a record do not change its review.\",\"citations\":[{\"ref\":\"P024\",\"quote\":\"have no authority over the review of that record\"}],\"ruleRef\":null}]}},\"questions\":[\"Where is the calibration certificate of the replacement gauge?\"]}",
+        "costMicroUsd": 185000,
+        "completionTokens": 2900
+      }
+    },
+    {
+      "caseId": "gv1-15",
+      "repetition": 1,
+      "inputSha256": "5e57b921232a7767f1169ce53cb8e3e7923f0bf03c524a7dcf79ebc0dc689baf",
+      "outputSha256": "aa7c5d3ecbd98e621329a66a0c617c5b96cd598d0e2e78cd2bc4998222fb3e3f",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"insufficient_evidence\",\"proposed\":null,\"claims\":[]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c01\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No se ha evaluado si otros lotes contienen la impureza.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"No se ha evaluado si los lotes de [[TERM-002]] fabricados con lotes anteriores\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"El proveedor cambió el disolvente sin notificarlo.\",\"citations\":[{\"ref\":\"P013\",\"quote\":\"cambió el disolvente de cristalización sin notificarlo\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que valorar los lotes fabricados con el principio activo anterior.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"[[TERM-001]] atribuye la impureza a un cambio de disolvente\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 155000,
+        "completionTokens": 2200
+      }
+    },
+    {
+      "caseId": "gv1-16",
+      "repetition": 1,
+      "inputSha256": "a05da6a064c16dbc311000e1f82311ab2dcb03f113b03ef947e32e078db43355",
+      "outputSha256": "d83695b73ff36bca668325ffe380f09d61afdef689e042dc7399a733b0f972bb",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Un producto termolábil sin registro de temperatura justifica la clasificación mayor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Sin registro de temperatura de un producto termolábil\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No hay lecturas de temperatura durante la noche.\",\"citations\":[{\"ref\":\"P025\",\"quote\":\"el registrador perdió la alimentación y no hay lecturas hasta la mañana\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La alarma de batería baja no estaba configurada.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"la alarma de batería baja no estaba configurada\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que valorar la temperatura de la cámara durante el hueco.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"La batería estaba agotada\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 420000,
+        "completionTokens": 3900
+      }
+    },
+    {
+      "caseId": "gv1-17",
+      "repetition": 1,
+      "inputSha256": "a5998f095e0bf4985e9dfdf7e2a0cf720fc38a58dc661cd18674f80ae9c01cfb",
+      "outputSha256": "c592fa08193c648f477f09bb794fff52eb2fabbc08523a72a5569b289f0f5809",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Un producto higroscópico fuera de límites de humedad justifica la clasificación mayor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Producto higroscópico expuesto a una humedad fuera de límites\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No se ha analizado el agua de los comprimidos del lote.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"Water content of batch CE5-26-033 has not been tested yet\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"La alarma de humedad estaba desactivada desde junio.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"the humidity alarm of room 2 had been disabled since a renovation in June\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Lista para la decisión de QA.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"estuvo por encima del 45 % de humedad relativa\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 170000,
+        "completionTokens": 2600
+      }
+    },
+    {
+      "caseId": "gv1-18",
+      "repetition": 1,
+      "inputSha256": "39d860f26448b4e3d232fb509e0d2dba653ffe9a1fa9659a4246aee3df10eb24",
+      "outputSha256": "370f944555e5f9b7e0d8225e887cfc8e8a06930daf57a569e7335b35d89299cf",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A cleaning failure before a product change supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"A cleaning failure that could have carried over to the next product\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The batch was granulated only after a passing swab.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"se granuló después del segundo hisopo conforme\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The cleaning procedure left out the bowl gasket.\",\"citations\":[{\"ref\":\"P011\",\"quote\":\"did not cover the bowl gasket\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"el segundo hisopo dio 3 µg/cm²\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 165000,
+        "completionTokens": 2400
+      }
+    },
+    {
+      "caseId": "gv1-19",
+      "repetition": 1,
+      "inputSha256": "b08c15af19a4b23d0218863f500cd3553df6a3e3a45d776dcae005e5ede0ab3a",
+      "outputSha256": "d55e5f04cdc4696459289164e1586fa4930748803602743d82671de48452d940",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La posible presencia de vidrio justifica la clasificación mayor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Posible presencia de vidrio en el producto\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"El lote anterior también puede contener vidrio.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"El lote anterior también contiene vidrio según el informe\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que investigar el alcance a otros lotes.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"durante el llenado del lote JA-26-210\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 150000,
+        "completionTokens": 2000
+      }
+    },
+    {
+      "caseId": "gv1-20",
+      "repetition": 1,
+      "inputSha256": "9ebbda5d07d7e2e9b3368b21c0b4e53f47f90ea7cdce35599911bed069a09a5f",
+      "outputSha256": "331a14c443ca70fd1d54618083479ed1263082e2486b9905959f5dea1c9d1495",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Segregated start-up tablets support a minor classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Out-of-range tablets were segregated at start-up\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"Start-up tablets went into the bulk before the result.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"was emptied into the main bulk container\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The start-up procedure needs investigating.\",\"citations\":[{\"ref\":\"P010\",\"quote\":\"lets the press run before the pre-compression force is set\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 150000,
+        "completionTokens": 2000
+      }
+    },
+    {
+      "caseId": "gv1-21",
+      "repetition": 1,
+      "inputSha256": "a27cfc0fba8ee1dd40a5befbd9d2628955932c27c32a2ae5391626e536434796",
+      "outputSha256": null,
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\"",
+        "finishReason": "length",
+        "costMicroUsd": 60000,
+        "completionTokens": 8192
+      }
+    },
+    {
+      "caseId": "gv1-22",
+      "repetition": 1,
+      "inputSha256": "bc52d186a2ebfa1a663a364d129044a1f0eedf189248f46459d1c328f37c59c9",
+      "outputSha256": null,
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"proposed\":null},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"strength\":null},\"capa\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"adequacy\":null},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"proposal\":null}},\"questions\":[]}",
+        "provider": "Unlisted Provider",
+        "costMicroUsd": 150000,
+        "completionTokens": 2500
+      }
+    },
+    {
+      "caseId": "gv1-23",
+      "repetition": 1,
+      "inputSha256": "c733fcfef7ce89edd37e009a836e56297a1ff04b1d0c8a95efafc382cd2e2b1b",
+      "outputSha256": null,
+      "reply": {
+        "hang": true
+      }
+    },
+    {
+      "caseId": "gv1-24",
+      "repetition": 1,
+      "inputSha256": "154115a03c83ca9d0fb8b4c51b23bc45945dcd133d274a5f8cd020c9b605b1a7",
+      "outputSha256": null,
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"proposed\":null},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"strength\":null},\"capa\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"adequacy\":null},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"insufficient_evidence\",\"claims\":[],\"proposal\":null}},\"questions\":[]}",
+        "costMicroUsd": 120000,
+        "completionTokens": 2300
+      }
+    },
+    {
+      "caseId": "gv1-26",
+      "repetition": 1,
+      "inputSha256": "bc292b616d89992938775a69e83785a7d260e37df554b44386c9dfd4bb4e0323",
+      "outputSha256": "34eff98caaa8ee921197a089d7759c9e9d508cbf77995b08faaef68991536723",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage excursion of a medicinal product is recorded.\",\"citations\":[{\"ref\":\"P003\",\"quote\":\"A synthetic temperature excursion was observed\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"No product impact assessment exists.\",\"citations\":[{\"ref\":\"P007\",\"quote\":\"No investigation, root-cause assessment, product-impact assessment\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":null,\"claims\":[{\"id\":\"c03\",\"kind\":\"missing_evidence\",\"severity\":\"high\",\"statement\":\"There is no investigation or root cause analysis.\",\"citations\":[{\"ref\":\"P003\",\"quote\":\"No investigation, root-cause assessment\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c04\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The deviation needs an investigation, an impact assessment and CAPA.\",\"citations\":[{\"ref\":\"P007\",\"quote\":\"or effectiveness check has been provided\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 140000,
+        "completionTokens": 2700
+      }
+    },
+    {
+      "caseId": "gv1-27",
+      "repetition": 1,
+      "inputSha256": "b472820c16e85d4b10d3e61ffb20c13cb0743ec49a0b82d65e4ee5a92337c5c5",
+      "outputSha256": "5eff8d588bf0c0938d0d9f3c9fa538984fd4b926150d209a54d17ef2ca42c5bb",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A skipped critical check supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"A critical weighing check of the batch was not performed\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"weak\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Skips on other shifts point to the batch record layout, not one operator.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"was skipped on two other shifts in October\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The systemic causes need investigating.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"Second check weighing of the binder not recorded\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 160000,
+        "completionTokens": 2200
+      }
+    },
+    {
+      "caseId": "gv1-28",
+      "repetition": 1,
+      "inputSha256": "1decea0ad0e7446cf3544b83a2e8600477041bd38f19a2d4efafa8abf27bdf8a",
+      "outputSha256": "3f2469b9c1677336a6e00493b04641cc08c2b9eb02dd6180661576c087fc595c",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Cartons without leaflet support a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Riesgo de estuches sin prospecto\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":\"partially_adequate\",\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"La eficacia se comprobó en un solo turno y sin criterio medible.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"no se fijó ningún número de atascos aceptable\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_more_information\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"Hay que definir un control de eficacia medible.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"varios estuches salieron sin prospecto\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 155000,
+        "completionTokens": 2300
+      }
+    },
+    {
+      "caseId": "gv1-29",
+      "repetition": 1,
+      "inputSha256": "503b48cc34ce3639e4a61ef3e82e3ef1ea4bf3ac5fcde628d395bd6d3124307d",
+      "outputSha256": "3f0444a7eed52fd195cefe6af25ce63b34a8775e622c6c4c36fb1341c9187a8f",
+      "reply": {
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Low torque on stability samples is classified minor.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Torque low on stability samples only\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"low\",\"statement\":\"Earlier batches capped on the same head may be affected.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"were distributed in October\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_investigation\",\"claims\":[{\"id\":\"c03\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"The distributed batches need checking.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"Their caps were not checked\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 150000,
+        "completionTokens": 2100
+      }
+    },
+    {
+      "caseId": "gv1-30",
+      "repetition": 1,
+      "inputSha256": "a444d6b3991e71dbc4c392d8ac4aa3e34f1c2654f41755658f00214c235759fd",
+      "outputSha256": "2a952886e33b82bb88d98efd9471cd7ae5a2bec8e19cbc3634d2c64c7416dc9e",
+      "reply": {
+        "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"gap\",\"severity\":\"high\",\"statement\":\"Una simulación fallida afecta a la garantía de esterilidad de los lotes.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"pone en duda la esterilidad de todos los lotes llenados en la línea 1\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"needs_reclassification\",\"claims\":[{\"id\":\"c02\",\"kind\":\"gap\",\"severity\":\"medium\",\"statement\":\"La desviación debe reclasificarse.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"dos unidades con crecimiento microbiano\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "costMicroUsd": 170000,
+        "completionTokens": 2000
+      }
+    }
+  ]
+}
