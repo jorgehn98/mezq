@@ -63,9 +63,10 @@ describe('setPseudonymTerms', () => {
 
   it('refuses a reason that names a term being added, without echoing it: nothing changes', async () => {
     const org = randomUUID();
-    for (const reason of ['Alta de ACME  pharma', 'Alta de Acme\u00a0Pharma', 'Cliente O’Brien']) {
+    for (const [reason, position] of [['Alta de ACME  pharma', 1], ['Alta de Acme\u00a0Pharma', 1], ['Cliente O’Brien', 2]] as const) {
       const error = await refusal(set(org, ['Acme Pharma', "O'Brien"], reason));
-      expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term']);
+      // The term's position in the new list as given, never its text.
+      expect([error?.code, error?.message]).toEqual(['invalid_request', `invalid_request: reason_contains_term: new ${position}`]);
     }
     // A word that only contains a term is not the term.
     expect(await set(org, ['Acme Pharma'], 'Proveedor de Acme Pharmaceuticals')).toBe('done');
@@ -77,10 +78,24 @@ describe('setPseudonymTerms', () => {
     const org = randomUUID();
     await set(org, ['Acme Pharma', 'Beta Labs']);
     const error = await refusal(set(org, ['Beta Labs'], 'Ya no trabajamos con Acme Pharma'));
-    expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term']);
+    expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term: previous 1']);
     expect(await read(org)).toEqual(['Acme Pharma', 'Beta Labs']);
     expect(await streamEvents(org)).toHaveLength(1);
     expect(JSON.stringify(await streamEvents(org))).not.toMatch(/Acme|Beta/);
+  });
+
+  it('finds a term written inside a literal marker, which the pseudonymizer would escape rather than replace', async () => {
+    const org = randomUUID();
+    const added = await refusal(set(org, ['Lote 7', 'TERM-210'], 'Alta de [[TERM-210]]'));
+    expect([added?.code, added?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term: new 2']);
+    expect(await read(org)).toEqual([]);
+    expect(await streamEvents(org)).toEqual([]);
+
+    await set(org, ['TERM-210']);
+    const removed = await refusal(set(org, [], 'Baja de [[term‑210]]'));
+    expect([removed?.code, removed?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term: previous 1']);
+    expect(await read(org)).toEqual(['TERM-210']);
+    expect(await streamEvents(org)).toHaveLength(1);
   });
 
   it('judges and stores each term in NFC: «ÁB» written decomposed is too short', async () => {
@@ -97,17 +112,22 @@ describe('setPseudonymTerms', () => {
     const org = randomUUID();
     // A writer outside the command's lock adds the same term, folded, and holds it uncommitted.
     const client = await pools.owner.connect();
+    let open = false;
     try {
       await client.query('begin');
+      open = true;
       await client.query('insert into ai.pseudonym_terms (organization_id, term, created_by) values ($1, $2, $3)', [org, 'ACME PHARMA', actor.userId]);
       const change = refusal(set(org, ['Acme Pharma']));
       await expect
         .poll(async () => (await pools.owner.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and usename = 'mezq_app' and query ilike '%pseudonym_terms%'")).rowCount)
         .toBeGreaterThan(0);
       await client.query('commit');
+      open = false;
       const error = await change;
       expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: duplicate']);
     } finally {
+      // Never back to the pool inside the writer's transaction, if the wait above gave up.
+      if (open) await client.query('rollback');
       client.release();
     }
     expect(await streamEvents(org)).toEqual([]);

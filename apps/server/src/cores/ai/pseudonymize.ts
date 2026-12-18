@@ -146,6 +146,18 @@ function patternOf(term: string): string {
 }
 
 /**
+ * The index (0-based) of the first of `terms` that `text` names, as the pseudonymizer matches them
+ * (any case, any run of white space, typographic equivalents, word boundaries), or -1. It looks for
+ * the terms themselves, with no marker escaping in between: a term written inside a literal marker
+ * (`[[TERM-210]]` for the term `TERM-210`) is found too. Text that must never carry a term, such
+ * as an audited reason, is checked with it.
+ */
+export function firstTermIn(terms: readonly string[], text: string): number {
+  const normalized = text.normalize('NFC');
+  return terms.findIndex((term) => new RegExp(patternOf(term.normalize('NFC')), 'iu').test(normalized));
+}
+
+/**
  * The pseudonymizer of a valid term list (it throws on an invalid one). Terms are ordered longest
  * first (code points), then by their case-folded form, then as written; that order gives each its
  * marker, `[[TERM-001]]` for the first, and makes the longest match win where terms overlap («Acme

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPseudonymizer, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
+import { createPseudonymizer, firstTermIn, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
 
 /** Sends `text` and restores `answer` the way an evaluation does: the restorer knows only what was sent. */
 const roundTrip = (p: ReturnType<typeof createPseudonymizer>, text: string, answer?: (sent: string) => string) => {
@@ -136,6 +136,17 @@ describe('createPseudonymizer', () => {
     expect(() => createPseudonymizer(['ab'])).toThrow(TypeError);
   });
 });
+describe('firstTermIn', () => {
+  it('finds the first term of the list a text names, with the pseudonymizer’s equivalences, also inside a literal marker', () => {
+    const terms = ['Acme Pharma', "O'Brien", 'TERM-210'];
+    expect(firstTermIn(terms, 'Cliente O’Brien y ACME\npharma')).toBe(0);
+    expect(firstTermIn(terms, 'Cliente O’Brien')).toBe(1);
+    expect(firstTermIn(terms, 'Alta de [[TERM—210]]')).toBe(2);
+    expect(firstTermIn(terms, 'Acme Pharmaceuticals y TERM-2100')).toBe(-1);
+    expect(firstTermIn([], 'Acme Pharma')).toBe(-1);
+  });
+});
+
 describe('validatePseudonymTerms', () => {
   it.each([
     ['too short', ['ab'], 'too_short'],

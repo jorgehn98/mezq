@@ -4,7 +4,7 @@ import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { TENANT_PREDICATE } from '../../kernel/tenant.ts';
 import { defineAction, record, type AuditActor } from '../audit/index.ts';
 import { AiError } from './errors.ts';
-import { createPseudonymizer, validatePseudonymTerms } from './pseudonymize.ts';
+import { createPseudonymizer, firstTermIn, validatePseudonymTerms } from './pseudonymize.ts';
 
 /**
  * An organization's list of terms to pseudonymize (AI-D8, EVL-D7): the names an evaluation replaces
@@ -46,21 +46,13 @@ export interface PseudonymTermsChange {
   ip?: string | null;
 }
 
-/**
- * Whether `text` names any of `terms`, as the pseudonymizer would find it (any case, any run of
- * white space, typographic equivalents, word boundaries): `forward` writes an exact marker only for
- * a term, since it escapes every literal one.
- */
-function mentions(terms: readonly string[], text: string): boolean {
-  return terms.length > 0 && /\[\[TERM-\d{3}\]\]/.test(createPseudonymizer(terms).forward(text));
-}
 
 /**
  * Replaces the organization's list with `change.terms`, judged and stored in NFC, with a reason, and
  * records `ai.pseudonym_terms.changed` with the count and SHA-256 of the list before and after (the
  * hash a snapshot records, `termsSha256`), never the terms. The reason goes to the audit trail, which
  * auditors read and export, so one that names a term of the list before or after is refused
- * (`reason_contains_term`, without echoing it). A list equal to the current one changes and records
+ * (`reason_contains_term: new <n>` or `previous <n>`, the term's 1-based position, never its text). A list equal to the current one changes and records
  * nothing (`unchanged`). Changes of one organization take turns. Errors carry codes, never a term.
  */
 export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: PseudonymTermsChange): Promise<'done' | 'unchanged'> {
@@ -76,7 +68,12 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
   await assertInScope(trx, change.organizationId);
   await sql`select pg_advisory_xact_lock(hashtextextended(${`ai.pseudonym_terms:${change.organizationId}`}, 0))`.execute(trx);
   const current = await pseudonymTerms(trx, change.organizationId);
-  if (mentions(current, reason.data) || mentions(next, reason.data)) throw new AiError('invalid_request', 'reason_contains_term');
+  // Which term, by its 1-based position in the new list as given or in the previous one as
+  // pseudonymTerms orders it, so the administration can find it; never the reason or the term.
+  const inNew = firstTermIn(normalized, reason.data);
+  if (inNew >= 0) throw new AiError('invalid_request', `reason_contains_term: new ${inNew + 1}`);
+  const inPrevious = firstTermIn(current, reason.data);
+  if (inPrevious >= 0) throw new AiError('invalid_request', `reason_contains_term: previous ${inPrevious + 1}`);
   if (current.length === next.length && current.every((t, i) => t === next[i])) return 'unchanged';
 
   const db = view(trx);
