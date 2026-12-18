@@ -56,6 +56,7 @@ export const MAX_IN_PROGRESS = 20;
 
 
 const MAX_PAGE = 200;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface DocumentsOptions {
   /** The mezq_app pool. */
@@ -710,6 +711,7 @@ export function createDocuments(options: DocumentsOptions) {
      * the old and new kind. The same kind again changes nothing and records nothing.
      */
     async setKind(actor: Actor, organizationId: string, documentId: string, kind: DocumentKind, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
+      if (!UUID.test(documentId)) return 'not_found';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const doc = await trx.selectFrom('documents').select('kind').where('id', '=', documentId).forUpdate().executeTakeFirst();
         if (!doc) return 'not_found';

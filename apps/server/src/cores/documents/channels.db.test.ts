@@ -36,9 +36,10 @@ describe('document kind', () => {
     ]);
   });
 
-  it("does not find another organization's document", async () => {
+  it("does not find another organization's document, nor one whose id is not a UUID", async () => {
     const { documentId } = await addVersion(randomUUID(), { state: 'indexed' });
     expect(await documents.setKind(actor, randomUUID(), documentId, 'sop', ctx)).toBe('not_found');
+    expect(await documents.setKind(actor, randomUUID(), 'not-a-uuid', 'sop', ctx)).toBe('not_found');
   });
 });
 

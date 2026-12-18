@@ -59,6 +59,21 @@ async function asOwner<T>(fn: (db: ReturnType<typeof owner>['db']) => Promise<T>
   }
 }
 
+/**
+ * An account written directly (auth.users and identity.users), without Auth's API, for the tests of
+ * the cores above identity that check a member's account status.
+ */
+export const addAccount = (userId: string, status: 'active' | 'locked' | 'deactivated' = 'active') =>
+  asOwner(async (db) => {
+    const email = `${userId}@example.test`;
+    await sql`insert into auth.users (id, email, aud, role) values (${userId}::uuid, ${email}, 'authenticated', 'authenticated')`.execute(db);
+    await db.insertInto('users').values({ id: userId, email, display_name: 'Test', locale: 'es', status }).execute();
+  });
+
+/** Sets an account's status, as the operator's commands would. */
+export const setAccountStatus = (userId: string, status: 'active' | 'locked' | 'deactivated') =>
+  asOwner((db) => db.updateTable('users').set({ status }).where('id', '=', userId).execute());
+
 export const makeOperator = (userId: string) =>
   asOwner((db) => db.insertInto('platform_operators').values({ user_id: userId }).execute());
 

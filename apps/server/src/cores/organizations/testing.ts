@@ -32,6 +32,28 @@ export const addMember = (organizationId: string, userId: string, roles: string[
 export const deactivateMember = (organizationId: string, userId: string) =>
   asOwner((db) => db.updateTable('memberships').set({ status: 'deactivated' }).where('organization_id', '=', organizationId).where('user_id', '=', userId).execute());
 
+/**
+ * Tries to deactivate a membership, giving up after `timeoutMs` waiting for a lock: false when another
+ * transaction holds the membership row (cases' share lock while a write commits).
+ */
+export async function tryDeactivateMember(organizationId: string, userId: string, timeoutMs: number): Promise<boolean> {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  try {
+    await client.query('begin');
+    await client.query(`set local lock_timeout = '${Math.trunc(timeoutMs)}ms'`);
+    await client.query("update organizations.memberships set status = 'deactivated' where organization_id = $1 and user_id = $2", [organizationId, userId]);
+    await client.query('rollback');
+    return true;
+  } catch (error) {
+    await client.query('rollback');
+    if ((error as { code?: string }).code === '55P03') return false;
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
 /** Moves an invitation's expiry `hours` into the past. */
 export const ageInvitation = (invitationId: string, hours: number) =>
   asOwner((db) => db.updateTable('invitations').set({ expires_at: sql<Date>`expires_at - make_interval(hours => ${hours})` }).where('id', '=', invitationId).execute());
@@ -47,11 +69,14 @@ export const invitationRow = (invitationId: string) =>
 export async function holdOrganization(organizationId: string, change: { userId: string; roles: string[] } | { status: string }) {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
   await client.query('begin');
   await client.query('select id from organizations.organizations where id = $1 for update', [organizationId]);
   if ('status' in change) await client.query('update organizations.organizations set status = $2 where id = $1', [organizationId, change.status]);
   else await client.query('update organizations.memberships set roles = $2 where organization_id = $1 and user_id = $3', [organizationId, change.roles, change.userId]);
   return {
+    /** The holding connection's backend, to wait for the transactions it blocks. */
+    pid,
     async end() {
       await client.query('commit');
       await client.end();
@@ -66,6 +91,7 @@ export async function holdOrganization(organizationId: string, change: { userId:
 export async function holdMembershipEnd(organizationId: string, userId: string) {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
   await client.query('begin');
   await client.query("update organizations.memberships set status = 'deactivated' where organization_id = $1 and user_id = $2", [organizationId, userId]);
   await client.query('update organizations.membership_periods set ended_at = clock_timestamp() where organization_id = $1 and user_id = $2 and ended_at is null', [
@@ -73,6 +99,8 @@ export async function holdMembershipEnd(organizationId: string, userId: string) 
     userId,
   ]);
   return {
+    /** The holding connection's backend, to wait for the transactions it blocks. */
+    pid,
     async end() {
       await client.query('commit');
       await client.end();

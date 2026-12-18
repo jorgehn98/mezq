@@ -60,3 +60,9 @@ export const addVersion = (organizationId: string, options: { state: VersionStat
 /** Moves a version to another state as the pipeline would (its hash and promotion already set). */
 export const setVersionState = (versionId: string, state: VersionState) =>
   asOwner((db) => db.updateTable('versions').set({ state }).where('id', '=', versionId).execute());
+
+/**
+ * Removes a version row, which no command does (DOC-D1): a broken database, for the tests that show
+ * a reader refuses to make up a state for a version that is gone.
+ */
+export const deleteVersion = (versionId: string) => asOwner((db) => db.deleteFrom('versions').where('id', '=', versionId).execute());
