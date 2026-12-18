@@ -76,6 +76,7 @@ describe('PDF', () => {
   it.each([
     ['numbers that do not grow page after page', ['Lote 1234', 'Lote 8654', 'Lote 3290']],
     ['a number that repeats', ['Lote 1234', 'Lote 1234', 'Lote 1235']],
+    ['numbers that grow by more than the pages do', ['Lote 1234', 'Lote 1520', 'Lote 8900']],
   ])('keeps a lot number in a margin that is no pagination: %s', async (_, footers) => {
     const pages = footers.map((footer, n) => ({ footer, lines: [`Lectura ${n + 1} de la cámara.`] }));
     for (const profile of ['document', 'eudralex-numbered'] as const) {

@@ -86,7 +86,7 @@ const BATES = /^(\p{L}{1,12}[-_ ]?)(\d{4,12})$/u;
 
 /**
  * The Bates series of a document (KNW-D2): in the margins, a prefix and digit count whose number grows
- * from each page that has one to the next, on most pages. Only those are pagination; «Lote 1234» on
+ * by one a page, on most pages. Only those are pagination; «Lote 1234» on
  * one page and «Lote 8654», «Lote 3290» on the next are text, kept.
  */
 function batesSeries(pages: readonly PageLines[]): Set<string> {
@@ -102,8 +102,11 @@ function batesSeries(pages: readonly PageLines[]): Set<string> {
   const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
   const series = new Set<string>();
   for (const [key, marks] of seen) {
-    // One mark a page, growing page after page.
-    const ordered = marks.every((m, i) => i === 0 || (m.page > (marks[i - 1] as { page: number }).page && m.value > (marks[i - 1] as { value: number }).value));
+    // One mark a page, growing by exactly as many pages as it moves on (a Bates number is +1 a page).
+    const ordered = marks.every((m, i) => {
+      const before = marks[i - 1];
+      return before === undefined || (m.page > before.page && m.value - before.value === m.page - before.page);
+    });
     if (marks.length >= threshold && ordered) series.add(key);
   }
   return series;
