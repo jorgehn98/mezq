@@ -331,3 +331,33 @@ export async function reviewForReport<DB>(trx: Transaction<DB>, organizationId: 
     manualPassages: manual.passages,
   };
 }
+/** The approval of a QA review as exports names its reports (EXP-D5), unverified: what reviewForReport checks is checked again by each render. */
+export interface ApprovalRef {
+  reviewId: string;
+  caseId: string;
+  revisionId: string;
+  revisionNumber: number;
+  /** The approval signature. */
+  signatureId: string;
+}
+
+/**
+ * The channel for exports' approval notice and downloads: the ids of an approved QA review of the
+ * organization and of its approval signature, read from the rows without verifying them, so a
+ * notice whose record no longer verifies still creates the reports that will show it
+ * (`integrity_failed`). Undefined when there is no such review or it is not approved.
+ */
+export async function approvalOf<DB>(trx: Transaction<DB>, organizationId: string, reviewId: string): Promise<ApprovalRef | undefined> {
+  if (!UUID.test(reviewId)) return undefined;
+  const row = await reviewsView(trx)
+    .selectFrom('reviews as r')
+    .innerJoin('submissions as s', 's.review_id', 'r.id')
+    .innerJoin('signatures as g', 'g.submission_id', 's.id')
+    .select(['r.id', 'r.case_id', 'r.revision_id', 'r.revision_number', 'g.id as signature_id'])
+    .where('r.organization_id', '=', organizationId)
+    .where('r.id', '=', reviewId)
+    .where('r.state', '=', 'approved')
+    .where('g.kind', '=', 'approval')
+    .executeTakeFirst();
+  return row && { reviewId: row.id, caseId: row.case_id, revisionId: row.revision_id, revisionNumber: row.revision_number, signatureId: row.signature_id };
+}

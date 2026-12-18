@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { localPasswords, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 // Generated types are committed per schema; add a schema here when its core is born.
-const SCHEMAS = ['kernel', 'audit', 'identity', 'organizations', 'ai', 'knowledge', 'documents', 'corpus', 'cases', 'evaluations', 'reviews'];
+const SCHEMAS = ['kernel', 'audit', 'identity', 'organizations', 'ai', 'knowledge', 'documents', 'corpus', 'cases', 'evaluations', 'reviews', 'exports'];
 const TYPES_DIR = 'apps/server/src/kernel/db/types';
 
 class StepError extends Error {}

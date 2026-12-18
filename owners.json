@@ -763,7 +763,7 @@
     "reviews": {
       "kind": "core",
       "level": 8,
-      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport and REVIEW_APPROVED_JOB.",
+      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport, approvalOf and REVIEW_APPROVED_JOB.",
       "paths": ["apps/server/src/cores/reviews"],
       "schemas": ["reviews"],
       "grants": {
@@ -859,8 +859,54 @@
     "exports": {
       "kind": "core",
       "level": 9,
-      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), the hand-written PDF writer, its fonts and ICC profile, the jobs and the download. So far the pure report model (T26) and the hand-written PDF writer with the ES/EN layout (first part of T29); the table, the bucket, the jobs and the download arrive with its second part.",
-      "paths": ["apps/server/src/cores/exports"]
+      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), built once per approval and stored, the hand-written PDF writer with its fonts and ICC profile, the reports and their private bucket exports, the jobs (its handler of reviews.approved, and exports.render, which renders in an isolate) and the hash-verified, audited download. Uses reviews (reviewForReport, approvalOf, REVIEW_APPROVED_JOB), cases (caseHeader, reviewAccess, revisionSnapshot, ruleRun), documents (versionsForCase), evaluations (evaluationForReview, evaluationManifest, listEvaluations), organizations (organizationName), identity (userProfiles), audit (listEvents, record) and the kernel's queue, storage, isolate and verifiedStream through their channels. Commands: retry and openReport; read listReports; jobKinds.",
+      "paths": ["apps/server/src/cores/exports"],
+      "schemas": ["exports"],
+      "grants": {
+        "mezq_app": {
+          "schema exports": ["usage"],
+          "exports.models": ["select", "insert"],
+          "exports.reports": ["select"],
+          "exports.reports.id": ["insert"],
+          "exports.reports.organization_id": ["insert"],
+          "exports.reports.review_id": ["insert"],
+          "exports.reports.signature_id": ["insert"],
+          "exports.reports.case_id": ["insert"],
+          "exports.reports.revision_id": ["insert"],
+          "exports.reports.locale": ["insert"],
+          "exports.reports.template_version": ["insert", "update"],
+          "exports.reports.state": ["update"],
+          "exports.reports.content_sha256": ["update"],
+          "exports.reports.file_sha256": ["update"],
+          "exports.reports.size_bytes": ["update"],
+          "exports.reports.object_key": ["update"],
+          "exports.reports.missing_glyphs": ["update"],
+          "exports.reports.error_code": ["update"],
+          "exports.reports.retries": ["update"],
+          "exports.reports.job_id": ["insert", "update"],
+          "exports.reports.ready_at": ["update"]
+        }
+      },
+      "policies": {
+        "exports.models": {
+          "models_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "exports.reports": {
+          "reports_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
     },
     "contracts": {
       "kind": "platform",

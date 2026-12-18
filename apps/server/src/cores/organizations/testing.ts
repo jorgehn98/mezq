@@ -24,6 +24,9 @@ export const addOrganization = () =>
     return id;
   });
 
+/** Renames an organization, as its administration would. */
+export const renameOrganization = (organizationId: string, name: string) => asOwner((db) => db.updateTable('organizations').set({ name }).where('id', '=', organizationId).execute());
+
 /** A membership of `userId` with `roles` (sorted, as stored), active unless said otherwise. */
 export const addMember = (organizationId: string, userId: string, roles: string[], status: 'active' | 'deactivated' = 'active') =>
   asOwner((db) => db.insertInto('memberships').values({ id: crypto.randomUUID(), organization_id: organizationId, user_id: userId, roles: [...roles].sort(), status }).execute());

@@ -378,7 +378,7 @@ export const es = {
     anchorNotCurrent: 'ya no es la versión vigente',
     anchorUnknown: 'Documento que ya no está en la biblioteca',
     anchorPages: 'pág. {pages}',
-    anchorCorpus: '{code} · {title} · edición {edition} · {state}',
+    anchorCorpus: '{code} · {title} · edición {edition} · estado en la release {release} del corpus: {state}',
     regulatoryStates: { current: 'Vigente', draft: 'Borrador', adopted_future: 'Adoptada, aún no aplica', superseded: 'Sustituida' },
     attribution: 'Atribución: {text}',
     adaptedExtract: 'Extracto adaptado',

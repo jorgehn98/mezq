@@ -89,6 +89,16 @@ export async function ageJob(ownerPool: pg.Pool, jobId: string, ms: number): Pro
   await schemaDb<KernelDB>(ownerPool, 'kernel').updateTable('jobs').set({ updated_at: sql<Date>`now() - ${ms}::int * interval '1 millisecond'` }).where('id', '=', jobId).execute();
 }
 
+/**
+ * Ends the lease of a running job now, as the owner, as if its holder had stalled past it: the next
+ * claim takes it again (another attempt, a new token) and the old claim can no longer write. For the
+ * tests of a claim lost mid-run, without waiting for a real lease to run out.
+ */
+export async function expireLease(ownerPool: pg.Pool, jobId: string): Promise<void> {
+  const res = await schemaDb<KernelDB>(ownerPool, 'kernel').updateTable('jobs').set({ lease_until: sql<Date>`clock_timestamp() - interval '1 millisecond'` }).where('id', '=', jobId).where('state', '=', 'running').executeTakeFirst();
+  if (res.numUpdatedRows !== 1n) throw new Error('the job is not running');
+}
+
 /** A job of `kind` written as it would be queued, then set to `state` (`failed`: a failure not handled yet; `parked`: queued at PARKED_UNTIL). */
 export async function addJob(pool: pg.Pool, job: { kind: string; organizationId: string; subjectId: string; state: 'queued' | 'failed' | 'parked' }): Promise<string> {
   const db = schemaDb<KernelDB>(pool, 'kernel');
