@@ -73,7 +73,10 @@ export interface CompleteRequest<T> {
   /**
    * Validates the parsed answer and returns it typed; it throws (or rejects) when the answer does not
    * match. Providers do not all enforce a schema exactly, so the caller always checks. It is awaited
-   * before the attempt is settled, so a late rejection never leaves a call `succeeded`.
+   * before the attempt is settled, so a late rejection never leaves a call `succeeded`. With a
+   * `restorer`, what it returns must be built of plain objects, arrays and primitives (a zod parse
+   * of JSON is): those are the strings the terms go back into. Any other object (a Date, a Map, a
+   * class instance) refuses the answer as `schema_mismatch` rather than leave markers in it unseen.
    */
   parse: (value: unknown) => T | Promise<T>;
   /**
@@ -314,13 +317,15 @@ function vectorsOf(answer: Record<string, unknown>, expected: number, dimensions
 }
 
 /**
- * Every string of a parsed JSON value through `reverse`: object values and array items, never keys.
- * Other values (numbers, booleans, null) stay as they are.
+ * Every string of a validated JSON value through `reverse`: object values and array items, never keys.
+ * Numbers, booleans and null stay as they are; any object that is not plain throws (see `parse`).
  */
 function restoreLeaves(value: unknown, reverse: (text: string) => string): unknown {
   if (typeof value === 'string') return reverse(value);
   if (Array.isArray(value)) return value.map((item) => restoreLeaves(item, reverse));
-  if (isObject(value) && Object.getPrototypeOf(value) === Object.prototype) {
+  if (isObject(value)) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) throw new TypeError('only plain objects and arrays are restored');
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreLeaves(item, reverse)]));
   }
   return value;

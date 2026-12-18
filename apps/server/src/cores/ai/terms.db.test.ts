@@ -3,7 +3,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { streamEvents } from '../audit/testing.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { schemaDb } from '../../kernel/db.ts';
-import { withTenant } from '../../kernel/tenant.ts';
+import { withTenant, withUser } from '../../kernel/tenant.ts';
 import { AiError } from './errors.ts';
 import { createPseudonymizer } from './pseudonymize.ts';
 import { pseudonymTerms, setPseudonymTerms } from './terms.ts';
@@ -61,10 +61,65 @@ describe('setPseudonymTerms', () => {
     expect(await streamEvents(org)).toEqual([]);
   });
 
-  it("never lets an organization read or write another one's list", async () => {
+  it('refuses a reason that names a term being added, without echoing it: nothing changes', async () => {
+    const org = randomUUID();
+    for (const reason of ['Alta de ACME  pharma', 'Alta de Acme\u00a0Pharma', 'Cliente O’Brien']) {
+      const error = await refusal(set(org, ['Acme Pharma', "O'Brien"], reason));
+      expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term']);
+    }
+    // A word that only contains a term is not the term.
+    expect(await set(org, ['Acme Pharma'], 'Proveedor de Acme Pharmaceuticals')).toBe('done');
+    expect(await read(org)).toEqual(['Acme Pharma']);
+    expect(await streamEvents(org)).toHaveLength(1);
+  });
+
+  it('refuses a reason that names a term being removed: the list and the trail stay as they were', async () => {
+    const org = randomUUID();
+    await set(org, ['Acme Pharma', 'Beta Labs']);
+    const error = await refusal(set(org, ['Beta Labs'], 'Ya no trabajamos con Acme Pharma'));
+    expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: reason_contains_term']);
+    expect(await read(org)).toEqual(['Acme Pharma', 'Beta Labs']);
+    expect(await streamEvents(org)).toHaveLength(1);
+    expect(JSON.stringify(await streamEvents(org))).not.toMatch(/Acme|Beta/);
+  });
+
+  it('judges and stores each term in NFC: «ÁB» written decomposed is too short', async () => {
+    const org = randomUUID();
+    const error = await refusal(set(org, ['A\u0301B']));
+    expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: invalid pseudonym terms: 0:too_short']);
+    expect(await read(org)).toEqual([]);
+    expect(await streamEvents(org)).toEqual([]);
+    expect(await set(org, ['Farma A\u0301cme'])).toBe('done');
+    expect(await read(org)).toEqual(['Farma \u00c1cme']);
+  });
+
+  it('answers a duplicate the index finds with a code only, never what Postgres says about the term', async () => {
+    const org = randomUUID();
+    // A writer outside the command's lock adds the same term, folded, and holds it uncommitted.
+    const client = await pools.owner.connect();
+    try {
+      await client.query('begin');
+      await client.query('insert into ai.pseudonym_terms (organization_id, term, created_by) values ($1, $2, $3)', [org, 'ACME PHARMA', actor.userId]);
+      const change = refusal(set(org, ['Acme Pharma']));
+      await expect
+        .poll(async () => (await pools.owner.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and usename = 'mezq_app' and query ilike '%pseudonym_terms%'")).rowCount)
+        .toBeGreaterThan(0);
+      await client.query('commit');
+      const error = await change;
+      expect([error?.code, error?.message]).toEqual(['invalid_request', 'invalid_request: duplicate']);
+    } finally {
+      client.release();
+    }
+    expect(await streamEvents(org)).toEqual([]);
+  });
+
+  it("never lets an organization read or write another one's list, and reads nothing outside its scope", async () => {
     const [a, b] = [randomUUID(), randomUUID()];
     await set(a, ['Acme Pharma']);
-    expect(await withTenant(app, b, actor.userId, (trx) => pseudonymTerms(trx, a))).toEqual([]);
+    // Out of a's scope the read fails closed instead of answering with an empty list.
+    expect(await refusal(withTenant(app, b, actor.userId, (trx) => pseudonymTerms(trx, a)))).toMatchObject({ code: 'invalid_request' });
+    expect(await refusal(withUser(app, actor.userId, (trx) => pseudonymTerms(trx, a)))).toMatchObject({ code: 'invalid_request' });
+    expect(await refusal(withTenant(app, b, actor.userId, (trx) => setPseudonymTerms(trx, { organizationId: a, terms: [], actor, reason: 'Vaciar' })))).toMatchObject({ code: 'invalid_request' });
     const foreign = withTenant(app, b, actor.userId, (trx) => trx.insertInto('pseudonym_terms').values({ organization_id: a, term: 'Intrusa SA', created_by: actor.userId }).execute());
     await expect(foreign).rejects.toMatchObject({ code: '42501' });
     // Replacing b's list from b's scope leaves a's alone.

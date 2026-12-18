@@ -230,14 +230,18 @@ describe('abandonDispatched (AI-D4)', () => {
     expect(await withTenant(app, b, null, (trx) => abandonDispatched(trx, a, request, cut))).toBe(0);
   });
 
-  it('keeps an abandoned attempt counted at its reservation in the month', async () => {
+  it('keeps an abandoned attempt counted at its reservation (9 micro-USD) in the month it was reserved', async () => {
+    await settledCall(randomUUID()); // registers the profile; this organization has no other call
     const id = randomUUID();
-    await settledCall(id);
     const request = randomUUID();
     await attempt(id, request, 1, 20);
-    const before = await withTenant(app, id, null, (trx) => monthlyBudget(trx, id));
-    await withTenant(app, id, null, (trx) => abandonDispatched(trx, id, request, new Date()));
-    expect(await withTenant(app, id, null, (trx) => monthlyBudget(trx, id))).toEqual(before);
+    const { rows } = await pools.owner.query<{ created_at: Date }>('select created_at from ai.calls where request_id = $1', [request]);
+    // The month of the reservation, whatever the clock says now.
+    const reservedAt = rows[0]?.created_at as Date;
+    const used = () => withTenant(app, id, null, async (trx) => (await monthlyBudget(trx, id, reservedAt)).usedMicroUsd);
+    expect(await used()).toBe(9);
+    expect(await withTenant(app, id, null, (trx) => abandonDispatched(trx, id, request, new Date()))).toBe(1);
+    expect(await used()).toBe(9);
   });
 });
 

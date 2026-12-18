@@ -86,12 +86,15 @@ const fold = (term: string) => term.normalize('NFC').toLowerCase();
 /**
  * What is wrong with a list, term by term: 3 to 200 characters (code points), no surrounding
  * spaces, no control characters, nothing like a marker, unique ignoring case, 500 at most. Empty when
- * the list is valid; the administration shows it (T23).
+ * the list is valid; the administration shows it (T23). Each term is judged in NFC, the form
+ * createPseudonymizer uses and setPseudonymTerms stores: «ÁB» written decomposed is two characters,
+ * not three.
  */
 export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermIssue[] {
   const issues: PseudonymTermIssue[] = [];
   const seen = new Set<string>();
-  terms.forEach((term, index) => {
+  terms.forEach((written, index) => {
+    const term = written.isWellFormed() ? written.normalize('NFC') : written;
     const length = [...term].length;
     if (index >= PSEUDONYM_LIMITS.maxTerms) issues.push({ index, code: 'too_many' });
     if (length < PSEUDONYM_LIMITS.minLength) issues.push({ index, code: 'too_short' });

@@ -147,6 +147,8 @@ describe('validatePseudonymTerms', () => {
     ['the marker pattern in lowercase', ['x [[term-'], 'marker'],
     ['the marker pattern with a non-breaking hyphen', ['x [[TERM‑1'], 'marker'],
     ['a duplicate ignoring case', ['Acme', 'ACME'], 'duplicate'],
+    ['a term that is two characters in NFC, though three as written (decomposed)', ['A\u0301B'], 'too_short'],
+    ['a duplicate in NFC only', ['Ácme', 'A\u0301cme'], 'duplicate'],
     ['more than 500', Array.from({ length: 501 }, (_, i) => `term${i}`), 'too_many'],
   ])('refuses %s', (_name, terms, code) => {
     expect(validatePseudonymTerms(terms).map((i) => i.code)).toContain(code);

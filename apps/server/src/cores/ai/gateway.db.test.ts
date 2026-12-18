@@ -446,6 +446,15 @@ describe('complete()', () => {
     expect([row?.status, row?.output_hash]).toEqual(['succeeded', sha256(raw)]);
   });
 
+  it('refuses, with a restorer, a validated value that is not plain objects and arrays', async () => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    const p = createPseudonymizer(['Acme Pharma']);
+    fake.next({ content: '{"who":"[[TERM-001]]"}' });
+    const error = await refusal(ai.complete(completionOf(id, { restorer: p.restorer([p.forward('Acme Pharma')]), parse: (v: unknown) => new Map(Object.entries(v as object)) })));
+    expect([error.code, error.message]).toEqual(['invalid_output', 'invalid_output: schema_mismatch']);
+  });
+
   it('records every attempt under the request id the caller gives, and lists them in order', async () => {
     const id = await org();
     const requestId = randomUUID();
