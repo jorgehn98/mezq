@@ -7,7 +7,7 @@
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, the structural check of uploads (DOC-D8, shared by documents and corpus), isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"],

@@ -1,12 +1,14 @@
 import { inflateSync } from 'node:zlib';
-import type { ZipArchive } from '../../kernel/files.ts';
-import { attributeOf, XmlError, xmlEvents, type XmlEvent } from '../../kernel/xml.ts';
+import type { ZipArchive } from './files.ts';
+import { IsolateError, runIsolated } from './isolate.ts';
+import { attributeOf, XmlError, xmlEvents, type XmlEvent } from './xml.ts';
 
 /**
  * The structural check of an upload (DOC-D8), after clamd and before promotion: what antimalware
  * does not judge, or misses (decision 0014: an encrypted PDF with an empty user password passes
- * clamd). Pure and synchronous; it runs inside the isolated task (inspect-task.ts). Every refusal is
- * an InspectionError whose code is stored as the version's rejection; nothing quotes the content.
+ * clamd). The checks are pure and synchronous; structuralCheck() runs them in an isolate
+ * (inspect-task.ts) for documents and corpus alike. Every refusal is an InspectionError whose code is
+ * stored as the upload's rejection; nothing quotes the content.
  */
 export class InspectionError extends Error {
   readonly code: string;
@@ -15,6 +17,29 @@ export class InspectionError extends Error {
     super(code);
     this.name = 'InspectionError';
     this.code = code;
+  }
+}
+
+const TASK = new URL('./inspect-task.ts', import.meta.url);
+/** Refusal codes the checks throw; any other failure of the isolate is the caller's to retry. */
+const REFUSAL = /^(?:pdf|docx|zip|text)_[a-z0-9_]+$/;
+
+/**
+ * Runs the structural check of `bytes` in an isolate with its own heap and deadline (the inflation
+ * is synchronous, and the bytes are hostile until this says otherwise). Resolves undefined when they
+ * pass, or the refusal code: the checks' own, or `inspection_limits` for a file that exhausts the
+ * check's memory or time, which is refused, never let through. Any other failure of the isolate
+ * throws its IsolateError, for the job to try again.
+ */
+export async function structuralCheck(format: 'pdf' | 'docx' | 'txt', bytes: Uint8Array, signal?: AbortSignal): Promise<string | undefined> {
+  try {
+    await runIsolated(TASK, { format, bytes }, { memoryMb: 256, timeoutMs: 120_000, maxInputBytes: bytes.length + 1024, maxOutputBytes: 1024 }, signal);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof IsolateError)) throw error;
+    if (REFUSAL.test(error.code)) return error.code;
+    if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout') return 'inspection_limits';
+    throw error;
   }
 }
 

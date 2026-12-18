@@ -10,7 +10,7 @@ import { streamEvents } from '../cores/audit/testing.ts';
 import { ExtractionError } from '../cores/knowledge/index.ts';
 import { storedChunks, storedVectors } from '../cores/knowledge/testing/db.ts';
 import { DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
-import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../cores/documents/testing/fixtures.ts';
+import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../kernel/testing/uploads.ts';
 import { idleSessions, openSessions } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';

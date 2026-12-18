@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
-import { buildZip, type ZipEntry } from '../../../kernel/testing/zip.ts';
+import { buildZip, type ZipEntry } from './zip.ts';
 
 // Synthetic documents for the tests: the smallest files each check accepts or refuses. No real
 // customer document is ever a fixture.
