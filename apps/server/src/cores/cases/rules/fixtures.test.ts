@@ -1,7 +1,8 @@
 import { ruleResult } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
+import { canonicalJson, sha256Hex } from '../../../kernel/hash.ts';
 import { SYNTHETIC_CASES } from './fixtures.ts';
-import { runRules } from './rules.ts';
+import { RULESET_VERSION, runRules } from './rules.ts';
 
 const byId = new Map(SYNTHETIC_CASES.map((c) => [c.id, c.input]));
 /** The failed results of a case as `rule target`, `-` standing for the whole case. */
@@ -85,5 +86,23 @@ describe('every result', () => {
     const content = texts(input.content);
     expect(content.length).toBeGreaterThan(0);
     for (const text of content) expect(serialized).not.toContain(text);
+  });
+});
+/**
+ * The SHA-256 of what each ruleset version gives on every synthetic case (CAS-D6). Changing what any
+ * rule decides changes it: add the next version to RULESET_VERSION and its hash here. Never edit an
+ * entry: a stored rule run names its version, and the version must keep meaning these results.
+ */
+const RESULTS_BY_VERSION: Record<string, string> = {
+  '1.0.0': '19521204261831f03acca15a042b2f6032172f1b33406b5f97bb090ff13366ba',
+};
+
+describe('the ruleset version', () => {
+  it('changes whenever a result on the synthetic cases changes', () => {
+    const results = SYNTHETIC_CASES.map((c) => {
+      const run = runRules(c.input);
+      return { id: c.id, passed: run.passed, results: run.results };
+    });
+    expect(RESULTS_BY_VERSION[RULESET_VERSION], `ruleset ${RULESET_VERSION} gave other results: bump RULESET_VERSION`).toBe(sha256Hex(canonicalJson(results)));
   });
 });
