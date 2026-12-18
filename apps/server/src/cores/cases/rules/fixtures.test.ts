@@ -16,11 +16,23 @@ describe('the synthetic cases', () => {
     [
       'en-early-draft',
       false,
-      ['required_fields event.occurredOn', 'required_fields event.recordedOn', 'required_fields event.immediateActions', 'deviation_report -', 'investigation_present investigation'],
+      [
+        'required_fields event.occurredOn',
+        'required_fields event.recordedOn',
+        'required_fields event.immediateActions',
+        'deviation_report -',
+        'capa_present capa.actions',
+        'classification_justified classification.justification',
+        'investigation_present investigation',
+      ],
     ],
     ['es-dates-and-capa', false, ['date_order event.detectedOn', 'capa_action_complete capa.actions[1].ownerFunction', 'capa_action_complete capa.actions[1].dueOn']],
     ['en-human-error', true, ['capa_effectiveness capa.effectiveness', 'human_root_cause investigation.method', 'human_root_cause investigation.systemicCausesExcluded']],
-    ['es-minor-distributed', true, ['minor_with_impact impact.patient', 'minor_with_impact product.batches[0]', 'investigation_duration investigation']],
+    [
+      'es-minor-distributed',
+      true,
+      ['minor_with_impact impact.patient', 'minor_with_impact product.batches[0]', 'market_action product.batches[0]', 'investigation_duration investigation'],
+    ],
     ['en-documents-pending', false, ['documents_ready document:5e7d0000-0000-4000-8000-000000000009', 'latest_versions document:5e7d0000-0000-4000-8000-000000000010']],
   ] as const)('%s: passes %s, failing %j', (caseId, passed, expected) => {
     expect(runRules(byId.get(caseId)!).passed).toBe(passed);
@@ -41,6 +53,8 @@ describe('the cases adapted from the legacy golden dataset', () => {
       'required_fields event.recordedOn',
       'required_fields event.immediateActions',
       'deviation_report -',
+      'capa_present capa.actions',
+      'classification_justified classification.justification',
       'investigation_present investigation',
     ]);
   });

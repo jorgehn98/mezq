@@ -154,6 +154,13 @@ const CHECKS: Record<RuleId, Check> = {
     return planned || e.notNeededJustification !== null ? [] : [{ target: 'capa.effectiveness' }];
   },
 
+  // A major or critical deviation needs its CAPA, as actions or as a linked plan.
+  capa_present: ({ content: c, documents }) => {
+    const proposed = c.classification.proposed;
+    if (proposed !== 'major' && proposed !== 'critical') return null;
+    return c.capa.actions.length > 0 || documents.some((d) => d.role === 'capa_plan') ? [] : [{ target: 'capa.actions', params: { classification: proposed } }];
+  },
+
   human_root_cause: ({ content: { investigation: inv } }) => {
     if (inv.rootCauseCategory !== 'human') return null;
     const failures: Failure[] = [];
@@ -164,14 +171,26 @@ const CHECKS: Record<RuleId, Check> = {
     return failures;
   },
 
+  classification_justified: ({ content: { classification } }) =>
+    classification.proposed === null ? null : classification.justification === null ? [{ target: 'classification.justification' }] : [],
+
   minor_with_impact: ({ content: c }) => {
     if (c.classification.proposed !== 'minor') return null;
     const failures: Failure[] = [];
-    if (c.impact.patient.answer === 'yes') failures.push({ target: 'impact.patient' });
+    for (const area of ['quality', 'patient', 'marketingAuthorization'] as const) if (c.impact[area].answer === 'yes') failures.push({ target: `impact.${area}` });
     if (c.product.affected === 'yes') {
       for (const [i, batch] of c.product.batches.entries()) if (batch.status === 'distributed') failures.push({ target: `product.batches[${i}]` });
     }
     return failures;
+  },
+
+  // A product that is or may be affected, with batches already released or on the market: assess a
+  // market action (recall, EU GMP chapter 8).
+  market_action: ({ content: { product } }) => {
+    if (product.affected !== 'yes' && product.affected !== 'unknown') return null;
+    return product.batches.flatMap((batch, i) =>
+      batch.status === 'released' || batch.status === 'distributed' ? [{ target: `product.batches[${i}]`, params: { status: batch.status } }] : [],
+    );
   },
 
   investigation_present: ({ content: c, documents }) => {

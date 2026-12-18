@@ -36,7 +36,7 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 
 ## CAS-D6. Reglas deterministas
 
-- Viven en `cores/cases/rules/rules.ts`: funciones puras del contenido, de las versiones vinculadas (rol, estado y la última versión con texto de su documento, que da `documents`) y del instante del envío. No leen la base ni el reloj del sistema.
+- Viven en `cores/cases/rules/rules.ts`; qué bloquea, la severidad y el tipo de cada regla viven una vez en `RULE_META` de `@mezq/contracts/cases`, y el contrato rechaza un resultado que no coincida: funciones puras del contenido, de las versiones vinculadas (rol, estado y la última versión con texto de su documento, que da `documents`) y del instante del envío. No leen la base ni el reloj del sistema.
 - **Versión y hash.** `RULESET_VERSION` (`1.0.0`) y el SHA-256 de la forma RFC 8785 de la versión, la del esquema del contenido, los parámetros y, por regla, su id, si bloquea, su severidad y su tipo. Cambiar lo que decide cualquier regla exige cambiar la versión: el hash solo cubre esos metadatos, no el código, y los tests de los expedientes sintéticos fijan los resultados de cada uno.
 - **Ejecución** (`runRules`): cada regla da un resultado `passed` o `not_applicable`, o uno `failed` por cada cosa que encuentra, en el orden de `RULE_IDS`; las versiones vinculadas se toman por id, así que el orden en que llegan no cambia nada. Devuelve la versión y el hash del ruleset, el SHA-256 de su entrada (contenido, vínculos e instante del envío), los resultados y `passed` (ningún bloqueante fallido): exactamente la fila de `cases.rule_runs`. Solo se guarda la ejecución del envío.
 - **Bloqueantes** (severidad `high`):
@@ -47,8 +47,11 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
   - `capa_action_complete` (`gap`): una acción CAPA sin tipo, descripción, función responsable, fecha límite o estado; un resultado por campo.
 - **No bloqueantes**:
   - `capa_effectiveness` (`gap`, `medium`): hay acciones correctivas o preventivas sin control de efectividad completo (criterio, método y fecha) ni justificación. Las correcciones solas no lo necesitan.
+  - `capa_present` (`gap`, `high`): clasificación mayor o crítica sin acciones CAPA ni `capa_plan` vinculado.
   - `human_root_cause` (`gap`, `medium`): causa raíz humana sin método (o con «ninguno»), sin enunciado o sin justificar por qué se descartan causas sistémicas (`investigation.systemicCausesExcluded`; EU GMP cap. 1, 1.4(xiv): el error humano solo es causa raíz cuando se han descartado procedimiento, formación, carga de trabajo o diseño). Un resultado por campo.
-  - `minor_with_impact` (`contradiction`, `high`): clasificación menor con impacto en paciente «sí», o con un lote distribuido de un producto afectado «sí».
+  - `classification_justified` (`gap`, `medium`): una clasificación propuesta sin justificación.
+  - `minor_with_impact` (`contradiction`, `high`): clasificación menor con impacto «sí» en calidad, paciente o autorización de comercialización, o con un lote distribuido de un producto afectado «sí».
+  - `market_action` (`gap`, `high`): producto afectado «sí» o «desconocido» con lotes liberados o distribuidos: hay que evaluar una acción de mercado (EU GMP cap. 8). Un resultado por lote, con su estado.
   - `investigation_present` (`missing_evidence`, `high`): clasificación mayor o crítica sin enunciado de causa raíz ni informe de investigación vinculado.
   - `investigation_duration` (`gap`, `low`): más de 30 días (parámetro `investigationMaxDays`) desde la detección hasta el cierre de la investigación o, si sigue abierta, hasta el envío. No aplica sin detección ni con fechas incoherentes (cierre antes de la detección, detección o cierre después del envío), que ya bloquea `date_order`.
   - `latest_versions` (`gap`, `medium`): una versión vinculada, SOP o no, tiene otra más reciente con texto en su documento.

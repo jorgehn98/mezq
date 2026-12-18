@@ -54,8 +54,11 @@ describe('a complete case', () => {
       'date_order:passed',
       'capa_action_complete:passed',
       'capa_effectiveness:passed',
+      'capa_present:passed',
       'human_root_cause:not_applicable',
+      'classification_justified:passed',
       'minor_with_impact:not_applicable',
+      'market_action:not_applicable',
       'investigation_present:passed',
       'investigation_duration:passed',
       'latest_versions:passed',
@@ -229,6 +232,9 @@ describe('findings that do not block', () => {
 
   it.each([
     ['patient impact', (c: Content) => (c.impact.patient.answer = 'yes'), ['impact.patient']],
+    ['quality impact', (c: Content) => (c.impact.quality.answer = 'yes'), ['impact.quality']],
+    ['impact on the marketing authorisation', (c: Content) => (c.impact.marketingAuthorization.answer = 'yes'), ['impact.marketingAuthorization']],
+    ['impact on validation only', (c: Content) => (c.impact.validation.answer = 'yes'), []],
     ['a distributed batch of an affected product', (c: Content) => Object.assign(c.product, { affected: 'yes', batches: [{ lot: 'A', status: 'quarantine' }, { lot: 'B', status: 'distributed' }] }), ['product.batches[1]']],
     ['a distributed batch of a product not affected', (c: Content) => (c.product.batches = [{ lot: 'B', status: 'distributed' }]), []],
     ['an unknown patient impact', (c: Content) => (c.impact.patient.answer = 'unknown'), []],
@@ -243,6 +249,46 @@ describe('findings that do not block', () => {
 
   it('minor_with_impact: does not apply to a major deviation with patient impact', () => {
     expect(outcome(input((c) => (c.impact.patient.answer = 'yes')), 'minor_with_impact')).toEqual(['not_applicable']);
+  });
+
+  it.each([
+    ['major without CAPA actions or plan', 'major', [], [report], 'failed'],
+    ['critical without CAPA actions or plan', 'critical', [], [report], 'failed'],
+    ['major with a linked CAPA plan', 'major', [], [report, { ...report, role: 'capa_plan', versionId: id(7), latestVersionId: id(7) }], 'passed'],
+    ['major with CAPA actions', 'major', undefined, [report], 'passed'],
+    ['minor without CAPA', 'minor', [], [report], 'not_applicable'],
+  ] as const)('capa_present: %s', (_, proposed, actions, documents, expected) => {
+    const inp = input((c) => {
+      c.classification.proposed = proposed;
+      if (actions) c.capa.actions = [];
+    }, [...documents]);
+    expect(outcome(inp, 'capa_present')).toEqual([expected]);
+    expect(runRules(inp).passed).toBe(true);
+    if (expected === 'failed') expect(runRules(inp).results.find((r) => r.ruleId === 'capa_present')).toMatchObject({ target: 'capa.actions', params: { classification: proposed }, severity: 'high', findingType: 'gap' });
+  });
+
+  it.each([
+    ['justified', 'major', 'Out of range.', 'passed', []],
+    ['without justification', 'minor', null, 'failed', ['classification.justification']],
+    ['not proposed yet', null, null, 'not_applicable', []],
+  ] as const)('classification_justified: a classification %s', (_, proposed, justification, expected, targets) => {
+    const inp = input((c) => Object.assign(c.classification, { proposed, justification }));
+    expect(outcome(inp, 'classification_justified')).toEqual([expected]);
+    expect(failed(inp, 'classification_justified')).toEqual(targets);
+  });
+
+  it.each([
+    ['affected, with released and distributed batches', 'yes', ['released', 'quarantine', 'distributed'], ['product.batches[0]', 'product.batches[2]']],
+    ['of unknown effect, with a released batch', 'unknown', ['released'], ['product.batches[0]']],
+    ['affected, with batches still in quarantine', 'yes', ['quarantine'], []],
+    ['not affected, with a distributed batch', 'no', ['distributed'], null],
+    ['not assessed, with a distributed batch', null, ['distributed'], null],
+  ] as const)('market_action: a product %s (EU GMP chapter 8)', (_, affected, statuses, targets) => {
+    const inp = input((c) => Object.assign(c.product, { affected, batches: statuses.map((status, i) => ({ lot: `L-${i}`, status })) }));
+    if (targets === null) expect(outcome(inp, 'market_action')).toEqual(['not_applicable']);
+    else expect(failed(inp, 'market_action')).toEqual(targets);
+    expect(runRules(inp).passed).toBe(true);
+    if (targets?.length) expect(runRules(inp).results.find((r) => r.ruleId === 'market_action' && r.outcome === 'failed')).toMatchObject({ params: { status: statuses[0] }, severity: 'high', findingType: 'gap' });
   });
 
   const noInvestigation = (c: Content) => Object.assign(c.investigation, { method: null, rootCauseCategory: null, rootCauseStatement: null, closedOn: null });
