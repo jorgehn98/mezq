@@ -83,12 +83,15 @@ const inMargin = (line: Line, page: PageLines) => line.y <= page.height * MARGIN
 
 /**
  * A line as running headers and footers are compared: its words, with the numbers of pagination
- * alone ignored (a line that is only a page number, `3/10` or `- 3 -`, and `Página 3 de 10` or
- * `Page 3 of 10` anywhere in it). Every other figure counts: «Temperatura: 4 °C» and «9 °C» differ.
+ * alone ignored (a line that is only a page number, `3/10` or `- 3 -`, or a Bates number such as
+ * `ABC0001234` or `ABC-0001234`, and `Página 3 de 10` or `Page 3 of 10` anywhere in it). Every
+ * other figure counts: «Temperatura: 4 °C» and «9 °C» differ.
  */
 function runningKey(text: string): string {
   const key = lineKey(text);
   if (/^(?:[-–—]\s*)?\d{1,4}(?:\s*\/\s*\d{1,4})?(?:\s*[-–—])?$/u.test(key)) return key.replace(/\d+/g, '#');
+  // A Bates number: a short prefix of letters and at least four digits, alone on its line.
+  if (/^\p{L}{1,12}[-_ ]?\d{4,12}$/u.test(key)) return key.replace(/\d+/g, '#');
   return key.replace(/\b(?:p[áa]gina|p[áa]g\.|page)\s*\d{1,4}(?:\s*(?:de|of|\/)\s*\d{1,4})?/giu, (m) => m.replace(/\d+/g, '#'));
 }
 

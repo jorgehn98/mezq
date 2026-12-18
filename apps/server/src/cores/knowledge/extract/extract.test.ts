@@ -67,6 +67,12 @@ describe('PDF', () => {
     expect(x.text).toBe('Temperatura: 4 °C\n\nLectura 1 de la cámara.\n\nTemperatura: 9 °C\n\nLectura 2 de la cámara.\n\nTemperatura: 6 °C\n\nLectura 3 de la cámara.');
   });
 
+  it.each(['MEZQ0001001', 'MEZQ-0001001', 'QA 0001001'])('drops a Bates number in a margin that counts up page by page (%s), as a page number', async (first) => {
+    const pages = [0, 1, 2].map((n) => ({ footer: first.replace(/\d+$/, (d) => String(Number(d) + n).padStart(d.length, '0')), lines: [`Lectura ${n + 1} de la cámara.`] }));
+    const x = await extract(textPdf(pages), 'pdf', 'document');
+    expect(x.text).toBe('Lectura 1 de la cámara.\n\nLectura 2 de la cámara.\n\nLectura 3 de la cámara.');
+  });
+
   it('drops a running header and a paginated footer, and counts a page left with nothing else as without text', async () => {
     const page = (n: number, lines: string[], image = false) => ({ header: 'PNT-QA-014 · Uso interno', footer: `Página ${n} de 3`, lines, image });
     const x = await extract(textPdf([page(1, ['Primera página.']), page(2, ['Segunda página.']), page(3, [], true)]), 'pdf', 'document');
