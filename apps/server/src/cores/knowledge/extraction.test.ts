@@ -1,0 +1,32 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { extract, ExtractionError } from './extract/index.ts';
+import { extractText } from './extraction.ts';
+import { inflationBombPdf } from './testing/documents.ts';
+
+const fixture = (name: string) => readFileSync(new URL(`./testing/fixtures/${name}`, import.meta.url));
+
+describe('extractText', () => {
+  it('extracts in a child process exactly what the parser gives', async () => {
+    const bytes = fixture('libreoffice.pdf');
+    expect(await extractText(bytes, 'pdf', 'document')).toEqual(await extract(bytes, 'pdf', 'document'));
+  });
+
+  it('refuses a PDF whose streams inflate past the memory ceiling, without the server’s memory growing', async () => {
+    // 2 MB on disk, 2 GiB once inflated: in a worker thread this took the whole process past 3 GB.
+    const bomb = inflationBombPdf(2048);
+    const before = process.memoryUsage().rss;
+    const outcome = await extractText(bomb, 'pdf', 'document').then(
+      () => 'extracted',
+      (error: unknown) => (error instanceof ExtractionError ? error.code : error),
+    );
+    expect(outcome).toBe('extraction_limits');
+    expect(process.memoryUsage().rss - before).toBeLessThan(256 * 1024 * 1024);
+  });
+
+  it('passes on the parser’s refusal code', async () => {
+    const refused = await extractText(Buffer.from('%PDF-1.7\nnothing else'), 'pdf', 'document').catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ExtractionError);
+    expect((refused as ExtractionError).code).toBe('pdf_unreadable');
+  });
+});

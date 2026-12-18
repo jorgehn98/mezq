@@ -311,6 +311,12 @@
         }
       }
     },
+    "knowledge": {
+      "kind": "core",
+      "level": 4,
+      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and for the platform's corpus (HNSW). It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, search, remove and textStatus.",
+      "paths": ["apps/server/src/cores/knowledge"]
+    },
     "documents": {
       "kind": "core",
       "level": 5,
