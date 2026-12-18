@@ -175,7 +175,8 @@ export function extractDocx(archive: ZipArchive): Extraction {
       } else if (closed.local === 'tr') {
         const table = tables.at(-1);
         if (!table) continue;
-        const row = table.cells.filter((c) => c !== '').join(' | ');
+        // Every cell keeps its place (an empty one between its separators); a row with nothing is left out.
+        const row = table.cells.some((c) => c !== '') ? table.cells.join(' | ') : '';
         table.cells = [];
         // A table inside a cell is read into that cell, row after row.
         const outer = tables.at(-2);

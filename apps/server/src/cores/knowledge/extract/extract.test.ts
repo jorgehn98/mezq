@@ -190,6 +190,14 @@ describe('DOCX', () => {
     ]);
   });
 
+  it('keeps an empty cell’s place in its row, and leaves out only rows with nothing at all', async () => {
+    const cell = (text: string) => `<w:tc><w:p>${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p></w:tc>`;
+    const row = (...cells: string[]) => `<w:tr>${cells.map(cell).join('')}</w:tr>`;
+    const body = `<w:tbl>${row('Lote', 'Motivo', 'Plazo')}${row('Lote', '', '15 días')}${row('', '', '')}${row('', 'Sin lote', '')}</w:tbl><w:sectPr/>`;
+    const x = await extract(wordDocx({ body }), 'docx', 'document');
+    expect(outline(x)).toEqual(['row@1 Lote | Motivo | Plazo', 'row@2 Lote | | 15 días', 'row@3 | Sin lote |']);
+  });
+
   it('reads what Google Docs writes: Title and heading styles, heading bookmarks', async () => {
     const run = (text: string) => `<w:r><w:rPr><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
     const heading = (style: string, id: string, text: string) =>
