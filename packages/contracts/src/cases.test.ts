@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
-import { caseContentV1, caseDocumentLinks, ruleResult } from './cases.ts';
+import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, caseDocumentLinks, ruleResult } from './cases.ts';
 
 const version = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -53,6 +55,14 @@ describe('the content of a revision (v1)', () => {
     expect(caseContentV1.safeParse({ header: { language: 'es' }, extra: 1 }).success).toBe(false);
     expect(caseContentV1.safeParse({ header: { language: 'es' }, event: { occurredOn: '2026-02-30' } }).success).toBe(false);
     expect(caseContentV1.safeParse({ header: { language: 'fr' } }).success).toBe(false);
+  });
+});
+
+describe('content schema v1', () => {
+  it('is frozen: a change of fields, enums or limits is v2, a new schema beside it (CAS-D2)', () => {
+    const shape = JSON.stringify(z.toJSONSchema(caseContentV1, { io: 'input', unrepresentable: 'any' }));
+    expect(CASE_CONTENT_SCHEMA_VERSION).toBe(1);
+    expect(createHash('sha256').update(shape).digest('hex'), 'caseContentV1 changed: write caseContentV2 instead').toBe('25e41582ca38b41312533e875659e435e046f64c8f7e8d8ae218530cc1b89976');
   });
 });
 

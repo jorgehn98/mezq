@@ -82,7 +82,8 @@ const impact = z.strictObject({ answer: optional(z.enum(ANSWERS)), notes: option
  * The content of one revision (CAS-D2). Every field may be blank in a draft, inside the rows of a
  * list too: the readiness rules, not this schema, say what a submission needs. Dates are calendar days (YYYY-MM-DD); there are no
  * numbers, so the content always has a canonical JSON form to hash (CAS-D4). A CAPA action's owner
- * is a function (`QA Manager`), never a person's name.
+ * is a function (`QA Manager`), never a person's name. Frozen: stored revisions parse with it, so any
+ * change is a new `caseContentV2` beside it (a test pins its shape).
  */
 export const caseContentV1 = z.strictObject({
   header: z.strictObject({ externalReference: optional(line(100)), title: optional(line(200)), language: z.enum(LOCALES) }),
