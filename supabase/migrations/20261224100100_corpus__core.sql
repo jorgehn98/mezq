@@ -116,6 +116,17 @@ revoke all on function corpus.keep_version_immutable() from public;
 create trigger source_versions_immutable before update on corpus.source_versions
   for each row execute function corpus.keep_version_immutable();
 
+-- Every upload attempt of a version, recorded with its reservation before any byte reaches Storage
+-- (CRP-D3): its quarantine key is <version>/<token>. The attempt whose bytes count leaves this table
+-- when the version records them; corpus.upload_cleanup removes the keys of every other one, so an
+-- attempt whose process died after storing its bytes leaves nothing behind.
+create table corpus.upload_attempts (
+  version_id uuid not null references corpus.source_versions (id),
+  token uuid not null,
+  created_at timestamptz(3) not null default now(),
+  primary key (version_id, token)
+);
+
 -- A release (CRP-D4): the versions that count, each with the regulatory state it had on as_of, frozen
 -- in its items and in the manifest, whose RFC 8785 SHA-256 an evaluation keeps. A draft becomes active
 -- once (the operator, with a reason, after the regression passes); the active one becomes retired
@@ -244,6 +255,7 @@ alter table corpus.source_versions enable row level security;
 alter table corpus.releases enable row level security;
 alter table corpus.release_items enable row level security;
 alter table corpus.regression_runs enable row level security;
+alter table corpus.upload_attempts enable row level security;
 
 -- Every scope reads; the platform's scope writes.
 create policy sources_read on corpus.sources for select to mezq_app using (true);
@@ -270,6 +282,12 @@ create policy release_items_platform on corpus.release_items to mezq_app
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'))
   with check (nullif(current_setting('app.org_id', true), '') is null
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
+-- Only the platform's scope works with upload attempts.
+create policy upload_attempts_platform on corpus.upload_attempts to mezq_app
+  using (nullif(current_setting('app.org_id', true), '') is null
+    and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'))
+  with check (nullif(current_setting('app.org_id', true), '') is null
+    and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
 create policy regression_runs_read on corpus.regression_runs for select to mezq_app using (true);
 create policy regression_runs_platform on corpus.regression_runs to mezq_app
   using (nullif(current_setting('app.org_id', true), '') is null
@@ -287,3 +305,4 @@ grant select, insert on corpus.releases to mezq_app;
 grant update (status, activated_at, activated_by, retired_at) on corpus.releases to mezq_app;
 grant select, insert on corpus.release_items to mezq_app;
 grant select, insert on corpus.regression_runs to mezq_app;
+grant select, insert, delete on corpus.upload_attempts to mezq_app;

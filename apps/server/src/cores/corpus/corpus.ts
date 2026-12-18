@@ -68,13 +68,17 @@ export const EMBEDDING_PROFILE: EmbeddingProfileId = 'embedding-titan-v2-1024';
 export const SCAN_JOB = 'corpus.scan';
 export const EXTRACT_JOB = 'corpus.extract';
 export const INDEX_JOB = 'corpus.index';
+/** Removes the quarantined bytes of upload attempts that no longer count (CRP-D3). */
+export const UPLOAD_CLEANUP_JOB = 'corpus.upload_cleanup';
 /** Checks, on the day a frozen state stops holding, whether the active release is outdated (CRP-D5). */
 export const DATE_CHECK_JOB = 'corpus.date_check';
 
 /** Longest receipt of a PDF; a reservation older than RECEIVE_STALE_MS may be taken over (CRP-D3). */
 export const RECEIVE_TIMEOUT_MS = 5 * 60_000;
 export const RECEIVE_STALE_MS = 15 * 60_000;
-/** When a date check failed for good, the next one is due this much later (CRP-D5). */
+/** An attempt's cleanup is due once its reservation could have gone stale, with a minute to spare. */
+const CLEANUP_AFTER_MS = RECEIVE_STALE_MS + 60_000;
+/** When a date check or an upload cleanup failed for good, the next one is due this much later (CRP-D5). */
 export const DATE_CHECK_RETRY_MS = 60 * 60_000;
 const MAX_PAGE = 100;
 
@@ -414,6 +418,39 @@ export function createCorpus(options: CorpusOptions) {
 
   /** The version this job may work on (it still owns it), or undefined. */
   const owned = (versionId: string, jobId: string) => platform(null, (trx) => versions(trx).where('id', '=', versionId).where('active_job_id', '=', jobId).executeTakeFirst());
+
+  /** Queues the cleanup of a version's upload attempts that no longer count, due at `runAfter` (CRP-D3). */
+  const queueCleanup = (trx: Trx, versionId: string, key: string, runAfter: Date) =>
+    enqueue(trx, { kind: UPLOAD_CLEANUP_JOB, idempotencyKey: `${UPLOAD_CLEANUP_JOB}:${versionId}:${key}`, subjectId: versionId, runAfter });
+
+  /**
+   * Removes the quarantined bytes of every upload attempt of the version that no longer counts: not the
+   * one whose bytes the version recorded, nor one still receiving within its reservation. Each key goes
+   * before its row, so a Storage failure leaves the row for the next try (the job retries, and its
+   * failure handler queues another).
+   */
+  async function cleanUpAttempts(versionId: string): Promise<void> {
+    const stale = await platform(null, async (trx) => {
+      const version = await trx
+        .selectFrom('source_versions')
+        .select(['state', 'receive_token', 'upload_token', sql<boolean>`coalesce(receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond', false)`.as('expired')])
+        .where('id', '=', versionId)
+        .executeTakeFirst();
+      if (!version) return [];
+      const attempts = await trx.selectFrom('upload_attempts').select('token').where('version_id', '=', versionId).execute();
+      const live = (token: string) => token === version.upload_token || (version.state === 'receiving' && token === version.receive_token && !version.expired);
+      return attempts.map((a) => a.token).filter((token) => !live(token));
+    });
+    for (const token of stale) {
+      try {
+        await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, token));
+      } catch (error) {
+        if (error instanceof StorageError) throw new JobError('storage_unavailable', true);
+        throw error;
+      }
+      await platform(null, (trx) => trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).execute());
+    }
+  }
 
   /** All of an object's bytes, at most `limit`: more is not the recorded file. */
   async function readObject(bucket: string, key: string, limit: number, signal: AbortSignal): Promise<Buffer | undefined> {
@@ -782,6 +819,9 @@ export function createCorpus(options: CorpusOptions) {
         const busy = await trx.selectFrom('source_versions').select('id').where('state', '=', 'receiving').where('id', '<>', versionId).where(sql<boolean>`not ${stale}`).executeTakeFirst();
         if (busy) return 'uploads_busy' as const;
         await trx.updateTable('source_versions').set({ state: 'receiving', receive_token: token, receiving_since: sql<Date>`now()`, updated_at: sql<Date>`now()` }).where('id', '=', versionId).execute();
+        // Recorded before any byte reaches Storage, with the cleanup that removes its key if it never counts.
+        await trx.insertInto('upload_attempts').values({ version_id: versionId, token }).execute();
+        await queueCleanup(trx, versionId, token, new Date(Date.now() + CLEANUP_AFTER_MS));
         return 'reserved' as const;
       });
       if (reserved !== 'reserved') {
@@ -823,7 +863,15 @@ export function createCorpus(options: CorpusOptions) {
       }
       // Whatever happens to this attempt, it removes only its own key: another attempt may have taken
       // the reservation over and be the one whose bytes count.
-      const dropOwn = () => store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, token)).catch(() => undefined);
+      // A Storage failure is not hidden: the cleanup is queued at once, and retried until it goes.
+      const dropOwn = async () => {
+        try {
+          await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, token));
+          await platform(actor.userId, (trx) => trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).execute());
+        } catch {
+          await platform(actor.userId, (trx) => queueCleanup(trx, versionId, `${token}:now`, new Date()));
+        }
+      };
       if (failure) {
         // The reservation goes back only if it is still this attempt's.
         await platform(actor.userId, (trx) =>
@@ -843,6 +891,8 @@ export function createCorpus(options: CorpusOptions) {
           .returning('id')
           .executeTakeFirst();
         if (!moved) return false;
+        // This attempt's key is now the version's (upload_token), cleaned with its scan.
+        await trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).execute();
         await startJob(trx, versionId, SCAN_JOB, 0);
         await audit(trx, ctx, actor, actions.versionUploaded, { type: 'corpus_version', id: versionId }, { new: { file_name: fileName, size_bytes: size, sha256 } });
         return true;
@@ -1117,6 +1167,17 @@ export function createCorpus(options: CorpusOptions) {
         [SCAN_JOB]: kind(runScan, 'scan', 'scanning'),
         [EXTRACT_JOB]: kind(runExtract, 'extract', 'extracting'),
         [INDEX_JOB]: kind(runIndex, 'index', 'indexing'),
+        [UPLOAD_CLEANUP_JOB]: {
+          async run(job) {
+            if (job.subjectId) await cleanUpAttempts(job.subjectId);
+          },
+          // Never given up: another cleanup is due later.
+          async onFailure(job) {
+            if (!job.subjectId) return;
+            const versionId = job.subjectId;
+            await platform(null, (trx) => queueCleanup(trx, versionId, `after:${job.id}`, new Date(Date.now() + DATE_CHECK_RETRY_MS)));
+          },
+        },
         [DATE_CHECK_JOB]: {
           async run() {
             await platform(null, (trx) => checkActiveRelease(trx, SYSTEM, null));

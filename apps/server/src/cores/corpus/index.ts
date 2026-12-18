@@ -15,6 +15,7 @@ export {
   SCAN_JOB,
   searchActiveRelease,
   SOURCE_KIND,
+  UPLOAD_CLEANUP_JOB,
   type ActiveRelease,
   type Actor,
   type Corpus,

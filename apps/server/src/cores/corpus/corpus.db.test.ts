@@ -15,7 +15,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
-import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
+import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
 import { chapterPdf, directivePdf, guidelinePdf } from './testing.ts';
 
@@ -35,7 +35,7 @@ const real = createObjectStore(localStorageConfig());
 /** Storage as the core sees it; a test may make deletes fail for a while. */
 const faults: Partial<ObjectStore> = {};
 const store: ObjectStore = {
-  put: (...args) => real.put(...args),
+  put: (...args) => (faults.put ?? real.put)(...args),
   get: (...args) => real.get(...args),
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
@@ -248,6 +248,36 @@ describe('a source version', () => {
     cut();
     expect(await first).toBe('upload_interrupted');
     expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'indexed', sha256: sha(bytes) });
+  });
+
+  it('removes the quarantined bytes of an attempt that died after storing them, once another attempt took its place', async () => {
+    const actor = operator();
+    const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
+    const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    const bytes = guidelinePdf();
+    // The process dies right after Storage kept the bytes, before the version records them.
+    faults.put = async (...args) => {
+      await real.put(...args);
+      return new Promise<void>(() => undefined);
+    };
+    let deadKey: string;
+    try {
+      void corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx);
+      await expect.poll(async () => (await owner.query<{ token: string | null }>('select receive_token as token from corpus.source_versions where id = $1', [version.id])).rows[0]?.token, { timeout: 10_000 }).toBeTruthy();
+      const token = (await owner.query<{ token: string }>('select receive_token as token from corpus.source_versions where id = $1', [version.id])).rows[0]?.token as string;
+      deadKey = quarantineKey(version.id, token);
+      await expect.poll(async () => (await real.get(QUARANTINE_BUCKET, deadKey)) !== null, { timeout: 10_000 }).toBe(true);
+    } finally {
+      delete faults.put;
+    }
+    // Its reservation expires; a new attempt takes it and finishes.
+    await owner.query("update corpus.source_versions set receiving_since = now() - interval '20 minutes' where id = $1", [version.id]);
+    expect(await corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx)).toBe('done');
+    // The cleanup due for the dead attempt removes its key, and only its key.
+    await corpus.jobKinds()[UPLOAD_CLEANUP_JOB]?.run({ id: randomUUID(), kind: UPLOAD_CLEANUP_JOB, organizationId: null, subjectId: version.id, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
+    expect(await real.get(QUARANTINE_BUCKET, deadKey)).toBeNull();
+    expect(await quarantined(version.id)).toBe(true);
+    expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'indexed' });
   });
 
   it('cleans a settled version’s quarantine when removing it failed, and keeps trying while Storage fails', async () => {

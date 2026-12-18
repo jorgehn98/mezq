@@ -105,10 +105,17 @@ export interface SourceVersions {
   url: string;
 }
 
+export interface UploadAttempts {
+  created_at: Generated<Timestamp>;
+  token: string;
+  version_id: string;
+}
+
 export interface DB {
   regression_runs: RegressionRuns;
   release_items: ReleaseItems;
   releases: Releases;
   source_versions: SourceVersions;
   sources: Sources;
+  upload_attempts: UploadAttempts;
 }

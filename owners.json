@@ -500,7 +500,8 @@
           "corpus.releases.activated_by": ["update"],
           "corpus.releases.retired_at": ["update"],
           "corpus.release_items": ["select", "insert"],
-          "corpus.regression_runs": ["select", "insert"]
+          "corpus.regression_runs": ["select", "insert"],
+          "corpus.upload_attempts": ["select", "insert", "delete"]
         }
       },
       "policies": {
@@ -582,6 +583,15 @@
             "permissive": true,
             "using": "true",
             "check": null
+          }
+        },
+        "corpus.upload_attempts": {
+          "upload_attempts_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           }
         }
       }
