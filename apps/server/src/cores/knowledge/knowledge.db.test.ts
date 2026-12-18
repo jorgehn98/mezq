@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { DB as KnowledgeDB } from '../../kernel/db/types/knowledge.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -162,6 +162,19 @@ describe('search', () => {
     expect(await stored(src)).toEqual({ texts: 1, chunks: 3, embeddings: 3 });
   });
 
+  it('breaks ties between equally near vectors by chunk id before keeping the candidates', async () => {
+    const org = randomUUID();
+    const src = source();
+    // 120 chunks (one per long paragraph), all with the same vector: past the 100 candidates.
+    const paragraph = 'Registro de la temperatura de la cámara durante el turno. '.repeat(31).trim();
+    await inOrg(org, async (trx) => ingest(trx, { organizationId: org, source: src, title: 'a.txt', extraction: await txt(Array.from({ length: 120 }, () => paragraph).join('\n\n')) }));
+    const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 200 }));
+    expect(pending).toHaveLength(120);
+    await inOrg(org, (trx) => storeEmbeddings(trx, { profile: PROFILE, vectors: pending.map((p) => ({ chunkId: p.chunkId, values: unit(7) })) }));
+    const hits = await inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query: 'zzzz', vector: { profile: PROFILE, values: unit(7) }, limit: 50 }));
+    expect(hits.map((h) => h.chunkId)).toEqual(pending.map((p) => p.chunkId).sort().slice(0, 50));
+  });
+
   it('filters by source', async () => {
     const org = randomUUID();
     const first = await indexed(org, await txt('Procedimiento de calibración de balanzas.'));
@@ -207,6 +220,34 @@ describe('the corpus', () => {
     expect(await plan('corpus')).toContain('embeddings_corpus_hnsw_idx');
     // An organization's vectors are compared exactly: the approximate index never serves them.
     expect(await plan('tenant')).not.toContain('hnsw');
+  });
+});
+
+describe('the plans of search as mezq_app, under row level security (KNW-D5)', () => {
+  const explain = (org: string, query: ReturnType<typeof sql>) =>
+    withTenant(db, org, null, async (trx) => {
+      // Few rows: without this the planner would rather scan them all.
+      await sql`set local enable_seqscan = off`.execute(trx);
+      await sql`set local enable_sort = off`.execute(trx);
+      const { rows } = await sql<Record<string, string>>`explain ${query}`.execute(trx);
+      return rows.map((r) => Object.values(r)[0]).join('\n');
+    });
+
+  it('reaches an organization’s chunks for full text through its organization index, not the GIN one, which RLS cannot use', async () => {
+    const org = randomUUID();
+    await indexed(org, await txt('Desviación de temperatura en la cámara.'));
+    const plan = await explain(org, sql`select c.id from knowledge.chunks c where c.organization_id = ${org}::uuid and c.search @@ websearch_to_tsquery('spanish'::regconfig, 'temperatura')`);
+    expect(plan).toContain('chunks_organization_idx');
+    expect(plan).not.toMatch(/Seq Scan|chunks_search_idx/);
+  });
+
+  it('orders the corpus’ vectors through its HNSW index inside an organization’s scope too', async () => {
+    const org = randomUUID();
+    const plan = await explain(
+      org,
+      sql`select chunk_id from knowledge.embeddings e where e.organization_id is null and e.profile = ${PROFILE} order by e.embedding operator(extensions.<=>) ${`[${unit(3).join(',')}]`}::extensions.vector limit 10`,
+    );
+    expect(plan).toContain('embeddings_corpus_hnsw_idx');
   });
 });
 

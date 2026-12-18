@@ -200,9 +200,12 @@ export interface SearchRequest {
 /**
  * Hybrid search (KNW-D5): full text over Spanish and English together and vector distance (cosine),
  * each ranked on its own and fused with reciprocal rank fusion (k = 60) in one query; ties by chunk
- * id, so the order is deterministic. An organization's scope searches only its own rows (and row
- * level security would hide any other); its vectors are compared exactly, all of them. The corpus
- * uses its HNSW index, with an iterative scan so filters do not starve the candidates.
+ * id, so the order is deterministic (an organization's candidates are cut after that tie-break too).
+ * An organization's scope searches only its own rows (and row level security would hide any other);
+ * its vectors are compared exactly, all of them. Full text reaches the scope's chunks through the
+ * organization index and matches them there: under row level security `@@`, which is not leakproof,
+ * cannot drive a GIN index. The corpus orders its vectors through its HNSW index, with an iterative
+ * scan so filters do not starve the candidates.
  */
 export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): Promise<SearchHit[]> {
   const limit = request.limit ?? 10;
@@ -234,7 +237,7 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
         select e.chunk_id, e.embedding operator(extensions.<=>) ${literal}::extensions.vector as distance
         from knowledge.embeddings e
         where e.profile = ${request.vector.profile} and ${scopeOf('e')} ${sourcesOf('e')}
-        order by e.embedding operator(extensions.<=>) ${literal}::extensions.vector
+        order by e.embedding operator(extensions.<=>) ${literal}::extensions.vector${corpus ? sql`` : sql`, e.chunk_id`}
         limit ${CANDIDATES}
       ) nearest`;
   }
