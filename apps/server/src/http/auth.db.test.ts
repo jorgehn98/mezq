@@ -260,8 +260,10 @@ describe('the account language', () => {
 });
 
 describe('CSRF', () => {
-  const login = (headers: Record<string, string>) =>
-    browser(h.app).call('POST', '/api/auth/login', { email: 'a@example.test', password: 'whatever!!!!' }, headers);
+  // An address of this run: the throttle by email lives in the database, and a fixed one gathers a
+  // refusal from every earlier run against the same stack until its delay answers 429.
+  const email = `csrf-${crypto.randomUUID()}@example.test`;
+  const login = (headers: Record<string, string>) => browser(h.app).call('POST', '/api/auth/login', { email, password: 'whatever!!!!' }, headers);
 
   it('refuses a state change from another origin, without an Origin, from another site or not as JSON, before Auth is reached', async () => {
     const before = h.authCalls();
