@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { isolatedTask } from '../isolate.ts';
 
-// Tasks for the tests of runIsolated(); each test names the one it runs in the input.
+// Tasks for the tests of runIsolated() and runInProcess(); each test names the one it runs in the input.
 
 type Input = { task: string; text?: string };
 
@@ -27,6 +28,18 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       console.log(`content: ${text}`);
       console.error(`content: ${text}`);
       return 'done';
+    case 'offheap': {
+      // Buffers live outside the JavaScript heap: only the process's memory ceiling stops them.
+      const kept: Buffer[] = [];
+      for (;;) kept.push(Buffer.alloc(64 * 1024 * 1024, 1));
+    }
+    case 'environ':
+      // The server's environment, as a thread could read it.
+      try {
+        return readFileSync(`/proc/${process.ppid}/environ`).length > 0 ? 'readable' : 'empty';
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
     case 'slow':
       await new Promise((resolve) => setTimeout(resolve, 60_000));
       return 'late';

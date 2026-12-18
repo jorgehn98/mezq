@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
 import { parentPort, Worker, workerData } from 'node:worker_threads';
 
@@ -12,8 +14,8 @@ import { parentPort, Worker, workerData } from 'node:worker_threads';
  *
  * The worker starts with an empty `process.env`, which keeps secrets out of a parser's ordinary
  * reach, but a thread shares the process: code running in it can still read them (for instance
- * from /proc/self/environ). This is not isolation of secrets; if a parser needs it, run it in a
- * child process with a clean environment instead (an option for T13).
+ * from /proc/self/environ). This is not isolation of secrets; runInProcess() below gives a parser
+ * its own process, memory ceiling and file access.
  */
 export interface IsolateLimits {
   /** Old-generation heap of the worker, in MiB. */
@@ -53,27 +55,37 @@ type IsolateReply = { ok: true; value: Uint8Array } | { ok: false; code: string 
 
 const SAFE_CODE = /^[a-z][a-z0-9_]*$/;
 
+/** What the parent hands the task: the serialized input and the cap of the serialized result. */
+type IsolateRequest = { input: Uint8Array; maxOutputBytes: number };
+
 /**
  * The body of a task module: call it once at the module's top level with the function to run. The
- * module is the worker's entry point, so it runs only inside runIsolated()'s worker.
+ * module is the entry point of runIsolated()'s worker or of runInProcess()'s child, and runs only
+ * there.
  */
 export function isolatedTask<I, O>(run: (input: I) => O | Promise<O>): void {
-  if (!parentPort) throw new Error('isolatedTask runs only inside runIsolated');
+  const execute = ({ input, maxOutputBytes }: IsolateRequest, finish: (reply: IsolateReply) => void) =>
+    Promise.resolve()
+      .then(() => run(deserialize(input) as I))
+      .then(
+        (value) => {
+          const bytes = serialize(value);
+          finish(bytes.length > maxOutputBytes ? { ok: false, code: 'isolate_output_too_large' } : { ok: true, value: bytes });
+        },
+        (error: unknown) => {
+          // A Buffer or ArrayBuffer the process's memory ceiling refused (Node's code, or V8's message).
+          if (error instanceof RangeError && ((error as { code?: unknown }).code === 'ERR_MEMORY_ALLOCATION_FAILED' || /allocation failed/i.test(error.message))) {
+            return finish({ ok: false, code: 'isolate_out_of_memory' });
+          }
+          const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : '';
+          finish({ ok: false, code: SAFE_CODE.test(code) ? code : 'isolate_failed' });
+        },
+      );
   const port = parentPort;
-  const { input, maxOutputBytes } = workerData as { input: Uint8Array; maxOutputBytes: number };
-  const finish = (reply: IsolateReply) => port.postMessage(reply);
-  Promise.resolve()
-    .then(() => run(deserialize(input) as I))
-    .then(
-      (value) => {
-        const bytes = serialize(value);
-        finish(bytes.length > maxOutputBytes ? { ok: false, code: 'isolate_output_too_large' } : { ok: true, value: bytes });
-      },
-      (error: unknown) => {
-        const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : '';
-        finish({ ok: false, code: SAFE_CODE.test(code) ? code : 'isolate_failed' });
-      },
-    );
+  if (port) return void execute(workerData as IsolateRequest, (reply) => port.postMessage(reply));
+  const send = process.send?.bind(process);
+  if (!send) throw new Error('isolatedTask runs only inside runIsolated or runInProcess');
+  process.once('message', (request: IsolateRequest) => void execute(request, (reply) => send(reply)));
 }
 
 /**
@@ -124,5 +136,93 @@ export function runIsolated<T>(task: URL, input: unknown, limits: IsolateLimits,
       settle(() => reject(new IsolateError(error.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'isolate_out_of_memory' : 'isolate_failed'))),
     );
     worker.once('exit', () => settle(() => reject(new IsolateError('isolate_failed'))));
+  });
+}
+
+export interface ProcessLimits extends IsolateLimits {
+  /**
+   * RLIMIT_DATA of the child, in MiB: its heap and every Buffer, ArrayBuffer and native allocation
+   * count against it, so a parser that inflates a hostile stream dies there instead of exhausting
+   * the server. Node itself reserves about 600 MiB of it when it starts: use 1024 or more.
+   */
+  dataMb: number;
+}
+
+/** util-linux's prlimit, in the image's base (Debian) and on development machines. */
+const PRLIMIT = '/usr/bin/prlimit';
+/**
+ * What a child may read: the server's sources and the installed packages (apps/server/src,
+ * apps/server/node_modules and the workspace's node_modules). Not /proc (the server's environment
+ * and memory), not configuration, not the rest of the file system.
+ */
+const READABLE = ['../', '../../node_modules/', '../../../../node_modules/'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+/** The tail of a child's stderr kept to tell an out-of-memory death; never logged. */
+const STDERR_TAIL = 4096;
+const OUT_OF_MEMORY = /out of memory|allocation failed|heap limit/i;
+
+/**
+ * Runs the task module `task` (built with isolatedTask) in a child process, for parsers whose
+ * memory lives mostly outside the JavaScript heap (pdf.js inflating streams), where a worker's
+ * `resourceLimits` do not reach (decision 0014; measured in T13: a 1.5 MB PDF took a worker's
+ * process to 3.3 GB). The child runs under `prlimit --data` (`dataMb`) and `--max-old-space-size`
+ * (`memoryMb`), with an empty environment, Node's permission model (it reads only READABLE, writes
+ * nothing, starts no process, worker or addon) and code generation from strings disabled. Errors
+ * are those of runIsolated(): a child that dies of its memory ceiling is `isolate_out_of_memory`,
+ * one that dies otherwise or cannot start is `isolate_failed`. Its output never reaches the logs.
+ * The network is not closed by the permission model of Node 24; a parser must not open it.
+ */
+export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason as Error);
+    const bytes = serialize(input);
+    if (bytes.length > limits.maxInputBytes) return reject(new IsolateError('isolate_input_too_large'));
+    const child = spawn(
+      PRLIMIT,
+      [
+        `--data=${limits.dataMb * 1024 * 1024}`,
+        '--',
+        process.execPath,
+        '--permission',
+        ...READABLE.map((path) => `--allow-fs-read=${path}`),
+        `--max-old-space-size=${limits.memoryMb}`,
+        '--disallow-code-generation-from-strings',
+        fileURLToPath(task),
+      ],
+      { env: {}, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced' },
+    );
+    let tail = '';
+    child.stdout?.resume();
+    child.stderr?.on('data', (data: Buffer) => {
+      tail = (tail + data.toString('latin1')).slice(-STDERR_TAIL);
+    });
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      child.kill('SIGKILL');
+      finish();
+    };
+    const timer = setTimeout(() => settle(() => reject(new IsolateError('isolate_timeout'))), limits.timeoutMs);
+    const onAbort = () => settle(() => reject(signal?.reason as Error));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.once('message', (reply: IsolateReply) =>
+      settle(() => {
+        if (!reply.ok) return reject(new IsolateError(reply.code));
+        try {
+          resolve(deserialize(reply.value) as T);
+        } catch {
+          reject(new IsolateError('isolate_failed'));
+        }
+      }),
+    );
+    child.once('error', () => settle(() => reject(new IsolateError('isolate_failed'))));
+    // stderr may still be arriving when the process ends: its tail is read once both are closed.
+    child.once('close', () => settle(() => reject(new IsolateError(OUT_OF_MEMORY.test(tail) ? 'isolate_out_of_memory' : 'isolate_failed'))));
+    const request: IsolateRequest = { input: bytes, maxOutputBytes: limits.maxOutputBytes };
+    child.send(request, (error) => {
+      if (error) settle(() => reject(new IsolateError('isolate_failed')));
+    });
   });
 }
