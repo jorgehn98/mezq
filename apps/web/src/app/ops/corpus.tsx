@@ -357,9 +357,12 @@ export default function CorpusConsole() {
       </section>
 
       <section aria-labelledby="sources" className="mt-10 grid gap-4">
-        <h2 id="sources" className="text-base font-semibold">
-          {t.sourcesTitle}
-        </h2>
+        <div>
+          <h2 id="sources" className="text-base font-semibold">
+            {t.sourcesTitle}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">{t.sourcesNote}</p>
+        </div>
         {sources.isPending ? (
           <ContentSkeleton />
         ) : sources.error ? (

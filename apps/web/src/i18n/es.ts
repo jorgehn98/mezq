@@ -1326,6 +1326,7 @@ export const es = {
     title: 'Corpus regulatorio',
     description: 'Fuentes oficiales, sus versiones y las releases que consultan las evaluaciones.',
     sourcesTitle: 'Fuentes',
+    sourcesNote: 'De la más reciente a la más antigua: la que acabas de crear sale la primera.',
     newSource: 'Nueva fuente',
     newSourceText: 'Solo fuentes cuya licencia permite el uso comercial con atribución. PIC/S no se carga: prohíbe la reproducción comercial.',
     code: 'Código',

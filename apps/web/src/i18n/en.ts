@@ -1327,6 +1327,7 @@ export const en: Messages = {
     title: 'Regulatory corpus',
     description: 'Official sources, their versions and the releases evaluations consult.',
     sourcesTitle: 'Sources',
+    sourcesNote: 'Newest first: the one you have just created comes first.',
     newSource: 'New source',
     newSourceText: 'Only sources whose licence allows commercial reuse with attribution. PIC/S is not loaded: it forbids commercial reproduction.',
     code: 'Code',
