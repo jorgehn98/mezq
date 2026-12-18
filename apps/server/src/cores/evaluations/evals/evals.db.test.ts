@@ -43,8 +43,11 @@ async function tmp(): Promise<string> {
   return dir;
 }
 
-const reportIn = async (dir: string) => {
-  const name = (await readdir(dir)).find((f) => f.endsWith('.json') && !f.endsWith('.recording.json'));
+/** The one report of `mode` in `dir`, or undefined; more than one is an error (a regenerated reference replaces the old one). */
+const reportIn = async (dir: string, mode = '') => {
+  const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && !f.endsWith('.recording.json') && f.includes(`-${mode}`));
+  if (names.length > 1) throw new Error(`${names.length} reports in ${dir}`);
+  const name = names[0];
   return name ? { path: join(dir, name), report: JSON.parse(await readFile(join(dir, name), 'utf8')) as Report } : undefined;
 };
 
@@ -172,7 +175,7 @@ describe('pnpm evals', () => {
   });
 
   it('--replay of the committed fake reference report gives its metrics again', async () => {
-    const reference = await reportIn(REPORTS);
+    const reference = await reportIn(REPORTS, 'fake-');
     if (!reference) throw new Error('no reference report in evals/reports');
     expect(reference.report.manifest.mode).toBe('fake');
     expect(comparable(reference.report)).toEqual(EXPECTED);
@@ -187,7 +190,7 @@ describe('pnpm evals', () => {
   });
 
   it('--replay refuses to score a recording where a case went in with another input (another prompt)', async () => {
-    const reference = await reportIn(REPORTS);
+    const reference = await reportIn(REPORTS, 'fake-');
     if (!reference) throw new Error('no reference report in evals/reports');
     const dir = await tmp();
     const recordingName = reference.report.manifest.recording.file;
