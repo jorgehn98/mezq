@@ -50,6 +50,66 @@ describe('when Auth fails or limits the login', () => {
   }
 });
 
+describe('a TOTP challenge that Auth fails unexpectedly (IDN-D18)', () => {
+  /** The app with Auth answering 500 unexpected_failure to the first `failures` calls of `step`; `calls` times every challenge and verification. */
+  function failing(step: 'challenge' | 'verify', failures: number) {
+    const calls = { challenge: [] as number[], verify: [] as number[] };
+    const h = harness({
+      fault: (path) => {
+        const at = /\/factors\/[^/]+\/(challenge|verify)$/.exec(path)?.[1] as 'challenge' | 'verify' | undefined;
+        if (!at) return undefined;
+        calls[at].push(performance.now());
+        return at === step && calls[at].length <= failures ? authError(500, 'unexpected_failure') : undefined;
+      },
+    });
+    return { h, calls };
+  }
+
+  /** Signs an enrolled user in through `h` up to the TOTP step and sends a fresh code. */
+  async function verifyThrough(h: ReturnType<typeof harness>) {
+    const user = await enrolledUser(healthy);
+    const b = browser(h.app);
+    expect((await b.call('POST', '/api/auth/login', { email: user.email, password: user.password })).body?.state).toBe('mfa_verify');
+    return { user, answer: await b.call('POST', '/api/auth/mfa/verify', { code: await user.code() }) };
+  }
+
+  it('asks for the challenge once more after a pause, and the step succeeds', async () => {
+    const { h, calls } = failing('challenge', 1);
+    try {
+      const { answer } = await verifyThrough(h);
+      expect(answer).toMatchObject({ status: 200, body: { state: 'active' } });
+      expect([calls.challenge.length, calls.verify.length]).toEqual([2, 1]);
+      expect((calls.challenge[1] as number) - (calls.challenge[0] as number)).toBeGreaterThanOrEqual(50);
+    } finally {
+      await h.end();
+    }
+  }, 30_000);
+
+  it('answers an Auth incident when the second challenge fails too, without counting towards the lock', async () => {
+    const { h, calls } = failing('challenge', 2);
+    try {
+      const { user, answer } = await verifyThrough(h);
+      expect(answer.status).toBe(503);
+      expect([calls.challenge.length, calls.verify.length]).toEqual([2, 0]);
+      expect(await accountFailures(user.email)).toBe(0);
+    } finally {
+      await h.end();
+    }
+  }, 30_000);
+
+  it('never repeats a verification that failed unexpectedly: it spends the code', async () => {
+    const { h, calls } = failing('verify', 1);
+    try {
+      const { user, answer } = await verifyThrough(h);
+      expect(answer.status).toBe(503);
+      expect([calls.challenge.length, calls.verify.length]).toEqual([1, 1]);
+      expect(await accountFailures(user.email)).toBe(0);
+    } finally {
+      await h.end();
+    }
+  }, 30_000);
+});
+
 describe('the throttle', () => {
   it('answers a known account while Auth is down exactly like an unknown email, attempt after attempt', async () => {
     const h = harness({ fault: (path) => (path.endsWith('/token') ? authError(500, 'unexpected_failure') : undefined) });

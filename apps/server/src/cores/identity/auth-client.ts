@@ -1,4 +1,6 @@
-import { AuthAdminApi, AuthClient, isAuthApiError, isAuthError, type Factor, type User } from '@supabase/supabase-js';
+import { randomInt } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { AuthAdminApi, AuthClient, isAuthApiError, isAuthError, isAuthRetryableFetchError, type Factor, type User } from '@supabase/supabase-js';
 import { IdentityError } from './errors.ts';
 
 /**
@@ -72,6 +74,15 @@ const REFUSED = new Set([
 
 const refused = (error: unknown) => isAuthApiError(error) && REFUSED.has(error.code ?? '');
 
+/**
+ * Auth's 500, its answer to any error it did not handle (`unexpected_failure`). GoTrue v2.199 gives
+ * it, among others, to two TOTP challenges stamped at the same instant:
+ * `auth.mfa_factors.last_challenged_at` is unique across all users (IDN-D18). auth-js 2.120 turns
+ * every 5xx into an AuthRetryableFetchError before reading `error_code`, so the status is all
+ * there is to tell it by; a timeout (status 0) and a 502, 503 or 504 are not it.
+ */
+const unexpectedFailure = (error: unknown) => isAuthRetryableFetchError(error) && error.status === 500;
+
 function unavailable(error: unknown): never {
   throw new IdentityError('auth_unavailable', isAuthError(error) ? `auth answered ${error.code ?? error.status ?? 'an error'}` : 'no answer from auth');
 }
@@ -115,7 +126,14 @@ export function authGateway(config: AuthConfig) {
       },
       totpFactorId,
       async upgrade(factorId, code) {
-        const challenge = await client.mfa.challenge({ factorId });
+        let challenge = await client.mfa.challenge({ factorId });
+        // A challenge spends nothing, so one that failed unexpectedly is asked once more, after a
+        // random pause that parts two colliding ones (IDN-D18). The verification spends the code
+        // and is never repeated.
+        if (unexpectedFailure(challenge.error)) {
+          await sleep(50 + randomInt(101));
+          challenge = await client.mfa.challenge({ factorId });
+        }
         if (challenge.error) return refused(challenge.error) ? false : unavailable(challenge.error);
         const verified = await client.mfa.verify({ factorId, challengeId: challenge.data.id, code });
         if (verified.error) return refused(verified.error) ? false : unavailable(verified.error);
