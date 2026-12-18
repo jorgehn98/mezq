@@ -2,7 +2,7 @@ import type { Locale } from '@mezq/contracts';
 import type { CaseContentV1, CaseDocumentRole, EvidenceKind, RuleResult } from '@mezq/contracts/cases';
 import type { PassageKind } from '@mezq/contracts/evaluations';
 import { canonicalJson } from '../../kernel/hash.ts';
-import { forwardSequence, type Message, type Pseudonymizer } from '../ai/index.ts';
+import { forwardSequence, type Message, type Protector } from '../ai/index.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
 import { buildMessages, PASSAGE_SEPARATOR, passageBlock, requestBytes, ruleLines, type BlockPassage } from './prompt.ts';
@@ -57,7 +57,7 @@ export type ContextInput = {
   sopHits: readonly QueryHits<SearchHit>[];
   /** Search within the active corpus release; only `current` items are used. */
   corpusHits: readonly QueryHits<CorpusHit>[];
-  pseudonymizer: Pseudonymizer;
+  pseudonymizer: Protector;
 };
 
 /** Why a passage is in the context: a whole linked document, or a query that found it (all of them, after deduplication). */
@@ -128,6 +128,16 @@ export type Context = {
 
 export type ContextResult = { ok: true; context: Context } | { ok: false; code: 'case_too_large' | 'context_too_large' };
 
+/**
+ * The data texts the model received: the facts, the rules and each selected passage's `sent`. A
+ * restorer is built from them (`createPseudonymizer(terms).restorer(sentTexts(context))`), so only a
+ * term that reached the model is given back. The templates are left out: they name `[[TERM-001]]` as
+ * an example. T22 rebuilds them from the snapshot (EVL-D7).
+ */
+export function sentTexts(context: Pick<Context, 'factsText' | 'rulesText' | 'passages'>): string[] {
+  return [context.factsText, context.rulesText, ...context.passages.map((p) => p.sent)];
+}
+
 const ROLE_ORDER: Record<CaseDocumentRole, number> = { deviation_report: 0, investigation_report: 1, capa_plan: 2, sop: 3, evidence: 4 };
 const KIND_ORDER: Record<PassageKind, number> = { case_field: 0, case_document: 1, sop: 2, corpus: 3 };
 
@@ -185,7 +195,7 @@ function factsOf(content: CaseContentV1, handles: ReadonlyMap<string, string>): 
 }
 
 /** Every string of the facts but the handles through `forward`: values only, never the keys or a handle. */
-function protectFacts(value: unknown, p: Pseudonymizer): unknown {
+function protectFacts(value: unknown, p: Protector): unknown {
   if (typeof value === 'string') return HANDLE_REF.test(value) ? value : p.forward(value);
   if (Array.isArray(value)) return value.map((v) => protectFacts(v, p));
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, protectFacts(v, p)]));
@@ -196,7 +206,7 @@ function protectFacts(value: unknown, p: Pseudonymizer): unknown {
  * The text sent for each chunk: chunks of one source in ordinal order, each run of consecutive
  * ordinals pseudonymized together, so a term cut by a chunk boundary is masked in both pieces.
  */
-function protectChunks(p: Pseudonymizer, chunks: readonly { chunkId: string; sourceId: string; ordinal: number; content: string }[], into: Map<string, string>): void {
+function protectChunks(p: Protector, chunks: readonly { chunkId: string; sourceId: string; ordinal: number; content: string }[], into: Map<string, string>): void {
   const bySource = new Map<string, Map<string, { ordinal: number; content: string; chunkId: string }>>();
   for (const c of chunks) {
     if (into.has(c.chunkId)) continue;

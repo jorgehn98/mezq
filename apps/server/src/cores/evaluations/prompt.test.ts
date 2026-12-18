@@ -1,7 +1,7 @@
 import { caseContentV1, ruleResult, type CaseContentV1 } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../kernel/hash.ts';
-import { createPseudonymizer, identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
+import { createPseudonymizer, identityPseudonymizer, type Protector } from '../ai/index.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import { buildContext, CHARS_PER_TOKEN, CONTEXT_LIMITS, type Context } from './context.ts';
 import { buildMessages, PROMPT_SHA256, PROMPT_VERSION, requestBytes } from './prompt.ts';
@@ -41,7 +41,7 @@ const corpusHit: CorpusHit = {
   licence: 'public',
   attribution: 'European Commission',
 };
-const context = (pseudonymizer: Pseudonymizer = identityPseudonymizer, c: CaseContentV1 = content): Context => {
+const context = (pseudonymizer: Protector = identityPseudonymizer, c: CaseContentV1 = content): Context => {
   const result = buildContext({ content: c, ruleResults: [failed], documents: [], documentHits: [], sopHits: [], corpusHits: [{ queryId: 'event', hits: [corpusHit] }], pseudonymizer });
   if (!result.ok) throw new Error(result.code);
   return result.context;

@@ -336,6 +336,8 @@ export type EvaluationErrorCode =
   | 'key_reused'
   /** The job's last lease expired before the run was dispatched. */
   | 'lease_expired'
+  /** The answer passed the schema in another language than the case's (EVL-D4): the run fails with this code. */
+  | 'language_mismatch'
   | 'refused'
   | 'unavailable'
   | 'rejected_route'

@@ -14,7 +14,7 @@ import {
   type SectionView,
   type Support,
 } from '@mezq/contracts/evaluations';
-import { TYPOGRAPHIC_EQUIVALENTS, type Pseudonymizer } from '../ai/index.ts';
+import { TYPOGRAPHIC_EQUIVALENTS, type Protector } from '../ai/index.ts';
 import { checkOutput } from './output.ts';
 
 /**
@@ -130,7 +130,7 @@ function locate(content: string, quote: string): QuoteMatch | null {
  * normalized and ignoring case. A verified quote's `match` is then looked for in the passage's
  * clear content with the same equivalence (`locate`).
  */
-export function verifyCitation(passages: readonly CitablePassage[], ref: string, quote: string, pseudonymizer: Pseudonymizer): CitationCheck {
+export function verifyCitation(passages: readonly CitablePassage[], ref: string, quote: string, pseudonymizer: Protector): CitationCheck {
   const passage = passages.find((p) => p.handle === ref);
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
   const needle = normalize(pseudonymizer.forward(quote));
@@ -176,7 +176,7 @@ export function applyVerification(
   output: EvaluationOutputV1,
   passages: readonly CitablePassage[],
   ruleResults: readonly RuleResult[],
-  pseudonymizer: Pseudonymizer,
+  pseudonymizer: Protector,
   language: Locale,
 ): Verification {
   checkOutput(output, language);

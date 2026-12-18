@@ -5,7 +5,7 @@ import { createPseudonymizer, identityPseudonymizer, type Pseudonymizer } from '
 import { requestBytes } from './prompt.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
-import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, REQUEST_BYTE_BUDGET, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
+import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, REQUEST_BYTE_BUDGET, sentTexts, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 /** A chunk of about `tokens` estimated tokens (4 characters each), overhead aside. */
@@ -227,17 +227,22 @@ describe('buildContext', () => {
     // Greek: two UTF-8 bytes per letter. 25 chunks of 4 000 tokens fit the tokens left (about 120k)
     // but are about 800 KB, over the ceiling: the report cannot go whole.
     const greek = (n: number, ordinal: number): DocumentChunk => ({ ...chunk(n, ordinal, 4_000), content: text(4_000, 'ελληνικό') });
-    const report = doc(1, 'deviation_report', Array.from({ length: 25 }, (_, i) => greek(i, i)));
-    const ctx = build({ documents: [report], documentHits: [{ queryId: 'event', hits: report.chunks.slice(0, 10).map((c, i) => hit(c, uuid(1), 1 - i / 100)) }, { queryId: 'capa', hits: report.chunks.slice(20, 30).map((c, i) => hit(c, uuid(1), 1 - i / 100)) }] });
+    const report = doc(1, 'deviation_report', Array.from({ length: 40 }, (_, i) => greek(i, i)));
+    // Four queries of ten hits: 40 candidates, far more than the bytes hold.
+    const hits = ['event', 'classification', 'root_cause', 'capa'].map((queryId, q) => ({ queryId, hits: report.chunks.slice(q * 10, q * 10 + 10).map((c, i) => hit(c, uuid(1), 1 - i / 100)) }));
+    const ctx = build({ documents: [report], documentHits: hits });
+    // What a chunk costs in the request, and what documents may take: the budget less the case, the
+    // fixed part and the bytes reserved for SOPs (40 000) and corpus (48 000).
+    const base = build().requestBytes;
+    const perChunk = build({ documents: [doc(1, 'deviation_report', [greek(0, 0)])] }).requestBytes - base;
+    const expected = Math.floor((REQUEST_BYTE_BUDGET - base - 40_000 - 48_000) / perChunk);
+    expect(expected).toBeLessThan(40);
+    // By tokens alone about 30 would enter.
+    expect(Math.floor((CONTEXT_TOKEN_BUDGET - CONTEXT_LIMITS.instructionsTokens - CONTEXT_LIMITS.sopTokens - CONTEXT_LIMITS.corpusTokens - ctx.tokens.case) / 4_030)).toBeGreaterThan(expected);
     expect(ctx.partialDocuments).toEqual([uuid(1)]);
-    const entered = ctx.passages.filter((p) => p.kind === 'case_document').length;
-    // Tokens alone would have let all 20 hits in (about 80k tokens); bytes stop them earlier.
-    expect(entered).toBeGreaterThan(0);
-    expect(entered).toBeLessThan(20);
+    expect(ctx.passages.filter((p) => p.kind === 'case_document')).toHaveLength(expected);
     expect(ctx.requestBytes).toBeLessThanOrEqual(REQUEST_BYTE_BUDGET);
-    expect(ctx.tokens.total).toBeLessThan(CONTEXT_TOKEN_BUDGET);
   });
-
   it('measures the request it builds: the serialized messages and the wrapper', () => {
     const ctx = build({ documents: [doc(1, 'deviation_report', [chunk(1, 0), chunk(2, 1)])] });
     expect(ctx.requestBytes).toBe(requestBytes(ctx.messages));
@@ -272,4 +277,31 @@ describe('buildContext', () => {
     expect(ctx.passages.find((x) => x.chunkId === uuid(10_001))!.content).toBe('El informe del proveedor Acme');
     const all = ctx.messages.map((m) => m.content).join('\n');
     expect(all).not.toMatch(/Acme|Pharma/);
+  });
+  it('restores only terms that reached the model: not those of an omitted document or a discarded hit', () => {
+    // Marker order: Acme Pharma (001), Gamma Corp (002), Beta Labs (003).
+    const terms = ['Acme Pharma', 'Beta Labs', 'Gamma Corp'];
+    const p = createPseudonymizer(terms);
+    const withAcme = caseContentV1.parse({ header: { language: 'es', title: 'Excursión comunicada por Acme Pharma' } });
+    // Too large to go whole and with no hits: omitted, though its text went through forward.
+    const omitted = doc(9, 'evidence', Array.from({ length: 40 }, (_, i) => ({ ...chunk(9_000 + i, i, 4_000), content: `${text(3_990)} Beta Labs` })));
+    // Thirty SOP hits for twenty places: the last of each query is discarded, Gamma Corp's among them.
+    const sop = ['event', 'classification', 'capa'].map((queryId, q) => ({
+      queryId,
+      hits: Array.from({ length: 10 }, (_, i) => ({ ...hit(chunk(700 + q * 10 + i, i, 50), uuid(70 + q), 1 - i / 100), content: q === 0 && i === 9 ? 'Firmado por Gamma Corp.' : `SOP ${q} paso ${i}.` })),
+    }));
+    const ctx = build({ content: withAcme, documents: [omitted], sopHits: sop, pseudonymizer: p });
+    expect(ctx.omittedDocuments).toEqual([uuid(9)]);
+    expect(ctx.passages.filter((x) => x.kind === 'sop')).toHaveLength(20);
+    expect(ctx.passages.some((x) => x.content.includes('Gamma'))).toBe(false);
+
+    const restorer = p.restorer(sentTexts(ctx));
+    expect([...restorer.restorable]).toEqual([0]);
+    expect(restorer.reverse('[[TERM-001]], [[TERM-002]] y [[TERM-003]]')).toBe('Acme Pharma, [[TERM-002]] y [[TERM-003]]');
+    expect(restorer.unknownMarkers()).toBe(2);
+
+    // A restorer built from scratch, as T22 will (another step, lease or rerun), from what the snapshot keeps.
+    const stored = JSON.parse(JSON.stringify({ factsText: ctx.factsText, rulesText: ctx.rulesText, passages: ctx.passages })) as typeof ctx;
+    const again = createPseudonymizer([...terms].reverse()).restorer(sentTexts(stored));
+    expect(again.reverse('[[TERM-001]], [[TERM-002]] y [[TERM-003]]')).toBe(restorer.reverse('[[TERM-001]], [[TERM-002]] y [[TERM-003]]'));
   });});

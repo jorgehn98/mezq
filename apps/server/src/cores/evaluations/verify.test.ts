@@ -1,11 +1,11 @@
 import { ruleResult, type RuleResult } from '@mezq/contracts/cases';
 import { evaluationOutputV1, type EvaluationOutputV1 } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
-import { createPseudonymizer, identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
+import { createPseudonymizer, identityPseudonymizer, type Protector } from '../ai/index.ts';
 import { applyVerification, normalize, verifyCitation, type CitablePassage } from './verify.ts';
 
 /** Passages as the context sends them: `sent` is the content through `forward`. */
-const citable = (contents: string[], p: Pseudonymizer = identityPseudonymizer): CitablePassage[] =>
+const citable = (contents: string[], p: Protector = identityPseudonymizer): CitablePassage[] =>
   contents.map((content, i) => ({ handle: `P${String(i + 1).padStart(3, '0')}`, content, sent: p.forward(content) }));
 
 const CONTENTS = [
@@ -49,7 +49,7 @@ describe('verifyCitation', () => {
     const passages = citable(CONTENTS, p);
     // The gateway restored the term the model wrote as «[[TERM-001]]».
     expect(verifyCitation(passages, 'P002', 'según el informe de Acme Pharma.', p)).toEqual({ verified: true, match: { start: 45, end: 77 }, reason: null });
-    // A marker that survives `reverse` is one this run never emitted: as text, it is not in the passage.
+    // A marker that survives the restorer was not among the texts sent: as text, it is not in the passage.
     expect(verifyCitation(passages, 'P002', 'según el informe de [[TERM-001]].', p)).toMatchObject({ verified: false, reason: 'not_found' });
   });
 
@@ -67,6 +67,21 @@ describe('verifyCitation', () => {
     expect(verifyCitation(passages, 'P001', 'El proveedor Acme Pharma retuvo el lote 117', p)).toMatchObject({ verified: false, reason: 'not_found' });
     // Quoting the literal text as it is still holds, in clear too.
     expect(verifyCitation(passages, 'P001', 'El proveedor [[TERM-001]] retuvo el lote 117', p)).toEqual({ verified: true, match: { start: 0, end: 44 }, reason: null });
+  });
+
+  it.each([
+    ['in lowercase', '[[term-001]]'],
+    ['with a non-breaking hyphen (U+2011)', '[[TERM‑001]]'],
+    ['with an em dash and mixed case', '[[Term—001]]'],
+  ])('never takes a literal marker %s for the term, and downgrades the claim', (_name, literal) => {
+    const p = createPseudonymizer(['Acme Pharma']);
+    // Compared ignoring case and dashes, each of these would equal the term's marker if left as it is.
+    const passages = citable([`El proveedor ${literal} retuvo el lote 117 en cuarentena.`], p);
+    expect(verifyCitation(passages, 'P001', 'El proveedor Acme Pharma retuvo el lote 117', p)).toMatchObject({ verified: false, reason: 'not_found' });
+    const claim = { id: 'c01', kind: 'gap' as const, severity: 'high' as const, statement: 'El proveedor retuvo el lote.', citations: [{ ref: 'P001', quote: 'El proveedor Acme Pharma retuvo el lote 117' }], ruleRef: null };
+    const v = applyVerification(output({ impact: { status: 'assessed', claims: [claim] } }), passages, [], p, 'es');
+    expect(v.findings[0]).toMatchObject({ support: 'insufficient_evidence', downgraded: true });
+    expect(v.sections.find((s) => s.section === 'impact')!.status).toBe('insufficient_evidence');
   });
 
   it('checks a term cut between chunks against what was sent, and gives no clear offsets across the cut', () => {
