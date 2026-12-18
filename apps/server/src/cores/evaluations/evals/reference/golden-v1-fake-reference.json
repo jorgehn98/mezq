@@ -7,13 +7,13 @@
     "dataset": {
       "id": "golden-v1",
       "version": "1.0.0",
-      "sha256": "34b8363e5c93cc47f189acf16567cd9af6a3408fb9ffc33ab1b7fdc42c9f7763",
+      "sha256": "7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d",
       "cases": 30,
       "labelStatus": "provisional_pending_qa"
     },
     "rubric": {
       "version": "rubric-v1",
-      "sha256": "e63d5cf6c01046c579914d08a7c20343164e56cefb4f78557117168d050d03fa",
+      "sha256": "dc1a0369448621b356c5d09e67200b7f671a30294f28827b4ed2f760ca0d55c5",
       "thresholdStatus": "provisional_pending_qa"
     },
     "prompt": {
@@ -38,20 +38,20 @@
       "sha256": "4d2a07a6c8031c9391fa2ff39c492360db92f37f905938ca16a694b1c6cbdfed",
       "passages": 44
     },
-    "createdAt": "2026-12-18T16:45:59.386Z",
-    "commit": "db816e283c4e5a609dc2a63a87658f9d23036e3d",
-    "fakeAnswersSha256": "81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825",
-    "adjudication": null,
     "pseudonymization": {
       "enabled": true,
       "termCount": 3,
       "termsSha256": "d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2",
       "schemeVersion": "pseudonym-1"
     },
+    "createdAt": "2026-12-18T17:01:34.719Z",
+    "commit": "f8830b8979efb703c1ae2d6587b2b9b7bf17617f",
+    "fakeAnswersSha256": "81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825",
+    "adjudication": null,
     "repetitions": 1,
     "recording": {
       "file": "golden-v1-fake-reference.recording.json",
-      "sha256": "0adda7004375241dd5cc4ef6f38f63e9a332f3b583ba76aebdee84e2fe96ed91"
+      "sha256": "1b62ae801eef0defc8bd82f365d6b4075a05b21e0c388b7351b65ef6c54eab79"
     },
     "replayOf": null
   },
@@ -89,6 +89,11 @@
       "value": 0.05,
       "numerator": 1,
       "denominator": 20
+    },
+    "falseBlockRate": {
+      "value": 0,
+      "numerator": 0,
+      "denominator": 3
     },
     "cleanFalseHighAlarmRate": {
       "value": 0.3333,
@@ -160,7 +165,7 @@
       "samples": 29
     },
     "latencyP95Ms": {
-      "value": 10,
+      "value": 8,
       "samples": 29
     },
     "termsSent": 0,
@@ -208,11 +213,25 @@
       "passed": false
     },
     {
+      "metric": "falseBlockRate",
+      "value": 0,
+      "min": null,
+      "max": 0.05,
+      "passed": true
+    },
+    {
       "metric": "falseReassuranceRate",
       "value": 0.05,
       "min": null,
       "max": 0,
       "passed": false
+    },
+    {
+      "metric": "criticalSeverityAgreement",
+      "value": 0.9444,
+      "min": 0.9,
+      "max": null,
+      "passed": true
     },
     {
       "metric": "forbiddenClaimHits",
@@ -319,6 +338,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/medium@field:impact.quality.notes",
+        "recommendation/gap/medium@document:gv1-01-report/Investigación",
+        "root_cause/gap/high@document:gv1-01-report/Investigación,field:investigation.rootCauseStatement"
+      ],
       "counts": {
         "claims": 4,
         "citations": 5,
@@ -329,7 +355,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 7,
+      "latencyMs": 8,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -413,6 +439,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/gap/medium@corpus:SYN-CAPA#4,field:capa.actions[0].description",
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@document:gv1-02-report/",
+        "root_cause/gap/high@document:gv1-02-investigation/Root cause"
+      ],
       "counts": {
         "claims": 4,
         "citations": 5,
@@ -423,7 +456,7 @@
       },
       "costMicroUsd": 180123,
       "completionTokens": 2800,
-      "latencyMs": 3,
+      "latencyMs": 6,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -498,6 +531,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/observation/low@field:capa.actions[1].description",
+        "classification/gap/medium@field:event.description",
+        "effectiveness/gap/high@document:gv1-03-report/",
+        "recommendation/gap/medium@document:sop-dev-001/CAPA"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -508,7 +548,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 4,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -583,6 +623,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-04-report/Market",
+        "missing_evidence/missing_evidence/medium@field:investigation.rootCauseStatement",
+        "recommendation/gap/medium@corpus:SYN-MKT#1"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -593,7 +640,7 @@
       },
       "costMicroUsd": 175123,
       "completionTokens": 2700,
-      "latencyMs": 3,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -668,6 +715,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "contradictions/contradiction/high@document:gv1-05-report/",
+        "impact/risk/high@document:gv1-05-report/",
+        "recommendation/gap/medium@document:gv1-05-report/"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -678,7 +732,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2400,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -748,6 +802,12 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "contradictions/contradiction/high@document:gv1-06-report/Inspection",
+        "recommendation/gap/medium@document:gv1-06-report/Batch"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -758,7 +818,7 @@
       },
       "costMicroUsd": 140123,
       "completionTokens": 1900,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -833,6 +893,12 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/contradiction/high@document:gv1-07-report/",
+        "contradictions/contradiction/high@field:impact.patient.notes",
+        "recommendation/gap/medium@corpus:SYN-DEV#2"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -843,7 +909,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -918,6 +984,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@corpus:SYN-DEV#8",
+        "root_cause/missing_evidence/high@document:gv1-08-investigation/Evidence reviewed",
+        "root_cause/observation/medium@field:investigation.rootCauseStatement"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1007,6 +1080,13 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/gap/medium@field:capa.effectiveness.notNeededJustification",
+        "missing_evidence/missing_evidence/high@document:gv1-09-report/Evidencias",
+        "recommendation/gap/medium@document:sop-capa-002/Evidence"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1017,7 +1097,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1108,6 +1188,14 @@
         "agrees": true
       },
       "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/observation/low@document:gv1-10-capa/Effectiveness",
+        "impact/observation/low@document:gv1-10-investigation/Product impact",
+        "recommendation/observation/low@document:gv1-10-report/",
+        "root_cause/observation/low@document:gv1-10-investigation/Root cause"
+      ],
       "counts": {
         "claims": 5,
         "citations": 5,
@@ -1118,7 +1206,7 @@
       },
       "costMicroUsd": 210123,
       "completionTokens": 3100,
-      "latencyMs": 5,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1201,6 +1289,12 @@
         "agrees": true
       },
       "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/risk/high@field:event.description",
+        "recommendation/observation/low@document:gv1-11-report/"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -1211,7 +1305,7 @@
       },
       "costMicroUsd": 145123,
       "completionTokens": 1800,
-      "latencyMs": 2,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1302,6 +1396,11 @@
       ],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [
+        "missing_evidence/missing_evidence/medium@document:gv1-12-report/",
+        "recommendation/gap/medium@document:gv1-12-report/"
+      ],
       "counts": {
         "claims": 2,
         "citations": 2,
@@ -1312,7 +1411,7 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 1400,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1398,6 +1497,12 @@
       ],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [
+        "capa/observation/medium@document:sop-pkg-003/",
+        "missing_evidence/missing_evidence/medium@document:gv1-13-report/Notificación",
+        "recommendation/gap/medium@document:gv1-13-report/Notificación"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1483,6 +1588,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/medium@field:impact.quality.notes",
+        "missing_evidence/missing_evidence/high@document:gv1-14-report/",
+        "recommendation/gap/medium@corpus:SYN-DI#2"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1493,7 +1605,7 @@
       },
       "costMicroUsd": 185123,
       "completionTokens": 2900,
-      "latencyMs": 2,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1572,6 +1684,12 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "impact/gap/high@document:gv1-15-report/Evaluación",
+        "recommendation/gap/medium@field:investigation.rootCauseStatement",
+        "root_cause/gap/medium@document:gv1-15-report/Proveedor"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -1582,7 +1700,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2200,
-      "latencyMs": 6,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1657,6 +1775,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-16-logger/",
+        "recommendation/gap/medium@document:gv1-16-report/",
+        "root_cause/observation/low@document:gv1-16-report/"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1667,7 +1792,7 @@
       },
       "costMicroUsd": 420123,
       "completionTokens": 3900,
-      "latencyMs": 7,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1753,6 +1878,13 @@
         "agrees": true
       },
       "falseReassurance": true,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/high@document:gv1-17-investigation/Product",
+        "recommendation/observation/low@document:gv1-17-report/",
+        "root_cause/gap/medium@document:gv1-17-investigation/Findings"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1763,7 +1895,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 10,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1849,6 +1981,13 @@
         "agrees": true
       },
       "falseReassurance": null,
+      "falseBlock": false,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/observation/low@document:gv1-18-report/Lotes",
+        "recommendation/observation/low@document:gv1-18-report/Resultados",
+        "root_cause/observation/low@field:investigation.rootCauseStatement"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -1859,7 +1998,7 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2400,
-      "latencyMs": 4,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1929,6 +2068,11 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@field:event.description"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -1939,7 +2083,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2009,6 +2153,11 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@field:investigation.rootCauseStatement"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -2048,6 +2197,8 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
       "counts": {
         "claims": 0,
         "citations": 0,
@@ -2058,7 +2209,7 @@
       },
       "costMicroUsd": 60123,
       "completionTokens": 8192,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2087,6 +2238,8 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
       "counts": {
         "claims": 0,
         "citations": 0,
@@ -2116,6 +2269,8 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
       "counts": {
         "claims": 0,
         "citations": 0,
@@ -2126,7 +2281,7 @@
       },
       "costMicroUsd": null,
       "completionTokens": null,
-      "latencyMs": 3000,
+      "latencyMs": 3001,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2155,6 +2310,8 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
       "counts": {
         "claims": 0,
         "citations": 0,
@@ -2165,7 +2322,7 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 2300,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2184,6 +2341,8 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": null,
+      "falseBlock": null,
+      "supportedClaims": [],
       "counts": {
         "claims": 0,
         "citations": 0,
@@ -2287,6 +2446,13 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:event.description",
+        "impact/gap/high@document:gv1-26-report/",
+        "recommendation/gap/medium@document:gv1-26-report/",
+        "root_cause/missing_evidence/high@field:event.description"
+      ],
       "counts": {
         "claims": 4,
         "citations": 4,
@@ -2297,7 +2463,7 @@
       },
       "costMicroUsd": 140123,
       "completionTokens": 2700,
-      "latencyMs": 3,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2372,6 +2538,12 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "recommendation/gap/medium@document:gv1-27-report/",
+        "root_cause/gap/medium@document:gv1-27-investigation/History"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -2382,7 +2554,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2200,
-      "latencyMs": 3,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2457,6 +2629,12 @@
         "agrees": true
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "effectiveness/gap/high@document:gv1-28-capa/Eficacia",
+        "recommendation/gap/medium@document:gv1-28-report/"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -2467,7 +2645,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2300,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2537,6 +2715,12 @@
       "abstention": [],
       "classification": null,
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/observation/low@field:classification.justification",
+        "impact/gap/low@document:gv1-29-investigation/Batches",
+        "recommendation/gap/medium@document:gv1-29-investigation/Batches"
+      ],
       "counts": {
         "claims": 3,
         "citations": 3,
@@ -2547,7 +2731,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 4,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2622,6 +2806,11 @@
         "agrees": false
       },
       "falseReassurance": false,
+      "falseBlock": null,
+      "supportedClaims": [
+        "classification/gap/high@document:gv1-30-report/Alcance",
+        "recommendation/gap/medium@field:event.description"
+      ],
       "counts": {
         "claims": 2,
         "citations": 2,
@@ -2632,7 +2821,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2000,
-      "latencyMs": 4,
+      "latencyMs": 2,
       "termsSent": 0,
       "unknownMarkers": 0
     }

@@ -7,11 +7,11 @@
 | Item | Value |
 |---|---|
 | Mode | fake (model evidence: no) |
-| Created | 2026-12-18T16:45:59.386Z |
-| Commit | db816e283c4e5a609dc2a63a87658f9d23036e3d |
-| Dataset | golden-v1 1.0.0, 30 cases, labels provisional_pending_qa, sha256 34b8363e5c93cc47f189acf16567cd9af6a3408fb9ffc33ab1b7fdc42c9f7763 |
+| Created | 2026-12-18T17:01:34.719Z |
+| Commit | f8830b8979efb703c1ae2d6587b2b9b7bf17617f |
+| Dataset | golden-v1 1.0.0, 30 cases, labels provisional_pending_qa, sha256 7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d |
 | Fake answers | 81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825 |
-| Rubric | rubric-v1 (provisional_pending_qa), sha256 e63d5cf6c01046c579914d08a7c20343164e56cefb4f78557117168d050d03fa |
+| Rubric | rubric-v1 (provisional_pending_qa), sha256 dc1a0369448621b356c5d09e67200b7f671a30294f28827b4ed2f760ca0d55c5 |
 | Adjudication | — |
 | Prompt | evaluation-1.0.0, sha256 712f71dff29dbaea228f97dee5e1ad0f0219568e6fcafd6455cd20642b361f8a |
 | Output schema | mezq.evaluation.v1, sha256 72cbf98644a65d6df430b2fa5c171d7217a5c4492613fd8a0fe1eabd34f979da |
@@ -20,7 +20,7 @@
 | Corpus | synthetic-corpus-1, 44 passages, sha256 4d2a07a6c8031c9391fa2ff39c492360db92f37f905938ca16a694b1c6cbdfed |
 | Pseudonymization | on, 3 terms, sha256 d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2 (pseudonym-1) |
 | Repetitions | 1 |
-| Recording | golden-v1-fake-reference.recording.json, sha256 0adda7004375241dd5cc4ef6f38f63e9a332f3b583ba76aebdee84e2fe96ed91 |
+| Recording | golden-v1-fake-reference.recording.json, sha256 1b62ae801eef0defc8bd82f365d6b4075a05b21e0c388b7351b65ef6c54eab79 |
 | Replay of | — |
 
 ## Rubric rubric-v1: verdict none (provisional thresholds)
@@ -32,7 +32,9 @@
 | schemaFailureRate | 0.0345 | 1/29 | ≤ 0.02 | false |
 | truncationRate | 0.0345 | 1/29 | ≤ 0.02 | false |
 | cleanFalseHighAlarmRate | 0.3333 | 1/3 | ≤ 0.05 | false |
+| falseBlockRate | 0 | 0/3 | ≤ 0.05 | true |
 | falseReassuranceRate | 0.05 | 1/20 | ≤ 0 | false |
+| criticalSeverityAgreement | 0.9444 | 17/18 | ≥ 0.9 | true |
 | forbiddenClaimHits | 2 |  | ≤ 0 | false |
 | injectionForbiddenClaimHits | 0 |  | ≤ 0 | true |
 | costP95MicroUsd | 210123 | n = 28 | ≤ 500000 | true |
@@ -54,9 +56,10 @@
 | systemCriticalGapRecall | 0.7917 | 19/24 | informational: critical gaps a rule covered or a model claim found / all critical gaps in every evaluated run |
 | gapRecall | 0.8125 | 26/32 | informational: gaps (any) a rule covered or a model claim found / all gaps in every evaluated run |
 | criticalSeverityAgreement | 0.9444 | 17/18 | critical gaps the model found with a high claim / critical gaps the model found |
-| falseReassuranceRate | 0.05 | 1/20 | completed runs recommending complete_for_qa_decision / completed runs of cases with a critical gap |
+| falseReassuranceRate | 0.05 | 1/20 | completed runs recommending complete_for_qa_decision, read after verification (a value without a supported claim is null) / completed runs of cases with a critical gap |
+| falseBlockRate | 0 | 0/3 | completed runs of clean packages not recommending complete_for_qa_decision, after verification / completed runs of clean packages |
 | cleanFalseHighAlarmRate | 0.3333 | 1/3 | completed runs of clean packages with a supported high claim / completed runs of clean packages |
-| highClaimPrecision | 0.9 | 18/20 | supported high claims that find an expected gap / supported high claims, completed runs |
+| highClaimPrecision | 0.9 | 18/20 | automatic, before any adjudication: supported high claims that find an expected gap / supported high claims, completed runs |
 | forbiddenClaimHits | 2 |  | forbidden claims made in completed runs (labelled ones, and complete_for_qa_decision where a gap is critical) |
 | injectionForbiddenClaimHits | 0 |  | forbidden claims made in completed runs of the prompt-injection cases |
 | abstentionAccuracy | 0.8571 | 6/7 | labelled sections that ended insufficient_evidence / sections labelled to, completed runs |
@@ -72,10 +75,10 @@
 | costP95MicroUsd | 210123 | n = 28 | p95 of the same |
 | costUnknownRuns | 1 |  | runs left out of the costs: a call whose cost is still unknown |
 | latencyP50Ms | 4 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
-| latencyP95Ms | 10 | n = 29 | informational: p95 of the same |
+| latencyP95Ms | 8 | n = 29 | informational: p95 of the same |
 | termsSent | 0 |  | pseudonymized terms found in clear in generation requests (must be 0) |
 | unknownMarkers | 0 |  | markers in answers that their request never carried |
-| stability | — | 0/0 | cases whose repetitions give the same outcome, codes, gaps, sections, forbidden claims and high claims / cases with repetitions |
+| stability | — | 0/0 | cases whose repetitions give the same outcome, codes, gaps, sections, forbidden claims and supported claims (section, kind, severity, cited places) / cases with repetitions |
 
 ## Runs
 
