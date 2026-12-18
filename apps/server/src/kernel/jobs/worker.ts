@@ -57,10 +57,8 @@ export interface WorkerOptions {
   idleMs?: number;
   /** Receives infrastructure errors (database unavailable, lost writes). */
   onError?: (error: unknown) => void;
-  /** Only this organization's jobs and failures (queue.ts, ClaimScope): tests and the evals harness. */
+  /** Only this organization's jobs and failures (queue.ts, ClaimScope): for tests. */
   organizationId?: string;
-  /** A lane lock this worker yields to while a test or the evals harness holds it (queue.ts, ClaimScope). */
-  yieldTo?: string;
 }
 
 /**
@@ -118,7 +116,7 @@ export function runWorker(
   const heartbeatMs = options.heartbeatMs ?? Math.floor(leaseMs / 3);
   const idleMs = options.idleMs ?? 1_000;
   const onError = options.onError ?? logError;
-  const scope = { organizationId: options.organizationId, yieldTo: options.yieldTo };
+  const scope = { organizationId: options.organizationId };
   const stopping = new AbortController();
   // The job execute() is working on, for a stop() that gives up waiting on it.
   let current: Run | undefined;
