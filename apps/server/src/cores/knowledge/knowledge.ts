@@ -66,11 +66,23 @@ export interface Ingested {
   stored: boolean;
 }
 
+/** A corpus source already holds another text: the corpus never replaces one (KNW-D1, CRP-D3). */
+export class CorpusTextExists extends Error {
+  readonly code = 'corpus_text_exists';
+
+  constructor() {
+    super('corpus_text_exists');
+    this.name = 'CorpusTextExists';
+  }
+}
+
 /**
  * Stores a source's extraction and its chunks (KNW-D4) in `scope`. Storing the same text again with
  * the same pipeline version changes nothing (chunk ids are deterministic), so a repeated delivery
- * keeps the vectors already paid for; a different text or version replaces the source whole. A text
- * without words (`requires_ocr`) is stored without chunks.
+ * keeps the vectors already paid for. In an organization a different text or version replaces the
+ * source whole; in the corpus, whose texts releases freeze, it throws CorpusTextExists: another
+ * extraction is another source (a new revision of the version). A text without words
+ * (`requires_ocr`) is stored without chunks.
  */
 export async function ingest<DB>(trx: Transaction<DB>, input: { scope: Scope; source: SourceRef; title: string; extraction: Extraction }): Promise<Ingested> {
   const { scope, source, title, extraction } = input;
@@ -96,6 +108,7 @@ export async function ingest<DB>(trx: Transaction<DB>, input: { scope: Scope; so
       .executeTakeFirstOrThrow();
     return { status: existing.status as Extraction['status'], chunks: Number(n), stored: false };
   }
+  if (existing && scope === 'corpus') throw new CorpusTextExists();
   if (existing) await remove(trx, scope, source);
 
   await db
@@ -266,6 +279,8 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
   if (query === '' || query.length > 1000) throw new TypeError('a query of 1 to 1000 characters');
   const corpus = request.scope === 'corpus';
   const t = tablesOf(request.scope);
+  // The corpus is searched only within the versions a release names (searchActiveRelease, the regression).
+  if (corpus && request.sourceIds === undefined) throw new TypeError('a corpus search names its sources');
   const sourceIds = request.sourceIds === undefined ? null : [...request.sourceIds];
   if (sourceIds?.some((id) => !UUID.test(id))) throw new TypeError('source ids are UUIDs');
 
@@ -361,22 +376,24 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
 }
 
 /**
- * Removes a source's text with its chunks and vectors (the foreign keys cascade), in the caller's
- * transaction: its owner calls it in the one that deletes the source (stage E2 design). Returns
- * whether there was anything to remove.
+ * Removes an organization's source text with its chunks and vectors (the foreign keys cascade), in
+ * the caller's transaction: its owner calls it in the one that deletes the source (stage E2 design).
+ * Returns whether there was anything to remove. The corpus is never removed (KNW-D1): mezq_app has no
+ * delete on it, and this refuses before asking.
  */
 export async function remove<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<boolean> {
   assertSource(source);
+  if (scope === 'corpus') throw new TypeError('the corpus is never removed');
   const deleted = await view(trx).deleteFrom(tablesOf(scope).texts).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
   return Number(deleted.numDeletedRows) > 0;
 }
 
 /** What is stored for a source: its status, the PDF pages without text and how many chunks; undefined if nothing. */
-export async function textOf<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<{ status: Extraction['status']; contentSha256: string; pagesWithoutText: number[]; chunks: number } | undefined> {
+export async function textOf<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<{ status: Extraction['status']; contentSha256: string; pipelineVersion: number; pagesWithoutText: number[]; chunks: number } | undefined> {
   assertSource(source);
   const t = tablesOf(scope);
   const db = view(trx);
-  const text = await db.selectFrom(t.texts).select(['status', 'content_sha256', 'pages_without_text']).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
+  const text = await db.selectFrom(t.texts).select(['status', 'content_sha256', 'pipeline_version', 'pages_without_text']).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
   if (!text) return undefined;
   const { n } = await db
     .selectFrom(t.chunks)
@@ -384,5 +401,5 @@ export async function textOf<DB>(trx: Transaction<DB>, scope: Scope, source: Sou
     .where('source_kind', '=', source.kind)
     .where('source_id', '=', source.id)
     .executeTakeFirstOrThrow();
-  return { status: text.status as Extraction['status'], contentSha256: text.content_sha256, pagesWithoutText: text.pages_without_text, chunks: Number(n) };
+  return { status: text.status as Extraction['status'], contentSha256: text.content_sha256, pipelineVersion: text.pipeline_version, pagesWithoutText: text.pages_without_text, chunks: Number(n) };
 }

@@ -27,15 +27,18 @@ create table corpus.sources (
   check ((publisher, licence) in (('eur-lex', 'eu-decision-2011-833'), ('european-commission', 'cc-by-4.0'), ('ema', 'ema-reuse'), ('ich', 'ich-reuse')))
 );
 
--- A version of a source: one edition in one language, from an official URL (CRP-D3). Its dates say
--- when it applies: a draft never does; a final version from effective_from, until effective_to. The
--- PDF arrives once (awaiting_file → scanning) and goes through the pipeline of documents (DOC-D3,
--- DOC-D8, DOC-D9): scan, structural check, extraction with the source's anchor profile, indexing.
+-- A version of a source: one edition in one language, from an official URL (CRP-D3), and a revision
+-- number: the same edition extracted again (a new pipeline) is a new revision, never a replaced
+-- text. Its dates say when it applies: a draft never does; a final version from effective_from,
+-- until effective_to. The PDF arrives once (awaiting_file → receiving, held by one upload at a time
+-- → scanning) and goes through the pipeline of documents (DOC-D3, DOC-D8, DOC-D9): scan, structural
+-- check, extraction with the source's anchor profile, indexing.
 create table corpus.source_versions (
   id uuid primary key,
   source_id uuid not null references corpus.sources (id),
   edition text not null check (char_length(edition) between 1 and 120),
   language text not null check (language in ('en', 'es')),
+  revision integer not null default 1 check (revision >= 1),
   url text not null check (char_length(url) <= 2048
     and url ~ '^https://(eur-lex\.europa\.eu|health\.ec\.europa\.eu|ec\.europa\.eu|commission\.europa\.eu|www\.ema\.europa\.eu|database\.ich\.org|www\.ich\.org)/'),
   draft boolean not null default false,
@@ -45,13 +48,16 @@ create table corpus.source_versions (
   size_bytes bigint check (size_bytes between 1 and 52428800),
   sha256 text check (sha256 ~ '^[0-9a-f]{64}$'),
   state text not null default 'awaiting_file' check (state in (
-    'awaiting_file', 'scanning', 'rejected', 'extracting', 'requires_ocr', 'indexing', 'indexed', 'failed'
+    'awaiting_file', 'receiving', 'scanning', 'rejected', 'extracting', 'requires_ocr', 'indexing', 'indexed', 'failed'
   )),
   rejection_code text check (rejection_code ~ '^[a-z][a-z0-9_]*$'),
   rejection_detail text check (rejection_detail ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$'),
   failure_code text check (failure_code ~ '^[a-z][a-z0-9_]*$'),
   failed_stage text check (failed_stage in ('scan', 'extract', 'index')),
   retries integer not null default 0 check (retries >= 0),
+  -- The one upload receiving the PDF, and since when (CRP-D3); a stale one may be taken over.
+  receive_token uuid,
+  receiving_since timestamptz(3),
   active_job_id uuid,
   promoted_at timestamptz(3),
   -- The canonical text knowledge stored, and how it came out (KNW-D2), once extracted.
@@ -61,10 +67,13 @@ create table corpus.source_versions (
   created_by uuid not null,
   created_at timestamptz(3) not null default now(),
   updated_at timestamptz(3) not null default now(),
-  unique (source_id, edition, language),
+  unique (source_id, edition, language, revision),
+  -- For the release items' foreign key: an item's version belongs to the item's source.
+  unique (id, source_id),
   check (draft or effective_from is not null),
   check (effective_to is null or (effective_from is not null and effective_to > effective_from)),
-  check ((state = 'awaiting_file') = (sha256 is null)),
+  check ((state in ('awaiting_file', 'receiving')) = (sha256 is null)),
+  check ((state = 'receiving') = (receive_token is not null and receiving_since is not null)),
   check ((sha256 is null) = (file_name is null) and (sha256 is null) = (size_bytes is null)),
   check ((state = 'rejected') = (rejection_code is not null)),
   check ((state = 'failed') = (failure_code is not null and failed_stage is not null)),
@@ -86,6 +95,7 @@ begin
     or new.source_id is distinct from old.source_id
     or new.edition is distinct from old.edition
     or new.language is distinct from old.language
+    or new.revision is distinct from old.revision
     or new.url is distinct from old.url
     or new.created_by is distinct from old.created_by
     or (old.sha256 is not null and (new.sha256 is distinct from old.sha256
@@ -108,6 +118,8 @@ create trigger source_versions_immutable before update on corpus.source_versions
 -- when another is activated. At most one is active.
 create table corpus.releases (
   id uuid primary key,
+  -- The transaction that created it: the only one that may add its items (set by a trigger).
+  created_txid bigint not null default txid_current(),
   number integer not null unique check (number >= 1),
   as_of date not null,
   origin text not null check (origin in ('operator', 'date_change')),
@@ -131,12 +143,13 @@ create unique index releases_one_active on corpus.releases ((true)) where status
 
 create table corpus.release_items (
   release_id uuid not null references corpus.releases (id),
-  source_version_id uuid not null references corpus.source_versions (id),
+  source_version_id uuid not null,
   source_id uuid not null references corpus.sources (id),
   state text not null check (state in ('current', 'draft', 'adopted_future', 'superseded')),
   primary key (release_id, source_version_id),
   -- One version per source and state: an evaluation never has to choose between two current texts.
-  unique (release_id, source_id, state)
+  unique (release_id, source_id, state),
+  foreign key (source_version_id, source_id) references corpus.source_versions (id, source_id)
 );
 
 -- What a release is never changes (CRP-D4): its items are never updated or removed, and of the
@@ -151,6 +164,7 @@ begin
   end if;
   if tg_op = 'DELETE'
     or new.id is distinct from old.id
+    or new.created_txid is distinct from old.created_txid
     or new.number is distinct from old.number
     or new.as_of is distinct from old.as_of
     or new.origin is distinct from old.origin
@@ -171,6 +185,39 @@ $$;
 revoke all on function corpus.keep_release_immutable() from public;
 create trigger releases_immutable before update or delete on corpus.releases
   for each row execute function corpus.keep_release_immutable();
+
+-- A release's items are written with it, once (CRP-D4): its creating transaction stamps it, and an item
+-- is accepted only into a draft release created by the transaction inserting it. Its manifest, made
+-- in that same transaction, is then exactly its items. Also binding on the table's owner.
+create function corpus.stamp_release() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  new.created_txid := txid_current();
+  return new;
+end
+$$;
+revoke all on function corpus.stamp_release() from public;
+create trigger releases_stamp before insert on corpus.releases
+  for each row execute function corpus.stamp_release();
+
+create function corpus.admit_release_item() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if not exists (
+    select from corpus.releases r where r.id = new.release_id and r.status = 'draft' and r.created_txid = txid_current()
+  ) then
+    raise exception 'a corpus release takes its items only when it is created' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+revoke all on function corpus.admit_release_item() from public;
+create trigger release_items_admit before insert on corpus.release_items
+  for each row execute function corpus.admit_release_item();
 create trigger release_items_immutable before update or delete on corpus.release_items
   for each row execute function corpus.keep_release_immutable();
 
@@ -229,7 +276,7 @@ create policy regression_runs_platform on corpus.regression_runs to mezq_app
 -- Nothing is deleted: a source or version no release needs is left alone; a release is history.
 grant select, insert on corpus.sources to mezq_app;
 grant select, insert on corpus.source_versions to mezq_app;
-grant update (draft, effective_from, effective_to, file_name, size_bytes, sha256, state, rejection_code, rejection_detail,
+grant update (draft, effective_from, effective_to, receive_token, receiving_since, file_name, size_bytes, sha256, state, rejection_code, rejection_detail,
   failure_code, failed_stage, retries, active_job_id, promoted_at, content_sha256, chunks, pages_without_text, updated_at)
   on corpus.source_versions to mezq_app;
 grant select, insert on corpus.releases to mezq_app;

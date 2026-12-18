@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   MAX_CORPUS_FILE_BYTES,
   type ActivationBlocker,
+  type CorpusAlert,
   type CorpusAnchorProfile,
   type CorpusLanguage,
-  type CorpusOverview,
   type CorpusSourceView,
   type CorpusVersionState,
   type CorpusVersionView,
@@ -12,12 +12,14 @@ import {
   type CreateVersionRequest,
   type Licence,
   type Publisher,
+  type ReadyVersion,
   type RegressionRunView,
   type RegulatoryState,
   type ReleaseDetail,
   type ReleaseItemView,
   type ReleaseSummary,
 } from '@mezq/contracts/corpus';
+import type { Page } from '@mezq/contracts/orgs';
 import { sql, type Kysely, type Selectable, type Transaction, type UpdateObject } from 'kysely';
 import type pg from 'pg';
 import { now } from '../../kernel/clock.ts';
@@ -34,10 +36,23 @@ import { withPlatform } from '../../kernel/tenant.ts';
 import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../ai/index.ts';
 import { record, type AuditActor } from '../audit/index.ts';
 import type { RequestContext } from '../identity/index.ts';
-import { ExtractionError, extractText, ingest, missingEmbeddings, pendingEmbeddings, PIPELINE_VERSION, search, storeEmbeddings, textOf, type AnchorProfile, type Extraction, type SearchHit } from '../knowledge/index.ts';
+import {
+  CorpusTextExists,
+  ExtractionError,
+  extractText,
+  ingest,
+  missingEmbeddings,
+  pendingEmbeddings,
+  search,
+  storeEmbeddings,
+  textOf,
+  type AnchorProfile,
+  type Extraction,
+  type SearchHit,
+} from '../knowledge/index.ts';
 import { actions } from './actions.ts';
 import { hasAnchor, regressionSha256, TOP_K, V1_REGRESSION, type RegressionQuery } from './regression.ts';
-import { dayOf, manifestOf, nextChange, stateOn, type ManifestItem, type VersionDates } from './rules.ts';
+import { dayOf, manifestOf, nextChange, startOfDay, stateOn, type Manifest, type ManifestItem, type VersionDates } from './rules.ts';
 
 /** A version's PDF until scanned clean (CRP-D3); nothing ever reads or serves it from here. */
 export const QUARANTINE_BUCKET = 'corpus-quarantine';
@@ -54,6 +69,13 @@ export const INDEX_JOB = 'corpus.index';
 /** Checks, on the day a frozen state stops holding, whether the active release is outdated (CRP-D5). */
 export const DATE_CHECK_JOB = 'corpus.date_check';
 
+/** Longest receipt of a PDF; a reservation older than RECEIVE_STALE_MS may be taken over (CRP-D3). */
+export const RECEIVE_TIMEOUT_MS = 5 * 60_000;
+export const RECEIVE_STALE_MS = 15 * 60_000;
+/** When a date check failed for good, the next one is due this much later (CRP-D5). */
+export const DATE_CHECK_RETRY_MS = 60 * 60_000;
+const MAX_PAGE = 100;
+
 export interface CorpusOptions {
   /** The mezq_app pool. */
   pool: pg.Pool;
@@ -65,7 +87,7 @@ export interface CorpusOptions {
   extraction?: (bytes: Uint8Array, profile: AnchorProfile, signal: AbortSignal) => Promise<Extraction>;
   /** For tests: another query set than V1's. */
   regression?: readonly RegressionQuery[];
-  /** For tests: the UTC day it is. */
+  /** For tests: the Brussels day it is. */
   today?: () => string;
   scanAttempts?: number;
 }
@@ -81,6 +103,14 @@ type ReleaseRow = Selectable<Releases> & { as_of_day: string };
 const SYSTEM: AuditActor = { userId: null, name: null, email: null, role: 'system' };
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const datesOf = (v: VersionRow): VersionDates => ({ draft: v.draft, effectiveFrom: v.from_day, effectiveTo: v.to_day });
+const ref = (versionId: string) => ({ kind: SOURCE_KIND, id: versionId });
+
+/**
+ * The one lock of the corpus' releases (CRP-D5): building one, activating one, correcting a date and
+ * the date check take it before they read anything, so none of them decides on a state another is
+ * changing.
+ */
+const lockReleases = (trx: Trx) => sql`select pg_advisory_xact_lock(hashtextextended('corpus.releases', 0))`.execute(trx);
 
 /** The job that redoes a failed stage, and the state it starts from. */
 const RETRY: Partial<Record<string, { state: CorpusVersionState; kind: string }>> = {
@@ -88,8 +118,8 @@ const RETRY: Partial<Record<string, { state: CorpusVersionState; kind: string }>
   extract: { state: 'extracting', kind: EXTRACT_JOB },
   index: { state: 'indexing', kind: INDEX_JOB },
 };
-/** Failures a retry cannot fix: a changed copy, clamd's limit, a PDF the extraction refuses (as DOC-D3, DOC-D9). */
-const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded', 'extraction_limits']);
+/** Failures a retry cannot fix: a changed copy, clamd's limit, a PDF the extraction refuses (as DOC-D3, DOC-D9), a text already there. */
+const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded', 'extraction_limits', 'corpus_text_exists']);
 const isFinal = (code: string | null) => code !== null && (FINAL_FAILURES.has(code) || /^pdf_/.test(code));
 const retryable = (v: Pick<VersionRow, 'state' | 'failed_stage' | 'failure_code'>) =>
   v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failure_code);
@@ -110,8 +140,8 @@ function indexFailure(error: AiError): JobError {
 }
 
 /** Versions whose text is in knowledge: the ones a release may include (CRP-D4). */
-const HAS_TEXT: readonly CorpusVersionState[] = ['indexing', 'indexed'];
-const hasText = (v: VersionRow) => v.content_sha256 !== null && v.state !== 'requires_ocr' && v.state !== 'rejected' && (HAS_TEXT.includes(v.state as CorpusVersionState) || (v.state === 'failed' && v.failed_stage === 'index'));
+const hasText = (v: VersionRow) =>
+  v.content_sha256 !== null && (v.state === 'indexing' || v.state === 'indexed' || (v.state === 'failed' && v.failed_stage === 'index'));
 
 function versionView(v: VersionRow, today: string): CorpusVersionView {
   return {
@@ -119,6 +149,7 @@ function versionView(v: VersionRow, today: string): CorpusVersionView {
     sourceId: v.source_id,
     edition: v.edition,
     language: v.language as CorpusLanguage,
+    revision: v.revision,
     url: v.url,
     draft: v.draft,
     effectiveFrom: v.from_day,
@@ -138,7 +169,7 @@ function versionView(v: VersionRow, today: string): CorpusVersionView {
   };
 }
 
-function releaseSummary(r: ReleaseRow, items: number): ReleaseSummary {
+function releaseSummary(r: ReleaseRow, items: number, outdated: boolean): ReleaseSummary {
   return {
     id: r.id,
     number: r.number,
@@ -150,6 +181,7 @@ function releaseSummary(r: ReleaseRow, items: number): ReleaseSummary {
     createdAt: r.created_at.toISOString(),
     activatedAt: iso(r.activated_at),
     retiredAt: iso(r.retired_at),
+    outdated,
   };
 }
 
@@ -217,8 +249,10 @@ export async function searchActiveRelease<DB>(
   };
 }
 
+type Item = Omit<ReleaseItemView, 'stateToday'> & { dates: VersionDates };
+
 /** A release's items with their source and version, in the release's order (source code, version id). */
-async function itemsOf(db: Kysely<CorpusDB>, releaseId: string): Promise<(Omit<ReleaseItemView, 'stateToday'> & { dates: VersionDates })[]> {
+async function itemsOf(db: Kysely<CorpusDB>, releaseId: string): Promise<Item[]> {
   const rows = await db
     .selectFrom('release_items as i')
     .innerJoin('source_versions as v', 'v.id', 'i.source_version_id')
@@ -255,6 +289,53 @@ async function itemsOf(db: Kysely<CorpusDB>, releaseId: string): Promise<(Omit<R
   }));
 }
 
+/** The items of a release whose frozen state no longer is what their dates give on `day` (CRP-D5). */
+const drifted = (items: readonly Item[], day: string) => items.filter((i) => stateOn(i.dates, day) !== i.state);
+
+/** Why the versions cannot make one release: missing, without text, two in one state of a source, or extracted by different pipelines. */
+type PlanRefusal = 'not_found' | 'not_ready' | 'duplicate_state' | 'mixed_pipeline';
+
+/**
+ * The release `versionIds` would make on `day` (CRP-D4): each version's state, and the manifest with
+ * what knowledge holds of its text (hash, pipeline version and chunks, read from the corpus' tables,
+ * never assumed), or why there can be none.
+ */
+async function planRelease(trx: Trx, versionIds: readonly string[], day: string) {
+  const rows = await versions(trx).where('id', 'in', [...versionIds]).execute();
+  if (rows.length !== new Set(versionIds).size) return 'not_found' as PlanRefusal;
+  if (!rows.every(hasText)) return 'not_ready' as PlanRefusal;
+  const sources = await trx.selectFrom('sources').selectAll().where('id', 'in', [...new Set(rows.map((r) => r.source_id))]).execute();
+  const items: ManifestItem[] = [];
+  for (const v of rows) {
+    const text = await textOf(trx, 'corpus', ref(v.id));
+    if (!text) return 'not_ready' as PlanRefusal;
+    const s = sources.find((x) => x.id === v.source_id) as SourceRow;
+    items.push({
+      source: { code: s.code, title: s.title, publisher: s.publisher, licence: s.licence, attribution: s.attribution, anchorProfile: s.anchor_profile },
+      version: {
+        id: v.id,
+        edition: v.edition,
+        language: v.language,
+        revision: v.revision,
+        url: v.url,
+        ...datesOf(v),
+        sha256: v.sha256 as string,
+        contentSha256: text.contentSha256,
+        pipelineVersion: text.pipelineVersion,
+        chunks: text.chunks,
+      },
+      state: stateOn(datesOf(v), day),
+    });
+  }
+  if (new Set(items.map((i) => `${i.source.code}:${i.state}`)).size !== items.length) return 'duplicate_state' as PlanRefusal;
+  const pipelines = new Set(items.map((i) => i.version.pipelineVersion));
+  // One pipeline per release: chunks of two pipelines anchor and cut differently (KNW-D4).
+  if (pipelines.size !== 1) return 'mixed_pipeline' as PlanRefusal;
+  const pipelineVersion = [...pipelines][0] as number;
+  const { manifest, sha256 } = manifestOf({ asOf: day, embeddingProfile: EMBEDDING_PROFILE, pipelineVersion, items });
+  return { manifest, sha256, pipelineVersion, sourceOf: new Map(rows.map((v) => [v.id, v.source_id])) };
+}
+
 export type Corpus = ReturnType<typeof createCorpus>;
 
 /*
@@ -276,7 +357,7 @@ export function createCorpus(options: CorpusOptions) {
     ctx: RequestContext | null,
     actor: AuditActor,
     action: (typeof actions)[keyof typeof actions],
-    object: { type: string; id: string },
+    object: { type: string; id: string | null },
     values: { old?: Values; new?: Values } = {},
     reason?: string,
   ) =>
@@ -315,6 +396,16 @@ export function createCorpus(options: CorpusOptions) {
       const failed = await transition(trx, versionId, from, { state: 'failed', failure_code: code, failed_stage: stage }, jobId);
       if (failed) await audit(trx, null, SYSTEM, actions.versionFailed, { type: 'corpus_version', id: versionId }, { old: { state: from }, new: { state: 'failed', stage, code } });
     });
+
+  /**
+   * Removes the quarantine of a version that no longer needs it, rejected or promoted, as documents'
+   * reconciliation does (DOC-D3): a Storage failure propagates, so the failure handler that calls it
+   * is postponed and tried again until no settled version keeps quarantined bytes.
+   */
+  async function cleanUpIfDone(versionId: string): Promise<void> {
+    const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
+    if (version && (version.promoted_at !== null || version.state === 'rejected')) await store.delete(QUARANTINE_BUCKET, versionId);
+  }
 
   /** The version this job may work on (it still owns it), or undefined. */
   const owned = (versionId: string, jobId: string) => platform(null, (trx) => versions(trx).where('id', '=', versionId).where('active_job_id', '=', jobId).executeTakeFirst());
@@ -396,7 +487,8 @@ export function createCorpus(options: CorpusOptions) {
   /**
    * The extraction job: the clean PDF, verified by its hash, is extracted by knowledge with the
    * source's anchor profile (KNW-D2, KNW-D3), and, in one transaction with the version's next state,
-   * its text and chunks are stored in the corpus' tables and the index job queued.
+   * its text and chunks are stored in the corpus' tables and the index job queued. A version whose
+   * text is already there with another content fails for good: the corpus never replaces a text.
    */
   async function runExtract(versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await owned(versionId, jobId);
@@ -429,21 +521,25 @@ export function createCorpus(options: CorpusOptions) {
       throw new JobError('extraction_unavailable', true);
     }
 
-    await platform(null, async (trx) => {
-      // Still this job's, locked until the text and the state commit together.
-      const current = await trx.selectFrom('source_versions').select(['state', 'active_job_id', 'retries']).where('id', '=', versionId).forUpdate().executeTakeFirst();
-      if (current?.state !== 'extracting' || current.active_job_id !== jobId) return;
-      const ref = { kind: SOURCE_KIND, id: versionId };
-      const stored = await ingest(trx, { scope: 'corpus', source: ref, title: source.title, extraction });
-      const text = await textOf(trx, 'corpus', ref);
-      const next: CorpusVersionState = extraction.status === 'requires_ocr' ? 'requires_ocr' : 'indexing';
-      await transition(trx, versionId, 'extracting', { state: next, content_sha256: text?.contentSha256 ?? null, chunks: stored.chunks, pages_without_text: extraction.pagesWithoutText.length }, jobId);
-      if (next === 'indexing') await startJob(trx, versionId, INDEX_JOB, current.retries);
-      await audit(trx, null, SYSTEM, actions.versionExtracted, { type: 'corpus_version', id: versionId }, {
-        old: { state: 'extracting' },
-        new: { state: next, text: extraction.status, chunks: stored.chunks, pages_without_text: extraction.pagesWithoutText.length, content_sha256: text?.contentSha256 ?? null },
+    try {
+      await platform(null, async (trx) => {
+        // Still this job's, locked until the text and the state commit together.
+        const current = await trx.selectFrom('source_versions').select(['state', 'active_job_id', 'retries']).where('id', '=', versionId).forUpdate().executeTakeFirst();
+        if (current?.state !== 'extracting' || current.active_job_id !== jobId) return;
+        const stored = await ingest(trx, { scope: 'corpus', source: ref(versionId), title: source.title, extraction });
+        const text = await textOf(trx, 'corpus', ref(versionId));
+        const next: CorpusVersionState = extraction.status === 'requires_ocr' ? 'requires_ocr' : 'indexing';
+        await transition(trx, versionId, 'extracting', { state: next, content_sha256: text?.contentSha256 ?? null, chunks: stored.chunks, pages_without_text: extraction.pagesWithoutText.length }, jobId);
+        if (next === 'indexing') await startJob(trx, versionId, INDEX_JOB, current.retries);
+        await audit(trx, null, SYSTEM, actions.versionExtracted, { type: 'corpus_version', id: versionId }, {
+          old: { state: 'extracting' },
+          new: { state: next, text: extraction.status, chunks: stored.chunks, pages_without_text: extraction.pagesWithoutText.length, content_sha256: text?.contentSha256 ?? null },
+        });
       });
-    });
+    } catch (error) {
+      if (error instanceof CorpusTextExists) return failVersion(versionId, 'extracting', 'extract', error.code, jobId);
+      throw error;
+    }
   }
 
   /**
@@ -454,9 +550,8 @@ export function createCorpus(options: CorpusOptions) {
   async function runIndex(versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await owned(versionId, jobId);
     if (version?.state !== 'indexing') return;
-    const ref = { kind: SOURCE_KIND, id: versionId };
     for (;;) {
-      const pending = await platform(null, (trx) => pendingEmbeddings(trx, { scope: 'corpus', source: ref, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
+      const pending = await platform(null, (trx) => pendingEmbeddings(trx, { scope: 'corpus', source: ref(versionId), profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
       if (pending.length === 0) break;
       if (!options.ai) throw new JobError('indexing_unavailable', false);
       signal.throwIfAborted();
@@ -475,57 +570,29 @@ export function createCorpus(options: CorpusOptions) {
     });
   }
 
-  const kind = (run: (versionId: string, jobId: string, signal: AbortSignal) => Promise<void>, stage: string, from: readonly CorpusVersionState[]): JobKind => ({
+  const kind = (run: (versionId: string, jobId: string, signal: AbortSignal) => Promise<void>, stage: string, from: CorpusVersionState): JobKind => ({
     async run(job, signal) {
       if (job.subjectId) await run(job.subjectId, job.id, signal);
     },
     // Attempts spent, a definitive failure or a last lease that expired: the version shows it (only
-    // for the job that still owns it), and «Retry» starts the stage again.
+    // for the job that still owns it), «Retry» starts the stage again, and a quarantine left behind
+    // by a settled version goes.
     async onFailure(job) {
       if (!job.subjectId) return;
-      for (const state of from) await failVersion(job.subjectId, state, stage, job.code, job.id);
+      await failVersion(job.subjectId, from, stage, job.code, job.id);
+      await cleanUpIfDone(job.subjectId);
     },
   });
 
   // ----- Releases -----
 
-  /** The items a release of these versions would have on `day`, or why it cannot be built. */
-  async function itemsFor(trx: Trx, versionIds: readonly string[], day: string) {
-    const rows = await versions(trx).where('id', 'in', [...versionIds]).execute();
-    if (rows.length !== new Set(versionIds).size) return 'not_found' as const;
-    if (!rows.every(hasText)) return 'not_ready' as const;
-    const sources = await trx.selectFrom('sources').selectAll().where('id', 'in', [...new Set(rows.map((r) => r.source_id))]).execute();
-    const items: ManifestItem[] = rows.map((v) => {
-      const s = sources.find((x) => x.id === v.source_id) as SourceRow;
-      return {
-        source: { code: s.code, title: s.title, publisher: s.publisher, licence: s.licence, attribution: s.attribution, anchorProfile: s.anchor_profile },
-        version: {
-          id: v.id,
-          edition: v.edition,
-          language: v.language,
-          url: v.url,
-          ...datesOf(v),
-          sha256: v.sha256 as string,
-          contentSha256: v.content_sha256 as string,
-          chunks: v.chunks as number,
-        },
-        state: stateOn(datesOf(v), day),
-      };
-    });
-    const seen = new Set(items.map((i) => `${i.source.code}:${i.state}`));
-    if (seen.size !== items.length) return 'duplicate_state' as const;
-    return { items, sourceOf: new Map(rows.map((v) => [v.id, v.source_id])) };
-  }
-
   /** Creates a draft release of `versionIds` in their states on `day` (CRP-D4), audited; the caller's scope writes. */
   async function createRelease(trx: Trx, input: { versionIds: readonly string[]; day: string; origin: 'operator' | 'date_change'; actor: AuditActor; ctx: RequestContext | null }) {
-    const built = await itemsFor(trx, input.versionIds, input.day);
-    if (typeof built === 'string') return built;
-    const { manifest, sha256 } = manifestOf({ asOf: input.day, embeddingProfile: EMBEDDING_PROFILE, pipelineVersion: PIPELINE_VERSION, items: built.items });
-    // One release at a time takes the next number.
-    await sql`select pg_advisory_xact_lock(hashtextextended('corpus.releases', 0))`.execute(trx);
+    await lockReleases(trx);
+    const plan = await planRelease(trx, input.versionIds, input.day);
+    if (typeof plan === 'string') return plan;
     if (input.origin === 'date_change') {
-      const same = await trx.selectFrom('releases').select('id').where('manifest_sha256', '=', sha256).where('status', '=', 'draft').executeTakeFirst();
+      const same = await trx.selectFrom('releases').select('id').where('manifest_sha256', '=', plan.sha256).where('status', '=', 'draft').executeTakeFirst();
       if (same) return { id: same.id, created: false };
     }
     const { n } = await trx.selectFrom('releases').select((eb) => eb.fn.max('number').as('n')).executeTakeFirstOrThrow();
@@ -533,34 +600,34 @@ export function createCorpus(options: CorpusOptions) {
     const number = (n ?? 0) + 1;
     await trx
       .insertInto('releases')
-      .values({ id, number, as_of: input.day, origin: input.origin, embedding_profile: EMBEDDING_PROFILE, pipeline_version: PIPELINE_VERSION, manifest: JSON.stringify(manifest), manifest_sha256: sha256, created_by: input.actor.userId })
+      .values({ id, number, as_of: input.day, origin: input.origin, embedding_profile: EMBEDDING_PROFILE, pipeline_version: plan.pipelineVersion, manifest: JSON.stringify(plan.manifest), manifest_sha256: plan.sha256, created_by: input.actor.userId })
       .execute();
+    // In the transaction that created it, the only one its items' trigger admits (CRP-D4).
     await trx
       .insertInto('release_items')
-      .values(built.items.map((i) => ({ release_id: id, source_version_id: i.version.id, source_id: built.sourceOf.get(i.version.id) as string, state: i.state })))
+      .values(plan.manifest.items.map((i) => ({ release_id: id, source_version_id: i.version.id, source_id: plan.sourceOf.get(i.version.id) as string, state: i.state })))
       .execute();
     await audit(trx, input.ctx, input.actor, actions.releaseCreated, { type: 'corpus_release', id }, {
-      new: { number, as_of: input.day, origin: input.origin, items: built.items.length, manifest_sha256: sha256 },
+      new: { number, as_of: input.day, origin: input.origin, items: plan.manifest.items.length, manifest_sha256: plan.sha256, pipeline_version: plan.pipelineVersion },
     });
     return { id, created: true };
   }
 
-  /** The items of a release whose frozen state no longer is what their dates give on `day` (CRP-D5). */
-  const drifted = (items: Awaited<ReturnType<typeof itemsOf>>, day: string) => items.filter((i) => stateOn(i.dates, day) !== i.state);
-
-  /** Queues the date check of the active release for the next day one of its states changes, if any. */
+  /** Queues the date check of the active release for the start (in Brussels) of the next day one of its states changes, if any. */
   async function scheduleDateCheck(trx: Trx, releaseId: string, from: string): Promise<void> {
     const next = nextChange((await itemsOf(trx, releaseId)).map((i) => i.dates), from);
-    if (next) await enqueue(trx, { kind: DATE_CHECK_JOB, idempotencyKey: `${DATE_CHECK_JOB}:${releaseId}:${next}`, subjectId: releaseId, runAfter: new Date(`${next}T00:00:00Z`) });
+    if (next) await enqueue(trx, { kind: DATE_CHECK_JOB, idempotencyKey: `${DATE_CHECK_JOB}:${releaseId}:${next}`, subjectId: releaseId, runAfter: startOfDay(next) });
   }
 
   /**
    * When the active release's frozen states no longer hold today (a date passed or was corrected),
    * nothing in it changes: a warning goes to the platform stream and a draft release of the same
    * versions in today's states is made, once, for the operator to check and activate (CRP-D5). Two
-   * versions of a source in the same state today make no release; the warning says so.
+   * versions of a source in the same state today make no release; the warning says so. Takes the
+   * releases' lock before reading.
    */
   async function checkActiveRelease(trx: Trx, actor: AuditActor, ctx: RequestContext | null): Promise<void> {
+    await lockReleases(trx);
     const active = await trx.selectFrom('releases').select('id').where('status', '=', 'active').executeTakeFirst();
     if (!active) return;
     const day = today();
@@ -569,7 +636,7 @@ export function createCorpus(options: CorpusOptions) {
     if (stale.length > 0) {
       const made = await createRelease(trx, { versionIds: items.map((i) => i.versionId), day, origin: 'date_change', actor: SYSTEM, ctx });
       const created = typeof made === 'object' && made.created;
-      // The warning is recorded once per draft it produced (or per conflict and day).
+      // The warning is recorded once per draft it produced (or per conflict and check).
       if (typeof made === 'string' || created) {
         await audit(trx, ctx, actor, actions.releaseOutdated, { type: 'corpus_release', id: active.id }, {
           new: { day, outdated: stale.length, draft_release_id: typeof made === 'object' ? made.id : null, conflict: typeof made === 'string' ? made : null },
@@ -579,21 +646,32 @@ export function createCorpus(options: CorpusOptions) {
     await scheduleDateCheck(trx, active.id, day);
   }
 
+  /** Whether knowledge still holds, for every item, the text its manifest froze: hash, pipeline and chunks (CRP-D4). */
+  async function textsHold(trx: Trx, release: ReleaseRow): Promise<boolean> {
+    for (const item of (release.manifest as unknown as Manifest).items) {
+      const text = await textOf(trx, 'corpus', ref(item.version.id));
+      if (!text || text.contentSha256 !== item.version.contentSha256 || text.pipelineVersion !== item.version.pipelineVersion || text.chunks !== item.version.chunks) return false;
+    }
+    return true;
+  }
+
   async function releaseDetailOf(trx: Trx, release: ReleaseRow): Promise<ReleaseDetail> {
     const day = today();
     const items = await itemsOf(trx, release.id);
     const missing = await missingEmbeddings(trx, { scope: 'corpus', kind: SOURCE_KIND, sourceIds: items.map((i) => i.versionId), profile: release.embedding_profile });
     const run = await trx.selectFrom('regression_runs').selectAll().where('release_id', '=', release.id).orderBy('ran_at', 'desc').orderBy('id').executeTakeFirst();
     const lastRegression = run ? regressionView(run, items) : null;
+    const outdated = drifted(items, day).length > 0;
     const blockers: ActivationBlocker[] = [];
     if (release.status === 'draft') {
       if (!lastRegression?.current) blockers.push('regression_missing');
       else if (!lastRegression.passed) blockers.push('regression_failed');
       if (missing > 0) blockers.push('embeddings_missing');
-      if (drifted(items, day).length > 0) blockers.push('states_outdated');
+      if (outdated) blockers.push('states_outdated');
+      if (!(await textsHold(trx, release))) blockers.push('texts_changed');
     }
     return {
-      ...releaseSummary(release, items.length),
+      ...releaseSummary(release, items.length, release.status === 'active' && outdated),
       embeddingProfile: release.embedding_profile,
       pipelineVersion: release.pipeline_version,
       itemsDetail: items.map(({ dates, ...i }) => ({ ...i, stateToday: stateOn(dates, day) })),
@@ -617,6 +695,8 @@ export function createCorpus(options: CorpusOptions) {
     };
   }
 
+  const pageLimit = (limit: number | undefined) => (limit === undefined ? 50 : Number.isInteger(limit) && limit >= 1 && limit <= MAX_PAGE ? limit : undefined);
+
   return {
     // ----- Commands of the operator (ORG-D8), on the platform stream -----
 
@@ -638,41 +718,45 @@ export function createCorpus(options: CorpusOptions) {
       });
     },
 
-    /** A new version of a source, waiting for its PDF (CRP-D3); one per edition and language. */
+    /**
+     * A new version of a source, waiting for its PDF (CRP-D3); one per edition, language and revision.
+     * `newRevision` makes the same edition and language again as its next revision (a new extraction),
+     * since a version's text is never replaced.
+     */
     async createVersion(actor: Actor, sourceId: string, input: CreateVersionRequest, ctx: RequestContext): Promise<{ id: string } | 'not_found' | 'version_exists'> {
       return platform(actor.userId, async (trx) => {
         const source = await trx.selectFrom('sources').select('id').where('id', '=', sourceId).executeTakeFirst();
         if (!source) return 'not_found';
+        // New versions of one source are numbered one after another.
+        await sql`select pg_advisory_xact_lock(hashtextextended(${`corpus.versions:${sourceId}`}, 0))`.execute(trx);
+        const { last } = await trx
+          .selectFrom('source_versions')
+          .select((eb) => eb.fn.max('revision').as('last'))
+          .where('source_id', '=', sourceId)
+          .where('edition', '=', input.edition)
+          .where('language', '=', input.language)
+          .executeTakeFirstOrThrow();
+        if (last !== null && !input.newRevision) return 'version_exists';
+        const revision = (last ?? 0) + 1;
         const id = randomUUID();
-        const inserted = await trx
+        const dates = { draft: input.draft, effective_from: input.draft ? null : input.effectiveFrom, effective_to: input.draft ? null : input.effectiveTo };
+        await trx
           .insertInto('source_versions')
-          .values({
-            id,
-            source_id: sourceId,
-            edition: input.edition,
-            language: input.language,
-            url: input.url,
-            draft: input.draft,
-            effective_from: input.draft ? null : input.effectiveFrom,
-            effective_to: input.draft ? null : input.effectiveTo,
-            created_by: actor.userId,
-          })
-          .onConflict((oc) => oc.columns(['source_id', 'edition', 'language']).doNothing())
-          .returning('id')
-          .executeTakeFirst();
-        if (!inserted) return 'version_exists';
+          .values({ id, source_id: sourceId, edition: input.edition, language: input.language, revision, url: input.url, ...dates, created_by: actor.userId })
+          .execute();
         await audit(trx, ctx, actor, actions.versionCreated, { type: 'corpus_version', id }, {
-          new: { source_id: sourceId, edition: input.edition, language: input.language, url: input.url, draft: input.draft, effective_from: input.draft ? null : input.effectiveFrom, effective_to: input.draft ? null : input.effectiveTo },
+          new: { source_id: sourceId, edition: input.edition, language: input.language, revision, url: input.url, ...dates },
         });
         return { id };
       });
     },
 
     /**
-     * The version's PDF, once (CRP-D3): counted (at most 50 MiB), hashed and sniffed as it arrives,
-     * then stored in quarantine and the scan queued, in the transaction that holds the version, so a
-     * second upload finds it no longer waiting (`conflict`). The operator downloads it from the
-     * official URL; the server never fetches anything.
+     * The version's PDF, once (CRP-D3). A short transaction reserves it for this upload, one upload of
+     * the corpus at a time (`uploads_busy`); the version is not locked while its bytes stream into
+     * quarantine, counted (at most 50 MiB), hashed and sniffed. A second upload of it is `conflict`;
+     * one that died is taken over after RECEIVE_STALE_MS. The operator downloads the PDF from its
+     * official page; the server never fetches anything.
      */
     async receiveFile(
       actor: Actor,
@@ -680,44 +764,82 @@ export function createCorpus(options: CorpusOptions) {
       fileName: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'storage_unavailable'> {
+    ): Promise<'done' | 'not_found' | 'conflict' | 'uploads_busy' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'storage_unavailable'> {
       if (!body) return 'upload_interrupted';
-      const hash = createHash('sha256');
-      const parts: Uint8Array[] = [];
-      let size = 0;
-      const reader = body.getReader();
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (size > MAX_CORPUS_FILE_BYTES) return 'file_too_large';
-          hash.update(value);
-          parts.push(value);
-        }
-      } catch {
-        return 'upload_interrupted';
-      } finally {
-        await reader.cancel().catch(() => undefined);
-      }
-      const bytes = Buffer.concat(parts);
-      if (bytes.length === 0 || sniff(bytes.subarray(0, Math.min(SNIFF_BYTES, bytes.length))) !== 'pdf') return 'unsupported_format';
-      const sha256 = hash.digest('hex');
-      return platform(actor.userId, async (trx) => {
-        const version = await trx.selectFrom('source_versions').select(['state', 'source_id']).where('id', '=', versionId).forUpdate().executeTakeFirst();
-        if (!version) return 'not_found';
-        if (version.state !== 'awaiting_file') return 'conflict';
-        try {
-          await store.put(QUARANTINE_BUCKET, versionId, bytes, { size: bytes.length, signal: AbortSignal.timeout(5 * 60_000) });
-        } catch (error) {
-          if (error instanceof StorageError) return 'storage_unavailable';
-          return 'upload_interrupted';
-        }
-        await transition(trx, versionId, 'awaiting_file', { state: 'scanning', file_name: fileName, size_bytes: bytes.length, sha256 });
-        await startJob(trx, versionId, SCAN_JOB, 0);
-        await audit(trx, ctx, actor, actions.versionUploaded, { type: 'corpus_version', id: versionId }, { new: { file_name: fileName, size_bytes: bytes.length, sha256 } });
-        return 'done';
+      const token = randomUUID();
+      const stale = sql<boolean>`receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond'`;
+      const reserved = await platform(actor.userId, async (trx) => {
+        await sql`select pg_advisory_xact_lock(hashtextextended('corpus.uploads', 0))`.execute(trx);
+        const version = await trx.selectFrom('source_versions').select(['state', stale.as('stale')]).where('id', '=', versionId).forUpdate().executeTakeFirst();
+        if (!version) return 'not_found' as const;
+        if (version.state !== 'awaiting_file' && !(version.state === 'receiving' && version.stale)) return 'conflict' as const;
+        const busy = await trx.selectFrom('source_versions').select('id').where('state', '=', 'receiving').where('id', '<>', versionId).where(sql<boolean>`not ${stale}`).executeTakeFirst();
+        if (busy) return 'uploads_busy' as const;
+        await trx.updateTable('source_versions').set({ state: 'receiving', receive_token: token, receiving_since: sql<Date>`now()`, updated_at: sql<Date>`now()` }).where('id', '=', versionId).execute();
+        return 'reserved' as const;
       });
+      if (reserved !== 'reserved') {
+        await body.cancel().catch(() => undefined);
+        return reserved;
+      }
+
+      const hash = createHash('sha256');
+      const head: Uint8Array[] = [];
+      let headBytes = 0;
+      let size = 0;
+      let refusal: 'file_too_large' | 'unsupported_format' | undefined;
+      const refuse = (code: NonNullable<typeof refusal>) => {
+        refusal = code;
+        throw new Error(code);
+      };
+      const isPdf = () => sniff(Buffer.concat(head).subarray(0, SNIFF_BYTES)) === 'pdf';
+      const intake = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          size += chunk.length;
+          if (size > MAX_CORPUS_FILE_BYTES) refuse('file_too_large');
+          if (headBytes < SNIFF_BYTES) {
+            head.push(chunk);
+            headBytes += chunk.length;
+            if (headBytes >= SNIFF_BYTES && !isPdf()) refuse('unsupported_format');
+          }
+          hash.update(chunk);
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (size === 0 || (headBytes < SNIFF_BYTES && !isPdf())) refuse('unsupported_format');
+        },
+      });
+      let failure: string | undefined;
+      try {
+        await store.put(QUARANTINE_BUCKET, versionId, body.pipeThrough(intake), { signal: AbortSignal.timeout(RECEIVE_TIMEOUT_MS) });
+      } catch (error) {
+        failure = refusal ?? (error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
+      }
+      if (failure) {
+        // The reservation goes back, if still this upload's, and nothing stays in quarantine.
+        await platform(actor.userId, (trx) =>
+          trx.updateTable('source_versions').set({ state: 'awaiting_file', receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` }).where('id', '=', versionId).where('receive_token', '=', token).execute(),
+        );
+        await store.delete(QUARANTINE_BUCKET, versionId).catch(() => undefined);
+        return failure as 'file_too_large';
+      }
+      const sha256 = hash.digest('hex');
+      const arrived = await platform(actor.userId, async (trx) => {
+        const moved = await trx
+          .updateTable('source_versions')
+          .set({ state: 'scanning', file_name: fileName, size_bytes: size, sha256, receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` })
+          .where('id', '=', versionId)
+          .where('state', '=', 'receiving')
+          .where('receive_token', '=', token)
+          .returning('id')
+          .executeTakeFirst();
+        if (!moved) return false;
+        await startJob(trx, versionId, SCAN_JOB, 0);
+        await audit(trx, ctx, actor, actions.versionUploaded, { type: 'corpus_version', id: versionId }, { new: { file_name: fileName, size_bytes: size, sha256 } });
+        return true;
+      });
+      // Taken over meanwhile: these bytes are not the version's.
+      return arrived ? 'done' : 'conflict';
     },
 
     /** «Retry»: queues the failed stage again for a version a retry can help, audited. */
@@ -740,10 +862,12 @@ export function createCorpus(options: CorpusOptions) {
 
     /**
      * Corrects when a version applies, with a reason (CRP-D5). Releases keep the states they froze: if
-     * the active one no longer holds today, the warning and a new draft release follow at once.
+     * the active one no longer holds today, the warning and a new draft release follow at once. Takes
+     * the releases' lock before reading anything.
      */
     async changeDates(actor: Actor, versionId: string, dates: VersionDates, reason: string, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
       return platform(actor.userId, async (trx) => {
+        await lockReleases(trx);
         const version = await versions(trx).where('id', '=', versionId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found';
         const next = dates.draft ? { draft: true, effectiveFrom: null, effectiveTo: null } : dates;
@@ -770,7 +894,7 @@ export function createCorpus(options: CorpusOptions) {
     },
 
     /** A draft release of these versions in their states on `asOf` (today by default), audited (CRP-D4). */
-    async buildRelease(actor: Actor, input: { versionIds: readonly string[]; asOf?: string }, ctx: RequestContext): Promise<{ id: string } | 'not_found' | 'not_ready' | 'duplicate_state'> {
+    async buildRelease(actor: Actor, input: { versionIds: readonly string[]; asOf?: string }, ctx: RequestContext): Promise<{ id: string } | PlanRefusal> {
       return platform(actor.userId, async (trx) => {
         const made = await createRelease(trx, { versionIds: input.versionIds, day: input.asOf ?? today(), origin: 'operator', actor, ctx });
         return typeof made === 'string' ? made : { id: made.id };
@@ -778,16 +902,24 @@ export function createCorpus(options: CorpusOptions) {
     },
 
     /**
-     * Runs the retrieval regression on a release (CRP-D6): every query of its sources is embedded in one
-     * call (platform budget) and searched in the release's texts; each must find its anchor within the
-     * first TOP_K hits, and every source of the release needs a query. The run is recorded, passed or not.
+     * Runs the retrieval regression on a release (CRP-D6), only once every chunk of its versions has
+     * its vector: a run without them would not measure what evaluations search. Every query of its
+     * sources is embedded in one call (platform budget) and searched in each version that must answer
+     * it: every current or adopted version of its source on its own (another version of the source does
+     * not count), or, for a source with only drafts or superseded versions, those together. Its anchor
+     * must come within the first TOP_K hits, and every source of the release needs a query. The run is
+     * recorded, passed or not.
      */
-    async runRegression(actor: Actor, releaseId: string, ctx: RequestContext): Promise<RegressionRunView | 'not_found' | 'regression_unavailable'> {
+    async runRegression(actor: Actor, releaseId: string, ctx: RequestContext): Promise<RegressionRunView | 'not_found' | 'regression_unavailable' | 'embeddings_missing'> {
       const found = await platform(actor.userId, async (trx) => {
         const release = await releases(trx).where('id', '=', releaseId).executeTakeFirst();
-        return release && { release, items: await itemsOf(trx, releaseId) };
+        if (!release) return undefined;
+        const items = await itemsOf(trx, releaseId);
+        const missing = await missingEmbeddings(trx, { scope: 'corpus', kind: SOURCE_KIND, sourceIds: items.map((i) => i.versionId), profile: release.embedding_profile });
+        return { release, items, missing };
       });
       if (!found) return 'not_found';
+      if (found.missing > 0) return 'embeddings_missing';
       const codes = new Set(found.items.map((i) => i.sourceCode));
       const asked = queries.filter((q) => codes.has(q.source));
       if (!options.ai) return 'regression_unavailable';
@@ -801,13 +933,17 @@ export function createCorpus(options: CorpusOptions) {
         }
       }
       return platform(actor.userId, async (trx) => {
-        const versionIds = found.items.map((i) => i.versionId);
-        const codeOf = new Map(found.items.map((i) => [i.versionId, i.sourceCode]));
         const results: RegressionRunView['results'] = [];
         for (const [index, q] of asked.entries()) {
-          const hits = await search(trx, { scope: 'corpus', query: q.query, vector: { profile: found.release.embedding_profile, values: vectors[index] as number[] }, sourceIds: versionIds, limit: TOP_K });
-          const at = hits.findIndex((h) => codeOf.get(h.sourceId) === q.source && hasAnchor(h, q.anchor));
-          results.push({ source: q.source, query: q.query, anchor: q.anchor, rank: at < 0 ? null : at + 1 });
+          const ofSource = found.items.filter((i) => i.sourceCode === q.source);
+          const answering = ofSource.filter((i) => i.state === 'current' || i.state === 'adopted_future');
+          const targets = answering.length > 0 ? answering.map((i) => [i]) : [ofSource];
+          for (const group of targets) {
+            const hits = await search(trx, { scope: 'corpus', query: q.query, vector: { profile: found.release.embedding_profile, values: vectors[index] as number[] }, sourceIds: group.map((i) => i.versionId), limit: TOP_K });
+            const at = hits.findIndex((h) => hasAnchor(h, q.anchor));
+            const item = (group.find((i) => i.versionId === hits[at]?.sourceId) ?? group[0]) as Item;
+            results.push({ source: q.source, versionId: item.versionId, state: item.state, query: q.query, anchor: q.anchor, rank: at < 0 ? null : at + 1 });
+          }
         }
         const covered = [...codes].every((code) => asked.some((q) => q.source === code));
         const passed = covered && results.every((r) => r.rank !== null);
@@ -823,13 +959,14 @@ export function createCorpus(options: CorpusOptions) {
 
     /**
      * Activates a draft release, with a reason, on the platform stream (CRP-D6): only once the query
-     * set in force passed on it, every chunk of its versions has its vector, and its frozen states
-     * still hold today. The active one is retired in the same transaction; the release is then the one
-     * every evaluation searches, and the next date check is queued.
+     * set in force passed on it, every chunk of its versions has its vector, knowledge still holds the
+     * texts its manifest froze, and its frozen states still hold today. The active one is retired in
+     * the same transaction; the release is then the one every evaluation searches, and the next date
+     * check is queued. Takes the releases' lock before reading anything.
      */
     async activateRelease(actor: Actor, releaseId: string, reason: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_draft' | ActivationBlocker> {
       return platform(actor.userId, async (trx) => {
-        await sql`select pg_advisory_xact_lock(hashtextextended('corpus.releases', 0))`.execute(trx);
+        await lockReleases(trx);
         const release = await releases(trx).where('id', '=', releaseId).forUpdate().executeTakeFirst();
         if (!release) return 'not_found';
         if (release.status !== 'draft') return 'not_draft';
@@ -862,16 +999,21 @@ export function createCorpus(options: CorpusOptions) {
 
     // ----- Reads of the console -----
 
-    /** Every source with its versions (newest first), and every release (newest first): a few dozen of each. */
-    async overview(actorUserId: string): Promise<CorpusOverview> {
+    /** Sources by code, each with its versions (newest first), a page at a time with the total. */
+    async listSources(actorUserId: string, page: { cursor?: string; limit?: number } = {}): Promise<Page<CorpusSourceView> | 'invalid'> {
+      const limit = pageLimit(page.limit);
+      if (!limit) return 'invalid';
       return platform(actorUserId, async (trx) => {
         const day = today();
-        const sources = await trx.selectFrom('sources').selectAll().orderBy('code').execute();
-        const rows = await versions(trx).orderBy('created_at', 'desc').orderBy('id').execute();
-        const all = await releases(trx).orderBy('number', 'desc').execute();
-        const counts = await trx.selectFrom('release_items').select(['release_id', (eb) => eb.fn.countAll<string>().as('n')]).groupBy('release_id').execute();
+        const { total } = await trx.selectFrom('sources').select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+        let query = trx.selectFrom('sources').selectAll().orderBy('code').limit(limit + 1);
+        if (page.cursor !== undefined) query = query.where('code', '>', page.cursor);
+        const rows = await query.execute();
+        const shown = rows.slice(0, limit);
+        const ids = shown.map((s) => s.id);
+        const all = ids.length === 0 ? [] : await versions(trx).where('source_id', 'in', ids).orderBy('created_at', 'desc').orderBy('id').execute();
         return {
-          sources: sources.map(
+          items: shown.map(
             (s): CorpusSourceView => ({
               id: s.id,
               code: s.code,
@@ -881,11 +1023,71 @@ export function createCorpus(options: CorpusOptions) {
               attribution: s.attribution,
               anchorProfile: s.anchor_profile as CorpusAnchorProfile,
               createdAt: s.created_at.toISOString(),
-              versions: rows.filter((v) => v.source_id === s.id).map((v) => versionView(v, day)),
+              versions: all.filter((v) => v.source_id === s.id).map((v) => versionView(v, day)),
             }),
           ),
-          releases: all.map((r) => releaseSummary(r, Number(counts.find((c) => c.release_id === r.id)?.n ?? 0))),
+          total: Number(total),
+          nextCursor: rows.length > limit ? (shown.at(-1)?.code ?? null) : null,
         };
+      });
+    },
+
+    /** Releases newest first, a page at a time with the total; the active one says whether it is outdated. */
+    async listReleases(actorUserId: string, page: { cursor?: string; limit?: number } = {}): Promise<Page<ReleaseSummary> | 'invalid'> {
+      const limit = pageLimit(page.limit);
+      const after = page.cursor === undefined ? undefined : /^\d{1,9}$/.test(page.cursor) ? Number(page.cursor) : NaN;
+      if (!limit || Number.isNaN(after)) return 'invalid';
+      return platform(actorUserId, async (trx) => {
+        const day = today();
+        const { total } = await trx.selectFrom('releases').select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+        let query = releases(trx).orderBy('number', 'desc').limit(limit + 1);
+        if (after !== undefined) query = query.where('number', '<', after);
+        const rows = await query.execute();
+        const shown = rows.slice(0, limit);
+        const ids = shown.map((r) => r.id);
+        const counts = ids.length === 0 ? [] : await trx.selectFrom('release_items').select(['release_id', (eb) => eb.fn.countAll<string>().as('n')]).where('release_id', 'in', ids).groupBy('release_id').execute();
+        const items: ReleaseSummary[] = [];
+        for (const r of shown) {
+          const outdated = r.status === 'active' && drifted(await itemsOf(trx, r.id), day).length > 0;
+          items.push(releaseSummary(r, Number(counts.find((c) => c.release_id === r.id)?.n ?? 0), outdated));
+        }
+        return { items, total: Number(total), nextCursor: rows.length > limit ? String(shown.at(-1)?.number) : null };
+      });
+    },
+
+    /** Every version a release may include (it has its text), for the console's picker. */
+    async readyVersions(actorUserId: string): Promise<ReadyVersion[]> {
+      return platform(actorUserId, async (trx) => {
+        const day = today();
+        const rows = await versions(trx).where('content_sha256', 'is not', null).execute();
+        const sources = await trx.selectFrom('sources').select(['id', 'code', 'title']).execute();
+        return rows
+          .filter(hasText)
+          .map((v) => {
+            const s = sources.find((x) => x.id === v.source_id);
+            return { id: v.id, sourceCode: s?.code ?? '', sourceTitle: s?.title ?? '', edition: v.edition, revision: v.revision, stateToday: stateOn(datesOf(v), day) };
+          })
+          .sort((a, b) => (a.sourceCode === b.sourceCode ? b.revision - a.revision : a.sourceCode < b.sourceCode ? -1 : 1));
+      });
+    },
+
+    /**
+     * What the operator must look at now (CRP-D5): the active release when its frozen states no longer
+     * hold today, with the draft release made in today's states, or the conflict that kept one from
+     * being made. Computed from the corpus, never from the audit trail the console cannot read.
+     */
+    async alerts(actorUserId: string): Promise<CorpusAlert[]> {
+      return platform(actorUserId, async (trx) => {
+        const active = await trx.selectFrom('releases').select(['id', 'number']).where('status', '=', 'active').executeTakeFirst();
+        if (!active) return [];
+        const day = today();
+        const items = await itemsOf(trx, active.id);
+        const stale = drifted(items, day);
+        if (stale.length === 0) return [];
+        const plan = await planRelease(trx, items.map((i) => i.versionId), day);
+        const conflict = plan === 'duplicate_state' || plan === 'mixed_pipeline' ? plan : null;
+        const draft = typeof plan === 'object' ? await trx.selectFrom('releases').select('id').where('manifest_sha256', '=', plan.sha256).where('status', '=', 'draft').executeTakeFirst() : undefined;
+        return [{ kind: 'outdated', releaseId: active.id, number: active.number, items: stale.length, draftReleaseId: draft?.id ?? null, conflict }];
       });
     },
 
@@ -901,21 +1103,22 @@ export function createCorpus(options: CorpusOptions) {
 
     jobKinds(): Record<string, JobKind> {
       return {
-        [SCAN_JOB]: {
-          ...kind(runScan, 'scan', ['scanning']),
-          async onFailure(job) {
-            // The quarantine stays for «Retry» (as DOC-D3).
-            if (job.subjectId) await failVersion(job.subjectId, 'scanning', 'scan', job.code, job.id);
-          },
-        },
-        [EXTRACT_JOB]: kind(runExtract, 'extract', ['extracting']),
-        [INDEX_JOB]: kind(runIndex, 'index', ['indexing']),
+        [SCAN_JOB]: kind(runScan, 'scan', 'scanning'),
+        [EXTRACT_JOB]: kind(runExtract, 'extract', 'extracting'),
+        [INDEX_JOB]: kind(runIndex, 'index', 'indexing'),
         [DATE_CHECK_JOB]: {
           async run() {
             await platform(null, (trx) => checkActiveRelease(trx, SYSTEM, null));
           },
-          // A check that keeps failing: the next activation, date correction or console read shows the drift anyway.
-          async onFailure() {},
+          // A check that failed for good is never taken as done: the failure is recorded on the platform
+          // stream and another check is due later; the console shows the drift meanwhile (CRP-D5).
+          async onFailure(job) {
+            await platform(null, async (trx) => {
+              const due = new Date(Date.now() + DATE_CHECK_RETRY_MS);
+              await enqueue(trx, { kind: DATE_CHECK_JOB, idempotencyKey: `${DATE_CHECK_JOB}:${job.subjectId ?? 'none'}:after:${job.id}`, subjectId: job.subjectId, runAfter: due });
+              await audit(trx, null, SYSTEM, actions.dateCheckFailed, { type: 'corpus_release', id: job.subjectId }, { new: { job_id: job.id, code: job.code, next_check_at: due.toISOString() } });
+            });
+          },
         },
       };
     },

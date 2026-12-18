@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { CorpusOverview } from '@mezq/contracts/corpus';
+import type { CorpusReleases, CorpusSources } from '@mezq/contracts/corpus';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { PLATFORM_TEST_BUDGET } from '../cores/ai/testing/db.ts';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { guidelinePdf } from '../cores/corpus/testing.ts';
 import { pdf } from '../kernel/testing/uploads.ts';
@@ -31,16 +32,17 @@ const version = { edition: 'EU Step 5', language: 'en', url: 'https://www.ema.eu
 describe('the corpus console', () => {
   it('lets only an operator in', async () => {
     const someone = await enrolledUser(h);
-    expect(await someone.browser.call('GET', '/api/ops/corpus')).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+    expect(await someone.browser.call('GET', '/api/ops/corpus/sources')).toMatchObject({ status: 403, body: { error: 'forbidden' } });
     expect(await someone.browser.call('POST', '/api/ops/corpus/sources', source(`q9-${randomUUID().slice(0, 8)}`))).toMatchObject({ status: 403 });
-    expect((await browser(h.app).call('GET', '/api/ops/corpus')).status).toBe(401);
+    expect((await browser(h.app).call('GET', '/api/ops/corpus/sources')).status).toBe(401);
   });
 
   it('shows the platform’s AI budget and changes it with a reason, on the platform stream (AI-D4)', async () => {
     const op = await operator(h);
-    expect((await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '500' })).status).toBe(400);
-    expect(await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '500', reason: 'Carga del corpus de V1' }, { 'x-real-ip': IP })).toMatchObject({ status: 200, body: { status: 'done' } });
-    expect((await op.browser.call('GET', '/api/ops/corpus/ai-budget')).body?.limitMicroUsd).toBe(500_000_000);
+    // The value every database test raises the platform's budget to, so no test races this one (PLATFORM_TEST_BUDGET).
+    expect((await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '1000' })).status).toBe(400);
+    expect(await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '1000', reason: 'Carga del corpus de V1' }, { 'x-real-ip': IP })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect((await op.browser.call('GET', '/api/ops/corpus/ai-budget')).body?.limitMicroUsd).toBe(PLATFORM_TEST_BUDGET);
     expect((await platformEventsAbout(op.id)).filter((e) => e.action === 'ai.budget.changed').map((e) => [e.object_id, e.reason, e.actor_role, e.ip])).toEqual([['platform', 'Carga del corpus de V1', 'operator', IP]]);
   });
 
@@ -72,12 +74,23 @@ describe('the corpus console', () => {
     expect([res.status, await res.json()]).toEqual([200, { status: 'done' }]);
     expect(await (await put(op.browser, path, pdf())).json()).toEqual({ error: 'conflict' });
 
-    const overview = (await op.browser.call('GET', '/api/ops/corpus')).body as CorpusOverview;
-    expect(overview.sources.find((s) => s.id === sourceId)).toMatchObject({
+    // The first page holds this run's source: codes sort, and this one starts with «q9-».
+    const listed = await op.browser.call('GET', `/api/ops/corpus/sources?limit=100&cursor=${code.slice(0, -1)}`);
+    expect((listed.body as CorpusSources).items.find((s) => s.id === sourceId)).toMatchObject({
       code,
       licence: 'ich-reuse',
       versions: [{ id: versionId, state: 'scanning', fileName: 'ICH Q9 (R1).pdf', sizeBytes: bytes.length, stateToday: 'current', effectiveFrom: '2023-07-26' }],
     });
+    // The console's lists come a page at a time, with a total and a cursor.
+    const first = (await op.browser.call('GET', '/api/ops/corpus/sources?limit=1')).body as CorpusSources;
+    expect(first.items).toHaveLength(1);
+    expect(first.total).toBeGreaterThanOrEqual(1);
+    expect((await op.browser.call('GET', '/api/ops/corpus/sources?limit=101')).status).toBe(400);
+    expect((await op.browser.call('GET', '/api/ops/corpus/releases?cursor=no')).status).toBe(400);
+    const releases = (await op.browser.call('GET', '/api/ops/corpus/releases?limit=5')).body as CorpusReleases;
+    expect([Array.isArray(releases.items), typeof releases.total]).toEqual([true, 'number']);
+    expect(Array.isArray((await op.browser.call('GET', '/api/ops/corpus/alerts')).body?.items)).toBe(true);
+    expect(Array.isArray((await op.browser.call('GET', '/api/ops/corpus/ready-versions')).body?.items)).toBe(true);
     // Not yet extracted: no release of it.
     expect(await op.browser.call('POST', '/api/ops/corpus/releases', { versionIds: [versionId] })).toMatchObject({ status: 409, body: { error: 'not_ready' } });
     expect((await op.browser.call('GET', `/api/ops/corpus/releases/${randomUUID()}`)).status).toBe(404);

@@ -9,7 +9,7 @@ import { withPlatform, withTenant, withUser } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { openZip } from '../../kernel/files.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
-import { DIMENSIONS, ingest, missingEmbeddings, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
+import { CorpusTextExists, DIMENSIONS, ingest, missingEmbeddings, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
 
 /** As the isolated task runs it, here in the test's own process. */
 const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile) => extractWith(bytes, format, profile, (b) => openZip(b, DOCX_ZIP_LIMITS));
@@ -215,8 +215,23 @@ describe('the corpus', () => {
     await expect(inOrg(org, async (trx) => ingest(trx, { scope: 'corpus', source: { kind: 'corpus_version', id: randomUUID() }, title: 'x', extraction: await txt('Article 1') }))).rejects.toThrow();
     const chunkId = (await admin.query<{ id: string }>('select id from knowledge.corpus_chunks where source_id = $1', [src.id])).rows[0]?.id as string;
     await expect(inOrg(org, (trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'other-profile', vectors: [{ chunkId, values: unit(1) }] }))).rejects.toThrow();
-    expect(await inOrg(org, (trx) => remove(trx, 'corpus', src))).toBe(false);
-    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1 });
+    await expect(inOrg(org, (trx) => remove(trx, 'corpus', src))).rejects.toThrow('never removed');
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1, pipelineVersion: 2 });
+  });
+
+  it('never replaces nor removes a text: a release froze it (CRP-D3)', async () => {
+    const src = await inCorpus('Article 51\n\nThe qualified person certifies each batch.', 901);
+    // The same delivery again changes nothing; another text for the same source is refused.
+    expect(await inPlatform(async (trx) => ingest(trx, { scope: 'corpus', source: src, title: 'Directive', extraction: await txt('Article 51\n\nThe qualified person certifies each batch.') }))).toMatchObject({ stored: false });
+    await expect(inPlatform(async (trx) => ingest(trx, { scope: 'corpus', source: src, title: 'Directive', extraction: await txt('Article 51\n\nAnother text.') }))).rejects.toBeInstanceOf(CorpusTextExists);
+    await expect(inPlatform((trx) => remove(trx, 'corpus', src))).rejects.toThrow('never removed');
+    // Not even with SQL of its own: the platform's scope has no delete on the corpus.
+    await expect(inPlatform((trx) => sql`delete from knowledge.corpus_texts where source_id = ${src.id}`.execute(trx))).rejects.toThrow(/permission denied/);
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ chunks: 1 });
+  });
+
+  it('is searched only within named sources', async () => {
+    await expect(inOrg(randomUUID(), (trx) => search(trx, { scope: 'corpus', query: 'qualified person' }))).rejects.toThrow('names its sources');
   });
 
   it('counts the chunks still without a vector', async () => {
@@ -283,7 +298,8 @@ describe('the platform’s scope', () => {
     // A user's own scope (before choosing an organization) is no platform scope.
     expect(await write((fn) => withUser(db, operator, fn))).toBe('refused');
     // It still reads the corpus, as every scope does.
-    expect((await withUser(db, operator, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice' }))).length).toBeGreaterThan(0);
+    const written = (await admin.query<{ id: string }>("select source_id as id from knowledge.corpus_texts where title = 'Directive' limit 50")).rows.map((r) => r.id);
+    expect((await withUser(db, operator, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice', sourceIds: written }))).length).toBeGreaterThan(0);
   });
 });
 

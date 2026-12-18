@@ -5,7 +5,7 @@ import { createAi } from './gateway.ts';
 import { PROFILES } from './profiles.ts';
 import type { Pseudonymizer } from './pseudonymize.ts';
 import type { fakeOpenRouter } from './testing/fake-openrouter.ts';
-import { aiPools, budget, callsOf, fakeAi } from './testing/db.ts';
+import { aiPools, budget, callsOf, fakeAi, platformBudget } from './testing/db.ts';
 
 // The AI gateway against the fake OpenRouter and the local Postgres (decision 0006, AI-D2..D5).
 
@@ -521,7 +521,7 @@ describe('budget (AI-D4)', () => {
 
   it('keeps the platform budget apart from every organization', async () => {
     const { ai } = gateway();
-    await budget(pools.owner, null, GENEROUS);
+    await platformBudget(pools.owner);
     const result = await ai.embed(embedOf(null));
     expect((await callsOf(pools.owner, null)).map((r) => r.id)).toContain(result.callId);
   });

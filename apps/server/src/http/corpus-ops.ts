@@ -3,11 +3,15 @@ import {
   buildReleaseRequest,
   changeDatesRequest,
   corpusFileName,
+  corpusPageQuery,
   createSourceRequest,
   createVersionRequest,
   MAX_CORPUS_FILE_BYTES,
+  type CorpusAlert,
   type CorpusErrorCode,
-  type CorpusOverview,
+  type CorpusReleases,
+  type CorpusSources,
+  type ReadyVersion,
   type RegressionRunView,
   type ReleaseDetail,
 } from '@mezq/contracts/corpus';
@@ -21,6 +25,7 @@ import type { Actor, Corpus } from '../cores/corpus/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import { readBody } from './auth.ts';
 import { requireOperator } from './auth-ops.ts';
+import { readQuery } from './ops.ts';
 import type { SessionEnv } from './session.ts';
 
 /**
@@ -47,6 +52,9 @@ const STATUS: Record<string, ContentfulStatusCode> = {
   regression_failed: 409,
   embeddings_missing: 409,
   states_outdated: 409,
+  texts_changed: 409,
+  mixed_pipeline: 409,
+  uploads_busy: 429,
   unsupported_format: 415,
   file_too_large: 413,
   upload_interrupted: 400,
@@ -75,7 +83,21 @@ export function corpusRoutes(identity: Identity, corpus: Corpus, budget?: Platfo
     return UUID.test(id) ? id : undefined;
   };
 
-  ops.get('/', async (c) => c.json<CorpusOverview>(await corpus.overview(actorOf(c).userId)));
+  ops.get('/sources', async (c) => {
+    const query = readQuery(c, corpusPageQuery);
+    const page = query && (await corpus.listSources(actorOf(c).userId, query));
+    return page && page !== 'invalid' ? c.json<CorpusSources>(page) : fail(c, 'invalid_request', 400);
+  });
+
+  ops.get('/releases', async (c) => {
+    const query = readQuery(c, corpusPageQuery);
+    const page = query && (await corpus.listReleases(actorOf(c).userId, query));
+    return page && page !== 'invalid' ? c.json<CorpusReleases>(page) : fail(c, 'invalid_request', 400);
+  });
+
+  ops.get('/ready-versions', async (c) => c.json<{ items: ReadyVersion[] }>({ items: await corpus.readyVersions(actorOf(c).userId) }));
+
+  ops.get('/alerts', async (c) => c.json<{ items: CorpusAlert[] }>({ items: await corpus.alerts(actorOf(c).userId) }));
 
   ops.post('/sources', small, async (c) => {
     const body = await readBody(c, createSourceRequest);

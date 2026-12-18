@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { manifestOf, nextChange, stateOn, type ManifestItem } from './rules.ts';
+import { dayOf, manifestOf, nextChange, startOfDay, stateOn, type ManifestItem } from './rules.ts';
 
 const final = (effectiveFrom: string, effectiveTo: string | null = null) => ({ draft: false, effectiveFrom, effectiveTo });
 
@@ -16,6 +16,19 @@ describe('stateOn', () => {
   });
 });
 
+describe('the days of the corpus', () => {
+  it('are Brussels days, in winter and in summer (CET/CEST)', () => {
+    expect(dayOf(new Date('2026-12-31T22:59:59Z'))).toBe('2026-12-31');
+    expect(dayOf(new Date('2026-12-31T23:00:00Z'))).toBe('2027-01-01');
+    expect(dayOf(new Date('2026-06-30T21:59:59Z'))).toBe('2026-06-30');
+    expect(dayOf(new Date('2026-06-30T22:00:00Z'))).toBe('2026-07-01');
+    expect(startOfDay('2028-12-24').toISOString()).toBe('2028-12-23T23:00:00.000Z');
+    expect(startOfDay('2026-07-01').toISOString()).toBe('2026-06-30T22:00:00.000Z');
+    // The day summer time starts at 02:00, midnight is still CET.
+    expect(startOfDay('2027-03-28').toISOString()).toBe('2027-03-27T23:00:00.000Z');
+  });
+});
+
 describe('nextChange', () => {
   it('is the nearest start or end after the day, drafts aside', () => {
     const versions = [final('2005-01-01', '2028-12-24'), final('2028-12-24'), final('2027-03-01'), { draft: true, effectiveFrom: '2026-12-20', effectiveTo: null }];
@@ -28,7 +41,7 @@ describe('nextChange', () => {
 describe('manifestOf', () => {
   const item = (code: string, id: string): ManifestItem => ({
     source: { code, title: 'T', publisher: 'ich', licence: 'ich-reuse', attribution: '© ICH', anchorProfile: 'ich-decimal' },
-    version: { id, edition: 'E', language: 'en', url: 'https://database.ich.org/x.pdf', draft: false, effectiveFrom: '2023-07-26', effectiveTo: null, sha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), chunks: 3 },
+    version: { id, edition: 'E', language: 'en', revision: 1, url: 'https://database.ich.org/x.pdf', draft: false, effectiveFrom: '2023-07-26', effectiveTo: null, sha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), pipelineVersion: 2, chunks: 3 },
     state: 'current',
   });
 

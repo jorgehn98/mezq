@@ -42,3 +42,19 @@ export async function storedCorpusTextSha256(owner: pg.Pool, sourceId: string): 
   const { rows } = await owner.query<{ content_sha256: string }>('select content_sha256 from knowledge.corpus_texts where source_id = $1', [sourceId]);
   return rows[0]?.content_sha256;
 }
+
+/** Deletes a corpus source's text as the table's owner: what the application can never do (KNW-D1), to show it is noticed. */
+export async function deleteCorpusText(owner: pg.Pool, sourceId: string): Promise<void> {
+  await owner.query('delete from knowledge.corpus_texts where source_id = $1', [sourceId]);
+}
+
+/** Marks a corpus source's text as extracted by another pipeline version, as the table's owner (a text of an older deployment). */
+export async function setCorpusTextPipeline(owner: pg.Pool, sourceId: string, pipelineVersion: number): Promise<void> {
+  await owner.query('update knowledge.corpus_texts set pipeline_version = $2 where source_id = $1', [sourceId, pipelineVersion]);
+}
+
+/** The canonical text stored for an organization's source, read as the owner. */
+export async function storedText(owner: pg.Pool, sourceId: string): Promise<string | undefined> {
+  const { rows } = await owner.query<{ content: string }>('select content from knowledge.texts where source_id = $1', [sourceId]);
+  return rows[0]?.content;
+}

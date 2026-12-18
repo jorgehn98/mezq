@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { reasonText } from './auth.ts';
 import { fileName, MAX_UPLOAD_BYTES } from './documents.ts';
-import type { OrgErrorCode } from './orgs.ts';
+import type { OrgErrorCode, Page } from './orgs.ts';
 
 // Schemas and bodies of /api/ops/corpus, the operator's console of the regulatory corpus
 // (docs/decisions/corpus.md). The server validates every body with them; the web uses the same rules.
@@ -33,13 +33,14 @@ export const CORPUS_URL = /^https:\/\/(eur-lex\.europa\.eu|health\.ec\.europa\.e
 export const MAX_CORPUS_FILE_BYTES = MAX_UPLOAD_BYTES;
 
 /**
- * Where a source version stands (CRP-D3): waiting for its PDF, then the pipeline of documents
- * (scan, extraction with the source's anchor profile, indexing); `rejected` and `failed` carry a code.
+ * Where a source version stands (CRP-D3): waiting for its PDF, receiving it, then the pipeline of
+ * documents (scan, extraction with the source's anchor profile, indexing); `rejected` and `failed`
+ * carry a code.
  */
-export const CORPUS_VERSION_STATES = ['awaiting_file', 'scanning', 'rejected', 'extracting', 'requires_ocr', 'indexing', 'indexed', 'failed'] as const;
+export const CORPUS_VERSION_STATES = ['awaiting_file', 'receiving', 'scanning', 'rejected', 'extracting', 'requires_ocr', 'indexing', 'indexed', 'failed'] as const;
 export type CorpusVersionState = (typeof CORPUS_VERSION_STATES)[number];
 /** States the pipeline is moving forward: the console polls while one is shown. */
-export const CORPUS_IN_PROGRESS: readonly CorpusVersionState[] = ['scanning', 'extracting', 'indexing'];
+export const CORPUS_IN_PROGRESS: readonly CorpusVersionState[] = ['receiving', 'scanning', 'extracting', 'indexing'];
 
 /** The regulatory state a release freezes for each of its versions (CRP-D4). */
 export const REGULATORY_STATES = ['current', 'draft', 'adopted_future', 'superseded'] as const;
@@ -92,11 +93,16 @@ const dates = {
 const datesHold = (d: { draft: boolean; effectiveFrom: string | null; effectiveTo: string | null }) =>
   (d.draft || d.effectiveFrom !== null) && (d.effectiveTo === null || (d.effectiveFrom !== null && d.effectiveTo > d.effectiveFrom));
 
+/**
+ * A new version of a source. `newRevision`: the same edition and language again as its next revision
+ * (another extraction, such as a new pipeline), since a version's text is never replaced (CRP-D3).
+ */
 export const createVersionRequest = z
   .strictObject({
     edition: line(120),
     language: z.enum(CORPUS_LANGUAGES),
     url: z.string().trim().max(2048).regex(CORPUS_URL),
+    newRevision: z.boolean().optional(),
     ...dates,
   })
   .refine(datesHold, { message: 'a final version needs its start, before its end', path: ['effectiveFrom'] });
@@ -118,6 +124,7 @@ export type CorpusVersionView = {
   sourceId: string;
   edition: string;
   language: CorpusLanguage;
+  revision: number;
   url: string;
   draft: boolean;
   effectiveFrom: string | null;
@@ -164,7 +171,8 @@ export type ReleaseItemView = {
   attribution: string;
 };
 
-export type RegressionResultView = { source: string; query: string; anchor: string; rank: number | null };
+/** One question against one version: each current or adopted version of its source must answer it (CRP-D6). */
+export type RegressionResultView = { source: string; versionId: string; state: RegulatoryState; query: string; anchor: string; rank: number | null };
 
 export type RegressionRunView = {
   id: string;
@@ -179,7 +187,7 @@ export type RegressionRunView = {
 };
 
 /** Why a draft cannot be activated yet (CRP-D6). */
-export const ACTIVATION_BLOCKERS = ['regression_missing', 'regression_failed', 'embeddings_missing', 'states_outdated'] as const;
+export const ACTIVATION_BLOCKERS = ['regression_missing', 'regression_failed', 'embeddings_missing', 'states_outdated', 'texts_changed'] as const;
 export type ActivationBlocker = (typeof ACTIVATION_BLOCKERS)[number];
 
 export type ReleaseSummary = {
@@ -193,6 +201,8 @@ export type ReleaseSummary = {
   createdAt: string;
   activatedAt: string | null;
   retiredAt: string | null;
+  /** The active release whose frozen states no longer hold today (CRP-D5). */
+  outdated: boolean;
 };
 
 export type ReleaseDetail = ReleaseSummary & {
@@ -206,7 +216,25 @@ export type ReleaseDetail = ReleaseSummary & {
   blockers: ActivationBlocker[];
 };
 
-export type CorpusOverview = { sources: CorpusSourceView[]; releases: ReleaseSummary[] };
+/** The console's lists: one page each, with a total and an opaque cursor (pass back `nextCursor`). */
+export const corpusPageQuery = z.strictObject({
+  cursor: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,62}$|^\d{1,9}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export type CorpusSources = Page<CorpusSourceView>;
+export type CorpusReleases = Page<ReleaseSummary>;
+
+/** A version a release may include (it has its text), for the console's picker. */
+export type ReadyVersion = { id: string; sourceCode: string; sourceTitle: string; edition: string; revision: number; stateToday: RegulatoryState };
+
+/**
+ * What the operator must look at (CRP-D5): the active release no longer holds today, with the draft
+ * release made in today's states, or the conflict that kept one from being made.
+ */
+export type CorpusAlert = { kind: 'outdated'; releaseId: string; number: number; items: number; draftReleaseId: string | null; conflict: 'duplicate_state' | 'mixed_pipeline' | null };
 
 /**
  * Error bodies of the corpus console besides the organizations': a code or version that exists,
@@ -225,5 +253,7 @@ export type CorpusErrorCode =
   | 'duplicate_state'
   | 'not_draft'
   | 'regression_unavailable'
+  | 'mixed_pipeline'
+  | 'uploads_busy'
   | ActivationBlocker;
 export type CorpusErrorResponse = { error: CorpusErrorCode };

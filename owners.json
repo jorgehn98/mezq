@@ -314,7 +314,7 @@
     "knowledge": {
       "kind": "core",
       "level": 4,
-      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and, in tables of its own that every scope reads, for the platform's corpus (GIN and HNSW). It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, missingEmbeddings, search, remove and textOf.",
+      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and, in tables of its own that every scope reads, for the platform's corpus (GIN and HNSW), whose texts are never replaced nor removed. It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, missingEmbeddings, search, remove and textOf.",
       "paths": ["apps/server/src/cores/knowledge"],
       "schemas": ["knowledge"],
       "grants": {
@@ -323,7 +323,7 @@
           "knowledge.texts": ["select", "insert", "delete"],
           "knowledge.chunks": ["select", "insert"],
           "knowledge.embeddings": ["select", "insert"],
-          "knowledge.corpus_texts": ["select", "insert", "delete"],
+          "knowledge.corpus_texts": ["select", "insert"],
           "knowledge.corpus_chunks": ["select", "insert"],
           "knowledge.corpus_embeddings": ["select", "insert"]
         }
@@ -370,13 +370,6 @@
             "permissive": true,
             "using": null,
             "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
-          },
-          "corpus_texts_remove": {
-            "command": "delete",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
-            "check": null
           }
         },
         "knowledge.corpus_chunks": {
@@ -464,7 +457,7 @@
     "corpus": {
       "kind": "core",
       "level": 5,
-      "description": "The platform's regulatory corpus (decision 0014, docs/decisions/corpus.md): sources with a licence that allows reuse (PIC/S excluded), versions with their PDF through the pipeline of documents (quarantine and corpus buckets, clamd, the kernel's structural check, extraction by knowledge with the source's anchor profile, vectors through ai on the platform's budget), releases that freeze each version's regulatory state with the RFC 8785 hash of their manifest, the retrieval regression and the operator's audited activation; date changes never touch the active release. Every scope reads it; only the platform's scope writes it. Owns the buckets corpus-quarantine and corpus. Channels: createSource, createVersion, receiveFile, retryVersion, changeDates, buildRelease, runRegression, activateRelease, overview, releaseDetail, its job kinds, and for every scope activeRelease and searchActiveRelease.",
+      "description": "The platform's regulatory corpus (decision 0014, docs/decisions/corpus.md): sources with a licence that allows reuse (PIC/S excluded), versions with their PDF through the pipeline of documents (quarantine and corpus buckets, clamd, the kernel's structural check, extraction by knowledge with the source's anchor profile, vectors through ai on the platform's budget), releases that freeze each version's regulatory state with the RFC 8785 hash of their manifest, the retrieval regression and the operator's audited activation; date changes never touch the active release. Every scope reads it; only the platform's scope writes it. Owns the buckets corpus-quarantine and corpus. Channels: createSource, createVersion, receiveFile, retryVersion, changeDates, buildRelease, runRegression, activateRelease, listSources, listReleases, readyVersions, alerts, releaseDetail, its job kinds, and for every scope activeRelease and searchActiveRelease.",
       "paths": ["apps/server/src/cores/corpus"],
       "schemas": ["corpus"],
       "grants": {
@@ -475,6 +468,8 @@
           "corpus.source_versions.draft": ["update"],
           "corpus.source_versions.effective_from": ["update"],
           "corpus.source_versions.effective_to": ["update"],
+          "corpus.source_versions.receive_token": ["update"],
+          "corpus.source_versions.receiving_since": ["update"],
           "corpus.source_versions.file_name": ["update"],
           "corpus.source_versions.size_bytes": ["update"],
           "corpus.source_versions.sha256": ["update"],

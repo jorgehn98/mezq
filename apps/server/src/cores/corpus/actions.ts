@@ -18,4 +18,6 @@ export const actions = {
   releaseActivated: defineAction('corpus.release.activated', { reason: 'required' }),
   // The states the active release froze no longer hold today (a date passed or was corrected).
   releaseOutdated: defineAction('corpus.release.outdated', { reason: 'optional' }),
+  // A date check that failed for good; another one is queued.
+  dateCheckFailed: defineAction('corpus.release.date_check_failed', { reason: 'optional' }),
 };

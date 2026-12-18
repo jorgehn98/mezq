@@ -49,6 +49,7 @@ export interface Releases {
   as_of: Timestamp;
   created_at: Generated<Timestamp>;
   created_by: string | null;
+  created_txid: Generated<Int8>;
   embedding_profile: string;
   id: string;
   manifest: Json;
@@ -89,9 +90,12 @@ export interface SourceVersions {
   language: string;
   pages_without_text: number | null;
   promoted_at: Timestamp | null;
+  receive_token: string | null;
+  receiving_since: Timestamp | null;
   rejection_code: string | null;
   rejection_detail: string | null;
   retries: Generated<number>;
+  revision: Generated<number>;
   sha256: string | null;
   size_bytes: Int8 | null;
   source_id: string;

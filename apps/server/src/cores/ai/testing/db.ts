@@ -20,8 +20,24 @@ export function fakeAi(pool: pg.Pool, options: Partial<AiOptions> = {}, fakeOpti
   return { fake, ai };
 }
 
-/** Sets a monthly limit straight in the table, as the owner (setMonthlyBudget has its own test). */
-export async function budget(owner: pg.Pool, organizationId: string | null, microUsd: number): Promise<void> {
+/** The platform's monthly limit every database test relies on: 1 000 USD, far above what any spends. */
+export const PLATFORM_TEST_BUDGET = 1_000_000_000;
+
+/**
+ * Makes sure the platform has at least PLATFORM_TEST_BUDGET. The platform has one budget for every
+ * test file running in parallel, so tests only ever raise it to this value, never set their own, and
+ * none of them races another's limit.
+ */
+export async function platformBudget(owner: pg.Pool): Promise<void> {
+  await owner.query(
+    `insert into ai.budgets (organization_id, monthly_limit_micro_usd) values (null, $1)
+     on conflict (scope) do update set monthly_limit_micro_usd = greatest(ai.budgets.monthly_limit_micro_usd, excluded.monthly_limit_micro_usd)`,
+    [PLATFORM_TEST_BUDGET],
+  );
+}
+
+/** Sets an organization's monthly limit straight in the table, as the owner (setMonthlyBudget has its own test). */
+export async function budget(owner: pg.Pool, organizationId: string, microUsd: number): Promise<void> {
   await owner.query(
     `insert into ai.budgets (organization_id, monthly_limit_micro_usd) values ($1, $2)
      on conflict (scope) do update set monthly_limit_micro_usd = excluded.monthly_limit_micro_usd`,

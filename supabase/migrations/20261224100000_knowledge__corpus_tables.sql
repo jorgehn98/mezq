@@ -82,13 +82,11 @@ alter table knowledge.corpus_texts enable row level security;
 alter table knowledge.corpus_chunks enable row level security;
 alter table knowledge.corpus_embeddings enable row level security;
 
--- Every scope reads the corpus; only the platform's writes it (and removes texts, which cascades).
+-- Every scope reads the corpus; only the platform's writes it. Nothing is ever removed or replaced: a
+-- release freezes a version's text, so a new extraction needs a new version (CRP-D3).
 create policy corpus_texts_read on knowledge.corpus_texts for select to mezq_app using (true);
 create policy corpus_texts_write on knowledge.corpus_texts for insert to mezq_app
   with check (nullif(current_setting('app.org_id', true), '') is null
-    and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
-create policy corpus_texts_remove on knowledge.corpus_texts for delete to mezq_app
-  using (nullif(current_setting('app.org_id', true), '') is null
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
 create policy corpus_chunks_read on knowledge.corpus_chunks for select to mezq_app using (true);
 create policy corpus_chunks_write on knowledge.corpus_chunks for insert to mezq_app
@@ -99,6 +97,6 @@ create policy corpus_embeddings_write on knowledge.corpus_embeddings for insert 
   with check (nullif(current_setting('app.org_id', true), '') is null
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
 
-grant select, insert, delete on knowledge.corpus_texts to mezq_app;
+grant select, insert on knowledge.corpus_texts to mezq_app;
 grant select, insert on knowledge.corpus_chunks to mezq_app;
 grant select, insert on knowledge.corpus_embeddings to mezq_app;
