@@ -13,6 +13,8 @@ import {
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { budgetChangeRequest, microUsdOf, type AiBudgetView } from '@mezq/contracts/ai';
+import { setMonthlyBudget, type OrganizationBudgets } from '../cores/ai/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
@@ -63,7 +65,14 @@ export function commandAnswer(c: Context, outcome: string) {
  * users' names and emails only; commands run as mezq_app scoped to the one organization they
  * change, and record their event on its stream with role `operator`.
  */
-export function operatorRoutes(identity: Identity, organizations: Organizations): Hono<SessionEnv> {
+/** The AI budget the console composes (AI-D4): every new organization's default, and each one's reads and changes. */
+export interface OperatorBudgets {
+  budgets: OrganizationBudgets;
+  /** MEZQ_DEFAULT_ORG_AI_BUDGET_USD, in micro-USD. */
+  defaultMicroUsd: number;
+}
+
+export function operatorRoutes(identity: Identity, organizations: Organizations, ai?: OperatorBudgets): Hono<SessionEnv> {
   const ops = new Hono<SessionEnv>();
   ops.use(requireOperator(identity));
   ops.use(bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) }));
@@ -87,7 +96,14 @@ export function operatorRoutes(identity: Identity, organizations: Organizations)
   ops.post('/', async (c) => {
     const body = await readBody(c, createOrganizationRequest);
     if (!body) return failOrg(c, 'invalid_request', 400);
-    const created = await organizations.createOrganization(actorOf(c), body, c.get('ctx'));
+    const actor = actorOf(c);
+    // The organization is born with its AI budget, in the same transaction and audited (AI-D4).
+    const created = await organizations.createOrganization(
+      actor,
+      body,
+      c.get('ctx'),
+      ai && ((trx, organizationId) => setMonthlyBudget(trx, { organizationId, monthlyLimitMicroUsd: ai.defaultMicroUsd, actor, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip })),
+    );
     if (created === 'slug_taken') return failOrg(c, 'slug_taken', 409);
     return c.json<{ id: string }>(created, 201);
   });
@@ -133,6 +149,24 @@ export function operatorRoutes(identity: Identity, organizations: Organizations)
     if (!id || !invitationId) return failOrg(c, 'not_found', 404);
     return commandAnswer(c, await organizations.revokeInvitation(actorOf(c), id, invitationId, c.get('ctx')));
   });
+
+  // The organization's AI budget: this month's use, and the operator's change, with a reason (AI-D4).
+  if (ai) {
+    ops.get('/:id/ai-budget', async (c) => {
+      const id = idOf(c, 'id');
+      if (!id || !(await organizations.organizationDetail(id))) return failOrg(c, 'not_found', 404);
+      return c.json<AiBudgetView>(await ai.budgets.overview(id));
+    });
+
+    ops.post('/:id/ai-budget', async (c) => {
+      const body = await readBody(c, budgetChangeRequest);
+      if (!body) return failOrg(c, 'invalid_request', 400);
+      const id = idOf(c, 'id');
+      if (!id || !(await organizations.organizationDetail(id))) return failOrg(c, 'not_found', 404);
+      await ai.budgets.change({ organizationId: id, monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor: actorOf(c), reason: body.reason, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip });
+      return c.json<CommandResponse>({ status: 'done' });
+    });
+  }
 
   return ops;
 }

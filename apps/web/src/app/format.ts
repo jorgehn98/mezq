@@ -11,6 +11,17 @@ export function formatNumber(locale: Locale, value: number): string {
   return new Intl.NumberFormat(TAGS[locale]).format(value);
 }
 
+/** Whole micro-USD as dollars with cents, in the interface language. */
+export function formatUsd(locale: Locale, microUsd: number): string {
+  return new Intl.NumberFormat(TAGS[locale], { style: 'currency', currency: 'USD' }).format(microUsd / 1_000_000);
+}
+
+/** A file size in bytes, KB or MB (powers of 1024, as the 50 MB upload limit counts them). */
+export function formatBytes(locale: Locale, bytes: number): string {
+  const [value, unit] = bytes < 1024 ? [bytes, 'byte'] : bytes < 1024 * 1024 ? [bytes / 1024, 'kilobyte'] : [bytes / (1024 * 1024), 'megabyte'];
+  return new Intl.NumberFormat(TAGS[locale], { style: 'unit', unit, unitDisplay: unit === 'byte' ? 'long' : 'short', maximumFractionDigits: unit === 'byte' ? 0 : 1 }).format(value);
+}
+
 /**
  * An email short enough for one line of a list (a select's options cannot be truncated by CSS): the
  * domain stays whole and the start of the local part is kept, so the address stays recognisable.

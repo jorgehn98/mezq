@@ -44,37 +44,52 @@ describe("an administrator's unlock", () => {
     const actor = { userId: admin.id, name: 'Admin Prueba', email: admin.email, role: 'org_admin' };
     // An address the audit trail refuses makes the organization's event fail after the unlock.
     const ctx = { ip: 'not-an-ip', requestId: null };
-    await expect(
-      h.organizations.unlockMember(actor, id, member.id, 'Verificado', ctx, (trx) => h.identity.unlockAccountIn(trx, actor, member.id, 'Verificado', ctx)),
-    ).rejects.toMatchObject({ code: 'audit_invalid_event' });
+    // The lock queued identity.sync_ban, which holds the account's lease while a worker of any test
+    // runs it: meanwhile the unlock answers busy (IDN-D12), as unlockMember in org-testing.ts handles.
+    const attempt = () => h.organizations.unlockMember(actor, id, member.id, 'Verificado', ctx, (trx) => h.identity.unlockAccountIn(trx, actor, member.id, 'Verificado', ctx));
+    let outcome = attempt();
+    for (let tries = 0; tries < 50 && (await outcome.catch(() => undefined)) === 'busy'; tries++) {
+      await new Promise((r) => setTimeout(r, 200));
+      outcome = attempt();
+    }
+    await expect(outcome).rejects.toMatchObject({ code: 'audit_invalid_event' });
     expect(await userStatus(member.id)).toBe('locked');
     expect((await streamEvents(id)).map((e) => e.action)).not.toContain('organizations.membership.account_unlocked');
   }, 60_000);
 
   it('holds no organization or account row while Auth lifts the ban, and records the platform event through a job', async () => {
-    const { id, slug, admin, member } = await lockedMember();
-    const seen: { organization: boolean; account: boolean }[] = [];
-    const watching = harness({
-      fault: async (path) => {
-        if (path === `/auth/v1/admin/users/${member.id}`) seen.push({ organization: await free('organizations.organizations', id), account: await free('identity.users', member.id) });
-        return undefined;
-      },
-    });
-    try {
-      const b = browser(watching.app);
-      b.cookie = admin.browser.cookie;
-      let answer = await b.call('POST', `/api/orgs/${slug}/members/${member.id}/unlock`, { reason: 'Llamada verificada' });
-      // The lock queued identity.sync_ban; while a worker runs it the account answers 409.
-      for (let tries = 0; answer.status === 409 && tries < 50; tries++) {
-        await new Promise((r) => setTimeout(r, 200));
-        answer = await b.call('POST', `/api/orgs/${slug}/members/${member.id}/unlock`, { reason: 'Llamada verificada' });
+    // liftBan is best effort: when a worker of another test file has already taken the sync_ban this
+    // unlock queued, it holds the account's lease and Auth is reached only by that job, not here.
+    // Then nothing was observed, and the unlock runs again on a new member.
+    let unlockedMember: Awaited<ReturnType<typeof lockedMember>> | undefined;
+    for (let round = 0; round < 5 && !unlockedMember; round++) {
+      const candidate = await lockedMember();
+      const seen: { organization: boolean; account: boolean }[] = [];
+      const watching = harness({
+        fault: async (path) => {
+          if (path === `/auth/v1/admin/users/${candidate.member.id}`) seen.push({ organization: await free('organizations.organizations', candidate.id), account: await free('identity.users', candidate.member.id) });
+          return undefined;
+        },
+      });
+      try {
+        const b = browser(watching.app);
+        b.cookie = candidate.admin.browser.cookie;
+        const unlock = () => b.call('POST', `/api/orgs/${candidate.slug}/members/${candidate.member.id}/unlock`, { reason: 'Llamada verificada' });
+        let answer = await unlock();
+        // The lock queued identity.sync_ban; while a worker runs it the account answers 409.
+        for (let tries = 0; answer.status === 409 && tries < 50; tries++) {
+          await new Promise((r) => setTimeout(r, 200));
+          answer = await unlock();
+        }
+        expect(answer).toMatchObject({ status: 200, body: { status: 'done' } });
+        expect(seen.every((s) => s.organization && s.account)).toBe(true);
+        if (seen.length > 0) unlockedMember = candidate;
+      } finally {
+        await watching.end();
       }
-      expect(answer).toMatchObject({ status: 200, body: { status: 'done' } });
-      expect(seen.length).toBeGreaterThan(0);
-      expect(seen.every((s) => s.organization && s.account)).toBe(true);
-    } finally {
-      await watching.end();
     }
+    if (!unlockedMember) throw new Error('Auth was never reached by the unlock itself');
+    const { id, admin, member } = unlockedMember;
     const unlocked = await h.runJobs(async () => {
       for (let tries = 0; tries < 200; tries++) {
         const events = (await platformEventsAbout(member.id)).filter((e) => e.action === 'identity.account.unlocked');

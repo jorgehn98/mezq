@@ -1,7 +1,10 @@
+import { microUsdOf, usdAmount, type AiBudgetView } from '@mezq/contracts/ai';
 import { sql, type Kysely, type Transaction } from 'kysely';
+import type pg from 'pg';
 import { record, defineAction, type AuditActor } from '../audit/index.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { now } from '../../kernel/clock.ts';
+import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { monthStart } from './cost.ts';
 import { AiError } from './errors.ts';
@@ -54,6 +57,20 @@ async function registerProfile(trx: Transaction<AiDB>, profile: Profile): Promis
 }
 
 /**
+ * What the month of `at` has used: each attempt's cost once known, and its reservation while it is
+ * in flight or its outcome is unknown (AI-D4). Inside the scope of `organizationId` (or the platform's).
+ */
+async function monthUsed(trx: Kysely<AiDB>, organizationId: string | null, at: Date): Promise<number> {
+  const { used } = await trx
+    .selectFrom('calls')
+    .select(sql<string>`coalesce(sum(case when status in ('dispatched', 'outcome_unknown') then reserved_micro_usd else coalesce(cost_micro_usd, 0) end), 0)`.as('used'))
+    .where('organization_id', organizationId === null ? 'is' : '=', organizationId)
+    .where('created_at', '>=', monthStart(at))
+    .executeTakeFirstOrThrow();
+  return Number(used);
+}
+
+/**
  * Reserves the worst case of `call` against its month's budget and writes the attempt as
  * `dispatched`, in one transaction that commits before anything is sent (AI-D4). The budget row is
  * locked for update, so the reservations of one organization are taken one at a time and their
@@ -66,15 +83,8 @@ export async function reserve(db: AiDb, call: NewCall): Promise<void> {
     const scope = call.organizationId ?? 'platform';
     const budget = await trx.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', scope).forUpdate().executeTakeFirst();
     const limit = Number(budget?.monthly_limit_micro_usd ?? 0);
-    const { used } = await trx
-      .selectFrom('calls')
-      .select(
-        sql<string>`coalesce(sum(case when status in ('dispatched', 'outcome_unknown') then reserved_micro_usd else coalesce(cost_micro_usd, 0) end), 0)`.as('used'),
-      )
-      .where('organization_id', call.organizationId === null ? 'is' : '=', call.organizationId)
-      .where('created_at', '>=', monthStart(call.createdAt))
-      .executeTakeFirstOrThrow();
-    if (Number(used) + call.reservedMicroUsd > limit) throw new AiError('budget_exhausted', `${scope} cannot cover this call this month`);
+    const used = await monthUsed(trx, call.organizationId, call.createdAt);
+    if (used + call.reservedMicroUsd > limit) throw new AiError('budget_exhausted', `${scope} cannot cover this call this month`);
     await trx
       .insertInto('calls')
       .values({
@@ -195,6 +205,8 @@ export interface BudgetChange {
   actor: AuditActor;
   reason?: string | null;
   requestId?: string | null;
+  /** The client IP of the request that changed it, as every audited command records. */
+  ip?: string | null;
 }
 
 /**
@@ -233,5 +245,45 @@ export async function setMonthlyBudget<DB>(trx: Transaction<DB>, change: BudgetC
     newValues: { monthly_limit_micro_usd: change.monthlyLimitMicroUsd },
     reason: change.reason ?? null,
     requestId: change.requestId ?? null,
+    ip: change.ip ?? null,
   });
 }
+/** The default monthly limit of a new organization (owner, 2026-12-17): 50 USD (AI-D4). */
+export const DEFAULT_ORG_BUDGET_USD = '50';
+
+/**
+ * The default monthly limit of new organizations in micro-USD, from MEZQ_DEFAULT_ORG_AI_BUDGET_USD
+ * (decimal USD, at most two decimals) or DEFAULT_ORG_BUDGET_USD. Throws at startup on anything else,
+ * so a typo never creates organizations with a limit nobody chose.
+ */
+export function defaultBudgetFromEnv(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.MEZQ_DEFAULT_ORG_AI_BUDGET_USD ?? DEFAULT_ORG_BUDGET_USD;
+  if (!usdAmount.safeParse(raw).success) throw new Error('MEZQ_DEFAULT_ORG_AI_BUDGET_USD must be a USD amount such as 50 or 49.50');
+  return microUsdOf(raw);
+}
+
+/** An organization's AI budget in the month of `at`, read in the caller's scope of that organization. */
+export async function monthlyBudget<DB>(trx: Transaction<DB>, organizationId: string, at: Date = now()): Promise<AiBudgetView> {
+  const db = (trx as unknown as AiDb).withoutPlugins().withSchema('ai');
+  const row = await db.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', organizationId).executeTakeFirst();
+  return {
+    month: monthStart(at).toISOString().slice(0, 7),
+    limitMicroUsd: row ? Number(row.monthly_limit_micro_usd) : null,
+    usedMicroUsd: await monthUsed(db, organizationId, at),
+  };
+}
+
+/**
+ * The budget's reads and the operator's change for one organization, each in its own transaction of
+ * that organization's scope: the operator console and the organization's administration (AI-D4).
+ */
+export function organizationBudgets(pool: pg.Pool) {
+  const db: AiDb = schemaDb<AiDB>(pool, 'ai');
+  return {
+    overview: (organizationId: string) => withTenant(db, organizationId, null, (trx) => monthlyBudget(trx, organizationId)),
+    change: (change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }) =>
+      withTenant(db, change.organizationId, change.actor.userId, (trx) => setMonthlyBudget(trx, change)),
+  };
+}
+
+export type OrganizationBudgets = ReturnType<typeof organizationBudgets>;

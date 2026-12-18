@@ -55,9 +55,52 @@ export async function api<T = void>(path: string, options: Options = {}): Promis
   return (await res.json()) as T;
 }
 
-/** The file name a Content-Disposition header offers (`attachment; filename="x.csv"`), if any. */
+/**
+ * Sends a file's bytes to an upload URL the API gave (a document's PUT, decision 0014), reporting the
+ * share sent so far. XMLHttpRequest because fetch reports no upload progress. Same origin, the session
+ * in its cookie; a refusal throws an ApiError with the contract's code.
+ */
+export function upload(path: string, file: Blob, onProgress: (sent: number, total: number) => void, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // Cancelled before it started: nothing is sent.
+    if (signal?.aborted) return reject(new ApiError(0, 'upload_cancelled'));
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', path);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.setRequestHeader('accept', 'application/json');
+    xhr.upload.onprogress = (event) => onProgress(event.loaded, event.lengthComputable ? event.total : file.size);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      let code = 'internal';
+      try {
+        const parsed = JSON.parse(xhr.responseText) as { error?: unknown };
+        if (typeof parsed.error === 'string') code = parsed.error;
+      } catch {
+        // Not JSON: the generic code stands.
+      }
+      reject(new ApiError(xhr.status, code));
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'internal'));
+    xhr.onabort = () => reject(new ApiError(0, 'upload_cancelled'));
+    signal?.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
+}
+
+/**
+ * The file name a Content-Disposition header offers, if any: the exact UTF-8 one (`filename*=UTF-8''…`,
+ * RFC 6266) when present, else the plain `filename="x.csv"`. Never one with a path separator.
+ */
 export function filenameFrom(disposition: string | null): string | undefined {
-  const name = disposition?.match(/filename="([^"\\/]+)"/)?.[1] ?? disposition?.match(/filename=([^;\s"\\/]+)/)?.[1];
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1];
+  let exact: string | undefined;
+  try {
+    exact = encoded === undefined ? undefined : decodeURIComponent(encoded);
+  } catch {
+    exact = undefined;
+  }
+  const name = (exact && !/[\\/]/.test(exact) ? exact : undefined) ?? disposition?.match(/filename="([^"\\/]+)"/)?.[1] ?? disposition?.match(/filename=([^;\s"\\/]+)/)?.[1];
   return name || undefined;
 }
 

@@ -1,0 +1,27 @@
+import { spawn } from 'node:child_process';
+import { startClamd } from '../apps/server/src/kernel/testing/clamd.ts';
+import { localStorageConfig } from '../apps/server/src/kernel/testing/local-db.ts';
+
+// The server of the end-to-end run (playwright.config.ts) with the documents core on: the local
+// stack's Storage and a clamd container of this run, started first and removed when the server
+// ends. Playwright stops this process with SIGTERM, which reaches the server's own shutdown.
+
+const clamd = await startClamd();
+const s3 = localStorageConfig();
+const server = spawn(process.execPath, ['apps/server/src/main.ts'], {
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    MEZQ_S3_ENDPOINT: s3.endpoint,
+    MEZQ_S3_REGION: s3.region,
+    MEZQ_S3_ACCESS_KEY_ID: s3.accessKeyId,
+    MEZQ_S3_SECRET_ACCESS_KEY: s3.secretAccessKey,
+    MEZQ_CLAMD_HOST: '127.0.0.1',
+    MEZQ_CLAMD_PORT: String(clamd.port),
+  },
+});
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => server.kill(signal));
+server.once('exit', (code) => {
+  clamd.stop();
+  process.exit(code ?? 1);
+});

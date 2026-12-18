@@ -110,6 +110,7 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
   auth.get('/session', requireSession(identity, ['mfa_enroll', 'mfa_verify', 'active']), async (c) => {
     const s = c.get('session');
     // Between password and TOTP nothing of the profile is shown (IDN-D4).
+    if (s.state === 'mfa_enroll') return c.json<SessionResponse>({ state: s.state, expiresAt: s.expiresAt.toISOString(), mailboxProven: s.mailboxProven });
     if (s.state !== 'active') return c.json<SessionResponse>({ state: s.state, expiresAt: s.expiresAt.toISOString() });
     return c.json<SessionResponse>({
       state: s.state,

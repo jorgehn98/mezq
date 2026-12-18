@@ -1,4 +1,4 @@
-import { mailboxProofRequest, mfaVerifyRequest, type AuthStepResponse, type MfaEnrollResponse, type MfaVerifyRequest } from '@mezq/contracts/auth';
+import { mailboxProofRequest, mfaVerifyRequest, type AuthStepResponse, type MfaEnrollResponse, type MfaVerifyRequest, type SessionResponse } from '@mezq/contracts/auth';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
@@ -10,7 +10,7 @@ import { fill, useMessages } from '~/i18n';
 import { api, ApiError, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { announceSessionChange, SIGNAL_KEY, useSession, useSessionChanges } from '../session.ts';
+import { announceSessionChange, SESSION_KEY, SIGNAL_KEY, useSession, useSessionChanges } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
 import { takeEnrollLock } from './enroll-lock.ts';
@@ -76,6 +76,8 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
         if (!proof.ok) throw new ApiError(400, 'invalid_proof');
         await api('/api/auth/mfa/proof', { method: 'POST', body: proof.data });
         proofToken.current = undefined;
+        // The session is proven now: the page must not go back to asking for the link.
+        queryClient.setQueryData<SessionResponse | null>(SESSION_KEY, (s) => (s?.state === 'mfa_enroll' ? { ...s, mailboxProven: true } : s));
         releaseLink('/app/enroll');
         onProved();
         // Another tab may have taken the lock, or the page left, while the proof was on its way.
@@ -123,11 +125,14 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
 
   const started = useRef(false);
   const ready = session.data?.state === 'mfa_enroll';
+  // The session says whether the mailbox is proven: without the proof and without a link to prove it,
+  // the page asks for the link at once instead of trying an enrollment it knows will be refused.
+  const awaitingProof = session.data?.state === 'mfa_enroll' && !session.data.mailboxProven && token === undefined;
   useEffect(() => {
-    if (!ready || manual || started.current) return;
+    if (!ready || awaitingProof || manual || started.current) return;
     started.current = true;
     latest.current.start(false);
-  }, [ready, manual]);
+  }, [ready, awaitingProof, manual]);
 
   const shown = prepare.isSuccess;
   useEffect(() => {
@@ -171,7 +176,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
     );
   }
 
-  const needsProof = isApiError(prepare.error) && (prepare.error.code === 'mailbox_proof_required' || prepare.error.code === 'invalid_proof');
+  const needsProof = awaitingProof || (isApiError(prepare.error) && (prepare.error.code === 'mailbox_proof_required' || prepare.error.code === 'invalid_proof'));
   if (needsProof) {
     const linkMessage =
       link.isSuccess ? (

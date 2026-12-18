@@ -405,8 +405,17 @@ export function createOrganizations(options: OrganizationsOptions) {
 
     // ----- Operator commands (mezq_app, one organization in scope) -----
 
-    /** Creates an organization in `pending_admin`; it becomes active when its first administrator accepts. */
-    async createOrganization(actor: Actor, input: { slug: string; name: string; defaultLocale: Locale }, ctx: RequestContext): Promise<{ id: string } | 'slug_taken'> {
+    /**
+     * Creates an organization in `pending_admin`; it becomes active when its first administrator
+     * accepts. `onCreated` runs last in the same transaction, in the new organization's scope: the
+     * composition layer sets there what upper cores keep per organization (its AI budget, AI-D4).
+     */
+    async createOrganization(
+      actor: Actor,
+      input: { slug: string; name: string; defaultLocale: Locale },
+      ctx: RequestContext,
+      onCreated?: (trx: Trx, organizationId: string) => Promise<void>,
+    ): Promise<{ id: string } | 'slug_taken'> {
       const id = randomUUID();
       return withTenant(db, id, actor.userId, async (trx) => {
         const created = await trx
@@ -422,6 +431,7 @@ export function createOrganizations(options: OrganizationsOptions) {
           object: { type: 'organization', id },
           newValues: { slug: input.slug, name: input.name, default_locale: input.defaultLocale, status: 'pending_admin' },
         });
+        await onCreated?.(trx, id);
         return { id };
       });
     },

@@ -3,12 +3,12 @@ import { useId } from 'react';
 import { Badge } from '~/components/ui/badge';
 import { useMessages } from '~/i18n';
 
-/** The roles of a membership or invitation as chips. */
+/** The roles of a membership or invitation as chips, in the order the forms list them (ROLES). */
 export function RoleBadges({ roles }: { roles: readonly Role[] }) {
   const m = useMessages().app.roles;
   return (
     <span className="flex flex-wrap gap-1.5">
-      {roles.map((role) => (
+      {ROLES.filter((role) => roles.includes(role)).map((role) => (
         <Badge key={role} variant="outline">
           {m[role]}
         </Badge>

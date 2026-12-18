@@ -3,12 +3,14 @@ import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
+import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
 import { authRoutes } from './auth.ts';
 import { identityOpsRoutes } from './auth-ops.ts';
 import { invitationRoutes } from './invitations.ts';
-import { operatorRoutes } from './ops.ts';
+import { DOCUMENT_UPLOAD_PATH } from './documents.ts';
+import { operatorRoutes, type OperatorBudgets } from './ops.ts';
 import { orgRoutes } from './org.ts';
 import { csrfGuard } from './csrf.ts';
 import { healthRoutes } from './health.ts';
@@ -32,9 +34,13 @@ export interface AppOptions {
   origins?: readonly string[];
   /** Header holding the client IP set by the proxy in front (Railway: X-Real-IP); unset, the socket address. */
   clientIpHeader?: string;
+  /** The documents core; its routes live under the organization routes. */
+  documents?: Documents;
+  /** The AI budget of each organization, for the operator console and the organization's administration. */
+  ai?: OperatorBudgets;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -49,7 +55,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
   });
 
   app.use('/api/*', requestScope(clientIpHeader));
-  app.use('/api/*', csrfGuard(origins));
+  app.use('/api/*', csrfGuard(origins, [DOCUMENT_UPLOAD_PATH]));
   app.route('/api/health', healthRoutes(pool));
   if (identity) {
     app.route('/api/auth', authRoutes(identity));
@@ -59,8 +65,8 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     // Every other API route needs an active session (decision 0013); routes added below inherit it.
     app.use('/api/*', requireSession(identity));
     if (organizations) {
-      app.route('/api/ops/organizations', operatorRoutes(identity, organizations));
-      app.route('/api/orgs', orgRoutes(identity, organizations));
+      app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
+      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets }));
     }
   }
   // Unknown API paths stay API 404s, never the web app's HTML.

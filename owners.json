@@ -311,6 +311,54 @@
         }
       }
     },
+    "documents": {
+      "kind": "core",
+      "level": 5,
+      "description": "The organization's library (decisions 0005 and 0014, docs/decisions/documents.md): documents with immutable versions and their SHA-256, the two-step upload into the quarantine bucket, the scan job (hash, clamd, structural check, promotion to the documents bucket) and the job chain with visible states and audited retry. Owns the buckets quarantine and documents. Channels: createUpload, receiveUpload, retryVersion, openVersion, listDocuments, documentDetail and its job kinds.",
+      "paths": ["apps/server/src/cores/documents"],
+      "schemas": ["documents"],
+      "grants": {
+        "mezq_app": {
+          "schema documents": ["usage"],
+          "documents.documents": ["select", "insert"],
+          "documents.documents.updated_at": ["update"],
+          "documents.versions": ["select", "insert"],
+          "documents.versions.state": ["update"],
+          "documents.versions.sha256": ["update"],
+          "documents.versions.rejection_code": ["update"],
+          "documents.versions.rejection_detail": ["update"],
+          "documents.versions.failure_code": ["update"],
+          "documents.versions.failed_stage": ["update"],
+          "documents.versions.retries": ["update"],
+          "documents.versions.receive_token": ["update"],
+          "documents.versions.receiving_since": ["update"],
+          "documents.versions.active_job_id": ["update"],
+          "documents.versions.uploaded_at": ["update"],
+          "documents.versions.promoted_at": ["update"],
+          "documents.versions.updated_at": ["update"]
+        }
+      },
+      "policies": {
+        "documents.documents": {
+          "documents_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "documents.versions": {
+          "versions_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

@@ -2,6 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
 import { totpCodes } from '../apps/server/src/cores/identity/testing.ts';
+import { EICAR } from '../apps/server/src/kernel/testing/zip.ts';
 import { capture, expectSessionCookie, grantOperator, mailedLink, watchConsole } from './support.ts';
 
 // Stage E1 end to end (T09): the operator creates an organization and invites its administrator,
@@ -90,7 +91,7 @@ async function openUserMenu(page: Page, messages = t) {
   await page.getByRole('button', { name: messages.app.user.menu }).first().click();
 }
 
-test('E1: operator, administrator and reviewer, lockout and unlock, audit and export', async ({ browser }) => {
+test('E1 and E2: operator, administrator and reviewer, budget, documents, lockout and unlock, audit and export', async ({ browser }) => {
   const operator = await newPage(browser);
   const admin = await newPage(browser);
   const reviewer = await newPage(browser);
@@ -174,16 +175,74 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await capture(page, 'ops-organization');
   });
 
+  await test.step('the operator changes the organization’s AI budget with a reason (AI-D4)', async () => {
+    const { page } = operator;
+    const budget = page.locator('section', { has: page.getByRole('heading', { name: t.ops.budgetTitle }) });
+    // Born with the default of 50 USD.
+    await expect(budget.getByText('50,00 US$')).toBeVisible();
+    await budget.getByRole('button', { name: t.ops.changeBudget }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(t.ops.budgetAmount, { exact: true }).fill('75,5');
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Piloto ampliado a dos plantas');
+    await capture(page, 'ops-budget-dialog');
+    await dialog.getByRole('button', { name: t.ops.changeBudget }).click();
+    await expect(page.getByText(t.ops.budgetChanged)).toBeVisible();
+    await expect(budget.getByText('75,50 US$')).toBeVisible();
+  });
+
   await test.step('the reviewer accepts and sees no administration', async () => {
     const { page } = reviewer;
     await acceptAsNewUser(page, people.reviewer.email, people.reviewer.name);
     await expect(page.getByRole('link', { name: t.app.nav.members })).toHaveCount(0);
-    await openUserMenu(page);
+    // Review uploads to the library (DOC-D7): a clean file, followed to its state, downloaded; and
+    // EICAR, refused with its reason. The list says where each upload ended.
+    await page.getByRole('link', { name: t.app.nav.documents }).first().click();
+    await expect(page.getByRole('heading', { level: 1, name: t.app.documents.title })).toBeVisible();
+    await expect(page.getByRole('heading', { name: t.app.documents.emptyTitle })).toBeVisible();
+    await capture(page, 'documents-empty');
+    const picker = page.locator('input[type=file]');
+    await picker.setInputFiles({ name: 'SOP-QA-012 Gestión de desviaciones.txt', mimeType: 'text/plain', buffer: Buffer.from('SOP-QA-012\nGestión de desviaciones: registro, evaluación del impacto y CAPA.\n') });
+    const uploads = page.locator('section', { has: page.getByRole('heading', { name: t.app.documents.uploadsTitle }) });
+    await expect(uploads.getByRole('status').getByText(t.app.documents.states.clean)).toBeVisible({ timeout: 60_000 });
+    const clean = page.getByRole('row').filter({ hasText: 'SOP-QA-012' });
+    await expect(clean.getByText(t.app.documents.states.clean)).toBeVisible();
+    await picker.setInputFiles({ name: 'eicar.txt', mimeType: 'text/plain', buffer: Buffer.from(EICAR) });
+    const rejected = page.getByRole('row').filter({ hasText: 'eicar.txt' });
+    await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
+    await expect(rejected.getByText('Eicar-Test-Signature')).toBeVisible();
+    await capture(page, 'documents');
+
+    await rejected.getByRole('link', { name: 'eicar.txt' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'eicar.txt' })).toBeVisible();
+    // Quarantine is never downloadable.
+    await expect(page.getByRole('button', { name: new RegExp(`^${t.app.documents.download}`) })).toHaveCount(0);
+    await capture(page, 'document-rejected');
+    await page.locator('#main').getByRole('link', { name: t.app.documents.back }).click();
+    await clean.getByRole('link', { name: /SOP-QA-012/ }).click();
+    await expect(page.getByText(t.app.documents.sha256, { exact: true })).toBeVisible();
+    await capture(page, 'document');
+    const file = page.waitForEvent('download');
+    await page.getByRole('button', { name: `${t.app.documents.download}: SOP-QA-012 Gestión de desviaciones.txt` }).click();
+    expect((await file).suggestedFilename()).toBe('SOP-QA-012 Gestión de desviaciones.txt');    await openUserMenu(page);
     await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
     await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
     await capture(page, 'login');
   });
 
+  await test.step('administration sees no documents (Annex 11), and reads the organization’s AI usage', async () => {
+    const { page } = admin;
+    await page.goto(`/app/o/${slug}`);
+    await expect(page.getByRole('heading', { level: 1, name: t.app.myWork.title })).toBeVisible();
+    await expect(page.getByRole('link', { name: t.app.nav.documents })).toHaveCount(0);
+    await page.goto(`/app/o/${slug}/documents`);
+    await expect(page.getByRole('heading', { name: t.app.pageError.forbiddenTitle })).toBeVisible();
+    await page.getByRole('link', { name: t.app.nav.aiUsage }).first().click();
+    await expect(page.getByRole('heading', { level: 1, name: t.app.aiUsage.title })).toBeVisible();
+    // The limit the operator set; nothing used yet.
+    await expect(page.locator('dl > div', { hasText: t.app.aiUsage.limit }).getByText('75,50 US$')).toBeVisible();
+    await expect(page.locator('dl > div', { hasText: t.app.aiUsage.used }).getByText('0,00 US$')).toBeVisible();
+    await capture(page, 'ai-usage');
+  });
   await test.step('five failed sign-ins lock the reviewer', async () => {
     const { page } = reviewer;
     let refused = 0;
@@ -439,26 +498,10 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     await expect(page.getByText(t.ops.mfaWasReset)).toBeVisible();
   });
 
-  await test.step('two tabs enrolling: the second waits, and a new code there drops the first tab’s', async () => {
+  await test.step('two tabs enrolling: none tries before the mailbox is proved, and a new code in one drops the other’s', async () => {
     const context = await browser.newContext();
     const [first, second] = [await context.newPage(), await context.newPage()];
     const errors = [first, second].map(watchConsole);
-    // After the reset, the administrator's sign-in asks again for the mailed link (IDN-D14).
-    await first.goto('/app/login');
-    await first.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.admin.email);
-    await first.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
-    await first.getByRole('button', { name: t.auth.signIn.submit }).click();
-    await expect(first.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
-
-    // The first tab opens the mailed link and takes the lock; its proof answer is held back.
-    let openProof = () => {};
-    const proofHeld = new Promise<void>((resolve) => {
-      openProof = resolve;
-    });
-    await first.route('**/api/auth/mfa/proof', async (route) => {
-      await proofHeld;
-      await route.continue();
-    });
     const counter = (page: Page, path: string) => {
       const seen = { count: 0 };
       page.on('request', (r) => {
@@ -469,41 +512,45 @@ test('E1: operator, administrator and reviewer, lockout and unlock, audit and ex
     const firstEnrollments = counter(first, '/api/auth/mfa/enroll');
     const firstProofs = counter(first, '/api/auth/mfa/proof');
     const secondEnrollments = counter(second, '/api/auth/mfa/enroll');
+    // After the reset, the administrator's sign-in asks again for the mailed link (IDN-D14), and the
+    // page knows it from the session: it does not try an enrollment that would be refused.
+    await first.goto('/app/login');
+    await first.getByLabel(t.auth.signIn.email, { exact: true }).fill(people.admin.email);
+    await first.getByLabel(t.auth.signIn.password, { exact: true }).fill(PASSWORD);
+    await first.getByRole('button', { name: t.auth.signIn.submit }).click();
+    await expect(first.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
+    expect(firstEnrollments.count).toBe(0);
+
+    // The first tab opens the mailed link; its proof answer is held back.
+    let openProof = () => {};
+    const proofHeld = new Promise<void>((resolve) => {
+      openProof = resolve;
+    });
+    await first.route('**/api/auth/mfa/proof', async (route) => {
+      await proofHeld;
+      await route.continue();
+    });
     const proofAsked = first.waitForRequest((r) => r.url().endsWith('/api/auth/mfa/proof'));
     await first.goto(await mailedLink(people.admin.email, '/app/enroll'));
     await proofAsked;
 
-    // A second tab waits for the lock instead of enrolling on opening.
+    // Meanwhile a second tab, without the proof, asks for the link too, and enrolls nothing.
     await second.goto('/app/enroll');
-    await expect(second.getByText(t.auth.enroll.otherTab)).toBeVisible();
-    expect(secondEnrollments.count).toBe(0);
-    // It takes the lock while the first tab's proof is on its way (and, the mailbox not proved yet,
-    // is asked for the mailed link).
-    await second.getByRole('button', { name: t.auth.enroll.newCode }).click();
     await expect(second.getByRole('heading', { name: t.auth.enroll.proofTitle })).toBeVisible();
-    await expect(first.getByText(t.auth.enroll.replaced)).toBeVisible();
-    // The proof arrives: the first tab's operation is stale, and it enrolls nothing.
-    const proofAnswered = first.waitForResponse((r) => r.url().endsWith('/api/auth/mfa/proof'));
-    // A stale operation would ask to enroll right after the answer: give it two seconds to (not) do so.
-    const staleEnrollment = first.waitForRequest((r) => r.url().endsWith('/api/auth/mfa/enroll'), { timeout: 2_000 }).then(
-      () => 'asked',
-      () => 'none',
-    );
-    openProof();
-    expect((await proofAnswered).status()).toBe(204);
-    expect(await staleEnrollment).toBe('none');
-    expect(firstEnrollments.count).toBe(0);
-    await first.unroute('**/api/auth/mfa/proof');
+    expect(secondEnrollments.count).toBe(0);
 
-    // A new code in the first tab: its token was spent, so only the enrollment is asked for.
-    await first.getByRole('button', { name: t.auth.enroll.newCode }).click();
+    // The proof arrives: the first tab enrolls once, with its proof spent.
+    openProof();
     await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
+    await first.unroute('**/api/auth/mfa/proof');
     expect(firstProofs.count).toBe(1);
     expect(firstEnrollments.count).toBe(1);
 
-    // A new code in the second tab drops the QR code and key the first one shows.
+    // With the mailbox proved, the second tab waits for the lock the first holds; a new code there
+    // drops the QR code and key the first one shows.
     await second.goto('/app/enroll');
     await expect(second.getByText(t.auth.enroll.otherTab)).toBeVisible();
+    expect(secondEnrollments.count).toBe(0);
     await second.getByRole('button', { name: t.auth.enroll.newCode }).click();
     await expect(second.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
     await expect(first.getByRole('img', { name: t.auth.enroll.qrAlt })).toHaveCount(0);

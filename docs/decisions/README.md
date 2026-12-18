@@ -24,6 +24,7 @@
 - [`identity`](identity.md) (`IDN-D*`)
 - [`organizations`](organizations.md) (`ORG-D*`)
 - [`ai`](ai.md) (`AI-D*`)
+- [`documents`](documents.md) (`DOC-D*`)
 
 ## Pendiente
 

@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -73,4 +75,14 @@ describe('the object store', () => {
     await expect(away.put('quarantine', 'org/version', unreachable)).rejects.toBeInstanceOf(StorageError);
     expect(unreachable.locked).toBe(false);
   });
+});
+
+describe('a deadline given to the object store', () => {
+  // A child process with --expose-gc: garbage collections run while the request waits, as under the
+  // test suite's load, where an AbortSignal.timeout() given to new Request() was collected and never fired.
+  it('fires even when garbage collection runs and nothing else holds the signal', () => {
+    const script = fileURLToPath(new URL('./testing/storage-deadline.ts', import.meta.url));
+    const child = spawnSync(process.execPath, ['--expose-gc', script], { encoding: 'utf8', timeout: 20_000 });
+    expect(child.stdout.trim()).toBe('put aborted; get aborted');
+  }, 20_000);
 });

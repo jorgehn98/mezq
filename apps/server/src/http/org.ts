@@ -19,13 +19,24 @@ import {
 } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import type { AiBudgetView } from '@mezq/contracts/ai';
+import type { OrganizationBudgets } from '../cores/ai/index.ts';
+import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
+import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
 import { commandAnswer, failOrg, readQuery } from './ops.ts';
 import type { SessionEnv } from './session.ts';
 
-type OrgEnv = { Variables: SessionEnv['Variables'] & { membership: Membership } };
+export type OrgEnv = { Variables: SessionEnv['Variables'] & { membership: Membership } };
+
+/** What the organization routes compose from upper cores, when the server runs them. */
+export interface OrgExtras {
+  documents?: Documents;
+  /** The organization's AI budget, read by its administrators (AI-D4). */
+  budgets?: OrganizationBudgets;
+}
 
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -39,9 +50,11 @@ const ADMIN = ORG_ADMINS;
  * again inside withUser; a user who is not an active member of `:slug` gets the same 404 as for an
  * organization that does not exist. Everything after runs inside withTenant(organization, user).
  */
-export function orgRoutes(identity: Identity, organizations: Organizations): Hono<SessionEnv> {
+export function orgRoutes(identity: Identity, organizations: Organizations, extras: OrgExtras = {}): Hono<SessionEnv> {
   const org = new Hono<OrgEnv>();
-  org.use(bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) }));
+  // Bodies are small JSON, except an upload's bytes, which the documents core counts itself.
+  const small = bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) });
+  org.use((c, next) => (c.req.method === 'PUT' && DOCUMENT_UPLOAD_PATH.test(c.req.path) ? next() : small(c, next)));
   org.use(async (c, next) => {
     await next();
     c.header('Cache-Control', 'no-store');
@@ -195,6 +208,15 @@ export function orgRoutes(identity: Identity, organizations: Organizations): Hon
     c.header('X-Audit-Head-Hash', exported.head.hash);
     return c.body(exported.body, 200, { 'Content-Type': exported.contentType });
   });
+
+  // ----- The organization's AI budget and its use this month (administrators, AI-D4) -----
+
+  const { budgets, documents } = extras;
+  if (budgets) org.get('/:slug/ai-budget', allow(ADMIN), async (c) => c.json<AiBudgetView>(await budgets.overview(scope(c).orgId)));
+
+  // ----- The library (DOC-D6) -----
+
+  if (documents) org.route('/:slug/documents', documentRoutes(documents));
 
   return org as unknown as Hono<SessionEnv>;
 }

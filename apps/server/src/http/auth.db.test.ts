@@ -37,11 +37,12 @@ describe('login with mandatory TOTP', () => {
     expect(login.headers.get('cache-control')).toBe('no-store');
     const pending = b.cookie;
 
-    // Between password and TOTP the session shows its state and expiry, nothing of the profile.
+    // Between password and TOTP the session shows its state, its expiry and whether enrolling still
+    // needs the mailed link; nothing of the profile.
     const pendingView = await b.call('GET', '/api/auth/session');
     expect(pendingView.status).toBe(200);
-    expect(Object.keys(pendingView.body ?? {}).sort()).toEqual(['expiresAt', 'state']);
-    expect(pendingView.body?.state).toBe('mfa_enroll');
+    expect(Object.keys(pendingView.body ?? {}).sort()).toEqual(['expiresAt', 'mailboxProven', 'state']);
+    expect(pendingView.body).toMatchObject({ state: 'mfa_enroll', mailboxProven: false });
     // A pending session reaches nothing but the enrollment routes.
     expect((await b.call('GET', '/api/anything')).status).toBe(403);
     expect((await b.call('POST', '/api/auth/password', { currentPassword: 'x', newPassword: 'y'.repeat(12), code: '123456' })).status).toBe(403);
@@ -68,6 +69,7 @@ describe('login with mandatory TOTP', () => {
     expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(204);
     // Single use.
     expect((await b.call('POST', '/api/auth/mfa/proof', { token: linkToken })).status).toBe(400);
+    expect((await b.call('GET', '/api/auth/session')).body).toMatchObject({ state: 'mfa_enroll', mailboxProven: true });
 
     const enroll = await b.call('POST', '/api/auth/mfa/enroll');
     expect(enroll.status).toBe(200);

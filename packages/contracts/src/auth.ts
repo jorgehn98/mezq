@@ -81,7 +81,9 @@ export type MfaEnrollResponse = { qrCode: string; secret: string; uri: string };
  * TOTP) gets only its state and expiry: the profile is shown to an active session alone.
  */
 export type SessionResponse =
-  | { state: 'mfa_enroll' | 'mfa_verify'; expiresAt: string }
+  /** `mailboxProven` false: enrolling needs the mailed link first (IDN-D14), so the page asks for it instead of trying. */
+  | { state: 'mfa_enroll'; expiresAt: string; mailboxProven: boolean }
+  | { state: 'mfa_verify'; expiresAt: string }
   | {
       state: 'active';
       user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };

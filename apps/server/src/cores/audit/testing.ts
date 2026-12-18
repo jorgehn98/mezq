@@ -63,7 +63,7 @@ export async function streamEvents(organizationId: string) {
   try {
     return await schemaDb<AuditDB>(owner, 'audit')
       .selectFrom('events')
-      .select(['seq', 'action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'old_values', 'new_values', 'reason', 'source_event_id', 'occurred_at'])
+      .select(['seq', 'action', 'actor_user_id', 'actor_role', 'object_type', 'object_id', 'old_values', 'new_values', 'reason', 'source_event_id', 'occurred_at', 'ip'])
       .where('stream_id', '=', organizationId)
       .orderBy('seq')
       .execute();

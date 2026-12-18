@@ -96,6 +96,8 @@ export interface SessionView {
   expiresAt: Date;
   /** For a pending session, its expiry. */
   idleExpiresAt: Date;
+  /** Whether the session proved the account's mailbox, which a TOTP enrollment needs first (IDN-D14). */
+  mailboxProven: boolean;
 }
 
 export type { Refusal };
@@ -726,6 +728,7 @@ export function createIdentity(options: IdentityOptions) {
           'sessions.state',
           'sessions.last_seen_at',
           'sessions.expires_at',
+          'sessions.mailbox_proven',
           'users.id as user_id',
           'users.email',
           'users.display_name',
@@ -741,6 +744,7 @@ export function createIdentity(options: IdentityOptions) {
           user: userView({ ...touched, id: touched.user_id }),
           expiresAt: touched.expires_at,
           idleExpiresAt: active ? new Date(touched.last_seen_at.getTime() + IDLE_MS) : touched.expires_at,
+          mailboxProven: touched.mailbox_proven,
         };
       }
       // Not usable: end it if it is still open, and record why an active one ended.
