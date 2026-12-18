@@ -48,10 +48,15 @@ interface HarnessOptions {
   documents?: Partial<Omit<DocumentsOptions, 'pool'>>;
   /** Composes the AI budget: organizations are born with this default (micro-USD) and the budget routes exist. */
   aiBudgetMicroUsd?: number;
+  /**
+   * Most connections of the app's pool (default 8). The local stack allows 100, and its own services
+   * hold about 70, so a file that opens several harnesses at once keeps each one small.
+   */
+  poolMax?: number;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
-  const pool = new pg.Pool({ connectionString: urls.app, max: 8 });
+  const pool = new pg.Pool({ connectionString: urls.app, max: options.poolMax ?? 8 });
   const operatorPool = new pg.Pool({ connectionString: urls.operator, max: 2 });
   let calls = 0;
   const counting: typeof fetch = async (input, init) => {

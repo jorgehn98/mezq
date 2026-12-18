@@ -34,7 +34,7 @@ vi.setConfig({ testTimeout: 60_000 });
 
 // One clamd config object: a test points it away and back to make scans fail and succeed.
 const clamd = { ...localClamd() };
-const h = harness({ jobs: 'organizations', documents: { clamd, store, scanAttempts: 1 } });
+const h = harness({ jobs: 'organizations', documents: { clamd, store, scanAttempts: 1 }, poolMax: 4 });
 afterAll(() => h.end());
 const op = operator(h);
 
@@ -407,7 +407,7 @@ describe('an upload that does not arrive whole', () => {
 
 describe('the intent’s time', () => {
   it('fails an intent whose bytes never arrive, accepts a receipt that crosses the expiry, and cuts one that stalls', async () => {
-    const quick = harness({ jobs: 'organizations', documents: { clamd, uploadTtlMs: 1_500, receiveTimeoutMs: 8_000 } });
+    const quick = harness({ jobs: 'organizations', documents: { clamd, uploadTtlMs: 1_500, receiveTimeoutMs: 8_000 }, poolMax: 3 });
     try {
       const { slug, reviewer } = await lab(quick);
       const file = clean();
@@ -459,7 +459,7 @@ describe('the pipeline’s limit', () => {
   });
 
   it('holds «Retry» to the same limit, under concurrency, and lets clean versions out of it', async () => {
-    const small = harness({ jobs: 'organizations', documents: { clamd, scanAttempts: 1, maxInProgress: 2 } });
+    const small = harness({ jobs: 'organizations', documents: { clamd, scanAttempts: 1, maxInProgress: 2 }, poolMax: 3 });
     try {
       const { slug, reviewer } = await lab(small);
       const done = await upload(reviewer, slug, clean(), undefined, small);

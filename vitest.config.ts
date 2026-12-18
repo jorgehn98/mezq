@@ -16,6 +16,10 @@ export default defineConfig({
           name: 'db',
           include: ['apps/*/src/**/*.db.test.ts', 'tools/guardians/**/*.db.test.ts'],
           globalSetup: ['apps/server/src/kernel/testing/db-global-setup.ts'],
+          // Every file holds database connections, and the local stack allows 100, about 60 of them
+          // taken by its own services: on a machine with many cores, one file per core ran out of them.
+          // Six files at a time stays under the limit (CI's runner gives about three).
+          maxWorkers: 6,
         },
       },
       {
