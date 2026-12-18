@@ -238,7 +238,8 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(page.getByText(c.blockers.embeddings_missing)).toBeVisible();
     await expect(page.getByRole('button', { name: c.activate })).toBeDisabled();
     await page.getByRole('button', { name: c.runRegression }).click();
-    await expect(page.getByText(t.apiErrors.regression_unavailable)).toBeVisible();
+    // Its vectors are missing: a regression without them would not measure what evaluations search (CRP-D6).
+    await expect(page.getByText(t.apiErrors.embeddings_missing)).toBeVisible();
     await capture(page, 'corpus-release');
   });
   await test.step('the reviewer accepts and sees no administration', async () => {

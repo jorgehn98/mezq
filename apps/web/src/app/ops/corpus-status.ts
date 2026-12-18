@@ -4,6 +4,7 @@ type Variant = 'info' | 'danger' | 'warning' | 'success' | 'neutral' | 'outline'
 
 const VERSION: Record<CorpusVersionState, Variant> = {
   awaiting_file: 'neutral',
+  receiving: 'info',
   scanning: 'info',
   extracting: 'info',
   indexing: 'info',

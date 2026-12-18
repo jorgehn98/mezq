@@ -95,6 +95,7 @@ export default function CorpusRelease() {
       <section aria-label={title} className="mt-6 rounded-lg border bg-card p-5">
         <div className="flex flex-wrap items-center gap-3">
           <Badge variant={releaseBadge(r.status)}>{t.statuses[r.status]}</Badge>
+          {r.outdated && <Badge variant="warning">{t.outdatedBadge}</Badge>}
           {r.missingEmbeddings > 0 && <Badge variant="warning">{fill(t.missing, { count: r.missingEmbeddings })}</Badge>}
         </div>
         <dl className="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[max-content_1fr]">
@@ -201,6 +202,7 @@ export default function CorpusRelease() {
                 <thead className="border-b text-xs text-muted-foreground">
                   <tr>
                     <th scope="col" className="px-4 py-2 font-medium">{t.source}</th>
+                    <th scope="col" className="px-4 py-2 font-medium">{t.regressionVersion}</th>
                     <th scope="col" className="px-4 py-2 font-medium">{t.query}</th>
                     <th scope="col" className="px-4 py-2 font-medium">{t.anchor}</th>
                     <th scope="col" className="px-4 py-2 text-right font-medium">{t.rank}</th>
@@ -208,8 +210,14 @@ export default function CorpusRelease() {
                 </thead>
                 <tbody className="divide-y">
                   {run.results.map((q) => (
-                    <tr key={`${q.source}:${q.query}`}>
+                    <tr key={`${q.versionId}:${q.query}`}>
                       <td className="px-4 py-2 font-mono text-xs">{q.source}</td>
+                      <td className="px-4 py-2">
+                        {r.itemsDetail.find((i) => i.versionId === q.versionId)?.edition ?? '—'}
+                        <span className="ml-1.5">
+                          <Badge variant={regulatoryBadge(q.state)}>{t.regulatory[q.state]}</Badge>
+                        </span>
+                      </td>
                       <td className="px-4 py-2">{q.query}</td>
                       <td className="px-4 py-2 font-mono text-xs">{q.anchor}</td>
                       <td className={`px-4 py-2 text-right tabular-nums ${q.rank === null ? 'text-danger' : ''}`}>{q.rank ?? t.notFound}</td>
