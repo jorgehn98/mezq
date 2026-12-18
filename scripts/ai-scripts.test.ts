@@ -15,6 +15,11 @@ describe('the manual AI scripts refuse to start without their keys, before any c
     expect([result.status, result.stderr]).toEqual([2, "ai-smoke: set OPENROUTER_API_KEY (live call: only with the owner's authorization)\n"]);
   });
 
+  it('pnpm knowledge:benchmark', () => {
+    const result = run('scripts/knowledge-embeddings-benchmark.mjs');
+    expect([result.status, result.stderr]).toEqual([2, "knowledge-benchmark: set OPENROUTER_API_KEY (live calls: only with the owner's authorization), or pass --fake\n"]);
+  });
+
   it.each([
     ['without variables', {}, 'set OPENROUTER_MANAGEMENT_KEY, MEZQ_OPENROUTER_GUARDRAIL_ID and MEZQ_OPENROUTER_KEY_HASH'],
     [
