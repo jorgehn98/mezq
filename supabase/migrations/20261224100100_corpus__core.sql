@@ -124,6 +124,9 @@ create table corpus.upload_attempts (
   version_id uuid not null references corpus.source_versions (id),
   token uuid not null,
   created_at timestamptz(3) not null default now(),
+  -- Marked by the cleanup, under the version's lock, once the attempt no longer counts; only marked
+  -- attempts lose their key, and a marked attempt that finishes late does not count.
+  stale_at timestamptz(3),
   primary key (version_id, token)
 );
 
@@ -306,3 +309,4 @@ grant update (status, activated_at, activated_by, retired_at) on corpus.releases
 grant select, insert on corpus.release_items to mezq_app;
 grant select, insert on corpus.regression_runs to mezq_app;
 grant select, insert, delete on corpus.upload_attempts to mezq_app;
+grant update (stale_at) on corpus.upload_attempts to mezq_app;

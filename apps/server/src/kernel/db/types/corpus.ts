@@ -107,6 +107,7 @@ export interface SourceVersions {
 
 export interface UploadAttempts {
   created_at: Generated<Timestamp>;
+  stale_at: Timestamp | null;
   token: string;
   version_id: string;
 }

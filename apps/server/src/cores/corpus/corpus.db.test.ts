@@ -280,6 +280,39 @@ describe('a source version', () => {
     expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'indexed' });
   });
 
+  it('classifies attempts under the version’s lock: a reservation made while the cleanup runs keeps its PDF', async () => {
+    const actor = operator();
+    const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
+    const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    // An attempt that died long ago, its bytes left in quarantine.
+    const [dead, fresh] = [randomUUID(), randomUUID()];
+    await owner.query("update corpus.source_versions set state = 'receiving', receive_token = $2, receiving_since = now() - interval '20 minutes' where id = $1", [version.id, dead]);
+    await owner.query('insert into corpus.upload_attempts (version_id, token) values ($1, $2)', [version.id, dead]);
+    await real.put(QUARANTINE_BUCKET, quarantineKey(version.id, dead), Buffer.from('%PDF-dead'));
+    // A new reservation is being made, holding the version's row, its bytes already on their way.
+    await real.put(QUARANTINE_BUCKET, quarantineKey(version.id, fresh), Buffer.from('%PDF-fresh'));
+    const reserving = await owner.connect();
+    try {
+      await reserving.query('begin');
+      await reserving.query('select id from corpus.source_versions where id = $1 for update', [version.id]);
+      await reserving.query('update corpus.source_versions set receive_token = $2, receiving_since = now() where id = $1', [version.id, fresh]);
+      await reserving.query('insert into corpus.upload_attempts (version_id, token) values ($1, $2)', [version.id, fresh]);
+      const cleaning = corpus.jobKinds()[UPLOAD_CLEANUP_JOB]?.run({ id: randomUUID(), kind: UPLOAD_CLEANUP_JOB, organizationId: null, subjectId: version.id, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal) as Promise<void>;
+      // The cleanup waits for the reservation instead of judging the attempts without it.
+      expect(await pendingAfter(cleaning, 500)).toBe(true);
+      await reserving.query('commit');
+      await cleaning;
+    } finally {
+      reserving.release();
+    }
+    expect(await real.get(QUARANTINE_BUCKET, quarantineKey(version.id, dead))).toBeNull();
+    expect(await real.get(QUARANTINE_BUCKET, quarantineKey(version.id, fresh))).not.toBeNull();
+    expect((await owner.query<{ token: string }>('select token from corpus.upload_attempts where version_id = $1', [version.id])).rows.map((row) => row.token)).toEqual([fresh]);
+    // Ends the simulated reservation, which would hold the corpus' one upload for 15 minutes.
+    await owner.query("update corpus.source_versions set state = 'awaiting_file', receive_token = null, receiving_since = null where id = $1", [version.id]);
+    await real.delete(QUARANTINE_BUCKET, quarantineKey(version.id, fresh));
+  });
+
   it('cleans a settled version’s quarantine when removing it failed, and keeps trying while Storage fails', async () => {
     const actor = operator();
     faults.delete = () => Promise.reject(new StorageError(503));

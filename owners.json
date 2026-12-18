@@ -501,7 +501,8 @@
           "corpus.releases.retired_at": ["update"],
           "corpus.release_items": ["select", "insert"],
           "corpus.regression_runs": ["select", "insert"],
-          "corpus.upload_attempts": ["select", "insert", "delete"]
+          "corpus.upload_attempts": ["select", "insert", "delete"],
+          "corpus.upload_attempts.stale_at": ["update"]
         }
       },
       "policies": {

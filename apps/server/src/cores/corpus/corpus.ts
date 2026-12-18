@@ -345,6 +345,9 @@ async function planRelease(trx: Trx, versionIds: readonly string[], day: string)
   return { manifest, sha256, pipelineVersion, sourceOf: new Map(rows.map((v) => [v.id, v.source_id])) };
 }
 
+/** An upload whose reservation another attempt took while its bytes travelled. */
+class AttemptTakenOver extends Error {}
+
 export type Corpus = ReturnType<typeof createCorpus>;
 
 /*
@@ -425,21 +428,27 @@ export function createCorpus(options: CorpusOptions) {
 
   /**
    * Removes the quarantined bytes of every upload attempt of the version that no longer counts: not the
-   * one whose bytes the version recorded, nor one still receiving within its reservation. Each key goes
-   * before its row, so a Storage failure leaves the row for the next try (the job retries, and its
-   * failure handler queues another).
+   * one whose bytes the version recorded, nor one still receiving within its reservation. They are
+   * judged in one statement that holds the version's row, so a reservation made meanwhile is either
+   * seen as the live one or not seen at all, and only then marked; only marked attempts lose their key.
+   * Each key goes before its row, so a Storage failure leaves the row for the next try (the job
+   * retries, and its failure handler queues another).
    */
   async function cleanUpAttempts(versionId: string): Promise<void> {
     const stale = await platform(null, async (trx) => {
-      const version = await trx
-        .selectFrom('source_versions')
-        .select(['state', 'receive_token', 'upload_token', sql<boolean>`coalesce(receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond', false)`.as('expired')])
-        .where('id', '=', versionId)
-        .executeTakeFirst();
-      if (!version) return [];
-      const attempts = await trx.selectFrom('upload_attempts').select('token').where('version_id', '=', versionId).execute();
-      const live = (token: string) => token === version.upload_token || (version.state === 'receiving' && token === version.receive_token && !version.expired);
-      return attempts.map((a) => a.token).filter((token) => !live(token));
+      await sql`
+        with v as (
+          select id, state, receive_token, upload_token,
+            coalesce(receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond', false) as expired
+          from corpus.source_versions where id = ${versionId} for update
+        )
+        update corpus.upload_attempts a set stale_at = now()
+        from v
+        where a.version_id = v.id and a.stale_at is null
+          and a.token is distinct from v.upload_token
+          and not (v.state = 'receiving' and a.token = v.receive_token and not v.expired)`.execute(trx);
+      const marked = await trx.selectFrom('upload_attempts').select('token').where('version_id', '=', versionId).where('stale_at', 'is not', null).execute();
+      return marked.map((a) => a.token);
     });
     for (const token of stale) {
       try {
@@ -882,6 +891,9 @@ export function createCorpus(options: CorpusOptions) {
       }
       const sha256 = hash.digest('hex');
       const arrived = await platform(actor.userId, async (trx) => {
+        // Counts only if the cleanup did not judge this attempt dead meanwhile: its key may be going.
+        const kept = await trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).where('stale_at', 'is', null).returning('token').executeTakeFirst();
+        if (!kept) return false;
         const moved = await trx
           .updateTable('source_versions')
           .set({ state: 'scanning', file_name: fileName, size_bytes: size, sha256, upload_token: token, receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` })
@@ -890,12 +902,15 @@ export function createCorpus(options: CorpusOptions) {
           .where('receive_token', '=', token)
           .returning('id')
           .executeTakeFirst();
-        if (!moved) return false;
+        if (!moved) throw new AttemptTakenOver();
         // This attempt's key is now the version's (upload_token), cleaned with its scan.
-        await trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).execute();
         await startJob(trx, versionId, SCAN_JOB, 0);
         await audit(trx, ctx, actor, actions.versionUploaded, { type: 'corpus_version', id: versionId }, { new: { file_name: fileName, size_bytes: size, sha256 } });
         return true;
+      }).catch((error: unknown) => {
+        // Rolled back: the attempt's record stays for the cleanup.
+        if (error instanceof AttemptTakenOver) return false;
+        throw error;
       });
       if (arrived) return 'done';
       // Taken over meanwhile: these bytes are not the version's.
