@@ -519,6 +519,11 @@ export const en: Messages = {
     budgetChanged: 'Budget changed.',
   },
   corpus: {
+    budgetTitle: 'Platform AI budget',
+    budgetText: 'The corpus’ indexing and regression spend it (calendar month in UTC), counting reservations in flight.',
+    budgetNone: 'No budget: the corpus is neither indexed nor regression-tested.',
+    changeBudgetTitle: 'Change the platform’s AI budget',
+    changeBudgetText: 'The new limit applies from now on for the current month. The change goes to the platform’s audit trail.',
     invalidField: 'Check this field.',
     releaseCreated: 'Draft release created. Open it to run the regression.',
     releaseColumn: 'Release',

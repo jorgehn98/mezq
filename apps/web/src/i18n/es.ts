@@ -518,6 +518,11 @@ export const es = {
     budgetChanged: 'Presupuesto cambiado.',
   },
   corpus: {
+    budgetTitle: 'Presupuesto de IA de la plataforma',
+    budgetText: 'Lo gastan la indexación del corpus y su regresión (mes natural en UTC), contando las reservas en curso.',
+    budgetNone: 'Sin presupuesto: el corpus no se indexa ni pasa la regresión.',
+    changeBudgetTitle: 'Cambiar el presupuesto de IA de la plataforma',
+    changeBudgetText: 'El nuevo límite rige desde ahora para el mes en curso. El cambio queda en el registro de auditoría de la plataforma.',
     invalidField: 'Revisa este campo.',
     releaseCreated: 'Release creada en borrador. Ábrela para pasar la regresión.',
     releaseColumn: 'Release',

@@ -262,10 +262,13 @@ export function defaultBudgetFromEnv(env: Record<string, string | undefined> = p
   return microUsdOf(raw);
 }
 
-/** An organization's AI budget in the month of `at`, read in the caller's scope of that organization. */
-export async function monthlyBudget<DB>(trx: Transaction<DB>, organizationId: string, at: Date = now()): Promise<AiBudgetView> {
+/**
+ * An organization's AI budget in the month of `at`, read in the caller's scope of that organization;
+ * null is the platform's, read outside any organization.
+ */
+export async function monthlyBudget<DB>(trx: Transaction<DB>, organizationId: string | null, at: Date = now()): Promise<AiBudgetView> {
   const db = (trx as unknown as AiDb).withoutPlugins().withSchema('ai');
-  const row = await db.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', organizationId).executeTakeFirst();
+  const row = await db.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', organizationId ?? 'platform').executeTakeFirst();
   return {
     month: monthStart(at).toISOString().slice(0, 7),
     limitMicroUsd: row ? Number(row.monthly_limit_micro_usd) : null,
@@ -287,3 +290,17 @@ export function organizationBudgets(pool: pg.Pool) {
 }
 
 export type OrganizationBudgets = ReturnType<typeof organizationBudgets>;
+
+/**
+ * The platform's budget (the regulatory corpus' indexing and regression, CRP-D3): its read and the
+ * operator's change, outside any organization, recorded on the platform stream (AI-D4).
+ */
+export function platformBudget(pool: pg.Pool) {
+  const db: AiDb = schemaDb<AiDB>(pool, 'ai');
+  return {
+    overview: () => inScope(db, null, (trx) => monthlyBudget(trx, null)),
+    change: (change: Omit<BudgetChange, 'organizationId'> & { actor: AuditActor & { userId: string } }) => inScope(db, null, (trx) => setMonthlyBudget(trx, { ...change, organizationId: null })),
+  };
+}
+
+export type PlatformBudget = ReturnType<typeof platformBudget>;

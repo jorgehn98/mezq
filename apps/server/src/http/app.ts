@@ -3,6 +3,7 @@ import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
+import { platformBudget } from '../cores/ai/index.ts';
 import type { Corpus } from '../cores/corpus/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
@@ -68,7 +69,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     if (organizations) app.route('/api/invitations', invitationRoutes(identity, organizations));
     // Every other API route needs an active session (decision 0013); routes added below inherit it.
     app.use('/api/*', requireSession(identity));
-    if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus));
+    if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus, pool && platformBudget(pool)));
     if (organizations) {
       app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
       app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets }));

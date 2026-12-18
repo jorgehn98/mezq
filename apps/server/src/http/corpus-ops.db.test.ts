@@ -36,6 +36,14 @@ describe('the corpus console', () => {
     expect((await browser(h.app).call('GET', '/api/ops/corpus')).status).toBe(401);
   });
 
+  it('shows the platform’s AI budget and changes it with a reason, on the platform stream (AI-D4)', async () => {
+    const op = await operator(h);
+    expect((await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '500' })).status).toBe(400);
+    expect(await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '500', reason: 'Carga del corpus de V1' }, { 'x-real-ip': IP })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect((await op.browser.call('GET', '/api/ops/corpus/ai-budget')).body?.limitMicroUsd).toBe(500_000_000);
+    expect((await platformEventsAbout(op.id)).filter((e) => e.action === 'ai.budget.changed').map((e) => [e.object_id, e.reason, e.actor_role, e.ip])).toEqual([['platform', 'Carga del corpus de V1', 'operator', IP]]);
+  });
+
   it('creates a source and a version, takes its PDF once, and audits each step with the operator and the IP', async () => {
     const op = await operator(h);
     const code = `q9-${randomUUID().slice(0, 8)}`;

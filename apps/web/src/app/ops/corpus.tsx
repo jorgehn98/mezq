@@ -14,6 +14,7 @@ import {
   type CorpusVersionView,
   type Publisher,
 } from '@mezq/contracts/corpus';
+import { usdAmount, type AiBudgetView } from '@mezq/contracts/ai';
 import type { CommandResponse } from '@mezq/contracts/orgs';
 import type { VersionState } from '@mezq/contracts/documents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -32,7 +33,7 @@ import { useAccountKey } from '../account.ts';
 import { api, upload } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
-import { formatBytes, formatDateTime } from '../format.ts';
+import { formatBytes, formatDateTime, formatUsd } from '../format.ts';
 import { validate } from '../forms.ts';
 import { PageError } from '../org/page-error.tsx';
 import { reasonTone, versionReason } from '../org/version-reason.ts';
@@ -190,6 +191,8 @@ export default function CorpusConsole() {
         <PageError error={overview.error} onRetry={() => void overview.refetch()} />
       ) : (
         <>
+          <PlatformBudget onChanged={setNotice} />
+
           <section aria-labelledby="releases" className="mt-8 grid gap-4">
             <h2 id="releases" className="text-base font-semibold">
               {t.releasesTitle}
@@ -535,5 +538,86 @@ function ReleasePicker({ ready, onChange }: { ready: { source: CorpusSourceView;
         )}
       </Field>
     </div>
+  );
+}
+/** The platform's AI budget, which the corpus' indexing and regression spend (AI-D4, CRP-D3), and its audited change. */
+function PlatformBudget({ onChanged }: { onChanged: (text: string) => void }) {
+  const m = useMessages();
+  const t = m.corpus;
+  const o = m.ops;
+  const locale = useLocale();
+  const accountKey = useAccountKey();
+  const queryClient = useQueryClient();
+  const key = [...accountKey, 'ops', 'corpus', 'ai-budget'];
+  const budget = useQuery({ queryKey: key, queryFn: () => api<AiBudgetView>(`${BASE}/ai-budget`), staleTime: 0 });
+  const [open, setOpen] = useState(false);
+  const [amount, setAmount] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  // A decimal comma is read as the point the contract expects.
+  const typed = amount.trim().replace(',', '.');
+  const command: Command | undefined = open
+    ? {
+        title: t.changeBudgetTitle,
+        text: t.changeBudgetText,
+        submit: o.changeBudget,
+        reason: true,
+        extra: (
+          <Field label={o.budgetAmount} error={invalid ? m.auth.fields.amount : undefined}>
+            {(c) => <Input {...c} inputMode="decimal" autoComplete="off" className="w-40" value={amount} onChange={(e) => setAmount(e.target.value)} />}
+          </Field>
+        ),
+        valid: () => {
+          const ok = usdAmount.safeParse(typed).success;
+          setInvalid(!ok);
+          return ok;
+        },
+        run: (reason) => api<CommandResponse>(`${BASE}/ai-budget`, { method: 'POST', body: { monthlyLimitUsd: typed, reason } }),
+        onDone: () => {
+          onChanged(o.budgetChanged);
+          void queryClient.invalidateQueries({ queryKey: key });
+        },
+      }
+    : undefined;
+  return (
+    <section aria-labelledby="platform-budget" className="mt-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="platform-budget" className="text-base font-semibold">
+          {t.budgetTitle}
+        </h2>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!budget.data}
+          onClick={() => {
+            setInvalid(false);
+            // In the interface language's own decimal separator; either one is read back.
+            setAmount(budget.data?.limitMicroUsd == null ? '' : new Intl.NumberFormat(locale === 'es' ? 'es-ES' : 'en-GB', { useGrouping: false, maximumFractionDigits: 2 }).format(budget.data.limitMicroUsd / 1_000_000));
+            setOpen(true);
+          }}
+        >
+          {o.changeBudget}
+        </Button>
+      </div>
+      <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.budgetText}</p>
+      {budget.error ? (
+        <div className="mt-3">
+          <FormMessage tone="error">{errorText(m, budget.error)}</FormMessage>
+        </div>
+      ) : (
+        budget.data && (
+          <dl className="mt-3 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">{o.budgetLimit}</dt>
+              <dd className="tabular-nums">{budget.data.limitMicroUsd === null ? t.budgetNone : budget.data.limitMicroUsd === 0 ? o.budgetDisabled : formatUsd(locale, budget.data.limitMicroUsd)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{o.budgetUsed}</dt>
+              <dd className="tabular-nums">{formatUsd(locale, budget.data.usedMicroUsd)}</dd>
+            </div>
+          </dl>
+        )
+      )}
+      <CommandDialog command={command} onClose={() => setOpen(false)} />
+    </section>
   );
 }

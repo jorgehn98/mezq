@@ -11,10 +11,12 @@ import {
   type RegressionRunView,
   type ReleaseDetail,
 } from '@mezq/contracts/corpus';
+import { budgetChangeRequest, microUsdOf, type AiBudgetView } from '@mezq/contracts/ai';
 import type { CommandResponse } from '@mezq/contracts/orgs';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { PlatformBudget } from '../cores/ai/index.ts';
 import type { Actor, Corpus } from '../cores/corpus/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import { readBody } from './auth.ts';
@@ -59,7 +61,7 @@ const answer = (c: Context, outcome: string) => (outcome === 'done' || outcome =
  * session of a platform operator gets through. Every command runs in the platform's scope and is
  * audited on the platform stream with role `operator`; reads use the same scope.
  */
-export function corpusRoutes(identity: Identity, corpus: Corpus): Hono<SessionEnv> {
+export function corpusRoutes(identity: Identity, corpus: Corpus, budget?: PlatformBudget): Hono<SessionEnv> {
   const ops = new Hono<SessionEnv>();
   ops.use(requireOperator(identity));
   // JSON bodies are small; the PDF's PUT counts its own bytes (CRP-D3).
@@ -144,6 +146,18 @@ export function corpusRoutes(identity: Identity, corpus: Corpus): Hono<SessionEn
     if (!id) return fail(c, 'not_found', 404);
     return answer(c, await corpus.activateRelease(actorOf(c), id, body.reason, c.get('ctx')));
   });
+
+  // The platform's AI budget, which the corpus' indexing and regression spend (AI-D4, CRP-D3).
+  if (budget) {
+    ops.get('/ai-budget', async (c) => c.json<AiBudgetView>(await budget.overview()));
+
+    ops.post('/ai-budget', small, async (c) => {
+      const body = await readBody(c, budgetChangeRequest);
+      if (!body) return fail(c, 'invalid_request', 400);
+      await budget.change({ monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor: actorOf(c), reason: body.reason, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip });
+      return c.json<CommandResponse>({ status: 'done' });
+    });
+  }
 
   return ops;
 }
