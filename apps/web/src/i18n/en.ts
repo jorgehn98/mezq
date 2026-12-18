@@ -420,7 +420,10 @@ export const en: Messages = {
         ai_budget_exhausted: 'This month’s AI budget is spent. Press “Retry” once it is raised.',
         extraction_limits: 'The document is more than Mezq can read at once (pages, text or memory). Split it and upload the parts.',
         extractRetry: 'The document’s text could not be read. Press “Retry”.',
-        extractFinal: 'Mezq cannot read the text of this file. Save it again as PDF with text, DOCX or TXT and upload it.',
+        extractFinal: 'The text of this file cannot be extracted. Upload it again; if it happens again, save it again from its program.',
+        pdf_unreadable: 'Mezq cannot read this PDF: it is damaged or built in a way it does not support. Export it again as PDF and upload it.',
+        docx_unreadable: 'Mezq cannot read this DOCX. Open it in Word, save it again as DOCX and upload it.',
+        integrity_mismatch: 'The stored copy does not match the uploaded file’s fingerprint and is not used. Upload the file again.',
         indexRetry: 'Indexing could not be completed. Press “Retry”.',
       },
       notes: {

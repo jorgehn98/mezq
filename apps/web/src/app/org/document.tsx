@@ -17,7 +17,8 @@ import { useOrganization } from './context.ts';
 import { nextPoll, readDocument, type PollMemory } from './library.ts';
 import { PageError } from './page-error.tsx';
 import { UploadButton, UploadList, useUploads } from './uploads.tsx';
-import { reasonTone, versionReason, VersionBadge } from './version-status.tsx';
+import { reasonTone, versionReason } from './version-reason.ts';
+import { VersionBadge } from './version-status.tsx';
 
 /** `/app/o/:slug/documents/:documentId`: one document and its immutable versions, newest first. */
 export default function DocumentPage() {

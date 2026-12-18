@@ -20,7 +20,8 @@ import { useOrganization } from './context.ts';
 import { listDocuments, nextPoll, type PollMemory } from './library.ts';
 import { PageError } from './page-error.tsx';
 import { UploadButton, UploadList, useUploads } from './uploads.tsx';
-import { versionReason, VersionBadge } from './version-status.tsx';
+import { versionReason } from './version-reason.ts';
+import { VersionBadge } from './version-status.tsx';
 
 /** `/app/o/:slug/documents`: the organization's library (DOC-D6); every role reads, the auditor never uploads. */
 export default function Documents() {

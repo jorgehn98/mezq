@@ -419,7 +419,10 @@ export const es = {
         ai_budget_exhausted: 'Se ha agotado el presupuesto de IA de este mes. Pulsa «Reintentar» cuando se amplíe.',
         extraction_limits: 'El documento supera lo que Mezq puede leer de una vez (páginas, texto o memoria). Divídelo y súbelo por partes.',
         extractRetry: 'No se ha podido leer el texto del documento. Pulsa «Reintentar».',
-        extractFinal: 'Mezq no puede leer el texto de este fichero. Guárdalo de nuevo como PDF con texto, DOCX o TXT y súbelo.',
+        extractFinal: 'No se puede extraer el texto de este fichero. Vuelve a subirlo; si se repite, guárdalo de nuevo desde su programa.',
+        pdf_unreadable: 'Mezq no puede leer este PDF: está dañado o tiene una estructura que no admite. Expórtalo de nuevo como PDF y súbelo.',
+        docx_unreadable: 'Mezq no puede leer este DOCX. Ábrelo en Word, guárdalo de nuevo como DOCX y súbelo.',
+        integrity_mismatch: 'La copia guardada no coincide con la huella del fichero subido y no se usa. Vuelve a subir el fichero.',
         indexRetry: 'La indexación no se ha podido completar. Pulsa «Reintentar».',
       },
       notes: {

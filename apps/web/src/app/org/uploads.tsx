@@ -8,7 +8,8 @@ import { useAccountKey } from '../account.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes } from '../format.ts';
 import { runUpload, type UploadItem } from './upload-flow.ts';
-import { reasonTone, versionReason, VersionBadge } from './version-status.tsx';
+import { reasonTone, versionReason } from './version-reason.ts';
+import { VersionBadge } from './version-status.tsx';
 
 /**
  * The uploads started from a page (DOC-D2): the intent, then the bytes with their progress, which
