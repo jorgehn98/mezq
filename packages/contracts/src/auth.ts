@@ -18,9 +18,9 @@ export const POLL_HEADER = 'x-mezq-poll';
 export const emailAddress = z.string().trim().pipe(z.email().max(254));
 const email = emailAddress;
 /** Only the length is checked here; the server applies the full policy when a password is set. */
-const anyPassword = z.string().min(1).max(1024);
+export const anyPassword = z.string().min(1).max(1024);
 const newPassword = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_BYTES);
-const totpCode = z.string().regex(/^\d{6}$/);
+export const totpCode = z.string().regex(/^\d{6}$/);
 
 export const loginRequest = z.strictObject({ email, password: anyPassword });
 export type LoginRequest = z.infer<typeof loginRequest>;
