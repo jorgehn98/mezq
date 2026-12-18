@@ -107,7 +107,7 @@ describe('account lock', () => {
 
   it('records a failed login with its actor, or with the hash of an unknown email and no actor', async () => {
     const user = await newUser(h);
-    const ip = '192.0.2.77';
+    const ip = randomIp();
     await login(browser(h.app, ip), user.email, 'wrong password');
     const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
     expect(failed).toMatchObject({ actor_user_id: user.id, actor_role: 'user', new_values: { stage: 'password' }, ip });

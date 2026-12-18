@@ -37,12 +37,13 @@ const MAX_FACTORS = 10;
 const LEASE_MARGIN_MS = 5_000;
 /**
  * Calls to Auth each step makes while it holds the account lease, for its TTL (IDN-D12). `upgrade`
- * is the TOTP challenge, its verification and the token check of getClaims, which may fetch the
- * JWKS and, when that yields no key, call getUser too (auth-js fetchJwk); `enroll` lists, deletes
+ * is the TOTP challenge, asked twice when the first fails unexpectedly (IDN-D18), its verification
+ * and the token check of getClaims, which may fetch the JWKS and, when that yields no key, call
+ * getUser too (auth-js fetchJwk); `enroll` lists, deletes
  * up to MAX_FACTORS leftovers and enrolls. The sessions involved are fresh, so auth-js never
  * refreshes one on the way.
  */
-const CALLS = { signIn: 1, upgrade: 4, setPassword: 1, setBanned: 1, enroll: MAX_FACTORS + 2, deleteFactors: MAX_FACTORS + 1 } as const;
+const CALLS = { signIn: 1, upgrade: 5, setPassword: 1, setBanned: 1, enroll: MAX_FACTORS + 2, deleteFactors: MAX_FACTORS + 1 } as const;
 /** With the worker's backoff (capped at 15 minutes) this keeps retrying a ban for about half a day. */
 const SYNC_BAN_ATTEMPTS = 60;
 
@@ -385,7 +386,8 @@ export function createIdentity(options: IdentityOptions) {
 
   /**
    * Password and TOTP of a signed-in user under `lease` (E5 re-authentication, password change):
-   * 4 calls to Auth. Returns the open aal2 Supabase session, which the caller closes, or `refused`.
+   * up to CALLS.signIn + CALLS.upgrade calls to Auth. Returns the open aal2 Supabase session, which
+   * the caller closes, or `refused`.
    */
   async function checkSecrets(lease: Lease, password: string, code: string, ctx: RequestContext): Promise<AuthSession | 'refused'> {
     const { user } = lease;

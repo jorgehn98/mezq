@@ -7,17 +7,19 @@ import {
   ageSessions,
   elapseDelay,
   endReasons,
+  expireLease,
   idleSessions,
   ageIpGuard,
   ipFailures,
   openSessions,
   supabaseSessions,
+  takeLease,
   totpCodes,
 } from '../cores/identity/testing.ts';
 import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
-import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn } from './auth-testing.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, signIn, type Browser } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
@@ -139,16 +141,91 @@ describe('login with mandatory TOTP', () => {
   });
 });
 
+describe('signIn, the helper of the tests that sign in again', () => {
+  // The job queue is shared by every test file, so another file's worker may be running
+  // identity.sync_ban on an account, which holds its lease (IDN-D12). signIn waits that out, as a
+  // person would try again, but never hides another refusal.
+  const loginRefusals = async (userId: string) =>
+    (await platformEventsAbout(userId)).filter((e) => e.action === 'identity.login.failed').map((e) => e.new_values);
+
+  /**
+   * `b` with the account's lease held, as a running sync_ban would, from just before the first
+   * request to `path` until its answer arrives: the lease is released once that conflict is seen.
+   */
+  function busyAt(b: Browser, userId: string, path: string): Browser {
+    let held = false;
+    return {
+      get cookie() {
+        return b.cookie;
+      },
+      set cookie(value) {
+        b.cookie = value;
+      },
+      async call(method, to, body, headers) {
+        const first = to === path && !held;
+        if (first) {
+          held = true;
+          await takeLease(userId);
+        }
+        const answer = await b.call(method, to, body, headers);
+        if (first) await expireLease(userId);
+        return answer;
+      },
+    };
+  }
+
+  it('tries the password step again while the account is busy', async () => {
+    const user = await enrolledUser(h);
+    await signIn(user, busyAt(browser(h.app), user.id, '/api/auth/login'));
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'busy' }]);
+  }, 30_000);
+
+  it('tries the TOTP step again while the account is busy', async () => {
+    const user = await enrolledUser(h);
+    await signIn(user, busyAt(browser(h.app), user.id, '/api/auth/mfa/verify'));
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'busy' }]);
+  }, 30_000);
+
+  it('fails at once on a wrong password', async () => {
+    const user = await enrolledUser(h);
+    await expect(signIn({ ...user, password: 'not the password!' }, browser(h.app))).rejects.toThrow('unexpected login answer 401');
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'password' }]);
+  }, 30_000);
+
+  it('fails at once on a TOTP conflict that was not recorded as busy', async () => {
+    const user = await enrolledUser(h);
+    const b = browser(h.app);
+    let conflicts = 0;
+    // A 409 whose request the platform stream never recorded as busy.
+    const conflicting: Browser = {
+      get cookie() {
+        return b.cookie;
+      },
+      set cookie(value) {
+        b.cookie = value;
+      },
+      async call(method, path, body, headers) {
+        if (path !== '/api/auth/mfa/verify') return b.call(method, path, body, headers);
+        conflicts += 1;
+        return { status: 409, body: { error: 'conflict' }, headers: new Headers({ [REQUEST_ID_HEADER]: crypto.randomUUID() }) };
+      },
+    };
+    await expect(signIn(user, conflicting)).rejects.toThrow(/^unexpected verify answer 409$/);
+    expect(conflicts).toBe(1);
+  }, 30_000);
+});
+
 describe('client IP', () => {
   it('trusts only a single address in the proxy header, and counts any other request under one unknown key', async () => {
     const user = await newUser(h);
     // The unknown key is shared by every run against this database: whatever it holds, a guard idle
     // for more than 15 minutes forgets its refusals (IDN-D5), so this refusal is its first.
     await ageIpGuard(null, 20);
-    const listed = browser(h.app, '192.0.2.1, 198.51.100.2');
+    const first = randomIp();
+    const listed = browser(h.app, `${first}, 198.51.100.2`);
     expect((await listed.call('POST', '/api/auth/login', { email: user.email, password: 'wrong password!!' })).status).toBe(401);
     expect(await ipFailures(null)).toBe(1);
-    expect(await ipFailures('192.0.2.1')).toBe(0);
+    expect(await ipFailures(first)).toBe(0);
     const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
     expect(failed?.ip).toBeNull();
   });
@@ -341,7 +418,7 @@ describe('password change', () => {
 describe('verifyCredentials (re-authentication for E5 signatures)', () => {
   it('accepts the password with a fresh TOTP code and counts every failure towards the lock', async () => {
     const user = await enrolledUser(h);
-    const ctx = { ip: '192.0.2.44', requestId: null };
+    const ctx = { ip: randomIp(), requestId: null };
     const code = await user.code();
     expect(await h.identity.verifyCredentials(user.id, user.password, code, ctx)).toEqual({ ok: true });
     // The same code again is spent.
@@ -352,7 +429,7 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     expect(await accountFailures(user.email)).toBe(2);
     const failed = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.reauth.failed');
     expect(failed.map((e) => e.new_values)).toEqual([{ stage: 'totp' }, { stage: 'password' }]);
-    expect(failed[0]?.ip).toBe('192.0.2.44');
+    expect(failed[0]?.ip).toBe(ctx.ip);
     // Mezq kept its own session only, and every Supabase session the checks opened is closed.
     expect(await openSessions(user.id)).toHaveLength(1);
     expect(await supabaseSessions(user.id)).toBe(0);

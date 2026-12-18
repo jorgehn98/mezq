@@ -26,15 +26,19 @@ async function mockApi(page: Page, user: () => typeof ANA) {
   });
 }
 
-// Vite optimizes dependencies on the first visit and reloads the page once; that is the dev server
-// warming up, not the app, so it happens before the page under test.
-test.beforeAll(async ({ browser }) => {
-  const page = await browser.newPage({ baseURL: 'http://localhost:5173' });
+// The dev server starts with a cold dependency cache (`--force` in playwright.config.ts). Vite scans
+// the route modules for dependencies before serving them (future.unstable_optimizeDeps in
+// react-router.config.ts), so none is discovered late: no reload that aborts the client's imports.
+test('the first visit loads the app once, with no error', async ({ page }) => {
+  const errors = watchConsole(page);
+  let loads = 0;
+  page.on('load', () => (loads += 1));
   await mockApi(page, () => ANA);
   await page.goto('/app/account/password');
   await expect(page.getByRole('heading', { level: 1, name: t.app.account.title })).toBeVisible({ timeout: 60_000 });
   await page.waitForLoadState('networkidle');
-  await page.close();
+  expect(loads).toBe(1);
+  expect(errors).toEqual([]);
 });
 
 test('a direct switch between two active accounts remounts the app once: no typed secrets left, no React warnings', async ({ page }) => {

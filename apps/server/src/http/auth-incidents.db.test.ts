@@ -50,6 +50,101 @@ describe('when Auth fails or limits the login', () => {
   }
 });
 
+describe('a TOTP challenge that Auth fails unexpectedly (IDN-D18)', () => {
+  type Step = 'challenge' | 'verify';
+  /** What Auth's fetch does when it times out (AbortSignal.timeout). */
+  const timeout = (): Promise<never> => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  const unexpected = () => authError(500, 'unexpected_failure');
+
+  /**
+   * The app with Auth's n-th call of `step` answered by `answers[n]` (the real Auth when there is
+   * none); `calls` times every challenge and verification.
+   */
+  function faulty(step: Step, answers: (() => Response | Promise<never>)[]) {
+    const calls: Record<Step, number[]> = { challenge: [], verify: [] };
+    const h = harness({
+      fault: (path) => {
+        const at = /\/factors\/[^/]+\/(challenge|verify)$/.exec(path)?.[1] as Step | undefined;
+        if (!at) return undefined;
+        calls[at].push(performance.now());
+        return at === step ? answers[calls[at].length - 1]?.() : undefined;
+      },
+    });
+    return { h, calls };
+  }
+
+  /** Signs an enrolled user in through `h` up to the TOTP step and sends a fresh code. */
+  async function verifyThrough(h: ReturnType<typeof harness>) {
+    const user = await enrolledUser(healthy);
+    const b = browser(h.app);
+    expect((await b.call('POST', '/api/auth/login', { email: user.email, password: user.password })).body?.state).toBe('mfa_verify');
+    const code = await user.code();
+    return { user, b, code, answer: await b.call('POST', '/api/auth/mfa/verify', { code }) };
+  }
+
+  it('asks for the challenge once more after a pause, and the step succeeds', async () => {
+    const { h, calls } = faulty('challenge', [unexpected]);
+    try {
+      const { answer } = await verifyThrough(h);
+      expect(answer).toMatchObject({ status: 200, body: { state: 'active' } });
+      expect([calls.challenge.length, calls.verify.length]).toEqual([2, 1]);
+      expect((calls.challenge[1] as number) - (calls.challenge[0] as number)).toBeGreaterThanOrEqual(50);
+    } finally {
+      await h.end();
+    }
+  }, 30_000);
+
+  for (const [name, second] of [
+    ['fails too', unexpected],
+    ['refuses the factor', () => authError(404, 'mfa_factor_not_found')],
+  ] as const) {
+    it(`answers an Auth incident when the second challenge ${name}, without counting towards the lock`, async () => {
+      const { h, calls } = faulty('challenge', [unexpected, second]);
+      try {
+        const { user, answer } = await verifyThrough(h);
+        expect(answer.status).toBe(503);
+        expect([calls.challenge.length, calls.verify.length]).toEqual([2, 0]);
+        expect(await accountFailures(user.email)).toBe(0);
+      } finally {
+        await h.end();
+      }
+    }, 30_000);
+  }
+
+  for (const [name, first] of [
+    ['a 503', () => authError(503, 'service_unavailable')],
+    ['a timeout', timeout],
+  ] as const) {
+    it(`asks for the challenge only once after ${name}`, async () => {
+      const { h, calls } = faulty('challenge', [first]);
+      try {
+        const { user, answer } = await verifyThrough(h);
+        expect(answer.status).toBe(503);
+        expect([calls.challenge.length, calls.verify.length]).toEqual([1, 0]);
+        expect(await accountFailures(user.email)).toBe(0);
+      } finally {
+        await h.end();
+      }
+    }, 30_000);
+  }
+
+  it('never repeats a verification that failed unexpectedly: it has spent the code', async () => {
+    const { h, calls } = faulty('verify', [unexpected]);
+    try {
+      const { user, b, code, answer } = await verifyThrough(h);
+      expect(answer.status).toBe(503);
+      expect([calls.challenge.length, calls.verify.length]).toEqual([1, 1]);
+      expect(await accountFailures(user.email)).toBe(0);
+      // The same code again, with Auth healthy: Mezq refuses it as spent (IDN-D7).
+      const again = browser(healthy.app);
+      again.cookie = b.cookie;
+      expect(await again.call('POST', '/api/auth/mfa/verify', { code })).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
+    } finally {
+      await h.end();
+    }
+  }, 30_000);
+});
+
 describe('the throttle', () => {
   it('answers a known account while Auth is down exactly like an unknown email, attempt after attempt', async () => {
     const h = harness({ fault: (path) => (path.endsWith('/token') ? authError(500, 'unexpected_failure') : undefined) });

@@ -25,6 +25,7 @@ Elegida: "React Router con prerender", porque da un router, una build y HTML est
 ### Consequences
 * Good: un toolchain; landing rápida.
 * Bad: hay que vigilar que las rutas públicas no arrastren código de la app.
+* Bad: `future.unstable_optimizeDeps` (`apps/web/react-router.config.ts`), que hace que el servidor de desarrollo analice las rutas antes de servirlas, es API inestable de React Router; al actualizarlo lo vigila el E2E de caché fría (`e2e/account-switch.spec.ts`, primera visita sin recarga ni errores).
 
 ## More information
 reactrouter.com/how-to/pre-rendering; versiones a fijar en la etapa 0 con npm (2026-12-17: react-router 8.5.5, react 19.3.1, vite 8.4.4, tailwindcss 4.3.5).
