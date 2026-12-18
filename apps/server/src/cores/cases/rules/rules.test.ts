@@ -1,0 +1,272 @@
+import { createHash } from 'node:crypto';
+import { caseContentV1, ruleResult, type RuleId, type RuleResult } from '@mezq/contracts/cases';
+import { describe, expect, it } from 'vitest';
+import { RULESET, RULESET_PARAMETERS, RULESET_VERSION, runRules, type LinkedVersion, type RuleInput } from './rules.ts';
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const report: LinkedVersion = { role: 'deviation_report', documentId: id(101), versionId: id(1), state: 'indexed', latestVersionId: id(1) };
+
+/** A complete case that passes every rule: each test changes what its rule looks at. */
+const complete = () =>
+  caseContentV1.parse({
+    header: { externalReference: 'DEV-2026-014', title: 'Cold room excursion', language: 'en' },
+    event: {
+      occurredOn: '2026-08-14',
+      detectedOn: '2026-08-14',
+      recordedOn: '2026-08-15',
+      detectionMethod: 'equipment_alarm',
+      areaOrProcess: 'Warehouse',
+      description: 'Temperature above 8 °C for 17 minutes.',
+      immediateActions: [{ description: 'Batch placed in quarantine.', takenOn: '2026-08-14' }],
+    },
+    product: { nameOrCode: 'PRD-01', batches: [{ lot: 'L-0814', status: 'quarantine' }], affected: 'no' },
+    classification: { proposed: 'major', justification: 'Storage condition outside the approved range.' },
+    impact: { patient: { answer: 'no', notes: 'Within the stability allowance.' } },
+    investigation: { method: 'five_whys', rootCauseCategory: 'equipment', rootCauseStatement: 'Door sensor drift.', closedOn: '2026-08-20' },
+    capa: {
+      actions: [{ type: 'corrective', description: 'Shorten the calibration interval.', ownerFunction: 'Engineering lead', dueOn: '2026-09-30' }],
+      effectiveness: { criterion: 'No alarm in 30 days.', method: 'Weekly checks.', plannedOn: '2026-10-30' },
+    },
+  });
+
+type Content = ReturnType<typeof complete>;
+const input = (change: (c: Content) => void = () => {}, documents: LinkedVersion[] = [report], submittedAt = '2026-08-21T08:00:00Z'): RuleInput => {
+  const content = complete();
+  change(content);
+  return { content, documents, submittedAt: new Date(submittedAt) };
+};
+
+/** The failed results of one rule, as `target` (or `-` for the whole case). */
+const failed = (inp: RuleInput, rule: RuleId) =>
+  runRules(inp)
+    .results.filter((r) => r.ruleId === rule && r.outcome === 'failed')
+    .map((r) => r.target ?? '-');
+const outcome = (inp: RuleInput, rule: RuleId) => [...new Set(runRules(inp).results.filter((r) => r.ruleId === rule).map((r) => r.outcome))];
+
+describe('a complete case', () => {
+  it('passes every rule, with one result each', () => {
+    const run = runRules(input());
+    expect(run.passed).toBe(true);
+    expect(run.results.map((r) => `${r.ruleId}:${r.outcome}`)).toEqual([
+      'required_fields:passed',
+      'deviation_report:passed',
+      'documents_ready:passed',
+      'date_order:passed',
+      'capa_action_complete:passed',
+      'capa_effectiveness:passed',
+      'human_root_cause:not_applicable',
+      'minor_with_impact:not_applicable',
+      'investigation_present:passed',
+      'investigation_duration:passed',
+      'latest_versions:passed',
+    ]);
+    for (const r of run.results) expect(ruleResult.parse(r)).toEqual(r);
+  });
+});
+
+describe('blocking rules', () => {
+  it.each([
+    ['title', (c: Content) => (c.header.title = null), 'header.title'],
+    ['description', (c: Content) => (c.event.description = null), 'event.description'],
+    ['occurrence date', (c: Content) => (c.event.occurredOn = null), 'event.occurredOn'],
+    ['detection date', (c: Content) => (c.event.detectedOn = null), 'event.detectedOn'],
+    ['record date', (c: Content) => (c.event.recordedOn = null), 'event.recordedOn'],
+    ['classification', (c: Content) => (c.classification.proposed = null), 'classification.proposed'],
+    ['immediate actions', (c: Content) => (c.event.immediateActions = []), 'event.immediateActions'],
+  ])('required_fields: a missing %s blocks and points at its field', (_, change, target) => {
+    const inp = input(change);
+    expect(failed(inp, 'required_fields')).toEqual([target]);
+    expect(runRules(inp).passed).toBe(false);
+  });
+
+  it('deviation_report: a case without its deviation report blocks', () => {
+    const inp = input(undefined, [{ ...report, role: 'evidence' }]);
+    expect(failed(inp, 'deviation_report')).toEqual(['-']);
+    expect(runRules(inp).passed).toBe(false);
+  });
+
+  it.each([
+    ['indexed', []],
+    ['extracted_with_gaps', []],
+    ['extracting', [`document:${id(1)}`]],
+    ['requires_ocr', [`document:${id(1)}`]],
+    ['rejected', [`document:${id(1)}`]],
+    ['failed', [`document:${id(1)}`]],
+  ] as const)('documents_ready: a linked version %s gives %j', (state, targets) => {
+    const inp = input(undefined, [{ ...report, state }]);
+    expect(failed(inp, 'documents_ready')).toEqual(targets);
+    expect(runRules(inp).passed).toBe(targets.length === 0);
+  });
+
+  it('documents_ready: does not apply without documents', () => {
+    expect(outcome(input(undefined, []), 'documents_ready')).toEqual(['not_applicable']);
+  });
+
+  it.each([
+    ['in order, all on one day', { occurredOn: '2026-08-14', detectedOn: '2026-08-14', recordedOn: '2026-08-14' }, []],
+    ['detection before occurrence', { occurredOn: '2026-08-14', detectedOn: '2026-08-13', recordedOn: '2026-08-15' }, ['event.detectedOn']],
+    ['record before detection', { occurredOn: '2026-08-14', detectedOn: '2026-08-15', recordedOn: '2026-08-14' }, ['event.recordedOn']],
+    ['record before occurrence, detection unknown', { occurredOn: '2026-08-14', detectedOn: null, recordedOn: '2026-08-13' }, ['event.recordedOn']],
+    ['record after the submission', { occurredOn: '2026-08-14', detectedOn: '2026-08-14', recordedOn: '2026-08-23' }, ['event.recordedOn']],
+    ['occurrence after the submission, the others unknown', { occurredOn: '2026-08-23', detectedOn: null, recordedOn: null }, ['event.occurredOn']],
+  ])('date_order: %s', (_, dates, targets) => {
+    expect(failed(input((c) => Object.assign(c.event, dates)), 'date_order')).toEqual(targets);
+  });
+
+  it('date_order: names the dates it compares, never the text around them', () => {
+    const run = runRules(input((c) => (c.event.detectedOn = '2026-08-13')));
+    expect(run.results.find((r) => r.ruleId === 'date_order' && r.outcome === 'failed')?.params).toEqual({ earlier: 'event.occurredOn', earlierDate: '2026-08-14', later: 'event.detectedOn', laterDate: '2026-08-13' });
+    const late = runRules(input((c) => (c.event.recordedOn = '2026-08-23')));
+    expect(late.results.find((r) => r.ruleId === 'date_order' && r.outcome === 'failed')).toMatchObject({
+      target: 'event.recordedOn',
+      params: { earlier: 'event.recordedOn', earlierDate: '2026-08-23', later: 'submittedOn', laterDate: '2026-08-21' },
+    });
+  });
+
+  it('date_order: a date is in the future only once it is after the submission day everywhere (UTC+14)', () => {
+    // 23:30 UTC on 31 August is already 1 September east of Brussels, and as late as 13:30 on 1 September in UTC+14.
+    const at = '2026-08-31T23:30:00Z';
+    const recorded = (recordedOn: string) => input((c) => (c.event.recordedOn = recordedOn), [report], at);
+    expect(failed(recorded('2026-09-01'), 'date_order')).toEqual([]);
+    expect(failed(recorded('2026-09-02'), 'date_order')).toEqual(['event.recordedOn']);
+  });
+
+  it('date_order: does not apply without event dates', () => {
+    expect(outcome(input((c) => Object.assign(c.event, { occurredOn: null, detectedOn: null, recordedOn: null })), 'date_order')).toEqual(['not_applicable']);
+  });
+
+  it('capa_action_complete: each action without its owner function or due date blocks', () => {
+    const inp = input((c) => {
+      c.capa.actions.push({ type: 'preventive', description: 'Review the other rooms.', ownerFunction: null, dueOn: null, status: 'planned' });
+      c.capa.actions.push({ type: 'correction', description: 'Reset the sensor.', ownerFunction: 'Maintenance', dueOn: null, status: 'completed' });
+    });
+    expect(failed(inp, 'capa_action_complete')).toEqual(['capa.actions[1].ownerFunction', 'capa.actions[1].dueOn', 'capa.actions[2].dueOn']);
+    expect(runRules(inp).passed).toBe(false);
+    expect(outcome(input((c) => (c.capa.actions = [])), 'capa_action_complete')).toEqual(['not_applicable']);
+  });
+});
+
+describe('findings that do not block', () => {
+  const effectiveness = { criterion: null, method: null, plannedOn: null, notNeededJustification: null };
+  it.each([
+    ['complete', {}, 'passed'],
+    ['only justified as not needed', { ...effectiveness, notNeededJustification: 'One-off correction.' }, 'passed'],
+    ['without a date', { plannedOn: null }, 'failed'],
+    ['without anything', effectiveness, 'failed'],
+  ])('capa_effectiveness: an effectiveness check %s', (_, change, expected) => {
+    const inp = input((c) => Object.assign(c.capa.effectiveness, change));
+    expect(outcome(inp, 'capa_effectiveness')).toEqual([expected]);
+    expect(runRules(inp).passed).toBe(true);
+  });
+
+  it('capa_effectiveness: corrections alone, or no actions, need no effectiveness check', () => {
+    const corrections = input((c) => {
+      c.capa.actions = [{ type: 'correction', description: 'Reset.', ownerFunction: 'Maintenance', dueOn: '2026-08-15', status: 'completed' }];
+      Object.assign(c.capa.effectiveness, effectiveness);
+    });
+    expect(outcome(corrections, 'capa_effectiveness')).toEqual(['not_applicable']);
+    expect(outcome(input((c) => (c.capa.actions = [])), 'capa_effectiveness')).toEqual(['not_applicable']);
+  });
+
+  it.each([
+    ['analysed with a method and stated', 'five_whys', 'Operator skipped step 4.', []],
+    ['without a method', 'none', 'Operator skipped step 4.', ['investigation.method']],
+    ['with an unknown method', null, 'Operator skipped step 4.', ['investigation.method']],
+    ['without a statement', 'ishikawa', null, ['investigation.rootCauseStatement']],
+  ] as const)('human_root_cause: a human root cause %s', (_, method, rootCauseStatement, targets) => {
+    const inp = input((c) => Object.assign(c.investigation, { rootCauseCategory: 'human', method, rootCauseStatement }));
+    expect(failed(inp, 'human_root_cause')).toEqual(targets);
+    expect(runRules(inp).passed).toBe(true);
+  });
+
+  it.each([
+    ['patient impact', (c: Content) => (c.impact.patient.answer = 'yes'), ['impact.patient']],
+    ['a distributed batch of an affected product', (c: Content) => Object.assign(c.product, { affected: 'yes', batches: [{ lot: 'A', status: 'quarantine' }, { lot: 'B', status: 'distributed' }] }), ['product.batches[1]']],
+    ['a distributed batch of a product not affected', (c: Content) => (c.product.batches = [{ lot: 'B', status: 'distributed' }]), []],
+    ['an unknown patient impact', (c: Content) => (c.impact.patient.answer = 'unknown'), []],
+  ])('minor_with_impact: a minor deviation with %s', (_, change, targets) => {
+    const inp = input((c) => {
+      c.classification.proposed = 'minor';
+      change(c);
+    });
+    expect(failed(inp, 'minor_with_impact')).toEqual(targets);
+    expect(runRules(inp).passed).toBe(true);
+  });
+
+  it('minor_with_impact: does not apply to a major deviation with patient impact', () => {
+    expect(outcome(input((c) => (c.impact.patient.answer = 'yes')), 'minor_with_impact')).toEqual(['not_applicable']);
+  });
+
+  const noInvestigation = (c: Content) => Object.assign(c.investigation, { method: null, rootCauseCategory: null, rootCauseStatement: null, closedOn: null });
+  const investigationReport: LinkedVersion = { role: 'investigation_report', documentId: id(102), versionId: id(2), state: 'indexed', latestVersionId: id(2) };
+  it.each([
+    ['major without investigation', 'major', [report], 'failed'],
+    ['critical without investigation', 'critical', [report], 'failed'],
+    ['major with its investigation report', 'major', [report, investigationReport], 'passed'],
+    ['minor without investigation', 'minor', [report], 'not_applicable'],
+  ] as const)('investigation_present: %s', (_, proposed, documents, expected) => {
+    const inp = input((c) => {
+      noInvestigation(c);
+      c.classification.proposed = proposed;
+    }, [...documents]);
+    expect(outcome(inp, 'investigation_present')).toEqual([expected]);
+    expect(runRules(inp).passed).toBe(true);
+  });
+
+  it.each([
+    ['closed on day 30', '2026-09-13', '2026-09-20T08:00:00Z', 'passed'],
+    ['closed on day 31', '2026-09-14', '2026-09-20T08:00:00Z', 'failed'],
+    ['open, submitted on day 30', null, '2026-09-13T08:00:00Z', 'passed'],
+    ['open, submitted on day 31', null, '2026-09-14T08:00:00Z', 'failed'],
+  ] as const)('investigation_duration: detected on 14 August, %s', (_, closedOn, submittedAt, expected) => {
+    const inp = input((c) => (c.investigation.closedOn = closedOn), [report], submittedAt);
+    expect(outcome(inp, 'investigation_duration')).toEqual([expected]);
+    expect(runRules(inp).passed).toBe(true);
+  });
+
+  it('investigation_duration: reports its days and the ruleset limit', () => {
+    const run = runRules(input((c) => (c.investigation.closedOn = '2026-09-14'), [report], '2026-09-20T08:00:00Z'));
+    expect(run.results.find((r) => r.ruleId === 'investigation_duration')?.params).toEqual({ from: '2026-08-14', to: '2026-09-14', days: 31, maxDays: 30 });
+    expect(RULESET_PARAMETERS.investigationMaxDays).toBe(30);
+  });
+
+  it('latest_versions: a linked version, SOP or other, with a newer one of its document is a finding', () => {
+    const sop: LinkedVersion = { role: 'sop', documentId: id(103), versionId: id(3), state: 'indexed', latestVersionId: id(4) };
+    const newest: LinkedVersion = { role: 'evidence', documentId: id(104), versionId: id(5), state: 'indexed', latestVersionId: id(5) };
+    const inp = input(undefined, [{ ...report, latestVersionId: id(9) }, sop, newest]);
+    expect(failed(inp, 'latest_versions')).toEqual([`document:${id(1)}`, `document:${id(3)}`]);
+    expect(runRules(inp).results.filter((r) => r.ruleId === 'latest_versions' && r.outcome === 'failed').map((r) => r.params)).toEqual([
+      { role: 'deviation_report', latestVersionId: id(9) },
+      { role: 'sop', latestVersionId: id(4) },
+    ]);
+    expect(runRules(inp).passed).toBe(true);
+  });
+});
+
+describe('a run', () => {
+  it('is the same, hash included, whatever the order of the documents', () => {
+    const a: LinkedVersion = { role: 'evidence', documentId: id(104), versionId: id(5), state: 'clean', latestVersionId: id(5) };
+    const b: LinkedVersion = { role: 'sop', documentId: id(103), versionId: id(3), state: 'indexed', latestVersionId: id(4) };
+    expect(runRules(input(undefined, [report, a, b]))).toEqual(runRules(input(undefined, [b, report, a])));
+  });
+
+  it('records the ruleset and the hash of its input', () => {
+    const run = runRules(input());
+    expect(run.rulesetVersion).toBe(RULESET_VERSION);
+    expect(run.rulesetSha256).toBe(RULESET.sha256);
+    expect(run.inputSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(runRules(input((c) => (c.header.title = 'Other title'))).inputSha256).not.toBe(run.inputSha256);
+    expect(runRules(input(undefined, [report], '2026-08-21T08:00:01Z')).inputSha256).not.toBe(run.inputSha256);
+  });
+
+  it('hashes the RFC 8785 form of the ruleset: its version, parameters and rules', () => {
+    expect(RULESET.sha256).toBe(createHash('sha256').update(RULESET.canonical, 'utf8').digest('hex'));
+    expect(RULESET.canonical.startsWith(`{"contentSchemaVersion":1,"parameters":{"investigationMaxDays":30},"rules":[{"blocking":true,"findingType":"gap","id":"required_fields","severity":"high"}`)).toBe(true);
+    expect(RULESET.canonical.endsWith(`"version":"${RULESET_VERSION}"}`)).toBe(true);
+  });
+
+  it('names the text of each result by its rule and outcome', () => {
+    const results: RuleResult[] = runRules(input((c) => (c.header.title = null))).results;
+    expect(results[0]).toMatchObject({ ruleId: 'required_fields', outcome: 'failed', messageKey: 'cases.rules.required_fields.failed', target: 'header.title', params: {} });
+  });
+});
