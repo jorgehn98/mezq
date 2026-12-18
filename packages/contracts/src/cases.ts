@@ -350,3 +350,80 @@ export const ruleResult = z
     if (!RULE_PARAMS[r.ruleId].safeParse(r.params).success) ctx.addIssue({ code: 'custom', message: 'parameters of another shape', path: ['params'] });
   });
 export type RuleResult = z.infer<typeof ruleResult>;
+/** A member as a case shows them: null when nobody is assigned or the assignee is no longer an active member («sin asignar», CAS-D8). */
+export type CaseMember = { userId: string; displayName: string | null };
+
+/** A case in the lists (CAS-D8): «Mi trabajo» is the reviewer's cases in draft or ready for evaluation. */
+export type CaseSummary = {
+  id: string;
+  /** Mezq's reference, DEV-0001, numbered per organization; the customer's own lives in the content. */
+  reference: string;
+  /** The head revision's title, null while blank. */
+  title: string | null;
+  state: CaseState;
+  /** E4 is evaluating the submitted revision: nothing is edited until it ends (CAS-D3). */
+  evaluationInProgress: boolean;
+  reviewer: CaseMember | null;
+  approver: CaseMember | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** A document version linked to a revision, with its SHA-256 when linked and where it stands now in the library. */
+export type LinkedDocumentView = {
+  role: CaseDocumentRole;
+  evidenceKind: EvidenceKind | null;
+  documentId: string;
+  versionId: string;
+  sha256: string;
+  state: (typeof VERSION_STATES)[number];
+  latestVersionId: string | null;
+};
+
+/** One revision whole: its content, its links and who saved it. */
+export type RevisionView = {
+  id: string;
+  number: number;
+  contentSchemaVersion: number;
+  content: CaseContentV1;
+  contentSha256: string;
+  parentRevisionId: string | null;
+  changeReason: string | null;
+  createdAt: string;
+  createdBy: CaseMember;
+  documents: LinkedDocumentView[];
+};
+
+/** A stored rule run of a submission (CAS-D6), or the readiness check of the head revision (not stored, id null). */
+export type RuleRunView = {
+  id: string | null;
+  revisionId: string;
+  rulesetVersion: string;
+  rulesetSha256: string;
+  inputSha256: string;
+  submittedAt: string;
+  passed: boolean;
+  results: RuleResult[];
+};
+
+export type CaseDetail = CaseSummary & {
+  createdBy: CaseMember;
+  submittedAt: string | null;
+  head: RevisionView;
+  /** The latest stored run of the head revision: the last submission of it, passed or blocked. */
+  lastRuleRun: RuleRunView | null;
+};
+
+/** One revision in the history (CAS-D8): what it changed from its parent, without its content. */
+export type RevisionSummary = {
+  id: string;
+  number: number;
+  contentSha256: string;
+  changeReason: string | null;
+  createdAt: string;
+  createdBy: CaseMember;
+  /** Paths of the content fields that differ from the parent (`event.description`, `capa.actions`). */
+  changedFields: string[];
+  documentsAdded: { role: CaseDocumentRole; versionId: string }[];
+  documentsRemoved: { role: CaseDocumentRole; versionId: string }[];
+};

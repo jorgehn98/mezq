@@ -601,8 +601,65 @@
     "cases": {
       "kind": "core",
       "level": 6,
-      "description": "Deviation cases: structured content in immutable revisions, documents by role, the versioned readiness rules and the rule run of each submission (decision 0015, docs/decisions/cases.md). Its schema, commands and channels arrive in T18; for now, the pure rules (cores/cases/rules).",
-      "paths": ["apps/server/src/cores/cases"]
+      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot and beginEvaluation.",
+      "paths": ["apps/server/src/cores/cases"],
+      "schemas": ["cases"],
+      "grants": {
+        "mezq_app": {
+          "schema cases": ["usage"],
+          "cases.cases": ["select", "insert"],
+          "cases.cases.title": ["update"],
+          "cases.cases.state": ["update"],
+          "cases.cases.head_revision_id": ["update"],
+          "cases.cases.submitted_revision_id": ["update"],
+          "cases.cases.submitted_at": ["update"],
+          "cases.cases.evaluation_started_at": ["update"],
+          "cases.cases.reviewer_user_id": ["update"],
+          "cases.cases.approver_user_id": ["update"],
+          "cases.cases.updated_at": ["update"],
+          "cases.revisions": ["select", "insert"],
+          "cases.revision_documents": ["select", "insert"],
+          "cases.rule_runs": ["select", "insert"]
+        }
+      },
+      "policies": {
+        "cases.cases": {
+          "cases_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "cases.revisions": {
+          "revisions_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "cases.revision_documents": {
+          "revision_documents_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "cases.rule_runs": {
+          "rule_runs_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
     },
     "contracts": {
       "kind": "platform",
