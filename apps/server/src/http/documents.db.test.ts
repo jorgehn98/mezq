@@ -16,6 +16,7 @@ import { idleSessions, openSessions } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';
 import { queuedJobIds, queuedJobs, urls } from '../kernel/testing/db.ts';
+import { jobsOf, makeDue } from '../kernel/testing/jobs.ts';
 import { localStorageConfig } from '../kernel/testing/local-db.ts';
 import { EICAR } from '../kernel/testing/zip.ts';
 import { harness, ORIGIN, type Browser } from './auth-testing.ts';
@@ -25,8 +26,9 @@ import { inviteMember, operator, organizationWithAdmin, type Member } from './or
 // scan job with the real clamd and the structural check, promotion of the verified bytes and their
 // verified, audited download, extraction and indexing through knowledge and the AI gateway (on the
 // fake OpenRouter), visible states that never hang, «Retry», the limits, the roles (DOC-D7) and
-// isolation between organizations. The pipeline's jobs run only in this file's workers: workers of
-// other files never register them.
+// isolation between organizations. The pipeline's jobs run only in this file's workers, each scoped
+// to its test's organization (ClaimScope): workers of other files never register them, and these
+// never take another test's jobs or those an earlier run left due (an upload's expiry, an hour later).
 
 const real = createObjectStore(localStorageConfig());
 /** Storage as the core sees it; a test may replace some of its calls for a while. */
@@ -59,9 +61,13 @@ const op = operator(h);
 const clean = () => ({ name: 'informe.txt', bytes: Buffer.from(`Desviación ${randomUUID()}: temperatura fuera de rango en la cámara 3.\n`) });
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+/** The organization of each lab's slug, whose jobs alone the lab's workers take. */
+const labs = new Map<string, string>();
+
 /** An organization with its administrator and a QA reviewer, who uploads (DOC-D7). */
 async function lab(on = h) {
   const { id, slug, admin } = await organizationWithAdmin(on, await (on === h ? op : operator(on)));
+  labs.set(slug, id);
   const reviewer = await inviteMember(on, admin, slug, ['qa_reviewer'], 'Rita Revisora');
   return { orgId: id, slug, admin, reviewer };
 }
@@ -91,16 +97,10 @@ async function upload(member: Member, slug: string, file: { name: string; bytes:
 const versionOf = async (member: Member, slug: string, documentId: string, versionId: string) =>
   ((await member.browser.call('GET', `/api/orgs/${slug}/documents/${documentId}`)).body as DocumentDetail).versions.find((v) => v.id === versionId) as VersionView;
 
-/** The version once `done` says so (by default, once it stops moving), running the worker meanwhile. */
-async function until(
-  member: Member,
-  slug: string,
-  documentId: string,
-  versionId: string,
-  done = (v: VersionView) => !IN_PROGRESS_STATES.includes(v.state),
-  on = h,
-  only?: readonly string[],
-): Promise<VersionView> {
+/** The version once `done` says so (by default, once it stops moving), running its organization's worker meanwhile. */
+async function until(member: Member, slug: string, documentId: string, versionId: string, done = (v: VersionView) => !IN_PROGRESS_STATES.includes(v.state), on = h): Promise<VersionView> {
+  const organizationId = labs.get(slug);
+  if (!organizationId) throw new Error(`no lab ${slug}`);
   return on.runJobs(async () => {
     let last: VersionView | undefined;
     for (let tries = 0; tries < 450; tries++) {
@@ -110,7 +110,7 @@ async function until(
     }
     // Where it stopped, before the test's own timeout hides it.
     throw new Error(`the version did not settle: ${last?.state ?? 'missing'} ${last?.failure?.code ?? ''}`);
-  }, only);
+  }, { organizationId });
 }
 
 const download = (member: Member, slug: string, documentId: string, versionId: string) =>
@@ -462,6 +462,13 @@ describe('the intent’s time', () => {
     try {
       const { slug, reviewer } = await lab(quick);
       const file = clean();
+      // Another organization's expiry, due now, as an earlier run's are an hour later: this test's
+      // worker never takes it. Taking them first is what cut `crossing` before the expiry of `never`
+      // was reached (a thousand of them took 17 s here, past the 8 s a receipt has).
+      const other = await lab();
+      const foreign = (await intent(other.reviewer, other.slug, clean())).body as { versionId: string };
+      const [foreignJob] = await queuedJobIds(UPLOAD_EXPIRY_JOB, foreign.versionId);
+      await makeDue(ownerPool, foreignJob as string);
       const newIntent = async () =>
         (await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/uploads`, { fileName: file.name, size: file.bytes.length })).body as { documentId: string; versionId: string; uploadUrl: string };
       const crossing = await newIntent();
@@ -470,10 +477,7 @@ describe('the intent’s time', () => {
       const crossingPut = put(reviewer.browser, crossing.uploadUrl, slow.body, { 'content-length': String(file.bytes.length) }, quick);
       const stall = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
       const stalledPut = put(reviewer.browser, stalled.uploadUrl, stall.body, { 'content-length': String(file.bytes.length) }, quick);
-      // Only expiries run while the receipts are under way: the queue is shared, and the scans and
-      // extractions earlier tests left due would otherwise run first, under load past the 8 s a
-      // receipt has, cutting `crossing` before the expiry of `never` is reached.
-      const settle = (v: { documentId: string; versionId: string }, done: (x: VersionView) => boolean) => until(reviewer, slug, v.documentId, v.versionId, done, quick, [UPLOAD_EXPIRY_JOB]);
+      const settle = (v: { documentId: string; versionId: string }, done: (x: VersionView) => boolean) => until(reviewer, slug, v.documentId, v.versionId, done, quick);
       // Both receipts reserved first; the intent that must expire is created after, so its hour (and
       // theirs) runs out while they are under way.
       for (const v of [crossing, stalled]) await settle(v, (x) => x.state === 'receiving');
@@ -481,6 +485,7 @@ describe('the intent’s time', () => {
       // The expiry passes while two receipts are under way: it fails only the intent with no bytes.
       expect(await settle(never, (v) => v.state === 'failed')).toMatchObject({ failure: { stage: 'upload', code: 'upload_expired' }, retryable: false });
       expect(await versionOf(reviewer, slug, crossing.documentId, crossing.versionId)).toMatchObject({ state: 'receiving' });
+      expect((await jobsOf(ownerPool, UPLOAD_EXPIRY_JOB, foreign.versionId)).map((j) => j.state)).toEqual(['queued']);
       slow.release();
       expect((await crossingPut).status).toBe(200);
       // Promoted: from here the knowledge pipeline takes it (this harness has no AI gateway).
