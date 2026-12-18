@@ -8,8 +8,7 @@ import { now } from '../../kernel/clock.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { PROFILES, profileHash } from '../ai/index.ts';
 import { beginEvaluation, endEvaluation } from '../cases/index.ts';
-import { holdLane } from '../../kernel/testing/jobs.ts';
-import { COMPLETION_PROFILE, RUN_LANE_LOCK } from './actions.ts';
+import { COMPLETION_PROFILE } from './actions.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
@@ -178,9 +177,3 @@ export async function seedEvaluation(
     await pool.end();
   }
 }
-/**
- * Holds the evaluations' worker lane of the local stack exclusively until `release()` (RUN_LANE_LOCK):
- * the evals harness takes it while it runs, so the server's lane, which yields to it, never takes the
- * harness' jobs (EVL-D9).
- */
-export const holdRunLane = (url: string) => holdLane(url, RUN_LANE_LOCK);

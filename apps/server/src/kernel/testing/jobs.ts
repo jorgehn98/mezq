@@ -2,7 +2,7 @@ import { sql } from 'kysely';
 import pg from 'pg';
 import { schemaDb } from '../db.ts';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
-import { claim, enqueue, reconcileFailures, type ClaimedJob, type FailedJob } from '../jobs/queue.ts';
+import { claim, complete, enqueue, reconcileFailures, type ClaimedJob, type FailedJob } from '../jobs/queue.ts';
 
 // For the tests of the cores above the kernel that drive a job's claims by hand, as a worker that
 // stopped mid-run would leave them (a lease that runs out), without naming the kernel's schema.
@@ -21,26 +21,76 @@ export function reconcileJobFailures(pool: pg.Pool, kind: string, handle: (job: 
 }
 
 /**
- * Holds the lane lock `name` exclusively on a connection of its own until `release()`: every worker
- * that yields to it (WorkerOptions.yieldTo, the server's evaluations lane) takes nothing meanwhile.
- * The key is the one claim tries (queue.ts, ClaimScope).
+ * When a parked job is due and when its claim's lease ends: never, for a normal claim (decision
+ * 0004). A test or the evals harness parks its jobs so that no ordinary worker ever takes them, not
+ * even after it was interrupted, and claims them by id itself.
  */
-export async function holdLane(url: string, name: string): Promise<{ release: () => Promise<void> }> {
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-  try {
-    await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [name]);
-  } catch (error) {
-    await client.end();
-    throw error;
-  }
-  return { release: () => client.end() };
+export const PARKED_UNTIL = new Date('9999-01-01T00:00:00.000Z');
+
+/**
+ * Claims a parked job by id for whoever parked it, as claim() would (one more attempt, a new token),
+ * with its lease at PARKED_UNTIL: beyond any normal reclaim, so an interrupted holder leaves it to no
+ * one. Undefined unless the job is queued and parked.
+ */
+export async function claimParkedJob(pool: pg.Pool, jobId: string): Promise<ClaimedJob | undefined> {
+  const row = await schemaDb<KernelDB>(pool, 'kernel')
+    .updateTable('jobs')
+    .set((eb) => ({ state: 'running', attempts: eb('attempts', '+', 1), claim_token: sql<string>`gen_random_uuid()`, lease_until: PARKED_UNTIL, updated_at: sql`now()` }))
+    .where('id', '=', jobId)
+    .where('state', '=', 'queued')
+    .where('run_after', '>=', PARKED_UNTIL)
+    .returning(['id', 'kind', 'organization_id', 'subject_id', 'attempts', 'max_attempts', 'claim_token'])
+    .executeTakeFirst();
+  return (
+    row && {
+      id: row.id,
+      kind: row.kind,
+      organizationId: row.organization_id,
+      subjectId: row.subject_id,
+      attempt: row.attempts,
+      maxAttempts: row.max_attempts,
+      token: row.claim_token as string,
+    }
+  );
 }
 
-/** A job of `kind` written as it would be queued, then set to `state` (`failed`: a failure not handled yet). */
-export async function addJob(pool: pg.Pool, job: { kind: string; organizationId: string; subjectId: string; state: 'queued' | 'failed' }): Promise<string> {
+/** Ends a claimed parked job as succeeded (queue.ts, complete): false when this claim no longer owns it. */
+export const completeParkedJob = (pool: pg.Pool, job: ClaimedJob): Promise<boolean> => complete(schemaDb<KernelDB>(pool, 'kernel'), job);
+
+/** Hands a claimed parked job back, still parked, when its holder could not run it. */
+export async function reparkJob(pool: pg.Pool, job: ClaimedJob): Promise<void> {
+  await schemaDb<KernelDB>(pool, 'kernel')
+    .updateTable('jobs')
+    .set({ state: 'queued', run_after: PARKED_UNTIL, lease_until: null, claim_token: null, updated_at: sql`now()` })
+    .where('id', '=', job.id)
+    .where('claim_token', '=', job.token)
+    .execute();
+}
+
+/**
+ * Removes the parked jobs, queued or claimed, that nothing has touched since `before`: what
+ * interrupted runs left behind. As the tables' owner (no command deletes jobs). Returns how many.
+ */
+export async function removeParkedJobs(ownerPool: pg.Pool, before: Date): Promise<number> {
+  const result = await schemaDb<KernelDB>(ownerPool, 'kernel')
+    .deleteFrom('jobs')
+    .where((w) => w.or([w('run_after', '>=', PARKED_UNTIL), w('lease_until', '>=', PARKED_UNTIL)]))
+    .where('updated_at', '<', before)
+    .executeTakeFirst();
+  return Number(result.numDeletedRows);
+}
+
+/** Moves a job's last change back by `ms`, as the tables' owner: for a job left by an earlier run. */
+export async function ageJob(ownerPool: pg.Pool, jobId: string, ms: number): Promise<void> {
+  await schemaDb<KernelDB>(ownerPool, 'kernel').updateTable('jobs').set({ updated_at: sql<Date>`now() - ${ms}::int * interval '1 millisecond'` }).where('id', '=', jobId).execute();
+}
+
+/** A job of `kind` written as it would be queued, then set to `state` (`failed`: a failure not handled yet; `parked`: queued at PARKED_UNTIL). */
+export async function addJob(pool: pg.Pool, job: { kind: string; organizationId: string; subjectId: string; state: 'queued' | 'failed' | 'parked' }): Promise<string> {
   const db = schemaDb<KernelDB>(pool, 'kernel');
-  const { id } = await db.transaction().execute((trx) => enqueue(trx, { kind: job.kind, idempotencyKey: `${job.kind}:${job.subjectId}`, organizationId: job.organizationId, subjectId: job.subjectId }));
+  const { id } = await db
+    .transaction()
+    .execute((trx) => enqueue(trx, { kind: job.kind, idempotencyKey: `${job.kind}:${job.subjectId}`, organizationId: job.organizationId, subjectId: job.subjectId, ...(job.state === 'parked' ? { runAfter: PARKED_UNTIL } : {}) }));
   if (job.state === 'failed') await db.updateTable('jobs').set({ state: 'failed', last_error_code: 'unavailable' }).where('id', '=', id).execute();
   return id;
 }

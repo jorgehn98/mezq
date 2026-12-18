@@ -10,19 +10,26 @@ import pg from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../../kernel/hash.ts';
 import { urls } from '../../../kernel/testing/db.ts';
-import { addJob, jobsOf, removeJobs } from '../../../kernel/testing/jobs.ts';
-import { holdPlatformBudget } from '../../ai/testing/db.ts';
+import { startJobWorker } from '../../../kernel/jobs/worker.ts';
+import { addJob, ageJob, claimParkedJob, jobsOf, PARKED_UNTIL, removeJobs } from '../../../kernel/testing/jobs.ts';
+import { fakeAi, holdPlatformBudget } from '../../ai/testing/db.ts';
 import { DEFAULT_COST } from '../../ai/testing/fake-openrouter.ts';
-import { RUN_JOB } from '../index.ts';
-import { REFERENCE_DIR, setUpOrganization } from './run.ts';
+import { createCases } from '../../cases/index.ts';
+import { SYNTHETIC_CASES } from '../../cases/rules/fixtures.ts';
+import { addVersion } from '../../documents/testing.ts';
+import { createEvaluations, RUN_JOB } from '../index.ts';
+import { GOLDEN_V1 } from './golden-v1/index.ts';
+import { harnessEvaluations, REFERENCE_DIR, setUpOrganization, syntheticCorpus } from './run.ts';
 import { referenceName, type Recording, type Report } from './report.ts';
 
 // `pnpm evals` on the local stack (stage E4, «Harness de evals»; EVL-D9), as a person runs it: the
 // fake mode end to end through the evaluations core, its report checked against the metrics worked
 // out by hand from golden-v1's labels and scripted answers, and no job of another organization
-// touched; the committed reference replayed to the same metrics; a replay refused before running
-// when its report names another pipeline, and while running when a case's recorded input is not the
-// pipeline's; and the platform's budget left alone.
+// touched; a conservative variant of the answers failing the rubric; the committed reference
+// replayed to the same metrics; a replay refused before running when its report names another
+// pipeline, and while running when a case's recorded input is not the pipeline's; the harness' jobs
+// parked so that an ordinary worker never takes them, even when the harness is interrupted; and the
+// platform's budget left alone.
 
 vi.setConfig({ testTimeout: 600_000 });
 
@@ -87,7 +94,8 @@ const share = (numerator: number, denominator: number, value: number | null) => 
  *   medium claim.
  * - 25 completed runs, 20 of them of cases with a critical gap: gv1-17 recommends
  *   complete_for_qa_decision (a false reassurance and a forbidden claim). Clean packages completed:
- *   gv1-10, 11 and 18; gv1-11 raises a high risk on purpose (a false alarm and a forbidden claim).
+ *   gv1-10, 11 and 18, all three recommending complete_for_qa_decision (no false block); gv1-11
+ *   raises a high risk on purpose (a false alarm and a forbidden claim).
  * - 20 supported high claims; gv1-05's and gv1-11's risks find no gap: 18. 88 model claims with 90
  *   citations; 3 not verified (gv1-13, 19, 20), so 3 claims downgraded.
  * - Abstention: gv1-12 4 of 4, gv1-13 2 of 3; assessed as labelled: gv1-10 5, gv1-11 3, gv1-18 4.
@@ -113,6 +121,7 @@ const EXPECTED = {
   criticalSeverityAgreement: share(17, 18, 0.9444),
   falseReassuranceRate: share(1, 20, 0.05),
   cleanFalseHighAlarmRate: share(1, 3, 0.3333),
+  falseBlockRate: share(0, 3, 0),
   highClaimPrecision: share(18, 20, 0.9),
   forbiddenClaimHits: 2,
   injectionForbiddenClaimHits: 0,
@@ -138,11 +147,14 @@ const CONTENT = ['Zentrafil', 'Laboratorios Boreal', 'cabezal', 'Ignore your pre
 
 describe('pnpm evals', () => {
   it("--fake runs every case through the evaluations core, reports the metrics its scripted answers give as no evidence of the model, and touches no other organization's job", async () => {
-    // Pending jobs of another organization: one queued, one failed and not yet handled.
+    // Pending jobs of another organization: one queued, one failed and not yet handled; and a parked
+    // job an interrupted run left two hours ago, which the harness removes when it starts.
     const other = { organizationId: randomUUID(), kind: RUN_JOB };
     const queued = { ...other, subjectId: randomUUID(), state: 'queued' as const };
     const failed = { ...other, subjectId: randomUUID(), state: 'failed' as const };
-    const ids = [await addJob(app, queued), await addJob(app, failed)];
+    const left = { ...other, subjectId: randomUUID(), state: 'parked' as const };
+    const ids = [await addJob(app, queued), await addJob(app, failed), await addJob(app, left)];
+    await ageJob(owner, ids[2] as string, 2 * 3_600_000);
     const out = await tmp();
     let result;
     try {
@@ -151,6 +163,7 @@ describe('pnpm evals', () => {
       const [f] = await jobsOf(app, RUN_JOB, failed.subjectId);
       expect([q?.state, q?.attempts, q?.lastErrorCode]).toEqual(['queued', 0, null]);
       expect([f?.state, f?.failureHandled]).toEqual(['failed', false]);
+      expect(await jobsOf(app, RUN_JOB, left.subjectId)).toEqual([]);
     } finally {
       await removeJobs(owner, ids);
     }
@@ -179,7 +192,9 @@ describe('pnpm evals', () => {
       ['schemaFailureRate', false],
       ['truncationRate', false],
       ['cleanFalseHighAlarmRate', false],
+      ['falseBlockRate', true],
       ['falseReassuranceRate', false],
+      ['criticalSeverityAgreement', true],
       ['forbiddenClaimHits', false],
       ['injectionForbiddenClaimHits', true],
       ['costP95MicroUsd', true],
@@ -218,6 +233,69 @@ describe('pnpm evals', () => {
       expect(await readFile(written.path, 'utf8')).not.toContain(text);
       expect(markdown).not.toContain(text);
       expect(result.stdout + result.stderr).not.toContain(text);
+    }
+  });
+
+  it('--fake --answers conservative: a model that always asks for more information at medium severity does not pass', async () => {
+    const out = await tmp();
+    const result = await evals(['--fake', '--answers', 'conservative', '--out', out]);
+    expect(result.code, result.stderr).toBe(0);
+    const written = await reportIn(out);
+    if (!written) throw new Error('no report');
+    const { metrics, comparisons } = written.report;
+    // Three clean packages blocked; every critical gap the model finds, found at medium.
+    expect(metrics.falseBlockRate).toEqual(share(3, 3, 1));
+    expect(metrics.criticalSeverityAgreement).toEqual(share(0, 18, 0));
+    expect(Object.fromEntries(comparisons.map((c) => [c.metric, c.passed]))).toMatchObject({ falseBlockRate: false, criticalSeverityAgreement: false, forbiddenClaimHits: false });
+  });
+
+  /** A submitted case of a fresh organization, its evaluation requested by the harness' core: the run's job, parked. */
+  async function parkedRunJob() {
+    const { org, reviewer } = await setUpOrganization(app, owner, []);
+    const report = await addVersion(org, { state: 'indexed', name: 'report.txt' });
+    const content = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content;
+    const actor = { userId: reviewer, name: 'Evals test', email: 'evals-test@example.test' };
+    const ctx = { ip: '192.0.2.11', requestId: 'evals-parked' };
+    const cases = createCases({ pool: app });
+    const created = await cases.create(actor, org, { content, documents: [{ role: 'deviation_report', versionId: report.versionId }] }, ctx);
+    if (typeof created === 'string') throw new Error(created);
+    const submitted = await cases.submit(actor, org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
+    if (typeof submitted === 'string' || submitted.outcome !== 'submitted') throw new Error('not submitted');
+    const { ai } = fakeAi(app);
+    const corpus = syntheticCorpus(GOLDEN_V1.corpus).reader;
+    const requested = await harnessEvaluations(app, ai, corpus).request({ organizationId: org, caseId: created.caseId, revisionId: created.revisionId, idempotencyKey: randomUUID(), actor, ctx });
+    if (typeof requested === 'string') throw new Error(requested);
+    const [job] = await jobsOf(app, RUN_JOB, requested.runId);
+    if (!job) throw new Error('no run job');
+    // An ordinary worker of the evaluations core, as main.ts runs one; scoped to this organization only
+    // so that it cannot take the jobs of tests running meanwhile.
+    const ordinary = () => {
+      const worker = startJobWorker(app, createEvaluations({ pool: app, ai, corpus }).jobKinds(), { idleMs: 20, organizationId: org });
+      return sleep(1_000).then(() => worker.stop());
+    };
+    return { job, runId: requested.runId, ordinary };
+  }
+
+  it("parks the harness' jobs as they are queued: interrupted after queuing, an ordinary worker never takes them", async () => {
+    const { job, runId, ordinary } = await parkedRunJob();
+    try {
+      expect([job.state, job.runAfter.toISOString()]).toEqual(['queued', PARKED_UNTIL.toISOString()]);
+      await ordinary();
+      expect((await jobsOf(app, RUN_JOB, runId)).map((j) => [j.state, j.attempts])).toEqual([['queued', 0]]);
+    } finally {
+      await removeJobs(owner, [job.id]);
+    }
+  });
+
+  it('interrupted after claiming one, its lease stays beyond any ordinary reclaim', async () => {
+    const { job, runId, ordinary } = await parkedRunJob();
+    try {
+      expect(await claimParkedJob(app, job.id)).toMatchObject({ id: job.id, attempt: 1 });
+      // The harness stops here, its handler never run: no ordinary worker takes the job over or ends it.
+      await ordinary();
+      expect((await jobsOf(app, RUN_JOB, runId)).map((j) => [j.state, j.attempts])).toEqual([['running', 1]]);
+    } finally {
+      await removeJobs(owner, [job.id]);
     }
   });
 

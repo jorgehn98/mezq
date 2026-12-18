@@ -25,6 +25,12 @@ export interface EvaluationsOptions {
   ai: Pick<Ai, 'embed' | 'complete'>;
   /** For tests: the corpus is one active release for the whole platform (EVL-D8). */
   corpus?: CorpusReader;
+  /**
+   * For tests: every job the core queues (runs and reconciliations) is due only at this instant, in
+   * the transaction that queues it. The evals harness parks its jobs this way (EVL-D9, decision 0004)
+   * so that no ordinary worker ever takes them, and claims them by id itself.
+   */
+  jobsRunAfter?: Date;
 }
 
 /** What request and rerun answer when they create or find a run. */
@@ -95,7 +101,7 @@ export function createEvaluations(options: EvaluationsOptions) {
 
   /** Queues run `number` of an evaluation: its job (RUN_ATTEMPTS attempts) and its row. */
   async function queueRun(trx: Trx, organizationId: string, evaluationId: string, run: { id: string; number: number; idempotencyKey: string | null; reason: string | null; requestedBy: string }) {
-    const job = await enqueue(trx, { kind: RUN_JOB, idempotencyKey: `${RUN_JOB}:${run.id}`, organizationId, subjectId: run.id, maxAttempts: RUN_ATTEMPTS });
+    const job = await enqueue(trx, { kind: RUN_JOB, idempotencyKey: `${RUN_JOB}:${run.id}`, organizationId, subjectId: run.id, maxAttempts: RUN_ATTEMPTS, ...(options.jobsRunAfter ? { runAfter: options.jobsRunAfter } : {}) });
     const inserted = await trx
       .insertInto('runs')
       .values({
@@ -260,7 +266,7 @@ export function createEvaluations(options: EvaluationsOptions) {
 
     /** The kinds of the evaluations' own worker lane (main.ts); never the server's general worker. */
     jobKinds() {
-      return evaluationJobs({ db, ai: options.ai, corpus });
+      return evaluationJobs({ db, ai: options.ai, corpus, ...(options.jobsRunAfter ? { jobsRunAfter: options.jobsRunAfter } : {}) });
     },
   };
 }

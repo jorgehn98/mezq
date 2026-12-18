@@ -75,21 +75,8 @@ export async function enqueue<DB>(
  * kind, as the server's workers do.
  */
 export interface ClaimScope {
-  /** Only this organization's jobs, never another's: for tests and the evals harness, which share the queue. */
+  /** Only this organization's jobs, never another's: for tests, which share the queue. */
   organizationId?: string;
-  /**
-   * A lane lock to yield to: while another session holds it exclusively (a test or the evals harness,
-   * holdLane in kernel/testing/jobs.ts), nothing is taken. Tried as a shared transaction lock, so it
-   * never waits and works through the transaction pooler.
-   */
-  yieldTo?: string;
-}
-
-/** Whether a scoped claim may go on: false while the lane it yields to is held. */
-async function laneOpen<DB>(trx: Transaction<DB>, scope: ClaimScope): Promise<boolean> {
-  if (scope.yieldTo === undefined) return true;
-  const { rows } = await sql<{ open: boolean }>`select pg_try_advisory_xact_lock_shared(hashtextextended(${scope.yieldTo}, 0)) as open`.execute(trx);
-  return rows[0]?.open === true;
 }
 
 // Leases use the wall clock at the moment of the statement, not now(): now() is when the transaction
@@ -105,7 +92,6 @@ const clockPlus = (ms: number) => sql<Date>`clock_timestamp() + ${ms}::int * int
 export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimScope = {}): Promise<ClaimedJob | undefined> {
   const organization = scope.organizationId;
   return db.transaction().execute(async (trx) => {
-    if (!(await laneOpen(trx, scope))) return undefined;
     // A lease that expired on the last allowed attempt ends the job instead of running it again.
     await trx
       .updateTable('jobs')
@@ -316,7 +302,6 @@ export async function reconcileFailures(
   let handled = 0;
   for (let tried = 0; tried < limit; tried++) {
     const outcome = await db.transaction().execute(async (trx) => {
-      if (!(await laneOpen(trx, scope))) return 'none';
       const row = await trx
         .selectFrom('jobs')
         .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'last_error_code', 'failure_attempts'])

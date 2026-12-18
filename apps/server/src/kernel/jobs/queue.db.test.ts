@@ -7,7 +7,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
-import { holdLane } from '../testing/jobs.ts';
+import { ageJob, claimParkedJob, completeParkedJob, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../testing/jobs.ts';
 import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -312,23 +312,43 @@ describe('a scoped claim (ClaimScope)', () => {
     expect((await jobRow(expired.id))?.state).toBe('running');
     expect([(await jobRow(failed.id))?.state, await handled(failed.id)]).toEqual(['failed', false]);
   });
+});
 
-  it('yielding to a lane takes nothing while another session holds the lane, and claims once it is free', async () => {
+describe('a parked job (kernel/testing/jobs.ts)', () => {
+  const enqueueParked = (kind: string) => kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, runAfter: PARKED_UNTIL }));
+
+  it('is never taken by a normal claim, queued or once claimed by id, and only its holder ends it', async () => {
     const kind = newKind();
-    const lane = `test.lane.${randomUUID()}`;
-    const { id } = await enqueueOne(kind);
-    const failed = await enqueueOne(kind);
-    await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unavailable' where id = $1", [failed.id]);
-    const holder = await holdLane(urls.app, lane);
-    try {
-      expect(await claim(kernel, kind, 60_000, { yieldTo: lane })).toBeUndefined();
-      expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { yieldTo: lane })).toBe(0);
-      expect(await jobRow(id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
-      expect(await handled(failed.id)).toBe(false);
-    } finally {
-      await holder.release();
-    }
-    expect(await claim(kernel, kind, 60_000, { yieldTo: lane })).toMatchObject({ id });
-    expect(await reconcileFailures(kernel, kind, () => Promise.resolve(), failOnError, 20, { yieldTo: lane })).toBe(1);
+    const { id } = await enqueueParked(kind);
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    const job = await claimParkedJob(pool, id);
+    expect(job).toMatchObject({ id, attempt: 1 });
+    expect(await claimParkedJob(pool, id)).toBeUndefined();
+    // Its holder is gone: the parked lease never runs out for a normal claim, nor ends it dead.
+    expect(await claim(kernel, kind, 1)).toBeUndefined();
+    expect(await jobRow(id)).toEqual({ state: 'running', attempts: 1, last_error_code: null });
+    expect(await completeParkedJob(pool, job as ClaimedJob)).toBe(true);
+    expect((await jobRow(id))?.state).toBe('succeeded');
+  });
+
+  it('goes back parked when its holder could not run it', async () => {
+    const kind = newKind();
+    const { id } = await enqueueParked(kind);
+    await reparkJob(pool, (await claimParkedJob(pool, id)) as ClaimedJob);
+    expect(await claim(kernel, kind, 60_000)).toBeUndefined();
+    expect(await claimParkedJob(pool, id)).toMatchObject({ id, attempt: 2 });
+  });
+
+  it('left behind is removed once nothing has touched it for a while, and a recent one stays', async () => {
+    const kind = newKind();
+    const old = await enqueueParked(kind);
+    const claimedOld = await enqueueParked(kind);
+    await claimParkedJob(pool, claimedOld.id);
+    const recent = await enqueueParked(kind);
+    await ageJob(admin, old.id, 2 * 3_600_000);
+    await ageJob(admin, claimedOld.id, 2 * 3_600_000);
+    expect(await removeParkedJobs(admin, new Date(Date.now() - 3_600_000))).toBeGreaterThanOrEqual(2);
+    expect([await jobRow(old.id), await jobRow(claimedOld.id)]).toEqual([undefined, undefined]);
+    expect((await jobRow(recent.id))?.state).toBe('queued');
   });
 });
