@@ -597,6 +597,12 @@
         }
       }
     },
+    "cases": {
+      "kind": "core",
+      "level": 6,
+      "description": "Deviation cases: structured content in immutable revisions, documents by role, the versioned readiness rules and the rule run of each submission (decision 0015, docs/decisions/cases.md). Its schema, commands and channels arrive in T18; for now, the pure rules (cores/cases/rules).",
+      "paths": ["apps/server/src/cores/cases"]
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

@@ -17,6 +17,7 @@
 | 0012 | [Cores, niveles y mapa de propietarios (revisión para E1)](0012-cores-levels-e1.md) | accepted |
 | 0013 | [Único origen, sesión opaca y RLS por organización](0013-bff-opaque-session-tenant-rls.md) | accepted |
 | 0014 | [E2: documentos, conocimiento, corpus e IA sobre el kernel](0014-e2-documents-knowledge-ai.md) | accepted |
+| 0015 | [E3: expedientes de desviación y reglas deterministas](0015-e3-cases-rules.md) | accepted |
 
 ## Logs de decisiones por core
 
@@ -27,6 +28,7 @@
 - [`knowledge`](knowledge.md) (`KNW-D*`)
 - [`documents`](documents.md) (`DOC-D*`)
 - [`corpus`](corpus.md) (`CRP-D*`)
+- [`cases`](cases.md) (`CAS-D*`)
 
 ## Pendiente
 

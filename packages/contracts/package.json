@@ -8,7 +8,8 @@
     "./orgs": "./src/orgs.ts",
     "./documents": "./src/documents.ts",
     "./ai": "./src/ai.ts",
-    "./corpus": "./src/corpus.ts"
+    "./corpus": "./src/corpus.ts",
+    "./cases": "./src/cases.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
