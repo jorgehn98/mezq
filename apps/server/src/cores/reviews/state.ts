@@ -18,7 +18,7 @@ import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Decisions, ManualCitations, ManualFindingRetractions, ManualFindings, Returns, Reviews, Signatures, Submissions } from '../../kernel/db/types/reviews.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { revisionSnapshot, ruleRun, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, listEvaluations } from '../evaluations/index.ts';
+import { evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations } from '../evaluations/index.ts';
 import { ReviewIntegrityError, reviewsView } from './actions.ts';
 import { buildReviewRecord, proposalsOf, ReviewRecordError, reviewRecordSha256, type RecordDecision, type RecordManualFinding } from './record.ts';
 
@@ -83,20 +83,23 @@ export interface Evaluated {
   manifest: EvaluationManifest;
   /** Every evaluation of the revision. */
   evaluationsOfRevision: EvaluationView[];
+  /** Everyone who asked for an evaluation of the revision or a rerun of one (REV-D5). */
+  requesters: string[];
 }
 
 /** The reviewed evaluation and its context; ReviewIntegrityError when a core below no longer has a piece of it. */
 export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string, review: Pick<ReviewRow, 'id' | 'case_id' | 'revision_id' | 'evaluation_id'>): Promise<Evaluated> {
-  const [evaluation, manifest, revision, evaluationsOfRevision] = await Promise.all([
+  const [evaluation, manifest, revision, evaluationsOfRevision, requesters] = await Promise.all([
     evaluationForReview(trx, organizationId, review.evaluation_id),
     evaluationManifest(trx, organizationId, review.evaluation_id),
     revisionSnapshot(trx, organizationId, review.revision_id),
     listEvaluations(trx, organizationId, review.case_id, review.revision_id),
+    evaluationRequesters(trx, organizationId, review.case_id, review.revision_id),
   ]);
   if (!evaluation || !manifest || !revision) throw new ReviewIntegrityError(review.id, 'its evaluation or revision is missing');
   const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
   if (!run) throw new ReviewIntegrityError(review.id, `the rule run of evaluation ${review.evaluation_id} is missing`);
-  return { revision, ruleRun: run, evaluation, manifest, evaluationsOfRevision };
+  return { revision, ruleRun: run, evaluation, manifest, evaluationsOfRevision, requesters };
 }
 
 /** What a reviewer decides: every finding of the reviewed run and every proposal that kept a value (REV-D2). */
@@ -277,7 +280,8 @@ export interface VerifiedSubmission {
 /**
  * Every submission of the QA review, verified (REV-D3): each one's record is rebuilt from the rows
  * with its own instant, number and previous record, and must give the stored record and hash; each
- * one but the last was returned; each has its review signature, and an approval only on the last;
+ * one but the last was returned; each has its review signature, whose signer, role and instant are
+ * the submission's, and an approval only on the last;
  * every signature's manifest is recomputed and must be the stored one, sign the submission's record
  * and, for an approval, chain the review signature; and the QA review's state is the one its last
  * submission leaves (none or returned: open; pending: submitted; approved). Throws
@@ -310,6 +314,11 @@ export function verifySubmissions(organizationId: string, caseReference: string,
       if (s.record_sha256 !== row.record_sha256 || s.meaning_code !== MEANING_OF_SIGNATURE[s.kind as SignatureKind]) broken(`signature ${s.id} does not sign ${where}`);
     }
     const reviewSignature = signatures.find((s) => s.kind === 'review') ?? broken(`${where} has no review signature`);
+    // Who submitted, in what role and when is who signed it, in that role and then: the submission's
+    // row is not covered by the manifest, so it must not say otherwise.
+    if (row.submitted_by !== reviewSignature.signer_user_id || row.submitted_role !== reviewSignature.signer_role || row.submitted_at.getTime() !== reviewSignature.signed_at.getTime()) {
+      broken(`${where} does not match its review signature`);
+    }
     const approvalSignature = signatures.find((s) => s.kind === 'approval') ?? null;
     if (approvalSignature && approvalSignature.previous_signature_sha256 !== reviewSignature.manifest_sha256) broken(`signature ${approvalSignature.id} does not chain the review signature`);
     const returned = rows.returns.find((r) => r.submission_id === row.id) ?? null;

@@ -94,6 +94,9 @@ export const addAccount = (userId: string, status: 'active' | 'locked' | 'deacti
     await db.insertInto('users').values({ id: userId, email, display_name: 'Test', locale: 'es', status }).execute();
   });
 
+/** Sets an account's interface language, as setLocale would, without its event. */
+export const setAccountLocale = (userId: string, locale: Locale) => asOwner((db) => db.updateTable('users').set({ locale }).where('id', '=', userId).execute());
+
 /** Sets an account's status, as the operator's commands would. */
 export const setAccountStatus = (userId: string, status: 'active' | 'locked' | 'deactivated') =>
   asOwner((db) => db.updateTable('users').set({ status }).where('id', '=', userId).execute());

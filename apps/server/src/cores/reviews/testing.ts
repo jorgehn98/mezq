@@ -1,3 +1,6 @@
+import type { Locale } from '@mezq/contracts';
+import { MEANING_OF_SIGNATURE, type SignatureKind } from '@mezq/contracts/reviews';
+import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION } from '@mezq/contracts/signatures';
 import pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -30,6 +33,12 @@ export const acceptingIdentity = {
 /** What a seeded signature sends: the stub accepts any password and code. */
 export const SEEDED_SECRETS = { password: 'seeded-password', code: '000000' } as const;
 
+/** The meaning a signature's dialog shows now, in `locale` (the signer's), as a request names it (REV-D6). */
+export function shownMeaning(kind: SignatureKind, locale: Locale = 'es') {
+  const meaningCode = MEANING_OF_SIGNATURE[kind];
+  return { meaningCode, meaningVersion: SIGNATURE_MEANING_VERSION[meaningCode], meaningLocale: locale, declarationVersion: SIGNATURE_DECLARATION_VERSION };
+}
+
 /**
  * Seeds the QA review of the case's current evaluation (`seedEvaluation`, completed) in `state`:
  * `reviewer` (an editor of the case) accepts every finding and proposal; `submitted` also signs and
@@ -53,10 +62,10 @@ export async function seedReview(
     if (input.state === 'open') return { reviewId, submissionId: null, reviewSignatureId: null, approvalSignatureId: null };
     const record = (await reviews.reviewView(input.organizationId, input.reviewer.userId, input.caseId))?.recordSha256;
     if (!record) throw new Error('seeding the review failed: nothing to sign');
-    const submitted = ok(await reviews.submit({ ...as(input.reviewer), request: { expectedRecordSha256: record, ...SEEDED_SECRETS } }));
+    const submitted = ok(await reviews.submit({ ...as(input.reviewer), request: { expectedRecordSha256: record, ...shownMeaning('review'), ...SEEDED_SECRETS } }));
     if (input.state === 'submitted') return { reviewId, submissionId: submitted.submissionId, reviewSignatureId: submitted.signatureId, approvalSignatureId: null };
     if (!input.approver) throw new Error('seeding the review failed: an approval needs the approver');
-    const approved = ok(await reviews.approve({ ...as(input.approver), request: { expectedRecordSha256: submitted.recordSha256, ...SEEDED_SECRETS } }));
+    const approved = ok(await reviews.approve({ ...as(input.approver), request: { expectedRecordSha256: submitted.recordSha256, ...shownMeaning('approval'), ...SEEDED_SECRETS } }));
     return { reviewId, submissionId: submitted.submissionId, reviewSignatureId: submitted.signatureId, approvalSignatureId: approved.signatureId };
   } finally {
     await pool.end();

@@ -20,6 +20,7 @@ import type { Decisions } from '../../kernel/db/types/reviews.ts';
 import { caseHeader, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
 import { passagesByIds } from '../evaluations/index.ts';
 import { userProfiles } from '../identity/index.ts';
+import { sha256Hex } from '../../kernel/hash.ts';
 import { ReviewIntegrityError, reviewsView, UUID } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, isSuperseded, submitStateRefusal } from './checks.ts';
 import { reviewRecordSha256 } from './record.ts';
@@ -101,8 +102,11 @@ async function manualFindingViews<DB>(trx: Transaction<DB>, organizationId: stri
       citations: rows.citations
         .filter((c) => c.manual_finding_id === m.id)
         .map((c) => {
+          // The passage's content itself must still give the hash the quote was signed with, not only its stored hash.
           const passage = byId.get(c.passage_id);
-          if (!passage || passage.handle !== c.passage_handle || passage.contentSha256 !== c.passage_content_sha256) throw new ReviewIntegrityError(rows.review.id, `the passage of a quote of manual finding ${m.id} does not match`);
+          if (!passage || passage.handle !== c.passage_handle || passage.contentSha256 !== c.passage_content_sha256 || sha256Hex(passage.content) !== c.passage_content_sha256) {
+            throw new ReviewIntegrityError(rows.review.id, `the passage of a quote of manual finding ${m.id} does not match`);
+          }
           return {
             ordinal: c.ordinal,
             evaluationId: c.evaluation_id,
@@ -153,8 +157,8 @@ async function permissionsOf<DB>(
 ): Promise<{ permissions: ReviewPermissions; refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>> }> {
   const editing = editRefusal(access, review, review.evaluation_id);
   const missing = undecided(load.ev.evaluation, load.rows.decisions);
-  const excluded = await excludedApprovers(trx, organizationId, review.case_id, load.rows, load.ev.evaluationsOfRevision);
-  const submit = submitStateRefusal(access, review, review.evaluation_id) ?? (missing > 0 ? 'undecided' : await approverRefusal(trx, organizationId, access.case, excluded));
+  const excluded = await excludedApprovers(trx, organizationId, review.case_id, load.rows, load.ev.requesters);
+  const submit = submitStateRefusal(access, review, review.evaluation_id) ?? (missing > 0 ? 'undecided' : await approverRefusal(trx, organizationId, access.case, excluded, false));
   const approval = approvalStateRefusal(access, review);
   const approve = approval ?? (excluded.has(userId) ? 'same_person' : null);
   const answers: Record<keyof ReviewPermissions, ReviewErrorCode | null> = {

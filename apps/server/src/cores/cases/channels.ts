@@ -306,9 +306,10 @@ export async function caseAuthors<DB>(trx: Transaction<DB>, organizationId: stri
  * `lock`), whether the user is in an editor's place (its creator or assigned reviewer, and not its
  * assigned approver: `isEditor`), the role they would write in now (`editsAs`: that place, an
  * active membership with a writing role and an account not deactivated; null otherwise), whether
- * they are its assigned approver, and the roles of their active membership, held share-locked until
- * the caller's transaction ends (`hold`; empty when they are not an active member or their account
- * is deactivated).
+ * they are its assigned approver, and the roles of their active membership (empty when they are not
+ * an active member or their account is deactivated), held share-locked until the caller's
+ * transaction ends when `lock` is set. Without `lock` nothing is locked, so it also runs in a
+ * read-only snapshot (REV-D6): what it answers then is advice, and the command checks again locked.
  */
 export interface ReviewAccess {
   case: CaseHeader;
@@ -322,7 +323,7 @@ export interface ReviewAccess {
 export async function reviewAccess<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string, options: { lock: boolean }): Promise<ReviewAccess | undefined> {
   const row = await caseRow(trx, organizationId, caseId, options.lock);
   if (!row) return undefined;
-  const roles = (await rolesForWrite(trx, organizationId, userId)) ?? [];
+  const roles = (await rolesForWrite(trx, organizationId, userId, options.lock)) ?? [];
   return {
     case: headerOf(row),
     isEditor: isEditor(row, userId),

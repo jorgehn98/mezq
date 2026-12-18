@@ -101,9 +101,13 @@ describe('review requests', () => {
     expect(long).not.toContain('comment_required');
   });
 
-  it('take a signature with the record hash, the password and a six-digit code', () => {
-    const sign = { expectedRecordSha256: 'a'.repeat(64), password: 'correct horse battery', code: '123456' };
+  it('take a signature with the record hash, the meaning shown, the password and a six-digit code', () => {
+    const sign = { expectedRecordSha256: 'a'.repeat(64), meaningCode: 'qa_review_reviewed', meaningVersion: 1, meaningLocale: 'es', declarationVersion: 1, password: 'correct horse battery', code: '123456' };
     expect(signRequest.safeParse(sign).success).toBe(true);
+    expect(signRequest.safeParse({ ...sign, meaningCode: 'qa_review_signed' }).success).toBe(false);
+    expect(signRequest.safeParse({ ...sign, meaningLocale: 'fr' }).success).toBe(false);
+    expect(signRequest.safeParse({ ...sign, meaningVersion: 0 }).success).toBe(false);
+    expect(signRequest.safeParse({ ...sign, meaningLocale: undefined }).success).toBe(false);
     expect(signRequest.safeParse({ ...sign, code: '12345' }).success).toBe(false);
     expect(signRequest.safeParse({ ...sign, expectedRecordSha256: 'A'.repeat(64) }).success).toBe(false);
     expect(signRequest.safeParse({ ...sign, password: '' }).success).toBe(false);
@@ -111,8 +115,9 @@ describe('review requests', () => {
   });
 
   it('return with a reason', () => {
-    expect(returnRequest.safeParse({ reason: 'Correct the CAPA decision.' }).success).toBe(true);
-    expect(returnRequest.safeParse({ reason: ' ' }).success).toBe(false);
-    expect(returnRequest.safeParse({}).success).toBe(false);
+    expect(returnRequest.safeParse({ expectedSubmissionId: ID, reason: 'Correct the CAPA decision.' }).success).toBe(true);
+    expect(returnRequest.safeParse({ expectedSubmissionId: ID, reason: ' ' }).success).toBe(false);
+    expect(returnRequest.safeParse({ reason: 'Correct the CAPA decision.' }).success).toBe(false);
+    expect(returnRequest.safeParse({ expectedSubmissionId: ID }).success).toBe(false);
   });
 });

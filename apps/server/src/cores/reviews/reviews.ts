@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { EvaluationReview } from '@mezq/contracts/evaluations';
 import type { Role } from '@mezq/contracts/orgs';
-import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind } from '@mezq/contracts/reviews';
+import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureMeaningText } from '@mezq/contracts/signatures';
 import type pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
@@ -16,7 +16,7 @@ import { beginApproval, endApproval, revisionSnapshot, type ReviewAccess } from 
 import { evaluationForReview, evaluationManifest, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
 import { IdentityError, signerStillValid, userProfiles, type Identity, type RequestContext } from '../identity/index.ts';
 import { actions, refuse, REVIEW_APPROVED_JOB, UUID, type Actor, type ReviewRefusal, type Trx } from './actions.ts';
-import { actsAsApprover, approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
+import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
 import { listReviews, reviewView } from './reads.ts';
 import { reviewRecordSha256 } from './record.ts';
 import {
@@ -71,6 +71,9 @@ function requestRefusal(issues: readonly { message: string }[]): ReviewRefusal {
   return refuse('invalid');
 }
 
+/** The meaning the signer was shown, as the request names it (REV-D6). */
+type Meaning = Pick<SignRequest, 'meaningCode' | 'meaningVersion' | 'meaningLocale' | 'declarationVersion'>;
+
 /** What the reviewer or the approver ends up signing, with what the transaction of a signature needs. */
 interface Prepared {
   located: Located & { review: ReviewRow };
@@ -104,10 +107,13 @@ export function createReviews(options: ReviewsOptions) {
     for (const e of events) await record(trx, e);
   }
 
-  /** Runs a command in the organization's scope; a refusal thrown after a write rolls it back. */
-  async function command<T>(t: Target, fn: (trx: Trx) => Promise<T | ReviewRefusal>): Promise<T | ReviewRefusal> {
+  /**
+   * Runs a command in the organization's scope; a refusal thrown after a write rolls it back. A
+   * signature's pre-flight runs in a read-only snapshot (`snapshot`), so it never mixes two states.
+   */
+  async function command<T>(t: Target, fn: (trx: Trx) => Promise<T | ReviewRefusal>, options: { snapshot?: boolean } = {}): Promise<T | ReviewRefusal> {
     try {
-      return await withTenant(db, t.organizationId, t.actor.userId, fn);
+      return await withTenant(db, t.organizationId, t.actor.userId, fn, options);
     } catch (error) {
       if (error instanceof Refused) return error.refusal;
       throw error;
@@ -191,7 +197,7 @@ export function createReviews(options: ReviewsOptions) {
    * evaluation running; every target decided; an approver who may approve (REV-D5); and the record
    * rebuilt at `at` with the SHA-256 the page showed.
    */
-  async function submittable(trx: Trx, t: Target, expectedRecordSha256: string, lock: boolean): Promise<(Prepared & { at: Date; record: ReviewRecordV1; recordSha256: string }) | ReviewRefusal> {
+  async function submittable(trx: Trx, t: Target, expectedRecordSha256: string, meaning: Meaning, lock: boolean): Promise<(Prepared & { at: Date; record: ReviewRecordV1; recordSha256: string }) | ReviewRefusal> {
     const located = await locate(trx, t.organizationId, t.caseId, t.evaluationId, t.actor.userId, lock);
     if (!located) return refuse('not_found');
     const refusal = submitStateRefusal(located.access, located.review, t.evaluationId);
@@ -205,10 +211,15 @@ export function createReviews(options: ReviewsOptions) {
     const p = await prepared(trx, t, located as Located & { review: ReviewRow });
     const missing = undecided(p.ev.evaluation, p.rows.decisions);
     if (missing > 0) return { error: 'undecided', undecided: missing };
-    const excluded = await excludedApprovers(trx, t.organizationId, t.caseId, p.rows, p.ev.evaluationsOfRevision);
-    const approver = await approverRefusal(trx, t.organizationId, located.access.case, excluded);
+    const excluded = await excludedApprovers(trx, t.organizationId, t.caseId, p.rows, p.ev.requesters);
+    const approver = await approverRefusal(trx, t.organizationId, located.access.case, excluded, lock);
     if (approver) return refuse(approver);
-    const at = await clockNow(trx);
+    const shown = await meaningRefusal(trx, t, 'review', meaning);
+    if (shown) return shown;
+    // The clock after the locks, and never before a row already written: the trigger that keeps later
+    // rows after a submission may have moved one a millisecond ahead of the clock (REV-D6).
+    const written = [...p.rows.decisions.map((d) => d.decided_at), ...p.rows.manualFindings.map((m) => m.created_at), ...p.rows.retractions.map((r) => r.retracted_at), ...p.rows.returns.map((r) => r.returned_at)];
+    const at = new Date(Math.max((await clockNow(trx)).getTime(), ...written.map((d) => d.getTime())));
     const previous = p.submissions.at(-1)?.row.record_sha256 ?? null;
     const record = recordOf(t.organizationId, located.access.case.reference, p.ev, p.rows, { asOf: at, number: p.submissions.length + 1, previousRecordSha256: previous });
     const recordSha256 = reviewRecordSha256(record);
@@ -221,25 +232,42 @@ export function createReviews(options: ReviewsOptions) {
    * on a submitted QA review, outside everyone REV-D5 excludes, with the pending submission verified
    * against its rows and the record hash the page showed.
    */
-  async function approvable(trx: Trx, t: Target, expectedRecordSha256: string, lock: boolean): Promise<(Prepared & { pending: VerifiedSubmission }) | ReviewRefusal> {
+  async function approvable(trx: Trx, t: Target, expectedRecordSha256: string, meaning: Meaning, lock: boolean): Promise<(Prepared & { pending: VerifiedSubmission }) | ReviewRefusal> {
     const located = await locate(trx, t.organizationId, t.caseId, t.evaluationId, t.actor.userId, lock);
     if (!located) return refuse('not_found');
     const refusal = approvalStateRefusal(located.access, located.review);
     if (refusal) return refuse(refusal);
     const p = await prepared(trx, t, located as Located & { review: ReviewRow });
-    const excluded = await excludedApprovers(trx, t.organizationId, t.caseId, p.rows, p.ev.evaluationsOfRevision);
+    const excluded = await excludedApprovers(trx, t.organizationId, t.caseId, p.rows, p.ev.requesters);
     if (excluded.has(t.actor.userId)) return refuse('same_person');
+    const shown = await meaningRefusal(trx, t, 'approval', meaning);
+    if (shown) return shown;
     const pending = p.submissions.at(-1) as VerifiedSubmission;
     if (pending.row.record_sha256 !== expectedRecordSha256) return refuse('stale');
     return { ...p, pending };
   }
 
-  /** Inserts a signature with its manifest and returns both. The signer's name is copied now, and the meaning filled in their language. */
-  async function sign(trx: Trx, t: Target, input: { submissionId: string; kind: SignatureKind; role: Role; at: Date; recordSha256: string; previous: string | null; reference: string; revisionNumber: number }) {
+  /**
+   * Whether the meaning the signer was shown is the one this signature takes now (REV-D6): its code
+   * for the kind, the current versions of the meaning and the declaration, and the signer's language.
+   * `meaning_changed` otherwise: the dialog shows it again rather than storing other words than it showed.
+   */
+  async function meaningRefusal(trx: Trx, t: Target, kind: SignatureKind, meaning: Meaning): Promise<ReviewRefusal | null> {
+    const code = MEANING_OF_SIGNATURE[kind];
     const profile = (await userProfiles(trx, [t.actor.userId])).get(t.actor.userId);
-    if (!profile) throw new Refused(refuse('invalid_credentials'));
-    const meaningCode = MEANING_OF_SIGNATURE[input.kind];
-    const meaningVersion = SIGNATURE_MEANING_VERSION[meaningCode];
+    if (!profile) return refuse('forbidden');
+    const current = meaning.meaningCode === code && meaning.meaningVersion === SIGNATURE_MEANING_VERSION[code] && meaning.declarationVersion === SIGNATURE_DECLARATION_VERSION && meaning.meaningLocale === profile.locale;
+    return current ? null : refuse('meaning_changed');
+  }
+
+  /**
+   * Inserts a signature with its manifest and returns both. The signer's name is copied now, and the
+   * stored text is filled from the meaning the request names, already checked (meaningRefusal).
+   */
+  async function sign(trx: Trx, t: Target, input: { submissionId: string; kind: SignatureKind; role: Role; at: Date; recordSha256: string; previous: string | null; reference: string; revisionNumber: number; meaning: Meaning }) {
+    const profile = (await userProfiles(trx, [t.actor.userId])).get(t.actor.userId);
+    if (!profile) throw new Refused(refuse('forbidden'));
+    const { meaningCode, meaningVersion, meaningLocale, declarationVersion } = input.meaning;
     const fields: SignatureFields = {
       id: randomUUID(),
       organizationId: t.organizationId,
@@ -250,9 +278,9 @@ export function createReviews(options: ReviewsOptions) {
       signerRole: input.role,
       meaningCode,
       meaningVersion,
-      meaningLocale: profile.locale,
-      meaningText: signatureMeaningText(meaningCode, meaningVersion, profile.locale, { ref: input.reference, n: input.revisionNumber }),
-      declarationVersion: SIGNATURE_DECLARATION_VERSION,
+      meaningLocale,
+      meaningText: signatureMeaningText(meaningCode, meaningVersion, meaningLocale, { ref: input.reference, n: input.revisionNumber }),
+      declarationVersion,
       signedAt: input.at.toISOString(),
       method: 'password_totp',
       recordSha256: input.recordSha256,
@@ -466,13 +494,13 @@ export function createReviews(options: ReviewsOptions) {
     async submit(t: Target & { request: unknown }): Promise<{ reviewId: string; submissionId: string; signatureId: string; recordSha256: string; manifestSha256: string } | ReviewRefusal> {
       const parsed = signRequest.safeParse(t.request);
       if (!parsed.success) return refuse('invalid');
-      const { expectedRecordSha256, password, code } = parsed.data;
-      const preflight = await command(t, (trx) => submittable(trx, t, expectedRecordSha256, false));
+      const { expectedRecordSha256, password, code, ...meaning } = parsed.data;
+      const preflight = await command(t, (trx) => submittable(trx, t, expectedRecordSha256, meaning, false), { snapshot: true });
       if (isRefusal(preflight)) return preflight;
       const generation = await credentials(t, password, code);
       if (typeof generation !== 'number') return generation;
       return command(t, async (trx) => {
-        const s = await submittable(trx, t, expectedRecordSha256, true);
+        const s = await submittable(trx, t, expectedRecordSha256, meaning, true);
         if (isRefusal(s)) return s;
         if (!(await signerStillValid(trx, t.actor.userId, generation))) return refuse('invalid_credentials');
         const { access, review } = s.located;
@@ -485,7 +513,7 @@ export function createReviews(options: ReviewsOptions) {
           .insertInto('submissions')
           .values({ id: submissionId, organization_id: t.organizationId, review_id: review.id, number, submitted_by: t.actor.userId, submitted_role: role, submitted_at: s.at, record: JSON.stringify(s.record), record_sha256: s.recordSha256 })
           .execute();
-        const signature = await sign(trx, t, { submissionId, kind: 'review', role, at: s.at, recordSha256: s.recordSha256, previous: null, reference: access.case.reference, revisionNumber: review.revision_number });
+        const signature = await sign(trx, t, { submissionId, kind: 'review', role, at: s.at, recordSha256: s.recordSha256, previous: null, reference: access.case.reference, revisionNumber: review.revision_number, meaning });
         await setState(trx, review.id, 'submitted', s.at);
         await audit(trx, [
           event(t, role, actions.submitted, review.id, {
@@ -511,25 +539,30 @@ export function createReviews(options: ReviewsOptions) {
 
     /**
      * The assigned approver gives the submitted QA review back to its reviewer, with a reason (REV-D2):
-     * no signature, since nothing is approved. The case goes back to `evaluated` and the QA review to
-     * `open`; the submission stays, and the next one chains its record.
+     * no signature, since nothing is approved. Only the submission the page showed
+     * (`expectedSubmissionId`, `stale` otherwise), verified against its rows under the case's lock. The
+     * case goes back to `evaluated` and the QA review to `open`; the submission stays, and the next one
+     * chains its record. The return's instant is strictly after the submission's (REV-D6).
      */
     async return(t: Target & { request: unknown }): Promise<{ reviewId: string; returnId: string } | ReviewRefusal> {
       const raw = (t.request as { reason?: unknown } | null)?.reason;
       if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return refuse('reason_required');
       const parsed = returnRequest.safeParse(t.request);
       if (!parsed.success) return refuse('invalid');
-      const reason = parsed.data.reason;
+      const { reason, expectedSubmissionId } = parsed.data;
       return command(t, async (trx) => {
         const located = await locate(trx, t.organizationId, t.caseId, t.evaluationId, t.actor.userId, true);
         if (!located) return refuse('not_found');
         const refusal = approvalStateRefusal(located.access, located.review);
         if (refusal) return refuse(refusal);
-        const review = located.review as ReviewRow;
-        const pending = await trx.selectFrom('submissions').select(['id', 'number', 'record_sha256']).where('organization_id', '=', t.organizationId).where('review_id', '=', review.id).orderBy('number', 'desc').limit(1).executeTakeFirstOrThrow();
+        const p = await prepared(trx, t, located as Located & { review: ReviewRow });
+        const review = p.located.review;
+        const pending = (p.submissions.at(-1) as VerifiedSubmission).row;
+        if (pending.id !== expectedSubmissionId) return refuse('stale');
         // The case's channel cannot tell one approval cycle from another (CAS-D12): this core's rows said submitted, so only `done` is right.
         if ((await endApproval(trx, t.organizationId, t.caseId, review.revision_id, 'returned')) !== 'done') return refuse('stale');
-        const at = await clockNow(trx);
+        const clock = await clockNow(trx);
+        const at = clock > pending.submitted_at ? clock : new Date(pending.submitted_at.getTime() + 1);
         const returnId = randomUUID();
         await trx.insertInto('returns').values({ id: returnId, organization_id: t.organizationId, submission_id: pending.id, returned_by: t.actor.userId, returned_role: 'qa_approver', reason, returned_at: at }).execute();
         await setState(trx, review.id, 'open', at);
@@ -550,17 +583,16 @@ export function createReviews(options: ReviewsOptions) {
     async approve(t: Target & { request: unknown }): Promise<{ reviewId: string; signatureId: string; recordSha256: string; manifestSha256: string } | ReviewRefusal> {
       const parsed = signRequest.safeParse(t.request);
       if (!parsed.success) return refuse('invalid');
-      const { expectedRecordSha256, password, code } = parsed.data;
-      const preflight = await command(t, (trx) => approvable(trx, t, expectedRecordSha256, false));
+      const { expectedRecordSha256, password, code, ...meaning } = parsed.data;
+      const preflight = await command(t, (trx) => approvable(trx, t, expectedRecordSha256, meaning, false), { snapshot: true });
       if (isRefusal(preflight)) return preflight;
       const generation = await credentials(t, password, code);
       if (typeof generation !== 'number') return generation;
       return command(t, async (trx) => {
-        const a = await approvable(trx, t, expectedRecordSha256, true);
+        const a = await approvable(trx, t, expectedRecordSha256, meaning, true);
         if (isRefusal(a)) return a;
         if (!(await signerStillValid(trx, t.actor.userId, generation))) return refuse('invalid_credentials');
         const { access, review } = a.located;
-        if (!actsAsApprover(access)) return refuse('forbidden');
         if ((await endApproval(trx, t.organizationId, t.caseId, review.revision_id, 'approved')) !== 'done') return refuse('stale');
         const at = await clockNow(trx);
         const signature = await sign(trx, t, {
@@ -572,9 +604,11 @@ export function createReviews(options: ReviewsOptions) {
           previous: a.pending.reviewSignature.manifest_sha256,
           reference: access.case.reference,
           revisionNumber: review.revision_number,
+          meaning,
         });
         await setState(trx, review.id, 'approved', at);
-        await enqueue(trx, { kind: REVIEW_APPROVED_JOB, idempotencyKey: `${REVIEW_APPROVED_JOB}:${signature.signatureId}`, organizationId: t.organizationId, subjectId: signature.signatureId });
+        // One notice per approval signature (its key), about the QA review exports reads (reviewForReport).
+        await enqueue(trx, { kind: REVIEW_APPROVED_JOB, idempotencyKey: `${REVIEW_APPROVED_JOB}:${signature.signatureId}`, organizationId: t.organizationId, subjectId: review.id });
         await audit(trx, [
           event(t, 'qa_approver', actions.approved, review.id, {
             old: { state: 'submitted' },
@@ -589,12 +623,13 @@ export function createReviews(options: ReviewsOptions) {
 
     /** The case's current QA review (or the last one, superseded or approved) as the «Revisión» tab reads it; undefined when none was opened. */
     reviewView(organizationId: string, userId: string, caseId: string) {
-      return withTenant(db, organizationId, userId, (trx) => reviewView(trx, organizationId, caseId, userId));
+      // One snapshot for every statement (REV-D6): a submission committing meanwhile is either all seen or not at all.
+      return withTenant(db, organizationId, userId, (trx) => reviewView(trx, organizationId, caseId, userId), { snapshot: true });
     },
 
     /** Every QA review of the case, oldest first, approved ones of reopened revisions marked historic. */
     listReviews(organizationId: string, userId: string, caseId: string) {
-      return withTenant(db, organizationId, userId, (trx) => listReviews(trx, organizationId, caseId));
+      return withTenant(db, organizationId, userId, (trx) => listReviews(trx, organizationId, caseId), { snapshot: true });
     },
   };
 }

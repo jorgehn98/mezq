@@ -98,6 +98,20 @@ async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string,
   });
 }
 
+/**
+ * Everyone who asked for an evaluation of the revision or for a rerun of one (each run's
+ * `requested_by`, the first run's being the evaluation's): none of them approves its QA review
+ * (REV-D5). Ids in no given order; empty for another organization's case.
+ */
+export async function evaluationRequesters<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, revisionId: string): Promise<string[]> {
+  if (!UUID.test(caseId) || !UUID.test(revisionId)) return [];
+  const db = view(trx);
+  const evaluations = await db.selectFrom('evaluations').select(['id', 'requested_by']).where('organization_id', '=', organizationId).where('case_id', '=', caseId).where('revision_id', '=', revisionId).execute();
+  if (evaluations.length === 0) return [];
+  const runs = await db.selectFrom('runs').select('requested_by').distinct().where('organization_id', '=', organizationId).where('evaluation_id', 'in', evaluations.map((e) => e.id)).execute();
+  return [...new Set([...evaluations.map((e) => e.requested_by), ...runs.map((r) => r.requested_by)])];
+}
+
 /** The evaluations of a case (of one revision with `revisionId`), newest first. Empty for another organization's case. */
 export async function listEvaluations<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, revisionId?: string): Promise<EvaluationView[]> {
   if (!UUID.test(caseId) || (revisionId !== undefined && !UUID.test(revisionId))) return [];
