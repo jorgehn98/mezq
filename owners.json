@@ -675,8 +675,89 @@
     "evaluations": {
       "kind": "core",
       "level": 7,
-      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md). T20 brings its pure functions: the output schema mezq.evaluation.v1 (from contracts), citation verification with abstention, the retrieval queries, the context builder and the prompt. Its schema evaluations, tables, jobs and channels for E5 arrive with T22, which declares the schema here with its first migration.",
-      "paths": ["apps/server/src/cores/evaluations"]
+      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md): the order with its idempotency key, the snapshot frozen once per evaluation with its passages copied, each run of the one generation call behind its dispatch fence, findings and citations, and the reconciliation of its ai.calls. Uses cases (beginEvaluation, endEvaluation, revisionSnapshot), documents (currentSops), knowledge (chunksOf, search), corpus (searchActiveRelease), ai (embed, complete, the budget, the pseudonym terms, abandonDispatched, requestCalls), identity (userProfiles) and audit through their channels. Commands: request and rerun; jobs evaluations.run and evaluations.reconcile on their own worker lane; reads listEvaluations, evaluationDetail and estimate; for E5, evaluationForReview, evaluationManifest and verifyQuote.",
+      "paths": ["apps/server/src/cores/evaluations"],
+      "schemas": ["evaluations"],
+      "grants": {
+        "mezq_app": {
+          "schema evaluations": ["usage"],
+          "evaluations.evaluations": ["select", "insert"],
+          "evaluations.evaluations.state": ["update"],
+          "evaluations.evaluations.current_run_id": ["update"],
+          "evaluations.evaluations.updated_at": ["update"],
+          "evaluations.snapshots": ["select", "insert"],
+          "evaluations.passages": ["select", "insert"],
+          "evaluations.runs": ["select", "insert"],
+          "evaluations.runs.state": ["update"],
+          "evaluations.runs.dispatch_token": ["update"],
+            "evaluations.runs.input_sha256": ["update"],
+          "evaluations.runs.dispatched_at": ["update"],
+          "evaluations.runs.finished_at": ["update"],
+          "evaluations.runs.error_code": ["update"],
+          "evaluations.runs.output": ["update"],
+          "evaluations.runs.output_sha256": ["update"],
+          "evaluations.runs.sections": ["update"],
+          "evaluations.runs.counts": ["update"],
+          "evaluations.findings": ["select", "insert"],
+          "evaluations.citations": ["select", "insert"]
+        }
+      },
+      "policies": {
+        "evaluations.evaluations": {
+          "evaluations_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "evaluations.snapshots": {
+          "snapshots_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "evaluations.passages": {
+          "passages_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "evaluations.runs": {
+          "runs_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "evaluations.findings": {
+          "findings_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "evaluations.citations": {
+          "citations_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
     },
     "contracts": {
       "kind": "platform",

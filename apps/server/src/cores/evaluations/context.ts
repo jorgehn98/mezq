@@ -132,9 +132,9 @@ export type ContextResult = { ok: true; context: Context } | { ok: false; code: 
  * The data texts the model received: the facts, the rules and each selected passage's `sent`. A
  * restorer is built from them (`createPseudonymizer(terms).restorer(sentTexts(context))`), so only a
  * term that reached the model is given back. The templates are left out: they name `[[TERM-001]]` as
- * an example. T22 rebuilds them from the snapshot (EVL-D7).
+ * an example. A run rebuilds them from the snapshot (EVL-D7, EVL-D8).
  */
-export function sentTexts(context: Pick<Context, 'factsText' | 'rulesText' | 'passages'>): string[] {
+export function sentTexts(context: Pick<Context, 'factsText' | 'rulesText'> & { passages: readonly Pick<ContextPassage, 'sent'>[] }): string[] {
   return [context.factsText, context.rulesText, ...context.passages.map((p) => p.sent)];
 }
 

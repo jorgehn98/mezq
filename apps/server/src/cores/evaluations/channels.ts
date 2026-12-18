@@ -1,0 +1,290 @@
+import type { Locale } from '@mezq/contracts';
+import type { CaseDocumentRole, RuleId, RuleMessageKey } from '@mezq/contracts/cases';
+import type {
+  CitationView,
+  CitedPassageView,
+  EvaluationDetail,
+  EvaluationErrorCode,
+  EvaluationEstimate,
+  EvaluationManifest,
+  EvaluationReview,
+  EvaluationState,
+  EvaluationView,
+  FindingKind,
+  FindingOrigin,
+  FindingSection,
+  FindingSeverity,
+  FindingView,
+  PassageKind,
+  RunCounts,
+  RunState,
+  RunView,
+  SectionView,
+  Support,
+} from '@mezq/contracts/evaluations';
+import type { Kysely, Selectable, Transaction } from 'kysely';
+import type { DB as EvaluationsDB, Evaluations, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
+import { identityPseudonymizer, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
+import { userProfiles } from '../identity/index.ts';
+import { COMPLETION_PROFILE } from './actions.ts';
+import { MAX_REQUEST_BYTES } from './context.ts';
+import { RETRIEVAL_VERSION } from './queries.ts';
+import { verifyCitation, type CitationCheck } from './verify.ts';
+
+// The evaluations core's reads, inside the caller's transaction under the organization's tenant
+// scope: for the web (T23) and, as channels, for E5. Every query also names the organization.
+
+const view = <DB>(trx: Transaction<DB>) => (trx as unknown as Kysely<EvaluationsDB>).withoutPlugins().withSchema('evaluations');
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The most one evaluation reserves against the month: the hard ceiling of the body and its two messages (stage E4). */
+export const MAX_RESERVATION_MICRO_USD = maxReservationMicroUsd(COMPLETION_PROFILE, MAX_REQUEST_BYTES, 2);
+
+function runView(r: Selectable<Runs>): RunView {
+  return {
+    id: r.id,
+    number: r.number,
+    state: r.state as RunState,
+    reason: r.reason,
+    profileId: r.profile_id,
+    promptVersion: r.prompt_version,
+    outputSchemaVersion: r.output_schema_version,
+    dispatchedAt: r.dispatched_at?.toISOString() ?? null,
+    finishedAt: r.finished_at?.toISOString() ?? null,
+    errorCode: r.error_code as EvaluationErrorCode | null,
+    counts: r.counts as RunCounts | null,
+  };
+}
+
+async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string, rows: readonly Selectable<Evaluations>[]): Promise<EvaluationView[]> {
+  if (rows.length === 0) return [];
+  const db = view(trx);
+  const ids = rows.map((r) => r.id);
+  const runs = new Map((await db.selectFrom('runs').selectAll().where('organization_id', '=', organizationId).where('id', 'in', rows.map((r) => r.current_run_id)).execute()).map((r) => [r.id, r]));
+  const snapshots = new Map(
+    (
+      await db
+        .selectFrom('snapshots')
+        .select(['evaluation_id', 'corpus_release_number', 'retrieval_version', 'context_truncated', 'partial_documents', 'omitted_documents'])
+        .where('organization_id', '=', organizationId)
+        .where('evaluation_id', 'in', ids)
+        .execute()
+    ).map((s) => [s.evaluation_id, s]),
+  );
+  const profiles = await userProfiles(trx, [...new Set(rows.map((r) => r.requested_by))]);
+  return rows.map((r) => {
+    const snapshot = snapshots.get(r.id);
+    return {
+      id: r.id,
+      caseId: r.case_id,
+      revisionId: r.revision_id,
+      revisionSha256: r.revision_sha256,
+      state: r.state as EvaluationState,
+      requestedBy: { userId: r.requested_by, displayName: profiles.get(r.requested_by)?.displayName ?? null },
+      requestedAt: r.requested_at.toISOString(),
+      reason: r.reason,
+      language: r.language as Locale,
+      currentRun: runView(runs.get(r.current_run_id) as Selectable<Runs>),
+      rulesetVersion: r.ruleset_version ?? '',
+      corpusReleaseNumber: snapshot?.corpus_release_number ?? null,
+      retrievalVersion: snapshot?.retrieval_version ?? RETRIEVAL_VERSION,
+      contextTruncated: snapshot?.context_truncated ?? false,
+      partialDocumentVersionIds: snapshot?.partial_documents ?? [],
+      omittedDocumentVersionIds: snapshot?.omitted_documents ?? [],
+    };
+  });
+}
+
+/** The evaluations of a case (of one revision with `revisionId`), newest first. Empty for another organization's case. */
+export async function listEvaluations<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, revisionId?: string): Promise<EvaluationView[]> {
+  if (!UUID.test(caseId) || (revisionId !== undefined && !UUID.test(revisionId))) return [];
+  let query = view(trx).selectFrom('evaluations').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', caseId);
+  if (revisionId !== undefined) query = query.where('revision_id', '=', revisionId);
+  return evaluationViews(trx, organizationId, await query.orderBy('requested_at', 'desc').orderBy('id').execute());
+}
+
+async function evaluationRow<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string) {
+  if (!UUID.test(evaluationId)) return undefined;
+  return view(trx).selectFrom('evaluations').selectAll().where('organization_id', '=', organizationId).where('id', '=', evaluationId).executeTakeFirst();
+}
+
+/**
+ * An evaluation as E5 reviews it: its view, the current run's sections after verification, its
+ * findings with their citations (rule findings first, then the model's, in output order), the
+ * passages those citations name and the questions for the reviewer. Undefined when it is not there.
+ */
+export async function evaluationForReview<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationReview | undefined> {
+  const row = await evaluationRow(trx, organizationId, evaluationId);
+  if (!row) return undefined;
+  const db = view(trx);
+  const [evaluation] = await evaluationViews(trx, organizationId, [row]);
+  const run = await db.selectFrom('runs').selectAll().where('organization_id', '=', organizationId).where('id', '=', row.current_run_id).executeTakeFirstOrThrow();
+  const findings = await db.selectFrom('findings').selectAll().where('organization_id', '=', organizationId).where('run_id', '=', run.id).orderBy('ordinal').execute();
+  const citations = findings.length === 0 ? [] : await db.selectFrom('citations').selectAll().where('organization_id', '=', organizationId).where('finding_id', 'in', findings.map((f) => f.id)).orderBy('ordinal').execute();
+  const cited = [...new Set(citations.flatMap((c) => (c.passage_id ? [c.passage_id] : [])))];
+  const passages = cited.length === 0 ? [] : await db.selectFrom('passages').selectAll().where('organization_id', '=', organizationId).where('id', 'in', cited).orderBy('handle').execute();
+  const findingViews: FindingView[] = findings.map((f) => ({
+    id: f.id,
+    ordinal: f.ordinal,
+    origin: f.origin as FindingOrigin,
+    section: f.section as FindingSection,
+    kind: f.kind as FindingKind,
+    severity: f.severity as FindingSeverity,
+    statement: f.statement,
+    messageKey: f.message_key as RuleMessageKey | null,
+    params: f.params as Record<string, string | number> | null,
+    support: f.support as Support,
+    downgraded: f.downgraded,
+    ruleRef: f.rule_id === null ? null : { ruleId: f.rule_id as RuleId, target: f.rule_target },
+    aiGenerated: f.ai_generated,
+    citations: citations
+      .filter((c) => c.finding_id === f.id)
+      .map(
+        (c): CitationView => ({
+          id: c.id,
+          passageHandle: c.passage_handle,
+          quote: c.quote,
+          verified: c.verified,
+          match: c.match_start === null || c.match_end === null ? null : { start: c.match_start, end: c.match_end },
+        }),
+      ),
+  }));
+  const passageViews: CitedPassageView[] = passages.map((p) => ({
+    handle: p.handle,
+    kind: p.kind as PassageKind,
+    path: p.path,
+    role: p.role as CaseDocumentRole | null,
+    sourceId: p.source_id,
+    sectionPath: p.section_path,
+    pageLabelStart: p.page_label_start,
+    pageLabelEnd: p.page_label_end,
+    content: p.content,
+    corpus: p.corpus as CitedPassageView['corpus'],
+  }));
+  const output = run.output as { questions?: string[] } | null;
+  return {
+    evaluation: evaluation as EvaluationView,
+    sections: (run.sections as SectionView[] | null) ?? [],
+    findings: findingViews,
+    passages: passageViews,
+    questions: output?.questions ?? [],
+  };
+}
+
+/** Every run of an evaluation, oldest first. */
+async function runsOf<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string) {
+  return view(trx).selectFrom('runs').selectAll().where('organization_id', '=', organizationId).where('evaluation_id', '=', evaluationId).orderBy('number').execute();
+}
+
+async function snapshotOf<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<Selectable<Snapshots> | undefined> {
+  return view(trx).selectFrom('snapshots').selectAll().where('organization_id', '=', organizationId).where('evaluation_id', '=', evaluationId).executeTakeFirst();
+}
+
+/**
+ * What the evaluation tab shows (T23): the review of the current run, every run, the versions it
+ * ran with and its calls' cost from ai.calls, known and still reserved.
+ */
+export async function evaluationDetail<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationDetail | undefined> {
+  const review = await evaluationForReview(trx, organizationId, evaluationId);
+  if (!review) return undefined;
+  const runs = await runsOf(trx, organizationId, evaluationId);
+  let costMicroUsd = 0;
+  let reservedMicroUsd = 0;
+  for (const run of runs) {
+    for (const call of await requestCalls(trx, organizationId, run.ai_request_id)) {
+      if (call.costMicroUsd !== null) costMicroUsd += call.costMicroUsd;
+      else reservedMicroUsd += call.reservedMicroUsd;
+    }
+  }
+  const current = runs.at(-1) as Selectable<Runs>;
+  const { evaluation } = review;
+  return {
+    ...review,
+    runs: runs.map(runView),
+    versions: {
+      profileId: current.profile_id,
+      promptVersion: current.prompt_version,
+      outputSchemaVersion: current.output_schema_version,
+      retrievalVersion: evaluation.retrievalVersion,
+      rulesetVersion: evaluation.rulesetVersion || null,
+      corpusReleaseNumber: evaluation.corpusReleaseNumber,
+    },
+    cost: { costMicroUsd, reservedMicroUsd },
+  };
+}
+
+/**
+ * What an evaluation ran with, for E5's PDF (SC-15): the revision, ruleset, snapshot (release,
+ * retrieval, embeddings, pseudonymization without its terms, input hash), each run's profile, prompt
+ * and schema with their hashes, its ai.calls and the known cost. Undefined when it is not there.
+ */
+export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationManifest | undefined> {
+  const row = await evaluationRow(trx, organizationId, evaluationId);
+  if (!row) return undefined;
+  const snapshot = await snapshotOf(trx, organizationId, evaluationId);
+  const runs = [];
+  let costMicroUsd = 0;
+  for (const run of await runsOf(trx, organizationId, evaluationId)) {
+    const calls = await requestCalls(trx, organizationId, run.ai_request_id);
+    costMicroUsd += calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0);
+    runs.push({
+      runId: run.id,
+      number: run.number,
+      state: run.state as RunState,
+      profile: { id: run.profile_id, hash: run.profile_hash },
+      prompt: { version: run.prompt_version, sha256: run.prompt_sha256 },
+      outputSchema: { version: run.output_schema_version, sha256: run.output_schema_sha256 },
+      aiRequestId: run.ai_request_id,
+      outputSha256: run.output_sha256,
+      calls: calls.map((c) => ({ callId: c.callId, attempt: c.attempt, status: c.status, errorCode: c.errorCode, costMicroUsd: c.costMicroUsd, reservedMicroUsd: c.reservedMicroUsd, provider: c.provider, model: c.model })),
+    });
+  }
+  return {
+    evaluationId: row.id,
+    caseId: row.case_id,
+    revisionId: row.revision_id,
+    revisionSha256: row.revision_sha256,
+    ruleset: { version: row.ruleset_version, sha256: row.ruleset_sha256 },
+    snapshot: snapshot
+      ? {
+          sha256: snapshot.snapshot_sha256,
+          frozenAt: snapshot.frozen_at.toISOString(),
+          retrievalVersion: snapshot.retrieval_version,
+          retrievalParams: snapshot.retrieval_params as Record<string, number>,
+          libraryEmbeddingProfile: snapshot.library_embedding_profile,
+          corpusRelease: { id: snapshot.corpus_release_id, number: snapshot.corpus_release_number, manifestSha256: snapshot.corpus_manifest_sha256, embeddingProfile: snapshot.corpus_embedding_profile },
+          embeddingCallIds: snapshot.embedding_call_ids,
+          pseudonymization: snapshot.pseudonymization as NonNullable<EvaluationManifest['snapshot']>['pseudonymization'],
+          inputSha256: snapshot.input_sha256,
+        }
+      : null,
+    runs,
+    costMicroUsd,
+  };
+}
+
+/**
+ * The citation rule (EVL-D5) for a quote a reviewer writes for a manual finding (E5): a handle of
+ * the evaluation's snapshot, at least 20 characters and 4 words, literally in the passage. A person
+ * reads the passage in clear, so the quote is compared with its clear content, not with what the
+ * model received (EVL-D8). Undefined when the evaluation has no snapshot here.
+ */
+export async function verifyQuote<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string, ref: string, quote: string): Promise<CitationCheck | undefined> {
+  const snapshot = (await evaluationRow(trx, organizationId, evaluationId)) && (await snapshotOf(trx, organizationId, evaluationId));
+  if (!snapshot) return undefined;
+  const passage = await view(trx).selectFrom('passages').select(['handle', 'content']).where('organization_id', '=', organizationId).where('snapshot_id', '=', snapshot.id).where('handle', '=', ref).executeTakeFirst();
+  return verifyCitation(passage ? [{ handle: passage.handle, content: passage.content, sent: passage.content }] : [], ref, quote, identityPseudonymizer);
+}
+
+/** Before asking (the launch dialog): the most one evaluation reserves and what is left of the organization's month (AI-D4). */
+export async function estimate<DB>(trx: Transaction<DB>, organizationId: string): Promise<EvaluationEstimate> {
+  const budget = await monthlyBudget(trx, organizationId);
+  return {
+    month: budget.month,
+    maxReservationMicroUsd: MAX_RESERVATION_MICRO_USD,
+    limitMicroUsd: budget.limitMicroUsd,
+    usedMicroUsd: budget.usedMicroUsd,
+    remainingMicroUsd: Math.max((budget.limitMicroUsd ?? 0) - budget.usedMicroUsd, 0),
+  };
+}

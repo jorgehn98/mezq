@@ -338,8 +338,58 @@ export type EvaluationErrorCode =
   | 'lease_expired'
   /** The answer passed the schema in another language than the case's (EVL-D4): the run fails with this code. */
   | 'language_mismatch'
+  /**
+   * The organization's pseudonym terms changed after the snapshot was frozen: its markers would be
+   * restored to other terms, so nothing is sent (EVL-D8). A new evaluation freezes with the new list.
+   */
+  | 'pseudonym_terms_changed'
   | 'refused'
   | 'unavailable'
   | 'rejected_route'
   | 'invalid_output'
   | 'outcome_unknown';
+/** What the evaluation tab shows (T23): the review of the current run, every run, the versions it ran with and what its calls cost. */
+export type EvaluationDetail = EvaluationReview & {
+  runs: RunView[];
+  versions: { profileId: string; promptVersion: string; outputSchemaVersion: string; retrievalVersion: string; rulesetVersion: string | null; corpusReleaseNumber: number | null };
+  /** Over every run's ai.calls: what is known of the cost, and what is still reserved while an outcome is dispatched or unknown (AI-D4). Whole micro-USD. */
+  cost: { costMicroUsd: number; reservedMicroUsd: number };
+};
+
+/** Before asking: the most one evaluation reserves and what is left of the month (AI-D4). Whole micro-USD; a null limit is none set, which allows nothing. */
+export type EvaluationEstimate = { month: string; maxReservationMicroUsd: number; limitMicroUsd: number | null; usedMicroUsd: number; remainingMicroUsd: number };
+
+/** One ai.calls attempt of a run, as the manifest lists it: identifiers, money and route, never content. */
+export type ManifestCall = { callId: string; attempt: number; status: string; errorCode: string | null; costMicroUsd: number | null; reservedMicroUsd: number; provider: string | null; model: string | null };
+
+/** What an evaluation ran with, for E5's PDF (SC-15): versions and hashes, the release and ruleset, the snapshot's hash, the calls and their cost, and the pseudonymization (never its terms). */
+export type EvaluationManifest = {
+  evaluationId: string;
+  caseId: string;
+  revisionId: string;
+  revisionSha256: string;
+  ruleset: { version: string | null; sha256: string | null };
+  snapshot: {
+    sha256: string;
+    frozenAt: string;
+    retrievalVersion: string;
+    retrievalParams: Record<string, number>;
+    libraryEmbeddingProfile: string;
+    corpusRelease: { id: string; number: number; manifestSha256: string; embeddingProfile: string };
+    embeddingCallIds: string[];
+    pseudonymization: { enabled: boolean; termCount: number; termsSha256: string; schemeVersion: string };
+    inputSha256: string;
+  } | null;
+  runs: {
+    runId: string;
+    number: number;
+    state: RunState;
+    profile: { id: string; hash: string };
+    prompt: { version: string; sha256: string };
+    outputSchema: { version: string; sha256: string };
+    aiRequestId: string;
+    outputSha256: string | null;
+    calls: ManifestCall[];
+  }[];
+  costMicroUsd: number;
+};
