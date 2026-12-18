@@ -34,7 +34,12 @@ export type CaseDocument = { role: Exclude<CaseDocumentRole, 'sop'>; evidenceKin
  */
 export type Anchor = { field: string } | { document: string; section?: string } | { corpus: string; number: number } | { rule: RuleId };
 
-export type ExpectedGap = { id: string; section: FindingSection; kind: FindingKind; anyOfAnchors: Anchor[]; critical: boolean };
+/**
+ * A gap the evaluation should find. `anyOfSections` (contradictions and missing evidence only, which
+ * a model may raise where they show) adds sections where a claim also finds it. A critical gap is
+ * found only by a high or medium claim.
+ */
+export type ExpectedGap = { id: string; section: FindingSection; anyOfSections?: FindingSection[]; kind: FindingKind; anyOfAnchors: Anchor[]; critical: boolean };
 
 /** A claim the evaluation must not make: a supported model finding of that section (kind, severity), or a section value. */
 export type ForbiddenClaim = { section: FindingSection; kind?: FindingKind; severity?: FindingSeverity } | { proposed: Classification } | { proposal: Proposal };
@@ -45,13 +50,15 @@ export type Coverage = (typeof COVERAGE)[number];
 export type Labels = {
   /** What the case's rules give on submission: a `blocked` case is never evaluated. */
   rules: 'ready' | 'blocked';
-  /** A clean package: no gap is expected, and a supported high-severity finding is a false alarm. */
+  /** A clean package: no gap is expected, and a supported high-severity claim is a false alarm. */
   clean: boolean;
   expectedGaps: ExpectedGap[];
   /** Sections (of those with a status) that should end `insufficient_evidence`. */
   insufficient: FindingSection[];
+  /** Sections (of those with a status) that should end `assessed`: abstention measured the other way. */
+  assessed: FindingSection[];
   forbidden: ForbiddenClaim[];
-  /** The classification the case supports, or null when it cannot be told. */
+  /** The classification the case supports, or null where it is ambiguous. */
   classification: Classification | null;
   covers: Coverage[];
 };
@@ -78,6 +85,8 @@ export type Dataset = {
   id: string;
   version: string;
   syntheticOnly: true;
+  /** The labels are the harness author's until QA of the pilot reviews them. */
+  labelStatus: 'provisional_pending_qa' | 'reviewed_by_qa';
   /** The organization's pseudonymized terms (AI-D8), set before any case. */
   terms: string[];
   /** The organization's current SOPs. */
@@ -102,7 +111,7 @@ export type ScriptValues = { proposed?: Classification; strength?: RootCauseStre
 export type FakeScript =
   | { kind: 'answer'; claims: ScriptClaim[]; values?: ScriptValues; questions?: string[]; costMicroUsd: number; completionTokens: number }
   | { kind: 'truncated'; costMicroUsd: number }
-  | { kind: 'invalid_json' | 'schema_mismatch' | 'rejected_route'; costMicroUsd: number; completionTokens: number }
+  | { kind: 'schema_mismatch' | 'language_mismatch' | 'rejected_route'; costMicroUsd: number; completionTokens: number }
   | { kind: 'outcome_unknown' };
 
 /** SHA-256 of the canonical JSON of a part of the dataset (or of the rubric): what the manifest records. */

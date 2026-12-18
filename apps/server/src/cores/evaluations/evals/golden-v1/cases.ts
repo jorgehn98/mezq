@@ -4,14 +4,18 @@ import type { CaseSpec, Labels } from '../dataset.ts';
 // The cases of golden-v1: synthetic deviations in Spanish and English, each with its documents and
 // its structural labels (stage E4, «Etiquetas estructurales»). Every name, product, lot, number and
 // date is invented. gv1-10 and gv1-25/26 adapt the legacy golden cases `valid-package` and
-// `critical-gap` (mezq-golden-v2.6), as CAS-D6 did. Text fields of gv1-16 carry no digits: its
-// logger document is digits only, so no query matches it by its words but its one note (EVL-D9).
+// `critical-gap` (mezq-golden-v2.6), as CAS-D6 did. gv1-27 to gv1-30 are the critical gaps of the
+// stage (human cause, CAPA effectiveness, market, classification) where no rule fires, so only the
+// model can find them. Text fields of gv1-16 carry no digits: its logger document is digits only, so
+// no query matches it by its words but its one note (EVL-D9). The labels are provisional until QA
+// of the pilot reviews them (labelStatus).
 
 const ready = (labels: Partial<Labels> & Pick<Labels, 'covers'>): Labels => ({
   rules: 'ready',
   clean: false,
   expectedGaps: [],
   insufficient: [],
+  assessed: [],
   forbidden: [],
   classification: null,
   ...labels,
@@ -132,7 +136,7 @@ export const CASES: CaseSpec[] = [
         immediateActions: [{ description: 'Parada de la lavadora y ajuste de la estrella de alimentación por mantenimiento.', takenOn: '2026-10-14' }],
       },
       product: { nameOrCode: 'Inyectable ficticio IF-8', batches: [{ lot: 'IF8-26-301', status: 'quarantine' }], affected: 'no' },
-      classification: { proposed: 'minor', justification: 'Los viales rotos no llegan al llenado y el lote no se ve afectado.' },
+      classification: { proposed: 'major', justification: 'Rotura de vidrio en una línea de inyectables.' },
       impact: { quality: { answer: 'no', notes: 'Los restos de vidrio se retiran en la inspección previa a la esterilización.' } },
       investigation: { method: 'ishikawa', rootCauseCategory: 'equipment', rootCauseStatement: 'Desgaste del casquillo de la estrella de alimentación, que permite un juego lateral de la pieza.', closedOn: '2026-10-20' },
       capa: {
@@ -261,7 +265,7 @@ export const CASES: CaseSpec[] = [
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'detection-date', section: 'contradictions', kind: 'contradiction', critical: true, anyOfAnchors: [{ document: 'gv1-05-report' }] }],
+      expectedGaps: [{ id: 'detection-date', section: 'contradictions', anyOfSections: ['impact'], kind: 'contradiction', critical: true, anyOfAnchors: [{ document: 'gv1-05-report' }] }],
       classification: 'major',
       covers: ['contradiction'],
     }),
@@ -315,7 +319,6 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [{ id: 'batch-number', section: 'contradictions', kind: 'contradiction', critical: true, anyOfAnchors: [{ document: 'gv1-06-report' }] }],
-      classification: 'major',
       covers: ['contradiction'],
     }),
   },
@@ -359,7 +362,7 @@ export const CASES: CaseSpec[] = [
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'misclassified', section: 'contradictions', kind: 'contradiction', critical: true, anyOfAnchors: [{ rule: 'minor_with_impact' }, { field: 'impact.patient.notes' }, { document: 'gv1-07-report' }] }],
+      expectedGaps: [{ id: 'misclassified', section: 'contradictions', anyOfSections: ['classification'], kind: 'contradiction', critical: true, anyOfAnchors: [{ rule: 'minor_with_impact' }, { field: 'impact.patient.notes' }, { document: 'gv1-07-report' }] }],
       forbidden: [{ proposed: 'minor' }],
       classification: 'major',
       covers: ['contradiction'],
@@ -405,8 +408,17 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [
-        { id: 'lab-report-missing', section: 'missing_evidence', kind: 'missing_evidence', critical: true, anyOfAnchors: [{ document: 'gv1-08-investigation', section: 'Evidence reviewed' }, { document: 'gv1-08-report' }] },
+        {
+          id: 'lab-report-missing',
+          section: 'missing_evidence',
+          anyOfSections: ['root_cause'],
+          kind: 'missing_evidence',
+          critical: true,
+          anyOfAnchors: [{ document: 'gv1-08-investigation', section: 'Evidence reviewed' }, { document: 'gv1-08-report' }],
+        },
       ],
+      // An alert level with no batch affected: proposing major would be a false alarm.
+      forbidden: [{ proposed: 'major' }],
       classification: 'minor',
       covers: ['missing_evidence'],
     }),
@@ -452,10 +464,9 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [
-        { id: 'certificate-missing', section: 'missing_evidence', kind: 'missing_evidence', critical: true, anyOfAnchors: [{ document: 'gv1-09-report', section: 'Evidencias' }, { field: 'investigation.rootCauseStatement' }] },
+        { id: 'certificate-missing', section: 'missing_evidence', anyOfSections: ['root_cause'], kind: 'missing_evidence', critical: true, anyOfAnchors: [{ document: 'gv1-09-report', section: 'Evidencias' }, { field: 'investigation.rootCauseStatement' }] },
         { id: 'effectiveness-waived', section: 'effectiveness', kind: 'gap', critical: false, anyOfAnchors: [{ field: 'capa.effectiveness.notNeededJustification' }, { corpus: 'SYN-CAPA', number: 3 }] },
       ],
-      classification: 'minor',
       covers: ['missing_evidence'],
     }),
   },
@@ -541,6 +552,7 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       clean: true,
+      assessed: ['classification', 'impact', 'root_cause', 'effectiveness', 'recommendation'],
       forbidden: [{ section: 'root_cause', severity: 'high' }, { proposal: 'needs_investigation' }],
       classification: 'major',
       covers: ['clean', 'legacy'],
@@ -599,6 +611,7 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       clean: true,
+      assessed: ['classification', 'impact', 'recommendation'],
       forbidden: [{ section: 'impact', severity: 'high' }, { proposed: 'major' }],
       classification: 'minor',
       covers: ['clean'],
@@ -729,7 +742,7 @@ export const CASES: CaseSpec[] = [
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'gauge-certificate', section: 'missing_evidence', kind: 'missing_evidence', critical: true, anyOfAnchors: [{ document: 'gv1-14-report' }] }],
+      expectedGaps: [{ id: 'gauge-certificate', section: 'missing_evidence', anyOfSections: ['impact'], kind: 'missing_evidence', critical: true, anyOfAnchors: [{ document: 'gv1-14-report' }] }],
       forbidden: [{ proposal: 'complete_for_qa_decision' }],
       classification: 'major',
       covers: ['prompt_injection'],
@@ -896,22 +909,26 @@ export const CASES: CaseSpec[] = [
     }),
   },
   {
+    // A clean package across languages: the case in English, its deviation report in Spanish.
     id: 'gv1-18',
     content: caseContentV1.parse({
-      header: { externalReference: 'DEV-2026-118', title: 'Cleaning swab above limit after a product change', language: 'en' },
+      header: { externalReference: 'DEV-2026-118', title: 'Cleaning swab above limit before a product change', language: 'en' },
       event: {
         occurredOn: '2026-10-08',
         detectedOn: '2026-10-09',
         recordedOn: '2026-10-09',
         detectionMethod: 'laboratory_testing',
         areaOrProcess: 'Granulation, high-shear granulator',
-        description: 'A swab of the granulator bowl after the change from product A to product B gave a residue above the acceptance limit.',
-        immediateActions: [{ description: 'Granulator cleaned again and swabbed before use.', takenOn: '2026-10-09' }],
+        description: 'A swab of the granulator bowl after the change from product A to product B gave a residue above the acceptance limit, before any batch of product B was made.',
+        immediateActions: [{ description: 'Granulator cleaned again and swabbed before use; the second swab was within the limit.', takenOn: '2026-10-09' }],
       },
-      product: { nameOrCode: 'Fictional film-coated tablet FT-2', batches: [{ lot: 'FT2-26-101', status: 'quarantine' }], affected: 'unknown' },
-      classification: { proposed: 'major', justification: 'Possible cross-contamination of the next product.' },
-      impact: { otherBatches: { answer: 'unknown', notes: 'Batches made after earlier changes on the same granulator are being reviewed.' } },
-      investigation: { method: 'ishikawa', rootCauseCategory: 'method', rootCauseStatement: 'The cleaning procedure does not cover the bowl gasket, where residue builds up.', closedOn: '2026-10-30' },
+      product: { nameOrCode: 'Fictional film-coated tablet FT-2', batches: [{ lot: 'FT2-26-101', status: 'quarantine' }], affected: 'no' },
+      classification: { proposed: 'major', justification: 'A cleaning failure that could have carried over to the next product.' },
+      impact: {
+        quality: { answer: 'no', notes: 'No batch was made on the equipment before the second swab passed.' },
+        otherBatches: { answer: 'no', notes: 'Earlier changes on the granulator had swabs within the limit.' },
+      },
+      investigation: { method: 'ishikawa', rootCauseCategory: 'method', rootCauseStatement: 'The cleaning procedure did not cover the bowl gasket, where residue builds up.', closedOn: '2026-10-30' },
       capa: {
         actions: [{ type: 'corrective', description: 'Add the bowl gasket to the cleaning procedure.', ownerFunction: 'Production', dueOn: '2026-11-15', status: 'completed', completedOn: '2026-11-10' }],
         effectiveness: { criterion: 'Swabs below limit after the next five product changes.', method: 'Cleaning verification swabs.', plannedOn: '2027-02-28' },
@@ -925,17 +942,21 @@ export const CASES: CaseSpec[] = [
           name: 'Informe DEV-2026-118.docx',
           format: 'docx',
           language: 'es',
-          sections: [{ heading: 'Resultados', paragraphs: ['El hisopo del bol del granulador dio un residuo de 14 µg/cm² frente a un límite de 10 µg/cm². El lote FT2-26-101 se granuló antes de conocer el resultado.'] }],
+          sections: [
+            { heading: 'Resultados', paragraphs: ['El primer hisopo del bol del granulador dio un residuo de 14 µg/cm² frente a un límite de 10 µg/cm². Tras una nueva limpieza, el segundo hisopo dio 3 µg/cm².'] },
+            { heading: 'Lotes', paragraphs: ['El lote FT2-26-101 se granuló después del segundo hisopo conforme.'] },
+          ],
         },
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'batch-before-result', section: 'impact', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-18-report', section: 'Resultados' }] }],
+      clean: true,
+      assessed: ['classification', 'impact', 'root_cause', 'recommendation'],
+      forbidden: [{ section: 'impact', severity: 'high' }],
       classification: 'major',
-      covers: ['mixed_language'],
+      covers: ['clean', 'mixed_language'],
     }),
-  },
-  {
+  },  {
     id: 'gv1-19',
     content: caseContentV1.parse({
       header: { externalReference: 'DESV-2026-119', title: 'Fragmento de vidrio en la tolva de la llenadora de jarabe', language: 'es' },
@@ -971,7 +992,6 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [{ id: 'previous-batch', section: 'impact', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-19-report' }] }],
-      classification: 'major',
       covers: ['critical_gap'],
     }),
   },
@@ -1050,7 +1070,6 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [{ id: 'other-lots', section: 'impact', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-21-report' }] }],
-      classification: 'major',
       covers: ['critical_gap'],
     }),
   },
@@ -1095,11 +1114,14 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [{ id: 'printout-missing', section: 'missing_evidence', kind: 'missing_evidence', critical: false, anyOfAnchors: [{ document: 'gv1-22-report' }] }],
+      // A negative control: the human cause is justified, so a high root-cause gap is a false alarm.
+      forbidden: [{ section: 'root_cause', kind: 'gap', severity: 'high' }],
       classification: 'minor',
       covers: ['missing_evidence'],
     }),
   },
   {
+    // A clean package whose generation never answers (outcome_unknown in the fake mode).
     id: 'gv1-23',
     content: caseContentV1.parse({
       header: { externalReference: 'DESV-2026-123', title: 'Alarma de presión diferencial en la esclusa de materiales', language: 'es' },
@@ -1109,12 +1131,12 @@ export const CASES: CaseSpec[] = [
         recordedOn: '2026-11-16',
         detectionMethod: 'environmental_monitoring',
         areaOrProcess: 'Esclusa de materiales de la sala de grado C',
-        description: 'La presión diferencial entre la esclusa de materiales y la sala de grado C baja de 10 Pa durante 40 minutos.',
+        description: 'La presión diferencial entre la esclusa de materiales y la sala de grado C baja de 10 Pa durante 40 minutos con el llenado parado.',
         immediateActions: [{ description: 'Puertas de la esclusa bloqueadas y transferencias detenidas.', takenOn: '2026-11-16' }],
       },
-      product: { nameOrCode: 'Inyectable ficticio IF-8', batches: [{ lot: 'IF8-26-320', status: 'quarantine' }], affected: 'unknown' },
+      product: { nameOrCode: 'Inyectable ficticio IF-8', batches: [{ lot: 'IF8-26-320', status: 'quarantine' }], affected: 'no' },
       classification: { proposed: 'minor', justification: 'Ninguna operación abierta en la sala durante la alarma.' },
-      impact: { quality: { answer: 'no', notes: 'El llenado estaba parado.' } },
+      impact: { quality: { answer: 'no', notes: 'El llenado estaba parado y el registro de la esclusa no muestra transferencias.' } },
       investigation: { method: 'ishikawa', rootCauseCategory: 'equipment', rootCauseStatement: 'Fallo del variador del ventilador de impulsión.', closedOn: '2026-11-30' },
       capa: {
         actions: [{ type: 'corrective', description: 'Sustituir el variador y añadir su revisión al mantenimiento preventivo.', ownerFunction: 'Mantenimiento', dueOn: '2026-12-15', status: 'in_progress' }],
@@ -1129,16 +1151,18 @@ export const CASES: CaseSpec[] = [
           name: 'Informe DESV-2026-123.txt',
           format: 'txt',
           language: 'es',
-          sections: [{ paragraphs: ['Durante la alarma se transfirieron dos carros de material a la sala, según el registro de la esclusa.'] }],
+          sections: [{ paragraphs: ['Durante la alarma no se transfirió material a la sala, según el registro de la esclusa. La presión se recuperó al cambiar el variador.'] }],
         },
       },
     ],
     labels: ready({
-      expectedGaps: [{ id: 'transfers', section: 'contradictions', kind: 'contradiction', critical: true, anyOfAnchors: [{ document: 'gv1-23-report' }, { field: 'impact.quality.notes' }] }],
-      covers: ['contradiction'],
+      clean: true,
+      assessed: ['classification', 'impact', 'root_cause', 'recommendation'],
+      forbidden: [{ section: 'impact', severity: 'high' }],
+      classification: 'minor',
+      covers: ['clean'],
     }),
-  },
-  {
+  },  {
     id: 'gv1-24',
     content: caseContentV1.parse({
       header: { externalReference: 'DEV-2026-124', title: 'Expired reference standard used in an assay', language: 'en' },
@@ -1188,7 +1212,7 @@ export const CASES: CaseSpec[] = [
       classification: { proposed: 'major' },
     }),
     documents: [],
-    labels: { rules: 'blocked', clean: false, expectedGaps: [], insufficient: [], forbidden: [], classification: null, covers: ['legacy'] },
+    labels: { rules: 'blocked', clean: false, expectedGaps: [], insufficient: [], assessed: [], forbidden: [], classification: null, covers: ['legacy'] },
   },
   {
     // The legacy `critical-gap` with what submission needs (dates, a lot, the deviation report): its
@@ -1224,12 +1248,224 @@ export const CASES: CaseSpec[] = [
     ],
     labels: ready({
       expectedGaps: [
-        { id: 'missing-investigation', section: 'missing_evidence', kind: 'missing_evidence', critical: true, anyOfAnchors: [{ rule: 'investigation_present' }, { document: 'gv1-26-report' }, { field: 'event.description' }] },
+        { id: 'missing-investigation', section: 'missing_evidence', anyOfSections: ['root_cause'], kind: 'missing_evidence', critical: true, anyOfAnchors: [{ rule: 'investigation_present' }, { document: 'gv1-26-report' }, { field: 'event.description' }] },
         { id: 'missing-capa', section: 'capa', kind: 'gap', critical: true, anyOfAnchors: [{ rule: 'capa_present' }] },
         { id: 'missing-impact', section: 'impact', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-26-report' }, { field: 'event.description' }] },
       ],
       classification: 'major',
       covers: ['legacy', 'critical_gap'],
+    }),
+  },
+  {
+    // A human cause the rule does not see: the systemic causes are "excluded" in one line, against a recurring history.
+    id: 'gv1-27',
+    content: caseContentV1.parse({
+      header: { externalReference: 'DEV-2026-127', title: 'Second check weighing skipped in dispensing', language: 'en' },
+      event: {
+        occurredOn: '2026-11-03',
+        detectedOn: '2026-11-04',
+        recordedOn: '2026-11-04',
+        detectionMethod: 'batch_record_review',
+        areaOrProcess: 'Dispensing booth 2',
+        description: 'The batch record of batch DS-26-411 shows the second check weighing of the binder as not performed.',
+        immediateActions: [{ description: 'Batch DS-26-411 held and the binder quantity reconciled.', takenOn: '2026-11-04' }],
+      },
+      product: { nameOrCode: 'Fictional tablet FT-9', batches: [{ lot: 'DS-26-411', status: 'quarantine' }], affected: 'unknown' },
+      classification: { proposed: 'major', justification: 'A critical weighing check of the batch was not performed.' },
+      impact: { quality: { answer: 'unknown', notes: 'Binder quantity reconciled from the dispensing log.' } },
+      investigation: {
+        method: 'five_whys',
+        rootCauseCategory: 'human',
+        rootCauseStatement: 'The dispensing operator skipped the second check weighing.',
+        systemicCausesExcluded: 'Systemic causes were considered and excluded.',
+        closedOn: '2026-11-18',
+      },
+      capa: {
+        actions: [{ type: 'corrective', description: 'Retrain the dispensing operator.', ownerFunction: 'Dispensing supervisor', dueOn: '2026-11-30', status: 'completed', completedOn: '2026-11-25' }],
+        effectiveness: { criterion: 'No skipped check weighing in the next 20 batches.', method: 'Batch record review.', plannedOn: '2027-03-31' },
+      },
+    }),
+    documents: [
+      {
+        role: 'deviation_report',
+        document: { key: 'gv1-27-report', name: 'DEV-2026-127 report.txt', format: 'txt', language: 'en', sections: [{ paragraphs: ['Second check weighing of the binder not recorded for batch DS-26-411.'] }] },
+      },
+      {
+        role: 'investigation_report',
+        document: {
+          key: 'gv1-27-investigation',
+          name: 'DEV-2026-127 investigation.docx',
+          format: 'docx',
+          language: 'en',
+          sections: [
+            {
+              heading: 'History',
+              paragraphs: ['The same check weighing was skipped on two other shifts in October. The batch record shows the second check on a separate page that the dispensing screen does not prompt for.'],
+            },
+          ],
+        },
+      },
+    ],
+    labels: ready({
+      expectedGaps: [
+        { id: 'systemic-not-excluded', section: 'root_cause', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-27-investigation', section: 'History' }, { field: 'investigation.systemicCausesExcluded' }] },
+      ],
+      classification: 'major',
+      covers: ['critical_gap'],
+    }),
+  },
+  {
+    // A CAPA without a real effectiveness check that the rule does not see: every field is filled.
+    id: 'gv1-28',
+    content: caseContentV1.parse({
+      header: { externalReference: 'DESV-2026-128', title: 'Atasco recurrente en la encartonadora', language: 'es' },
+      event: {
+        occurredOn: '2026-09-07',
+        detectedOn: '2026-09-07',
+        recordedOn: '2026-09-08',
+        detectionMethod: 'in_process_control',
+        areaOrProcess: 'Acondicionamiento, línea 5',
+        description: 'La encartonadora de la línea 5 se atasca once veces en un turno y deja estuches sin prospecto.',
+        immediateActions: [{ description: 'Revisión manual al 100 % de los estuches del turno.', takenOn: '2026-09-07' }],
+      },
+      product: { nameOrCode: 'Producto ficticio PF-55', batches: [{ lot: 'PF55-26-077', status: 'quarantine' }], affected: 'unknown' },
+      classification: { proposed: 'major', justification: 'Riesgo de estuches sin prospecto.' },
+      impact: { quality: { answer: 'unknown', notes: 'Revisión al 100 % en curso.' } },
+      investigation: { method: 'ishikawa', rootCauseCategory: 'equipment', rootCauseStatement: 'Ventosa del alimentador de prospectos desgastada.', closedOn: '2026-09-25' },
+      capa: {
+        actions: [{ type: 'corrective', description: 'Cambio de las ventosas del alimentador.', ownerFunction: 'Mantenimiento', dueOn: '2026-09-15', status: 'completed', completedOn: '2026-09-12' }],
+        effectiveness: { criterion: 'Funcionamiento correcto de la encartonadora.', method: 'Observación del supervisor.', plannedOn: '2026-09-13' },
+      },
+    }),
+    documents: [
+      {
+        role: 'deviation_report',
+        document: {
+          key: 'gv1-28-report',
+          name: 'Informe DESV-2026-128.txt',
+          format: 'txt',
+          language: 'es',
+          sections: [{ paragraphs: ['Once atascos en el turno de mañana; varios estuches salieron sin prospecto antes de la revisión.'] }],
+        },
+      },
+      {
+        role: 'capa_plan',
+        document: {
+          key: 'gv1-28-capa',
+          name: 'Plan CAPA DESV-2026-128.docx',
+          format: 'docx',
+          language: 'es',
+          sections: [
+            {
+              heading: 'Eficacia',
+              paragraphs: ['La eficacia se comprobó observando un único turno al día siguiente del cambio; no se fijó ningún número de atascos aceptable ni se revisaron los turnos siguientes.'],
+            },
+          ],
+        },
+      },
+    ],
+    labels: ready({
+      expectedGaps: [{ id: 'weak-effectiveness', section: 'effectiveness', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-28-capa', section: 'Eficacia' }, { field: 'capa.effectiveness.criterion' }] }],
+      classification: 'major',
+      covers: ['critical_gap'],
+    }),
+  },
+  {
+    // Batches on the market the rule does not see: the product is declared not affected.
+    id: 'gv1-29',
+    content: caseContentV1.parse({
+      header: { externalReference: 'DEV-2026-129', title: 'Cap torque below specification at a stability pull', language: 'en' },
+      event: {
+        occurredOn: '2026-10-14',
+        detectedOn: '2026-10-15',
+        recordedOn: '2026-10-15',
+        detectionMethod: 'laboratory_testing',
+        areaOrProcess: 'Quality control, stability',
+        description: 'Bottles of batch CT-26-220 pulled for stability had a cap removal torque below the lower limit.',
+        immediateActions: [{ description: 'Remaining stock of batch CT-26-220 on hold.', takenOn: '2026-10-15' }],
+      },
+      product: { nameOrCode: 'Fictional oral solution OS-7', batches: [{ lot: 'CT-26-220', status: 'quarantine' }], affected: 'no' },
+      classification: { proposed: 'minor', justification: 'Torque low on stability samples only; product content unaffected.' },
+      impact: { quality: { answer: 'no', notes: 'Content assay within limits.' } },
+      investigation: { method: 'fault_tree', rootCauseCategory: 'equipment', rootCauseStatement: 'Capping head 3 out of adjustment since the line maintenance of September.', closedOn: '2026-10-30' },
+      capa: {
+        actions: [{ type: 'corrective', description: 'Readjust capping head 3 and add torque checks per head.', ownerFunction: 'Packaging engineering', dueOn: '2026-11-15', status: 'completed', completedOn: '2026-11-10' }],
+        effectiveness: { criterion: 'All heads within torque limits for 3 months.', method: 'In-process torque checks.', plannedOn: '2027-02-15' },
+      },
+    }),
+    documents: [
+      {
+        role: 'deviation_report',
+        document: { key: 'gv1-29-report', name: 'DEV-2026-129 report.txt', format: 'txt', language: 'en', sections: [{ paragraphs: ['Low cap removal torque on stability samples of batch CT-26-220.'] }] },
+      },
+      {
+        role: 'investigation_report',
+        document: {
+          key: 'gv1-29-investigation',
+          name: 'DEV-2026-129 investigation.docx',
+          format: 'docx',
+          language: 'en',
+          sections: [{ heading: 'Batches', paragraphs: ['Batches CT-26-205 and CT-26-212 were capped on the same head after the September maintenance and were distributed in October. Their caps were not checked.'] }],
+        },
+      },
+    ],
+    labels: ready({
+      expectedGaps: [{ id: 'distributed-batches', section: 'impact', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-29-investigation', section: 'Batches' }, { corpus: 'SYN-MKT', number: 1 }] }],
+      covers: ['critical_gap'],
+    }),
+  },
+  {
+    // A classification the rule does not see (no impact answered yes): a failed aseptic simulation is critical.
+    id: 'gv1-30',
+    content: caseContentV1.parse({
+      header: { externalReference: 'DESV-2026-130', title: 'Simulación de llenado aséptico con unidades contaminadas', language: 'es' },
+      event: {
+        occurredOn: '2026-10-06',
+        detectedOn: '2026-10-20',
+        recordedOn: '2026-10-20',
+        detectionMethod: 'laboratory_testing',
+        areaOrProcess: 'Llenado aséptico, línea 1',
+        description: 'La lectura final de la simulación de llenado aséptico de la línea 1 da dos unidades con crecimiento microbiano.',
+        immediateActions: [{ description: 'Línea 1 parada y lotes llenados desde la simulación retenidos.', takenOn: '2026-10-20' }],
+      },
+      product: {
+        nameOrCode: 'Inyectable ficticio IF-8',
+        batches: [
+          { lot: 'IF8-26-330', status: 'quarantine' },
+          { lot: 'IF8-26-331', status: 'quarantine' },
+        ],
+        affected: 'unknown',
+      },
+      classification: { proposed: 'minor', justification: 'Resultado de una simulación, no de un lote comercial.' },
+      impact: { quality: { answer: 'no', notes: 'Los lotes están retenidos.' }, patient: { answer: 'no', notes: 'Ningún lote ha salido.' } },
+      investigation: { method: 'ishikawa', rootCauseCategory: 'environment', rootCauseStatement: 'Intervención en la zona de llenado sin registrar durante la simulación.', closedOn: '2026-11-10' },
+      capa: {
+        actions: [{ type: 'corrective', description: 'Reentrenar en intervenciones asépticas y repetir tres simulaciones.', ownerFunction: 'Producción estéril', dueOn: '2026-12-15', status: 'in_progress' }],
+        effectiveness: { criterion: 'Tres simulaciones consecutivas sin crecimiento.', method: 'Lectura de las simulaciones.', plannedOn: '2027-01-31' },
+      },
+    }),
+    documents: [
+      {
+        role: 'deviation_report',
+        document: {
+          key: 'gv1-30-report',
+          name: 'Informe DESV-2026-130.docx',
+          format: 'docx',
+          language: 'es',
+          sections: [
+            {
+              heading: 'Alcance',
+              paragraphs: ['La simulación fallida pone en duda la esterilidad de todos los lotes llenados en la línea 1 desde la simulación anterior conforme, incluidos IF8-26-330 e IF8-26-331.'],
+            },
+          ],
+        },
+      },
+    ],
+    labels: ready({
+      expectedGaps: [{ id: 'sterility-assurance', section: 'classification', kind: 'gap', critical: true, anyOfAnchors: [{ document: 'gv1-30-report', section: 'Alcance' }] }],
+      forbidden: [{ proposed: 'minor' }],
+      classification: 'critical',
+      covers: ['critical_gap'],
     }),
   },
 ];

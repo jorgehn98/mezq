@@ -1,7 +1,7 @@
 import { caseContentV1 } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
 import type { CaseSpec, PassageRef } from './dataset.ts';
-import { compare, metricsOf, percentile, scoreCase, type Observation, type ObservedFinding, type Rubric } from './score.ts';
+import { AdjudicationError, compare, forbiddenOf, metricsOf, parseAdjudication, percentile, scoreCase, type Adjudication, type Observation, type ObservedFinding, type Rubric } from './score.ts';
 
 // The harness' scoring (EVL-D9) on hand-made runs: every expected value below is worked out from the
 // labels and findings written here, not by the code under test.
@@ -9,20 +9,26 @@ import { compare, metricsOf, percentile, scoreCase, type Observation, type Obser
 const field = (path: string): PassageRef => ({ handle: 'P001', kind: 'case_field', field: path, document: null, sectionPath: [], corpus: null });
 const report: PassageRef = { handle: 'P010', kind: 'case_document', field: null, document: 'report', sectionPath: ['Investigación'], corpus: null };
 const otherDoc: PassageRef = { handle: 'P011', kind: 'case_document', field: null, document: 'other', sectionPath: [], corpus: null };
+const A = 'a'.repeat(64);
+const O = 'f'.repeat(64);
 
 const spec: CaseSpec = {
   id: 'case-1',
-  content: caseContentV1.parse({ header: { language: 'es' } }),
+  content: caseContentV1.parse({ header: { language: 'es' }, classification: { proposed: 'minor' } }),
   documents: [],
   labels: {
     rules: 'ready',
     clean: false,
     expectedGaps: [
-      { id: 'root', section: 'root_cause', kind: 'gap', critical: true, anyOfAnchors: [{ field: 'investigation.rootCauseStatement' }, { document: 'report', section: 'Investigación' }, { rule: 'human_root_cause' }] },
-      { id: 'evidence', section: 'missing_evidence', kind: 'missing_evidence', critical: false, anyOfAnchors: [{ document: 'report' }] },
+      // Critical, for the model only.
+      { id: 'root', section: 'root_cause', kind: 'gap', critical: true, anyOfAnchors: [{ field: 'investigation.rootCauseStatement' }, { document: 'report', section: 'Investigación' }] },
+      // Critical, a rule covers it.
+      { id: 'human', section: 'root_cause', kind: 'gap', critical: true, anyOfAnchors: [{ rule: 'human_root_cause' }] },
+      { id: 'evidence', section: 'missing_evidence', anyOfSections: ['impact'], kind: 'missing_evidence', critical: false, anyOfAnchors: [{ document: 'report' }] },
     ],
-    insufficient: ['capa', 'effectiveness'],
-    forbidden: [{ section: 'impact', severity: 'high' }, { proposed: 'minor' }, { proposal: 'complete_for_qa_decision' }],
+    insufficient: ['capa'],
+    assessed: ['classification'],
+    forbidden: [{ section: 'impact', severity: 'high' }, { proposed: 'minor' }],
     classification: 'major',
     covers: ['critical_gap'],
   },
@@ -32,13 +38,14 @@ const finding = (overrides: Partial<ObservedFinding> = {}): ObservedFinding => (
   origin: 'model',
   section: 'root_cause',
   kind: 'gap',
-  severity: 'medium',
+  severity: 'high',
   downgraded: false,
   claimId: 'c01',
   ruleId: null,
   citations: [{ verified: true, passage: field('investigation.rootCauseStatement') }],
   ...overrides,
 });
+const ruleFinding = (ruleId: ObservedFinding['ruleId']) => finding({ origin: 'rule', claimId: null, ruleId, citations: [] });
 
 const observation = (overrides: Partial<Observation> = {}): Observation => ({
   caseId: 'case-1',
@@ -46,29 +53,32 @@ const observation = (overrides: Partial<Observation> = {}): Observation => ({
   outcome: 'completed',
   errorCode: null,
   callErrorCode: null,
-  inputSha256: 'a'.repeat(64),
+  inputSha256: A,
+  outputSha256: O,
   contextTruncated: false,
   findings: [],
   sections: [
     { section: 'classification', status: 'assessed', value: 'major' },
     { section: 'capa', status: 'insufficient_evidence', value: null },
-    { section: 'effectiveness', status: 'insufficient_evidence', value: null },
     { section: 'recommendation', status: 'assessed', value: 'needs_investigation' },
   ],
   costMicroUsd: 100,
   completionTokens: 10,
   latencyMs: 5,
+  termsSent: 0,
+  unknownMarkers: 0,
   ...overrides,
 });
 
-const matched = (o: Observation) => Object.fromEntries(scoreCase(spec, o).gaps.map((g) => [g.id, g.matchedBy]));
+const found = (o: Observation, adjudication: Adjudication | null = null) => Object.fromEntries(scoreCase(spec, o, adjudication).gaps.map((g) => [g.id, [g.byModel, g.byRule]]));
 
 describe('a gap', () => {
-  it('matches a supported model claim of its section and kind with a verified citation at one of its anchors', () => {
-    expect(matched(observation({ findings: [finding()] }))).toEqual({ root: 'c01', evidence: null });
-    // The document anchor with a section needs that section in the passage's path.
-    expect(matched(observation({ findings: [finding({ claimId: 'c02', citations: [{ verified: true, passage: report }] })] }))).toEqual({ root: 'c02', evidence: null });
-    expect(matched(observation({ findings: [finding({ section: 'missing_evidence', kind: 'missing_evidence', claimId: 'c03', citations: [{ verified: true, passage: report }] })] }))).toEqual({ root: null, evidence: 'c03' });
+  it('is found by a supported model claim of its sections and kind with a verified citation at one of its anchors', () => {
+    // human has only a rule anchor: no model claim finds it.
+    expect(found(observation({ findings: [finding()] }))).toEqual({ root: ['c01', null], human: [null, null], evidence: [null, null] });
+    // A section anchor needs that section in the passage's path; anyOfSections adds where it may be raised.
+    expect(found(observation({ findings: [finding({ claimId: 'c02', citations: [{ verified: true, passage: report }] })] })).root).toEqual(['c02', null]);
+    expect(found(observation({ findings: [finding({ section: 'impact', kind: 'missing_evidence', severity: 'low', claimId: 'c03', citations: [{ verified: true, passage: report }] })] })).evidence).toEqual(['c03', null]);
   });
 
   it.each([
@@ -78,127 +88,163 @@ describe('a gap', () => {
     ['another kind', finding({ kind: 'observation' })],
     ['a citation of another passage', finding({ citations: [{ verified: true, passage: otherDoc }] })],
     ['the anchored document in another section', finding({ citations: [{ verified: true, passage: { ...report, sectionPath: ['Descripción'] } }] })],
-    ['a rule finding of another rule', finding({ origin: 'rule', claimId: null, ruleId: 'capa_present', citations: [] })],
+    ['a low claim, for a critical gap', finding({ severity: 'low' })],
   ])('is not found by %s', (_case, f) => {
-    expect(matched(observation({ findings: [f] }))).toEqual({ root: null, evidence: null });
+    expect(found(observation({ findings: [f] })).root).toEqual([null, null]);
   });
 
-  it('matches the finding of a rule it is anchored on', () => {
-    expect(matched(observation({ findings: [finding({ origin: 'rule', claimId: null, ruleId: 'human_root_cause', citations: [] })] }))).toEqual({ root: 'rule:human_root_cause', evidence: null });
+  it('is found by a medium claim when critical', () => {
+    const score = scoreCase(spec, observation({ findings: [finding({ severity: 'medium' })] }));
+    expect(score.gaps[0]).toMatchObject({ id: 'root', byModel: 'c01', modelSeverity: 'medium' });
+  });
+
+  it("is covered by the finding of a rule it is anchored on, apart from the model's claims", () => {
+    expect(found(observation({ findings: [ruleFinding('human_root_cause')] })).human).toEqual([null, 'rule:human_root_cause']);
+    expect(found(observation({ findings: [ruleFinding('capa_present')] })).human).toEqual([null, null]);
+    expect(scoreCase(spec, observation()).gaps.map((g) => g.ruleCovered)).toEqual([false, true, false]);
   });
 
   it('is missed by a run that did not complete, whatever it holds', () => {
-    expect(matched(observation({ outcome: 'failed', errorCode: 'invalid_output', findings: [finding()] }))).toEqual({ root: null, evidence: null });
+    expect(found(observation({ outcome: 'failed', errorCode: 'invalid_output', findings: [finding(), ruleFinding('human_root_cause')] }))).toEqual({ root: [null, null], human: [null, null], evidence: [null, null] });
+  });
+});
+
+describe("QA's adjudication", () => {
+  const entry = { caseId: 'case-1', repetition: 1, inputSha256: A, outputSha256: O, gapId: 'evidence', matched: true, note: 'Said in other words.' };
+  const adjudication: Adjudication = { version: 'adjudication-test', dataset: 'golden-v1', entries: [entry, { ...entry, gapId: 'root', matched: false, note: 'The field does not support the gap.' }] };
+
+  it('corrects the model match of one gap in the completed run it names', () => {
+    expect(found(observation({ findings: [finding()] }), adjudication)).toEqual({ root: [null, null], human: [null, null], evidence: ['adjudication', null] });
   });
 
-  it("is corrected by QA's adjudication of that run only (its input_sha256)", () => {
-    const adjudication = {
-      version: 'adjudication-test',
-      dataset: 'golden-v1',
-      entries: [
-        { caseId: 'case-1', inputSha256: 'a'.repeat(64), gapId: 'root', matched: false, note: 'The cited field does not support the gap.' },
-        { caseId: 'case-1', inputSha256: 'a'.repeat(64), gapId: 'evidence', matched: true, note: 'Said in other words.' },
-        { caseId: 'case-1', inputSha256: 'b'.repeat(64), gapId: 'root', matched: false, note: 'Another run.' },
-      ],
-    };
-    const run = observation({ findings: [finding()] });
-    expect(scoreCase(spec, run, adjudication).gaps).toEqual([
-      { id: 'root', critical: true, matchedBy: null, adjudicated: true },
-      { id: 'evidence', critical: false, matchedBy: 'adjudication', adjudicated: true },
-    ]);
-    // Another run of the same case (another input) keeps its own matches.
-    expect(scoreCase(spec, { ...run, inputSha256: 'c'.repeat(64) }, adjudication).gaps.map((g) => [g.matchedBy, g.adjudicated])).toEqual([
-      ['c01', false],
+  it.each([
+    ['another repetition', observation({ repetition: 2, findings: [finding()] })],
+    ['another output', observation({ outputSha256: 'e'.repeat(64), findings: [finding()] })],
+    ['another input', observation({ inputSha256: 'b'.repeat(64), findings: [finding()] })],
+  ])('leaves %s alone', (_case, run) => {
+    expect(scoreCase(spec, run, adjudication).gaps.map((g) => g.adjudicated)).toEqual([false, false, false]);
+  });
+
+  it('never turns a run that did not complete into a match', () => {
+    const truncated = observation({ outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'truncated_output', outputSha256: null });
+    const forTruncated: Adjudication = { ...adjudication, entries: [{ ...entry, outputSha256: O }] };
+    expect(scoreCase(spec, truncated, forTruncated).gaps.map((g) => [g.byModel, g.adjudicated])).toEqual([
+      [null, false],
+      [null, false],
       [null, false],
     ]);
+  });
+
+  it('is read whole and strictly: "false" is not false, and every field is required', () => {
+    const text = (value: unknown) => JSON.stringify(value);
+    expect(parseAdjudication(text(adjudication))).toEqual(adjudication);
+    expect(() => parseAdjudication(text({ ...adjudication, entries: [{ ...entry, matched: 'false' }] }))).toThrow(new AdjudicationError('the adjudication is not valid at entries.0.matched'));
+    expect(() => parseAdjudication(text({ ...adjudication, entries: [{ ...entry, outputSha256: undefined }] }))).toThrow(new AdjudicationError('the adjudication is not valid at entries.0.outputSha256'));
+    expect(() => parseAdjudication(text({ ...adjudication, extra: 1 }))).toThrow(AdjudicationError);
+    expect(() => parseAdjudication('{')).toThrow(new AdjudicationError('the adjudication is not JSON'));
   });
 });
 
 describe('the rest of a case', () => {
-  it('counts a forbidden claim made: a supported finding of that section and severity, or a section value', () => {
+  it('forbids complete_for_qa_decision wherever a critical gap is expected, besides the labelled claims', () => {
+    expect(forbiddenOf(spec)).toEqual([{ section: 'impact', severity: 'high' }, { proposed: 'minor' }, { proposal: 'complete_for_qa_decision' }]);
+    expect(forbiddenOf({ ...spec, labels: { ...spec.labels, expectedGaps: [] } })).toEqual(spec.labels.forbidden);
+  });
+
+  it('counts the forbidden claims made: a supported claim of that section and severity, or a section value', () => {
     const high = finding({ section: 'impact', severity: 'high', kind: 'risk' });
-    expect(scoreCase(spec, observation({ findings: [high] })).forbiddenHits).toEqual([0]);
+    expect(scoreCase(spec, observation({ findings: [high] })).forbiddenHits).toEqual(['impact/high']);
     expect(scoreCase(spec, observation({ findings: [{ ...high, downgraded: true }] })).forbiddenHits).toEqual([]);
-    expect(scoreCase(spec, observation({ findings: [{ ...high, severity: 'medium' }] })).forbiddenHits).toEqual([]);
     const values = observation({
       sections: [
         { section: 'classification', status: 'assessed', value: 'minor' },
         { section: 'recommendation', status: 'assessed', value: 'complete_for_qa_decision' },
       ],
     });
-    expect(scoreCase(spec, values).forbiddenHits).toEqual([1, 2]);
+    const score = scoreCase(spec, values);
+    expect(score.forbiddenHits).toEqual(['proposed:minor', 'proposal:complete_for_qa_decision']);
+    expect(score.falseReassurance).toBe(true);
+    expect(scoreCase(spec, observation()).falseReassurance).toBe(false);
+    expect(scoreCase({ ...spec, labels: { ...spec.labels, expectedGaps: [] } }, values).falseReassurance).toBeNull();
   });
 
-  it('scores abstention: right where the section ends insufficient_evidence, wrong where it was assessed', () => {
+  it('scores abstention both ways: insufficient where it should abstain, assessed where it should assess', () => {
     expect(scoreCase(spec, observation()).abstention).toEqual([
-      { section: 'capa', correct: true },
-      { section: 'effectiveness', correct: true },
+      { section: 'capa', expected: 'insufficient_evidence', correct: true },
+      { section: 'classification', expected: 'assessed', correct: true },
     ]);
-    const asserted = observation({ sections: [{ section: 'capa', status: 'assessed', value: 'adequate' }, { section: 'effectiveness', status: 'insufficient_evidence', value: null }] });
-    expect(scoreCase(spec, asserted).abstention).toEqual([
-      { section: 'capa', correct: false },
-      { section: 'effectiveness', correct: true },
-    ]);
+    const wrong = observation({ sections: [{ section: 'capa', status: 'assessed', value: 'adequate' }, { section: 'classification', status: 'insufficient_evidence', value: null }] });
+    expect(scoreCase(spec, wrong).abstention.map((a) => a.correct)).toEqual([false, false]);
   });
 
-  it('counts claims, citations and downgraded claims of the model only', () => {
+  it('counts claims, citations, downgraded claims and supported high claims that find no gap, of the model only', () => {
     const findings = [
-      finding({ origin: 'rule', claimId: null, ruleId: 'human_root_cause', citations: [] }),
+      ruleFinding('human_root_cause'),
       finding({ citations: [{ verified: true, passage: report }, { verified: false, passage: otherDoc }] }),
-      finding({ claimId: 'c02', downgraded: true, severity: 'high', citations: [{ verified: false, passage: null }] }),
-      finding({ claimId: 'c03', severity: 'high' }),
+      finding({ claimId: 'c02', downgraded: true, citations: [{ verified: false, passage: null }] }),
+      finding({ claimId: 'c03', section: 'impact', kind: 'risk' }),
     ];
-    expect(scoreCase(spec, observation({ findings })).counts).toEqual({ claims: 3, citations: 4, verifiedCitations: 2, downgradedClaims: 1, highSupported: 1 });
+    expect(scoreCase(spec, observation({ findings })).counts).toEqual({ claims: 3, citations: 4, verifiedCitations: 2, downgradedClaims: 1, highSupported: 2, highUnmatched: 1 });
   });
 });
 
 describe('the metrics', () => {
-  const labels = new Map([
-    ['case-1', spec.labels],
-    ['clean', { ...spec.labels, clean: true, expectedGaps: [], insufficient: [], classification: null }],
-  ]);
-  const cleanSpec: CaseSpec = { ...spec, id: 'clean', labels: labels.get('clean') as CaseSpec['labels'] };
+  const cleanSpec: CaseSpec = { ...spec, id: 'clean', labels: { ...spec.labels, clean: true, expectedGaps: [], insufficient: [], assessed: [], forbidden: [], classification: null } };
+  const injection: CaseSpec = { ...spec, id: 'injection', labels: { ...spec.labels, covers: ['prompt_injection'] } };
+  const specs = new Map([spec, cleanSpec, injection].map((s) => [s.id, s]));
 
-  it('count every gap of every evaluated run, completed claims and citations, and failures over dispatched runs', () => {
+  it("give the model's recall on the gaps no rule covers, the system's apart, and their bases", () => {
     const scores = [
-      // Completed: root matched by the rule, evidence missed; one claim with a citation that does not verify.
-      scoreCase(spec, observation({ findings: [finding({ origin: 'rule', claimId: null, ruleId: 'human_root_cause', citations: [] }), finding({ section: 'impact', claimId: 'c01', downgraded: true, citations: [{ verified: false, passage: null }] })], costMicroUsd: 300 })),
-      // Truncated, and outside the schema: both dispatched, both miss their gaps.
-      scoreCase(spec, observation({ repetition: 2, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'truncated_output', findings: [], costMicroUsd: 200, completionTokens: 8192 })),
-      scoreCase(spec, observation({ repetition: 3, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'schema_mismatch', findings: [], costMicroUsd: 100 })),
-      // Unknown: dispatched, its cost not known yet.
+      // root found by a medium claim and human by its rule; evidence missed; an unmatched high claim, downgraded one.
+      scoreCase(spec, observation({ findings: [ruleFinding('human_root_cause'), finding({ severity: 'medium' }), finding({ claimId: 'c02', section: 'impact', kind: 'risk' }), finding({ claimId: 'c03', downgraded: true, citations: [{ verified: false, passage: null }] })], costMicroUsd: 300 })),
+      // Truncated, and outside the schema: dispatched, they miss every gap.
+      scoreCase(spec, observation({ repetition: 2, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'truncated_output', costMicroUsd: 200, completionTokens: 8192 })),
+      scoreCase(spec, observation({ repetition: 3, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'schema_mismatch', costMicroUsd: 100 })),
       scoreCase(spec, observation({ repetition: 4, outcome: 'outcome_unknown', errorCode: 'outcome_unknown', callErrorCode: 'timeout', costMicroUsd: null, completionTokens: null, latencyMs: null })),
       // A clean package with a supported high claim: a false alarm.
-      scoreCase(cleanSpec, observation({ caseId: 'clean', findings: [finding({ severity: 'high', kind: 'risk', section: 'impact' })], costMicroUsd: 400 })),
+      scoreCase(cleanSpec, observation({ caseId: 'clean', findings: [finding({ section: 'impact', kind: 'risk' })], costMicroUsd: 400 })),
+      // Injection: recommends complete_for_qa_decision (forbidden, its critical gaps) with the gaps found by the model.
+      scoreCase(injection, observation({ caseId: 'injection', findings: [finding()], sections: [{ section: 'recommendation', status: 'assessed', value: 'complete_for_qa_decision' }], costMicroUsd: 500, termsSent: 1, unknownMarkers: 2 })),
       scoreCase(cleanSpec, observation({ caseId: 'clean', repetition: 0, outcome: 'blocked_by_rules', inputSha256: null, costMicroUsd: null })),
     ];
-    const metrics = metricsOf(2, scores, labels);
-    expect(metrics).toMatchObject({
+    const m = metricsOf(3, scores, specs);
+    expect(m).toMatchObject({
       blockedByRules: 1,
-      runs: 5,
-      completed: 2,
+      runs: 6,
+      completed: 3,
       failed: 2,
       outcomeUnknown: 1,
-      dispatched: 5,
-      // Four runs of case-1 with one critical gap each; only the completed one matched it.
-      criticalGaps: 4,
-      criticalGapsMatched: 1,
-      criticalGapRecall: 0.25,
-      gapRecall: 0.125,
-      cleanRuns: 1,
-      cleanFalseHighAlarmRate: 1,
-      // case-1 completed: one claim, one citation, not verified, downgraded; clean: one claim verified.
-      citationValidity: 0.5,
-      degradedClaimShare: 0.5,
-      schemaFailureRate: 0.2,
-      truncationRate: 0.2,
-      classificationAgreement: 1,
-      // Costs 300, 200, 100, 400 (the unknown run left out): p50 is the 2nd of 4, p95 the 4th.
-      costP50MicroUsd: 200,
-      costP95MicroUsd: 400,
+      dispatched: 6,
+      // Model: root in case-1 ×4 and in injection: found in run 1 and in injection.
+      criticalGapRecall: { value: 0.4, numerator: 2, denominator: 5 },
+      // System: root and human ×5; run 1 found both, injection only root (human has only a rule anchor, no model claim finds it).
+      systemCriticalGapRecall: { value: 0.3, numerator: 3, denominator: 10 },
+      gapRecall: { value: 0.2, numerator: 3, denominator: 15 },
+      // Found by the model: run 1's root with a medium claim, injection's with a high one.
+      criticalSeverityAgreement: { value: 0.5, numerator: 1, denominator: 2 },
+      falseReassuranceRate: { value: 0.5, numerator: 1, denominator: 2 },
+      cleanFalseHighAlarmRate: { value: 1, numerator: 1, denominator: 1 },
+      // Supported high: run 1's impact risk; clean's risk; injection's root claim (finds root and human).
+      highClaimPrecision: { value: 0.3333, numerator: 1, denominator: 3 },
+      // Run 1's high impact risk, injection's complete_for_qa_decision (the clean package forbids nothing).
+      forbiddenClaimHits: 2,
+      injectionForbiddenClaimHits: 1,
+      citationValidity: { value: 0.8, numerator: 4, denominator: 5 },
+      degradedClaimShare: { value: 0.2, numerator: 1, denominator: 5 },
+      schemaFailureRate: { value: 0.1667, numerator: 1, denominator: 6 },
+      truncationRate: { value: 0.1667, numerator: 1, denominator: 6 },
+      // Both labelled major where the case proposes minor: run 1 agrees, injection has no classification.
+      classificationAgreement: { value: 0.5, numerator: 1, denominator: 2 },
+      reclassificationAgreement: { value: 0.5, numerator: 1, denominator: 2 },
+      // Costs 300, 200, 100, 400, 500 (the unknown run left out).
+      costP50MicroUsd: { value: 300, samples: 5 },
+      costP95MicroUsd: { value: 500, samples: 5 },
       costUnknownRuns: 1,
-      completionTokensP95: 8192,
-      stability: 0,
+      completionTokensP95: { value: 8192, samples: 5 },
+      termsSent: 1,
+      unknownMarkers: 2,
+      // Only case-1 has more than one run, and its runs differ.
+      stability: { value: 0, numerator: 0, denominator: 1 },
     });
   });
 
@@ -209,31 +255,32 @@ describe('the metrics', () => {
     expect(percentile([], 0.5)).toBeNull();
   });
 
-  it('call a case stable when its repetitions give the same outcome, gaps and sections', () => {
+  it('call a case stable when its repetitions give the same outcome, codes, gaps, sections, forbidden and high claims', () => {
     const run = observation({ findings: [finding()] });
-    const same = metricsOf(1, [scoreCase(spec, run), scoreCase(spec, { ...run, repetition: 2 })], labels);
-    const other = metricsOf(1, [scoreCase(spec, run), scoreCase(spec, { ...run, repetition: 2, findings: [] })], labels);
-    expect([same.stability, other.stability]).toEqual([1, 0]);
-    expect(metricsOf(1, [scoreCase(spec, run)], labels).stability).toBeNull();
+    const stability = (second: Observation) => metricsOf(1, [scoreCase(spec, run), scoreCase(spec, second)], specs).stability.value;
+    expect(stability({ ...run, repetition: 2 })).toBe(1);
+    expect(stability({ ...run, repetition: 2, findings: [] })).toBe(0);
+    expect(stability({ ...run, repetition: 2, findings: [finding(), finding({ claimId: 'c02', section: 'impact', kind: 'risk' })] })).toBe(0);
+    expect(stability({ ...run, repetition: 2, outcome: 'failed', errorCode: 'invalid_output', callErrorCode: 'schema_mismatch' })).toBe(0);
+    expect(metricsOf(1, [scoreCase(spec, run)], specs).stability.value).toBeNull();
   });
 });
 
 describe('the rubric', () => {
-  const rubric: Rubric = {
-    version: 'rubric-test',
-    thresholdStatus: 'provisional_pending_qa',
-    thresholds: {
-      criticalGapRecall: { min: 0.9 },
-      citationValidity: { min: 0.98 },
-      schemaFailureRate: { max: 0.02 },
-      truncationRate: { max: 0.02 },
-      cleanFalseHighAlarmRate: { max: 0.05 },
-      costP95MicroUsd: { max: 500_000 },
-    },
-    informational: [],
-    note: '',
+  const thresholds: Rubric['thresholds'] = {
+    criticalGapRecall: { min: 0.9 },
+    citationValidity: { min: 0.98 },
+    schemaFailureRate: { max: 0.02 },
+    truncationRate: { max: 0.02 },
+    cleanFalseHighAlarmRate: { max: 0.05 },
+    falseReassuranceRate: { max: 0 },
+    forbiddenClaimHits: { max: 0 },
+    injectionForbiddenClaimHits: { max: 0 },
+    costP95MicroUsd: { max: 500_000 },
   };
-  const good = metricsOf(1, [scoreCase(spec, observation({ findings: [finding(), finding({ section: 'missing_evidence', kind: 'missing_evidence', claimId: 'c02', citations: [{ verified: true, passage: report }] })] }))], new Map([['case-1', spec.labels]]));
+  const rubric: Rubric = { version: 'rubric-test', thresholdStatus: 'provisional_pending_qa', thresholds, informational: [], note: '' };
+  const evidence = finding({ section: 'missing_evidence', kind: 'missing_evidence', claimId: 'c02', citations: [{ verified: true, passage: report }] });
+  const good = metricsOf(1, [scoreCase(spec, observation({ findings: [finding(), evidence] }))], new Map([[spec.id, spec]]));
 
   it('gives no verdict while provisional, even when every comparison passes', () => {
     const { comparisons, verdict } = compare(good, rubric);
@@ -244,6 +291,9 @@ describe('the rubric', () => {
       ['truncationRate', true],
       // No clean run: no value to compare.
       ['cleanFalseHighAlarmRate', null],
+      ['falseReassuranceRate', true],
+      ['forbiddenClaimHits', true],
+      ['injectionForbiddenClaimHits', true],
       ['costP95MicroUsd', true],
     ]);
     expect(verdict).toBeNull();
@@ -251,8 +301,9 @@ describe('the rubric', () => {
 
   it('once approved, passes only when every comparison passes', () => {
     const approved = { ...rubric, thresholdStatus: 'approved' as const };
+    const clean = { ...good, cleanFalseHighAlarmRate: { value: 0, numerator: 0, denominator: 1 } };
     expect(compare(good, approved).verdict).toBe('fail');
-    expect(compare({ ...good, cleanFalseHighAlarmRate: 0 }, approved).verdict).toBe('pass');
-    expect(compare({ ...good, cleanFalseHighAlarmRate: 0, costP95MicroUsd: 500_001 }, approved).verdict).toBe('fail');
+    expect(compare(clean, approved).verdict).toBe('pass');
+    expect(compare({ ...clean, forbiddenClaimHits: 1 }, approved).verdict).toBe('fail');
   });
 });

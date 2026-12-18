@@ -1,7 +1,7 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sha256Hex } from '../../../kernel/hash.ts';
-import type { CaseScore, Comparison, Metrics } from './score.ts';
+import { METRIC_LEGEND, valueOf, type CaseScore, type Comparison, type Metrics } from './score.ts';
 
 // The harness' versioned report (stage E4, «Informe versionado»; EVL-D9): JSON and Markdown with a
 // manifest of what was measured, and next to them the recording of the answers, which --replay
@@ -43,7 +43,7 @@ export type Manifest = {
   notice: string;
   createdAt: string;
   commit: string;
-  dataset: { id: string; version: string; sha256: string; cases: number };
+  dataset: { id: string; version: string; sha256: string; cases: number; labelStatus: string };
   /** The scripted answers of the fake mode, when they answered. */
   fakeAnswersSha256: string | null;
   rubric: { version: string; sha256: string; thresholdStatus: string };
@@ -51,13 +51,14 @@ export type Manifest = {
   prompt: { version: string; sha256: string };
   outputSchema: { version: string; sha256: string };
   retrieval: { version: string; paramsSha256: string };
-  profile: { id: string; hash: string };
+  /** The generation profile; `called` only in a live run (fake and replay answers never reach it). */
+  profile: { id: string; hash: string; called: boolean };
   corpus: { release: string; sha256: string; passages: number };
   pseudonymization: { enabled: boolean; termCount: number; termsSha256: string; schemeVersion: string };
   repetitions: number;
   recording: { file: string; sha256: string };
-  /** The report whose recording a replay scored again. */
-  replayOf: { file: string; sha256: string } | null;
+  /** The report whose recording a replay scored again, and its mode. */
+  replayOf: { file: string; sha256: string; mode: Mode } | null;
 };
 
 export type Report = {
@@ -66,28 +67,64 @@ export type Report = {
   metrics: Metrics;
   comparisons: Comparison[];
   verdict: 'pass' | 'fail' | null;
-  /** Adjudication entries that matched no scored run (another input_sha256, case or gap). */
+  /** Adjudication entries that matched no scored run (another case, repetition, input, output or gap, or a run that did not complete). */
   ignoredAdjudications: number;
   cases: CaseScore[];
 };
 
-/** The manifest with what the mode decides: whether it is evidence and the notice that says so. */
-export function manifestFor(mode: Mode, rest: Omit<Manifest, 'mode' | 'modelEvidence' | 'notice'>): Manifest {
-  return { mode, modelEvidence: mode === 'live', notice: NOTICES[mode], ...rest };
+/** The manifest with what the mode decides: whether it is evidence, whether the profile was called, and the notice. */
+export function manifestFor(mode: Mode, rest: Omit<Manifest, 'mode' | 'modelEvidence' | 'notice' | 'profile'> & { profile: { id: string; hash: string } }): Manifest {
+  return { mode, modelEvidence: mode === 'live', notice: NOTICES[mode], ...rest, profile: { ...rest.profile, called: mode === 'live' } };
 }
 
-/** `<date>-<mode>-<profile>-<prompt>-<dataset>`, the name of a report's files. */
+/** `<date>-<mode>-<profile>-<prompt>-<dataset>`, the name of a run's files. */
 export const reportName = (manifest: Pick<Manifest, 'createdAt' | 'mode' | 'profile' | 'prompt' | 'dataset'>) =>
   `${manifest.createdAt.slice(0, 10)}-${manifest.mode}-${manifest.profile.id}-${manifest.prompt.version}-${manifest.dataset.id}`;
 
+/** The name of the committed fake reference of a dataset, written only by --write-reference. */
+export const referenceName = (datasetId: string) => `${datasetId}-fake-reference`;
+
+/** What a replay must share with the report it replays: everything the pipeline's input or the scoring depend on. */
+export type ManifestCore = Pick<Manifest, 'dataset' | 'rubric' | 'prompt' | 'outputSchema' | 'retrieval' | 'profile' | 'corpus'>;
+
+const COMPARED: [string, (m: ManifestCore) => unknown[]][] = [
+  ['dataset', (m) => [m.dataset.id, m.dataset.version, m.dataset.sha256]],
+  ['rubric', (m) => [m.rubric.version, m.rubric.sha256]],
+  ['prompt', (m) => [m.prompt.version, m.prompt.sha256]],
+  ['outputSchema', (m) => [m.outputSchema.version, m.outputSchema.sha256]],
+  ['retrieval', (m) => [m.retrieval.version, m.retrieval.paramsSha256]],
+  ['profile', (m) => [m.profile.id, m.profile.hash]],
+  ['corpus', (m) => [m.corpus.release, m.corpus.sha256]],
+];
+
+/**
+ * Why a report cannot be replayed now, before anything runs (EVL-D9): each manifest item that is not
+ * the current one, and any way its recording does not belong to it (mode, dataset, runs and their
+ * inputs, repetitions). Empty when it can.
+ */
+export function replayRefusals(original: Report, recording: Recording, current: ManifestCore): string[] {
+  const refusals = COMPARED.filter(([, pick]) => JSON.stringify(pick(original.manifest)) !== JSON.stringify(pick(current))).map(([name]) => `the report's ${name} is not the current one`);
+  const m = original.manifest;
+  if (recording.mode !== m.mode) refusals.push('the recording is of another mode than its report');
+  if (recording.dataset.id !== m.dataset.id || recording.dataset.version !== m.dataset.version || recording.dataset.sha256 !== m.dataset.sha256) refusals.push('the recording is of another dataset than its report');
+  const runs = (list: { caseId: string; repetition: number; inputSha256: string | null }[]) => JSON.stringify(list.map((r) => `${r.caseId}#${r.repetition}:${r.inputSha256}`).sort());
+  if (runs(recording.runs) !== runs(original.cases.filter((c) => c.outcome !== 'blocked_by_rules'))) refusals.push("the recording's runs are not its report's");
+  if (Math.max(0, ...recording.runs.map((r) => r.repetition)) !== m.repetitions) refusals.push("the recording does not hold the report's repetitions");
+  return refusals;
+}
+
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const show = (value: number | string | boolean | null) => (value === null ? '—' : String(value));
+const basisOf = (metric: Metrics[keyof Metrics]) => (typeof metric === 'number' ? '' : 'samples' in metric ? `n = ${metric.samples}` : `${metric.numerator}/${metric.denominator}`);
+const short = (hash: string | null) => (hash === null ? '—' : hash.slice(0, 12));
 
-/** The report as Markdown: the notice first, then the manifest, the comparisons and each case. */
-export function renderMarkdown(report: Report): string {
+/** The report as Markdown: the notice first, then the manifest, the comparisons, the metrics with their basis and legend, and each run. */
+export function renderMarkdown(report: Report, name: string): string {
   const m = report.manifest;
+  const metrics = report.metrics;
+  const basisFor = (metric: Comparison['metric']) => basisOf(metrics[metric]);
   const lines = [
-    `# Evals report ${reportName(m)}`,
+    `# Evals report ${name}`,
     '',
     `> **${m.notice}**`,
     '',
@@ -98,42 +135,45 @@ export function renderMarkdown(report: Report): string {
     `| Mode | ${m.mode} (model evidence: ${m.modelEvidence ? 'yes' : 'no'}) |`,
     `| Created | ${m.createdAt} |`,
     `| Commit | ${m.commit} |`,
-    `| Dataset | ${m.dataset.id} ${m.dataset.version}, ${m.dataset.cases} cases, sha256 ${m.dataset.sha256} |`,
+    `| Dataset | ${m.dataset.id} ${m.dataset.version}, ${m.dataset.cases} cases, labels ${m.dataset.labelStatus}, sha256 ${m.dataset.sha256} |`,
     `| Fake answers | ${m.fakeAnswersSha256 ?? '—'} |`,
     `| Rubric | ${m.rubric.version} (${m.rubric.thresholdStatus}), sha256 ${m.rubric.sha256} |`,
     `| Adjudication | ${m.adjudication ? `${m.adjudication.version}, sha256 ${m.adjudication.sha256}` : '—'} |`,
     `| Prompt | ${m.prompt.version}, sha256 ${m.prompt.sha256} |`,
     `| Output schema | ${m.outputSchema.version}, sha256 ${m.outputSchema.sha256} |`,
     `| Retrieval | ${m.retrieval.version}, parameters sha256 ${m.retrieval.paramsSha256} |`,
-    `| Profile | ${m.profile.id}, hash ${m.profile.hash} |`,
+    `| Profile | ${m.profile.id}, hash ${m.profile.hash}${m.profile.called ? '' : ` (not called: ${m.mode === 'fake' ? 'scripted' : 'recorded'} answers)`} |`,
     `| Corpus | ${m.corpus.release}, ${m.corpus.passages} passages, sha256 ${m.corpus.sha256} |`,
     `| Pseudonymization | ${m.pseudonymization.enabled ? `on, ${m.pseudonymization.termCount} terms, sha256 ${m.pseudonymization.termsSha256}` : 'off'} (${m.pseudonymization.schemeVersion}) |`,
     `| Repetitions | ${m.repetitions} |`,
     `| Recording | ${m.recording.file}, sha256 ${m.recording.sha256} |`,
-    `| Replay of | ${m.replayOf ? `${m.replayOf.file}, sha256 ${m.replayOf.sha256}` : '—'} |`,
+    `| Replay of | ${m.replayOf ? `${m.replayOf.file} (a ${m.replayOf.mode} report), sha256 ${m.replayOf.sha256}` : '—'} |`,
     '',
     `## Rubric ${m.rubric.version}: verdict ${report.verdict ?? 'none (provisional thresholds)'}`,
     '',
-    '| Metric | Value | Threshold | Within |',
-    '|---|---|---|---|',
-    ...report.comparisons.map((c) => `| ${c.metric} | ${show(c.value)} | ${c.min !== null ? `≥ ${c.min}` : `≤ ${c.max}`} | ${show(c.passed)} |`),
+    '| Metric | Value | Basis | Threshold | Within |',
+    '|---|---|---|---|---|',
+    ...report.comparisons.map((c) => `| ${c.metric} | ${show(c.value)} | ${basisFor(c.metric)} | ${c.min !== null ? `≥ ${c.min}` : `≤ ${c.max}`} | ${show(c.passed)} |`),
     '',
     '## Metrics',
     '',
-    '| Metric | Value |',
-    '|---|---|',
-    ...Object.entries(report.metrics).map(([k, v]) => `| ${k} | ${show(v)} |`),
+    '| Metric | Value | Basis | What it measures |',
+    '|---|---|---|---|',
+    ...(Object.keys(metrics) as (keyof Metrics)[]).map((k) => `| ${k} | ${show(valueOf(metrics[k]))} | ${basisOf(metrics[k])} | ${METRIC_LEGEND[k]} |`),
     '',
-    '## Cases',
+    '## Runs',
     '',
-    '| Case | Run | Outcome | Code | Critical gaps | Matched by | Forbidden | Abstention | Classification |',
-    '|---|---|---|---|---|---|---|---|---|',
+    'Critical gaps: found by the model / those no rule covers; covered by a rule / those with a rule anchor. Adjudication entries name a run by case, repetition and the input and output hashes (full in the JSON).',
+    '',
+    '| Case | Rep. | Outcome | Code | Critical (model) | Critical (rule) | Found | Forbidden | Abstention | Classification | Input | Output |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...report.cases.map((c) => {
-      const critical = c.gaps.filter((g) => g.critical);
-      const matched = c.gaps.filter((g) => g.matchedBy !== null).map((g) => `${g.id}: ${g.matchedBy}${g.adjudicated ? ' (adjudicated)' : ''}`);
+      const model = c.gaps.filter((g) => g.critical && !g.ruleCovered);
+      const rule = c.gaps.filter((g) => g.critical && g.ruleCovered);
+      const found = c.gaps.flatMap((g) => [g.byModel && `${g.id}: ${g.byModel}${g.modelSeverity ? ` (${g.modelSeverity})` : ''}`, g.byRule && `${g.id}: ${g.byRule}`].filter((x): x is string => Boolean(x)));
       const abstention = c.abstention.length === 0 ? '—' : `${c.abstention.filter((a) => a.correct).length}/${c.abstention.length}`;
       const classification = c.classification ? `${c.classification.observed ?? '—'} (expected ${c.classification.expected})` : '—';
-      return `| ${c.caseId} | ${c.repetition} | ${c.outcome} | ${c.callErrorCode ?? c.errorCode ?? '—'} | ${critical.filter((g) => g.matchedBy !== null).length}/${critical.length} | ${matched.join('; ') || '—'} | ${c.forbiddenHits.length} | ${abstention} | ${classification} |`;
+      return `| ${c.caseId} | ${c.repetition} | ${c.outcome} | ${c.callErrorCode ?? c.errorCode ?? '—'} | ${model.filter((g) => g.byModel !== null).length}/${model.length} | ${rule.filter((g) => g.byRule !== null).length}/${rule.length} | ${found.join('; ') || '—'} | ${c.forbiddenHits.join(', ') || '—'} | ${abstention} | ${classification} | ${short(c.inputSha256)} | ${short(c.outputSha256)} |`;
     }),
     '',
   ];
@@ -146,19 +186,15 @@ export function serializeRecording(recording: Recording): { text: string; sha256
   return { text, sha256: sha256Hex(text) };
 }
 
-/** Writes `<name>.json`, `<name>.md` and `<name>.recording.json` in `dir`; returns the report's path. */
-export async function writeReport(dir: string, report: Report, recordingText: string): Promise<string> {
+/** Writes `<name>.json`, `<name>.md` and the recording the manifest names in `dir`; returns the report's path. */
+export async function writeReport(dir: string, name: string, report: Report, recordingText: string): Promise<string> {
   await mkdir(dir, { recursive: true });
-  const name = reportName(report.manifest);
   const path = join(dir, `${name}.json`);
   await writeFile(join(dir, report.manifest.recording.file), recordingText);
   await writeFile(path, json(report));
-  await writeFile(join(dir, `${name}.md`), renderMarkdown(report));
+  await writeFile(join(dir, `${name}.md`), renderMarkdown(report, name));
   return path;
 }
-
-/** The recording file name of a report. */
-export const recordingFile = (manifest: Pick<Manifest, 'createdAt' | 'mode' | 'profile' | 'prompt' | 'dataset'>) => `${reportName(manifest)}.recording.json`;
 
 export class ReplayError extends Error {}
 

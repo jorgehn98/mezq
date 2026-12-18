@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Locale } from '@mezq/contracts';
 import { OUTPUT_SECTIONS, TERMINAL_STATES, type EvaluationState } from '@mezq/contracts/evaluations';
@@ -7,11 +8,11 @@ import pg from 'pg';
 import type { DB as EvaluationsDB } from '../../../kernel/db/types/evaluations.ts';
 import { schemaDb } from '../../../kernel/db.ts';
 import { sha256Hex } from '../../../kernel/hash.ts';
-import { startJobWorker, type JobHandler, type JobKind } from '../../../kernel/jobs/worker.ts';
+import { startJobWorker } from '../../../kernel/jobs/worker.ts';
 import { urls } from '../../../kernel/testing/db.ts';
 import { withTenant } from '../../../kernel/tenant.ts';
 import { createAi, createPseudonymizer, PROFILES, profileHash, requestCalls, setPseudonymTerms, type Fetch } from '../../ai/index.ts';
-import { budget, callsOf, platformBudget } from '../../ai/testing/db.ts';
+import { budget, callsOf } from '../../ai/testing/db.ts';
 import { fakeOpenRouter, type Answer } from '../../ai/testing/fake-openrouter.ts';
 import { createCases } from '../../cases/index.ts';
 import type { ActiveRelease, CorpusHit } from '../../corpus/index.ts';
@@ -21,7 +22,7 @@ import { addAccount } from '../../identity/testing.ts';
 import { chunksOf, DIMENSIONS, extractText, ingest, storeEmbeddings, type SourceChunk } from '../../knowledge/index.ts';
 import { addMember, addOrganization } from '../../organizations/testing.ts';
 import { COMPLETION_PROFILE } from '../actions.ts';
-import { createEvaluations, evaluationForReview, RECONCILE_JOB, RUN_JOB, type CorpusReader } from '../index.ts';
+import { createEvaluations, evaluationForReview, type CorpusReader } from '../index.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from '../output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from '../prompt.ts';
 import { RETRIEVAL_VERSION } from '../queries.ts';
@@ -30,8 +31,8 @@ import { holdRunLane } from '../testing.ts';
 import { normalize } from '../verify.ts';
 import { anchorHolds, contentSha256, documentBytes, type CaseSpec, type Dataset, type DocumentSpec, type FakeScript, type PassageRef, type ScriptCitation } from './dataset.ts';
 import { GOLDEN_V1, GOLDEN_V1_FAKE } from './golden-v1/index.ts';
-import { manifestFor, recordingFile, RECORDING_FORMAT, serializeRecording, writeReport, type Mode, type RecordedReply, type RecordedRun, type Recording, type Report } from './report.ts';
-import { compare, metricsOf, scoreCase, type Adjudication, type Observation, type Rubric } from './score.ts';
+import { manifestFor, RECORDING_FORMAT, referenceName, replayRefusals, reportName, serializeRecording, writeReport, type ManifestCore, type Mode, type RecordedReply, type RecordedRun, type Recording, type Report } from './report.ts';
+import { compare, metricsOf, parseAdjudication, scoreCase, type Observation, type Rubric } from './score.ts';
 
 // The evals harness' runner (stage E4, «Harness de evals»; EVL-D9). It runs every case of the dataset
 // through the evaluations core as production runs it (the request, the worker lane, the freeze with
@@ -64,8 +65,9 @@ function uuidOf(name: string): string {
 }
 
 // The fake's query vectors all point along (1, 2, …, n). A chunk's synthetic vector is that direction
-// turned by an angle that grows with its rank, so its distance to every query is distinct: text
-// chunks first in their order, then chunks of digits only (a logger's lines).
+// turned by an angle that grows with its rank in the whole run (documents in the order they are
+// indexed; within each, text chunks first in their order, then chunks of digits only, a logger's
+// lines), so no two chunks of the run are at the same distance from a query.
 const DIRECTION = (() => {
   const q = Array.from({ length: DIMENSIONS }, (_, i) => i + 1);
   const norm = Math.hypot(...q);
@@ -75,10 +77,10 @@ const DIRECTION = (() => {
   return { unit, axis: axis.map((x) => x / axisNorm) };
 })();
 
-function syntheticVectors(chunks: readonly SourceChunk[]): { chunkId: string; values: number[] }[] {
+function syntheticVectors(chunks: readonly SourceChunk[], firstRank: number): { chunkId: string; values: number[] }[] {
   const ranked = [...chunks.filter((c) => /\p{L}/u.test(c.content)), ...chunks.filter((c) => !/\p{L}/u.test(c.content))];
-  return ranked.map((c, rank) => {
-    const angle = 0.05 + rank * 0.002;
+  return ranked.map((c, i) => {
+    const angle = 0.05 + (firstRank + i) * 0.002;
     return { chunkId: c.chunkId, values: DIRECTION.unit.map((u, i) => Math.cos(angle) * u + Math.sin(angle) * (DIRECTION.axis[i] as number)) };
   });
 }
@@ -177,8 +179,9 @@ function scriptedReply(spec: CaseSpec, script: FakeScript, passages: readonly (P
       return { hang: true };
     case 'truncated':
       return { content: `{"language":"${language}","sections":{"classification":{"status":"assessed"`, finishReason: 'length', costMicroUsd: script.costMicroUsd, completionTokens: PROFILES[COMPLETION_PROFILE].maxTokens };
-    case 'invalid_json':
-      return { content: `{"language":"${language}","sections":`, costMicroUsd: script.costMicroUsd, completionTokens: script.completionTokens };
+    case 'language_mismatch':
+      // A whole answer, in the other language: parse refuses it (EVL-D4), a schema failure.
+      return { content: JSON.stringify({ language: language === 'es' ? 'en' : 'es', sections: insufficient, questions: [] }), costMicroUsd: script.costMicroUsd, completionTokens: script.completionTokens };
     case 'schema_mismatch':
       return { content: JSON.stringify({ language, sections: {}, questions: [] }), costMicroUsd: script.costMicroUsd, completionTokens: script.completionTokens };
     case 'rejected_route':
@@ -233,14 +236,48 @@ export type RunInput = {
 };
 
 /**
+ * The run's organization: a reviewer who writes the cases, an administrator who sets the dataset's
+ * terms, and a month of budget of its own far above the run. Only the organization's own budget:
+ * the platform's is never touched (it is the corpus', AI-D4).
+ */
+export async function setUpOrganization(app: pg.Pool, owner: pg.Pool, terms: readonly string[]): Promise<{ org: string; reviewer: string }> {
+  const db = schemaDb<EvaluationsDB>(app, 'evaluations');
+  const org = await addOrganization();
+  const reviewer = crypto.randomUUID();
+  const admin = crypto.randomUUID();
+  await addAccount(reviewer);
+  await addMember(org, reviewer, ['qa_reviewer']);
+  await addAccount(admin);
+  await addMember(org, admin, ['org_admin']);
+  await budget(owner, org, 500_000_000);
+  if (terms.length > 0) {
+    await withTenant(db, org, admin, (trx) =>
+      setPseudonymTerms(trx, { organizationId: org, terms, actor: { userId: admin, name: 'Evals harness', email: 'evals-harness@example.test', role: 'org_admin' }, reason: 'Terms of the evals dataset' }),
+    );
+  }
+  return { org, reviewer };
+}
+
+const MARKER = /\[\[TERM-\d{3}\]\]/g;
+const occurrences = (text: string, term: string) => text.toLowerCase().split(term.toLowerCase()).length - 1;
+
+/** What the generation request carried: its messages' text, from the body the gateway sends. */
+function messagesOf(body: RequestInit['body']): string {
+  if (typeof body !== 'string') return '';
+  const parsed = JSON.parse(body) as { messages?: { content?: unknown }[] };
+  return (parsed.messages ?? []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+}
+
+/**
  * Runs every case of the dataset `repetitions` times on the local stack and returns what each run
- * left and what answered it. A replay stops at the first case whose input_sha256 is not the recorded
- * one (another prompt, retrieval or dataset): it refuses to score.
+ * left and what answered it. It holds the evaluations' lane (RUN_LANE_LOCK) while it runs, so a
+ * server's lane on the same database yields and never takes its jobs to a model, and its own worker
+ * takes only its organization's jobs (decision 0004): nobody else's is touched. A replay stops at the
+ * first case whose input_sha256 is not the recorded one: it refuses to score.
  */
 export async function runCases(input: RunInput): Promise<{ observations: Observation[]; runs: RecordedRun[] }> {
   const { dataset, mode } = input;
   const log = input.log ?? (() => {});
-  if (mode === 'replay' && input.recording?.dataset.sha256 !== contentSha256(dataset)) throw new ReplayRefused('the recording is of another dataset');
   const lane = await holdRunLane(urls.app);
   const app = new pg.Pool({ connectionString: urls.app, max: 6 });
   const owner = new pg.Pool({ connectionString: urls.admin, max: 2 });
@@ -251,23 +288,9 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
     const pseudonymizer = createPseudonymizer(dataset.terms);
     const tag = randomBytes(4).toString('hex');
     let versions = 0;
+    let ranked = 0;
     const sourceKey = new Map<string, string>();
-
-    // The organization: a reviewer, an administrator, a month of budget far above the run, the terms.
-    await platformBudget(owner);
-    const org = await addOrganization();
-    const reviewer = crypto.randomUUID();
-    const admin = crypto.randomUUID();
-    await addAccount(reviewer);
-    await addMember(org, reviewer, ['qa_reviewer']);
-    await addAccount(admin);
-    await addMember(org, admin, ['org_admin']);
-    await budget(owner, org, 500_000_000);
-    if (dataset.terms.length > 0) {
-      await withTenant(db, org, admin, (trx) =>
-        setPseudonymTerms(trx, { organizationId: org, terms: dataset.terms, actor: { userId: admin, name: 'Evals harness', email: 'evals-harness@example.test', role: 'org_admin' }, reason: 'Terms of the evals dataset' }),
-      );
-    }
+    const { org, reviewer } = await setUpOrganization(app, owner, dataset.terms);
     const actor = { userId: reviewer, name: 'Evals harness', email: 'evals-harness@example.test' };
 
     /** A document as the library holds it once indexed: a version (ids ordered as the dataset lists them), its text by the real extraction and synthetic vectors. */
@@ -282,7 +305,9 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
         const scope = { organizationId: org };
         const source = { kind: SOURCE_KIND, id: versionId };
         await ingest(trx, { scope, source, title: doc.name, extraction });
-        await storeEmbeddings(trx, { scope, profile: EMBEDDING_PROFILE, vectors: syntheticVectors(await chunksOf(trx, scope, source)) });
+        const chunks = await chunksOf(trx, scope, source);
+        await storeEmbeddings(trx, { scope, profile: EMBEDDING_PROFILE, vectors: syntheticVectors(chunks, ranked) });
+        ranked += chunks.length;
       });
       indexed.set(doc.key, versionId);
       sourceKey.set(versionId, doc.key);
@@ -292,7 +317,8 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
 
     // Who answers the one generation call of each run: the current run's scripted or recorded reply.
     const fake = fakeOpenRouter({ embeddingRecords: true });
-    let current: { spec: CaseSpec; caseId: string; repetition: number; reply: RecordedReply | null } | null = null;
+    type Current = { spec: CaseSpec; caseId: string; repetition: number; reply: RecordedReply | null; termsSent: number; unknownMarkers: number };
+    let current: Current | null = null;
     const passagesOf = (evaluationId: string) =>
       withTenant(db, org, null, async (trx) => {
         const rows = await trx
@@ -302,17 +328,9 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
           .where('s.evaluation_id', '=', evaluationId)
           .orderBy('p.handle')
           .execute();
-        return rows.map((p) => ({
-          handle: p.handle,
-          kind: p.kind as PassageRef['kind'],
-          field: p.kind === 'case_field' ? p.path : null,
-          document: p.source_id !== null && p.kind !== 'corpus' ? (sourceKey.get(p.source_id) ?? null) : null,
-          sectionPath: p.section_path,
-          corpus: p.kind === 'corpus' ? { code: (p.corpus as { sourceCode: string }).sourceCode, number: p.ordinal } : null,
-          content: p.content,
-        }));
+        return rows.map((p) => ({ ...passageRef(p, sourceKey), content: p.content }));
       });
-    async function replyFor(run: NonNullable<typeof current>): Promise<RecordedReply> {
+    async function replyFor(run: Current): Promise<RecordedReply> {
       if (mode === 'replay') {
         const recorded = input.recording?.runs.find((r) => r.caseId === run.spec.id && r.repetition === run.repetition);
         if (!recorded?.reply) throw new ReplayRefused(`${run.spec.id}: no recorded answer for repetition ${run.repetition}`);
@@ -328,7 +346,11 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
     const fetch: Fetch = async (url, init) => {
       if (url.endsWith('/chat/completions') && current) {
         try {
+          // What went to the provider: no term in clear, and the markers the answer may bring back.
+          const sent = messagesOf(init.body);
+          current.termsSent = dataset.terms.reduce((n, term) => n + occurrences(sent, term), 0);
           current.reply = await replyFor(current);
+          current.unknownMarkers = [...(current.reply.content ?? '').matchAll(MARKER)].filter((m) => !sent.includes(m[0])).length;
           fake.next(answerOf(current.reply));
         } catch (error) {
           failure.error = error instanceof Error ? error : new Error('the reply could not be built');
@@ -340,15 +362,7 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
     const ai = createAi({ pool: app, apiKey: 'sk-or-evals-fake', fetch, retryDelayMs: 0, lookupAttempts: 2, lookupDelayMs: 0, timeoutMs: 3_000 });
     const evaluations = createEvaluations({ pool: app, ai, corpus: corpus.reader });
     const cases = createCases({ pool: app });
-
-    // The evaluations' lane for this organization only; another's job (left by an earlier run) is done without running.
-    const kinds = evaluations.jobKinds();
-    const mine = (job: { organizationId: string | null }) => job.organizationId === org;
-    const handlers: Record<string, JobHandler | JobKind> = {
-      [RUN_JOB]: { run: (job, signal) => (mine(job) ? kinds[RUN_JOB].run(job, signal) : Promise.resolve()), onFailure: (job) => (mine(job) ? kinds[RUN_JOB].onFailure(job) : Promise.resolve()) },
-      [RECONCILE_JOB]: (job, signal) => (mine(job) ? kinds[RECONCILE_JOB](job, signal) : Promise.resolve()),
-    };
-    worker = startJobWorker(app, handlers, { idleMs: 20 });
+    worker = startJobWorker(app, evaluations.jobKinds(), { idleMs: 20, organizationId: org });
 
     const observations: Observation[] = [];
     const runs: RecordedRun[] = [];
@@ -371,11 +385,28 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
       if (outcome !== spec.labels.rules) throw new DatasetError(`${spec.id}: the rules gave ${outcome}, the label says ${spec.labels.rules}`);
       if (outcome === 'blocked') {
         log(`${spec.id}: blocked by its rules, as labelled`);
-        observations.push({ caseId: spec.id, repetition: 1, outcome: 'blocked_by_rules', errorCode: null, callErrorCode: null, inputSha256: null, contextTruncated: false, findings: [], sections: [], costMicroUsd: null, completionTokens: null, latencyMs: null });
+        observations.push({
+          caseId: spec.id,
+          repetition: 1,
+          outcome: 'blocked_by_rules',
+          errorCode: null,
+          callErrorCode: null,
+          inputSha256: null,
+          outputSha256: null,
+          contextTruncated: false,
+          findings: [],
+          sections: [],
+          costMicroUsd: null,
+          completionTokens: null,
+          latencyMs: null,
+          termsSent: 0,
+          unknownMarkers: 0,
+        });
         continue;
       }
       for (let repetition = 1; repetition <= input.repetitions; repetition++) {
-        current = { spec, caseId: created.caseId, repetition, reply: null };
+        const run: Current = { spec, caseId: created.caseId, repetition, reply: null, termsSent: 0, unknownMarkers: 0 };
+        current = run;
         const requested = await evaluations.request({
           organizationId: org,
           caseId: created.caseId,
@@ -388,14 +419,14 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
         if (typeof requested === 'string') throw new DatasetError(`${spec.id}: the evaluation was refused (${requested})`);
         const state = await settle(db, org, requested.evaluationId);
         if (failure.error) throw failure.error;
-        const observation = await observe(db, owner, org, spec.id, repetition, requested.evaluationId, sourceKey);
+        const observation = await observe(db, owner, org, { caseId: spec.id, repetition, termsSent: run.termsSent, unknownMarkers: run.unknownMarkers }, requested.evaluationId, sourceKey);
         log(`${spec.id} #${repetition}: ${state}${observation.errorCode ? ` (${observation.callErrorCode ?? observation.errorCode})` : ''}`);
         if (mode === 'replay') {
           const recorded = input.recording?.runs.find((r) => r.caseId === spec.id && r.repetition === repetition);
           if (recorded?.inputSha256 !== observation.inputSha256) throw new ReplayRefused(`${spec.id}: its input_sha256 is not the recorded one (another prompt, retrieval or dataset)`);
         }
         observations.push(observation);
-        runs.push({ caseId: spec.id, repetition, inputSha256: observation.inputSha256, reply: current.reply });
+        runs.push({ caseId: spec.id, repetition, inputSha256: observation.inputSha256, reply: run.reply });
         current = null;
       }
     }
@@ -407,6 +438,17 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
   }
 }
 
+/** A stored passage in the dataset's terms. */
+function passageRef(p: { handle: string; kind: string; path: string | null; source_id: string | null; ordinal: number; section_path: string[]; corpus: unknown }, sourceKey: ReadonlyMap<string, string>): PassageRef {
+  return {
+    handle: p.handle,
+    kind: p.kind as PassageRef['kind'],
+    field: p.kind === 'case_field' ? p.path : null,
+    document: p.source_id !== null && p.kind !== 'corpus' ? (sourceKey.get(p.source_id) ?? null) : null,
+    sectionPath: p.section_path,
+    corpus: p.kind === 'corpus' ? { code: (p.corpus as { sourceCode: string }).sourceCode, number: p.ordinal } : null,
+  };
+}
 /** Waits for an evaluation to reach a terminal state on the harness' worker. */
 async function settle(db: ReturnType<typeof schemaDb<EvaluationsDB>>, org: string, evaluationId: string): Promise<EvaluationState> {
   const deadline = Date.now() + RUN_TIMEOUT_MS;
@@ -424,35 +466,22 @@ async function observe(
   db: ReturnType<typeof schemaDb<EvaluationsDB>>,
   owner: pg.Pool,
   org: string,
-  caseId: string,
-  repetition: number,
+  run: { caseId: string; repetition: number; termsSent: number; unknownMarkers: number },
   evaluationId: string,
   sourceKey: ReadonlyMap<string, string>,
 ): Promise<Observation> {
   const read = await withTenant(db, org, null, async (trx) => {
     const review = await evaluationForReview(trx, org, evaluationId);
     if (!review) throw new Error(`evaluation ${evaluationId} not found`);
-    const run = await trx.selectFrom('runs').select(['input_sha256', 'ai_request_id']).where('id', '=', review.evaluation.currentRun.id).executeTakeFirstOrThrow();
+    const row = await trx.selectFrom('runs').select(['input_sha256', 'output_sha256', 'ai_request_id']).where('id', '=', review.evaluation.currentRun.id).executeTakeFirstOrThrow();
     const snapshot = await trx.selectFrom('snapshots').select(['id', 'embedding_call_ids']).where('evaluation_id', '=', evaluationId).executeTakeFirst();
     const passages = snapshot
       ? await trx.selectFrom('passages').select(['handle', 'kind', 'path', 'source_id', 'ordinal', 'section_path', 'corpus']).where('snapshot_id', '=', snapshot.id).execute()
       : [];
-    const calls = await requestCalls(trx, org, run.ai_request_id);
-    return { review, run, embeddingCallIds: snapshot?.embedding_call_ids ?? [], passages, calls };
+    const calls = await requestCalls(trx, org, row.ai_request_id);
+    return { review, row, embeddingCallIds: snapshot?.embedding_call_ids ?? [], passages, calls };
   });
-  const passageOf = new Map(
-    read.passages.map((p): [string, PassageRef] => [
-      p.handle,
-      {
-        handle: p.handle,
-        kind: p.kind as PassageRef['kind'],
-        field: p.kind === 'case_field' ? p.path : null,
-        document: p.source_id !== null && p.kind !== 'corpus' ? (sourceKey.get(p.source_id) ?? null) : null,
-        sectionPath: p.section_path,
-        corpus: p.kind === 'corpus' ? { code: (p.corpus as { sourceCode: string }).sourceCode, number: p.ordinal } : null,
-      },
-    ]),
-  );
+  const passageOf = new Map(read.passages.map((p): [string, PassageRef] => [p.handle, passageRef(p, sourceKey)]));
   let claims = 0;
   const findings = read.review.findings.map((f) => ({
     origin: f.origin,
@@ -468,78 +497,107 @@ async function observe(
   const embeddings = (await callsOf(owner, org)).filter((c) => read.embeddingCallIds.includes(c.id));
   const costs = [...embeddings.map((c) => (c.cost_micro_usd === null ? null : Number(c.cost_micro_usd))), ...read.calls.map((c) => c.costMicroUsd)];
   const generation = read.calls.at(-1);
-  const run = read.review.evaluation.currentRun;
+  const current = read.review.evaluation.currentRun;
   return {
-    caseId,
-    repetition,
-    outcome: run.state,
-    errorCode: run.errorCode,
+    caseId: run.caseId,
+    repetition: run.repetition,
+    outcome: current.state,
+    errorCode: current.errorCode,
     callErrorCode: generation?.errorCode ?? null,
-    inputSha256: read.run.input_sha256,
+    inputSha256: read.row.input_sha256,
+    outputSha256: read.row.output_sha256,
     contextTruncated: read.review.evaluation.contextTruncated,
     findings,
     sections: read.review.sections,
     costMicroUsd: costs.length === 0 || costs.some((c) => c === null) ? null : costs.reduce((n: number, c) => n + (c ?? 0), 0),
     completionTokens: generation?.completionTokens ?? null,
     latencyMs: generation?.latencyMs ?? null,
+    termsSent: run.termsSent,
+    unknownMarkers: run.unknownMarkers,
   };
 }
 
+/** Where the committed fake reference lives: written only by --write-reference, read by evals.db.test.ts. */
+export const REFERENCE_DIR = fileURLToPath(new URL('./reference/', import.meta.url));
+
 export type EvaluateInput = {
   mode: Exclude<Mode, 'live'>;
+  /** Where the report goes; ignored for the reference, which always goes to REFERENCE_DIR. */
   outDir: string;
+  /** --write-reference: the fake run replaces the committed reference (fixed file names). */
+  reference?: boolean;
   commit: string;
   /** --replay: the report whose recording is scored again. */
   replayReport?: { report: Report; recording: Recording; reportFile: { file: string; sha256: string } };
   repetitions?: number;
-  /** A QA adjudication file (EVL-D9): its version and its hash go into the manifest. */
+  /** A QA adjudication file (EVL-D9), validated whole: its version and its hash go into the manifest. */
   adjudicationPath?: string;
   now?: () => Date;
   log?: (line: string) => void;
 };
 
-/** Runs the dataset, scores it against rubric-v1 and writes the report, its Markdown and its recording. */
-export async function evaluate(input: EvaluateInput): Promise<{ path: string; report: Report }> {
+/** What the current pipeline is, as a manifest names it: what a replay must share with its report. */
+async function currentCore(): Promise<{ core: ManifestCore; rubric: Rubric }> {
   const dataset = GOLDEN_V1;
-  // The rubric and the adjudication are files: their hash is the one of their bytes.
+  // The rubric is a file: its hash is the one of its bytes.
   const rubricText = await readFile(RUBRIC_PATH, 'utf8');
   const rubric = JSON.parse(rubricText) as Rubric;
-  const adjudicationText = input.adjudicationPath ? await readFile(input.adjudicationPath, 'utf8') : null;
-  const adjudication = adjudicationText === null ? null : (JSON.parse(adjudicationText) as Adjudication);
-  if (adjudication && adjudication.dataset !== dataset.id) throw new DatasetError(`the adjudication is of ${adjudication.dataset}, not ${dataset.id}`);
+  return {
+    rubric,
+    core: {
+      dataset: { id: dataset.id, version: dataset.version, sha256: contentSha256(dataset), cases: dataset.cases.length, labelStatus: dataset.labelStatus },
+      rubric: { version: rubric.version, sha256: sha256Hex(rubricText), thresholdStatus: rubric.thresholdStatus },
+      prompt: { version: PROMPT_VERSION, sha256: PROMPT_SHA256 },
+      outputSchema: { version: OUTPUT_SCHEMA_VERSION, sha256: OUTPUT_SCHEMA_SHA256 },
+      retrieval: { version: RETRIEVAL_VERSION, paramsSha256: contentSha256(RETRIEVAL_PARAMS) },
+      profile: { id: COMPLETION_PROFILE, hash: profileHash(PROFILES[COMPLETION_PROFILE]), called: false },
+      corpus: { release: dataset.corpus.release, sha256: contentSha256(dataset.corpus), passages: dataset.corpus.passages.length },
+    },
+  };
+}
+
+/**
+ * Runs the dataset, scores it against rubric-v1 and writes the report, its Markdown and its
+ * recording. A replay is refused before anything runs when its report was made with another
+ * dataset, rubric, prompt, schema, retrieval, profile or corpus, or its recording is not its own.
+ */
+export async function evaluate(input: EvaluateInput): Promise<{ path: string; report: Report }> {
+  const dataset = GOLDEN_V1;
+  const { core, rubric } = await currentCore();
   const replay = input.replayReport;
-  if (input.mode === 'replay' && !replay) throw new Error('a replay needs the report to replay');
-  const repetitions = replay ? Math.max(1, ...replay.recording.runs.map((r) => r.repetition)) : (input.repetitions ?? 1);
+  if (input.mode === 'replay') {
+    if (!replay) throw new Error('a replay needs the report to replay');
+    const refusals = replayRefusals(replay.report, replay.recording, core);
+    if (refusals.length > 0) throw new ReplayRefused(refusals.join('; '));
+  }
+  if (input.reference && input.mode !== 'fake') throw new Error('only a fake run is the reference');
+  const adjudicationText = input.adjudicationPath ? await readFile(input.adjudicationPath, 'utf8') : null;
+  const adjudication = adjudicationText === null ? null : parseAdjudication(adjudicationText);
+  if (adjudication && adjudication.dataset !== dataset.id) throw new DatasetError(`the adjudication is of ${adjudication.dataset}, not ${dataset.id}`);
+  const repetitions = replay ? replay.report.manifest.repetitions : (input.repetitions ?? 1);
   const { observations, runs } = await runCases({ mode: input.mode, dataset, fake: GOLDEN_V1_FAKE, recording: replay?.recording, repetitions, log: input.log });
 
   const specs = new Map(dataset.cases.map((c) => [c.id, c]));
   const scores = observations.map((o) => scoreCase(specs.get(o.caseId) as CaseSpec, o, adjudication));
-  const applied = new Set(scores.flatMap((s) => s.gaps.filter((g) => g.adjudicated).map((g) => `${s.caseId}|${s.inputSha256}|${g.id}`)));
-  const metrics = metricsOf(dataset.cases.length, scores, new Map(dataset.cases.map((c) => [c.id, c.labels])));
+  const key = (caseId: string, repetition: number, inputSha256: string | null, outputSha256: string | null, gapId: string) => `${caseId}|${repetition}|${inputSha256}|${outputSha256}|${gapId}`;
+  const applied = new Set(scores.flatMap((s) => s.gaps.filter((g) => g.adjudicated).map((g) => key(s.caseId, s.repetition, s.inputSha256, s.outputSha256, g.id))));
+  const metrics = metricsOf(dataset.cases.length, scores, specs);
   const { comparisons, verdict } = compare(metrics, rubric);
-  const datasetSha256 = contentSha256(dataset);
-  const recording: Recording = { format: RECORDING_FORMAT, mode: input.mode, dataset: { id: dataset.id, version: dataset.version, sha256: datasetSha256 }, runs };
+  const recording: Recording = { format: RECORDING_FORMAT, mode: input.mode, dataset: { id: core.dataset.id, version: core.dataset.version, sha256: core.dataset.sha256 }, runs };
   const serialized = serializeRecording(recording);
   const pseudonymizer = createPseudonymizer(dataset.terms);
-  const base = {
-    createdAt: (input.now?.() ?? new Date()).toISOString(),
-    commit: input.commit,
-    dataset: { id: dataset.id, version: dataset.version, sha256: datasetSha256, cases: dataset.cases.length },
-    profile: { id: COMPLETION_PROFILE, hash: profileHash(PROFILES[COMPLETION_PROFILE]) },
-    prompt: { version: PROMPT_VERSION, sha256: PROMPT_SHA256 },
-  };
+  const createdAt = (input.now?.() ?? new Date()).toISOString();
+  const name = input.reference ? referenceName(dataset.id) : reportName({ createdAt, mode: input.mode, profile: core.profile, prompt: core.prompt, dataset: core.dataset });
   const manifest = manifestFor(input.mode, {
-    ...base,
+    ...core,
+    createdAt,
+    commit: input.commit,
     fakeAnswersSha256: input.mode === 'fake' ? contentSha256(GOLDEN_V1_FAKE) : null,
-    rubric: { version: rubric.version, sha256: sha256Hex(rubricText), thresholdStatus: rubric.thresholdStatus },
     adjudication: adjudication && adjudicationText !== null ? { version: adjudication.version, sha256: sha256Hex(adjudicationText) } : null,
-    outputSchema: { version: OUTPUT_SCHEMA_VERSION, sha256: OUTPUT_SCHEMA_SHA256 },
-    retrieval: { version: RETRIEVAL_VERSION, paramsSha256: contentSha256(RETRIEVAL_PARAMS) },
-    corpus: { release: dataset.corpus.release, sha256: contentSha256(dataset.corpus), passages: dataset.corpus.passages.length },
     pseudonymization: { enabled: pseudonymizer.enabled, termCount: pseudonymizer.termCount, termsSha256: pseudonymizer.termsSha256, schemeVersion: pseudonymizer.schemeVersion },
     repetitions,
-    recording: { file: recordingFile({ ...base, mode: input.mode }), sha256: serialized.sha256 },
-    replayOf: replay ? replay.reportFile : null,
+    recording: { file: `${name}.recording.json`, sha256: serialized.sha256 },
+    replayOf: replay ? { ...replay.reportFile, mode: replay.report.manifest.mode } : null,
   });
   const report: Report = {
     format: 'mezq.evals.report.v1',
@@ -547,9 +605,9 @@ export async function evaluate(input: EvaluateInput): Promise<{ path: string; re
     metrics,
     comparisons,
     verdict,
-    ignoredAdjudications: (adjudication?.entries ?? []).filter((e) => !applied.has(`${e.caseId}|${e.inputSha256}|${e.gapId}`)).length,
+    ignoredAdjudications: (adjudication?.entries ?? []).filter((e) => !applied.has(key(e.caseId, e.repetition, e.inputSha256, e.outputSha256, e.gapId))).length,
     cases: scores,
   };
-  const path = await writeReport(input.outDir, report, serialized.text);
+  const path = await writeReport(input.reference ? REFERENCE_DIR : input.outDir, name, report, serialized.text);
   return { path, report };
 }

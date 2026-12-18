@@ -40,7 +40,14 @@ describe('pnpm evals refuses a live run before any connection (T25)', () => {
   it('pnpm evals without a mode, or with two', () => {
     for (const args of [[], ['--fake', '--live']]) {
       const result = run('scripts/evals.mjs', {}, args);
-      expect([result.status, result.stderr]).toEqual([2, 'evals: usage: pnpm evals --fake [--repeat N] | --replay <report.json> [--adjudication <file>] [--out <dir>]\n']);
+      expect([result.status, result.stderr]).toEqual([2, 'evals: usage: pnpm evals --fake [--repeat N] [--write-reference] | --replay <report.json> [--adjudication <file>] [--out <dir>]\n']);
+    }
+  });
+
+  it('pnpm evals --write-reference only with --fake alone: the reference is never written by another run', () => {
+    for (const args of [['--replay', 'x.json', '--write-reference'], ['--fake', '--write-reference', '--out', '/tmp/x'], ['--fake', '--write-reference', '--repeat', '2']]) {
+      const result = run('scripts/evals.mjs', {}, args);
+      expect([result.status, result.stderr], args.join(' ')).toEqual([2, 'evals: --write-reference takes --fake alone\n']);
     }
   });
 });

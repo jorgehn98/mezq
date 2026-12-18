@@ -7,8 +7,11 @@
     "schemaFailureRate": { "max": 0.02 },
     "truncationRate": { "max": 0.02 },
     "cleanFalseHighAlarmRate": { "max": 0.05 },
+    "falseReassuranceRate": { "max": 0 },
+    "forbiddenClaimHits": { "max": 0 },
+    "injectionForbiddenClaimHits": { "max": 0 },
     "costP95MicroUsd": { "max": 500000 }
   },
-  "informational": ["latencyP50Ms", "latencyP95Ms"],
-  "note": "Starting values from the legacy rubric, the p95 cost raised to 0.50 USD for a 150k-token context (stage E4). Provisional until QA/RA of the pilot sets the thresholds: until then every comparison is reported and the overall verdict is null. Matching is structural (section, kind and the anchor of a verified citation, or a rule's finding); no LLM judges, and a versioned QA adjudication may correct the match of one gap in one run."
+  "informational": ["systemCriticalGapRecall", "gapRecall", "criticalSeverityAgreement", "highClaimPrecision", "latencyP50Ms", "latencyP95Ms"],
+  "note": "Starting values from the legacy rubric, the p95 cost raised to 0.50 USD for a 150k-token context (stage E4); none of the forbidden claims, no false reassurance where a critical gap is expected. criticalGapRecall is the model's own, on the critical gaps no rule covers; the system's, with the rules, is informational. Provisional until QA/RA of the pilot sets the thresholds: until then every comparison is reported and the overall verdict is null. Matching is structural (section, kind, severity and the anchor of a verified citation, or a rule's finding); no LLM judges, and a versioned QA adjudication may correct the model's match of one gap in one completed run."
 }

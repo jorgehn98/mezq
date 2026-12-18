@@ -23,17 +23,51 @@ export function fakeAi(pool: pg.Pool, options: Partial<AiOptions> = {}, fakeOpti
 /** The platform's monthly limit every database test relies on: 1 000 USD, far above what any spends. */
 export const PLATFORM_TEST_BUDGET = 1_000_000_000;
 
+/** The advisory lock platformBudget takes: a test holding it knows nothing else writes the platform's budget meanwhile. */
+export const PLATFORM_BUDGET_LOCK = 'mezq.tests.ai.platform-budget';
+
 /**
  * Makes sure the platform has at least PLATFORM_TEST_BUDGET. The platform has one budget for every
  * test file running in parallel, so tests only ever raise it to this value, never set their own, and
- * none of them races another's limit.
+ * none of them races another's limit. It writes under PLATFORM_BUDGET_LOCK.
  */
 export async function platformBudget(owner: pg.Pool): Promise<void> {
-  await owner.query(
-    `insert into ai.budgets (organization_id, monthly_limit_micro_usd) values (null, $1)
-     on conflict (scope) do update set monthly_limit_micro_usd = greatest(ai.budgets.monthly_limit_micro_usd, excluded.monthly_limit_micro_usd)`,
-    [PLATFORM_TEST_BUDGET],
-  );
+  const client = await owner.connect();
+  try {
+    await client.query('begin');
+    await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [PLATFORM_BUDGET_LOCK]);
+    await client.query(
+      `insert into ai.budgets (organization_id, monthly_limit_micro_usd) values (null, $1)
+       on conflict (scope) do update set monthly_limit_micro_usd = greatest(ai.budgets.monthly_limit_micro_usd, excluded.monthly_limit_micro_usd)`,
+      [PLATFORM_TEST_BUDGET],
+    );
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Holds PLATFORM_BUDGET_LOCK on a connection of its own until `release()`, so no test raises the
+ * platform's budget meanwhile, and reads that budget's row as it is (its limit and the transaction
+ * that last wrote it): for a test that something leaves the platform's budget alone.
+ */
+export async function holdPlatformBudget(adminUrl: string): Promise<{ read: () => Promise<{ limit: string; xmin: string } | null>; release: () => Promise<void> }> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [PLATFORM_BUDGET_LOCK]);
+  } catch (error) {
+    await client.end();
+    throw error;
+  }
+  return {
+    read: async () => (await client.query<{ limit: string; xmin: string }>("select monthly_limit_micro_usd::text as limit, xmin::text from ai.budgets where scope = 'platform'")).rows[0] ?? null,
+    release: () => client.end(),
+  };
 }
 
 /** Sets an organization's monthly limit straight in the table, as the owner (setMonthlyBudget has its own test). */

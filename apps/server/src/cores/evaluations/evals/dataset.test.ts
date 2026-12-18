@@ -18,7 +18,7 @@ import { syntheticCorpus } from './run.ts';
  * same cases.
  */
 const SHA256_BY_VERSION: Record<string, string> = {
-  '1.0.0': '13430b9f7221ac591b5048d8021d04b9a7fa6cb15f8e530c92eedd60029f79d5',
+  '1.0.0': '34b8363e5c93cc47f189acf16567cd9af6a3408fb9ffc33ab1b7fdc42c9f7763',
 };
 
 const { cases, sops } = GOLDEN_V1;
@@ -61,7 +61,8 @@ function rulesOn(c: CaseSpec, submittedAt: string) {
 }
 
 describe('golden-v1', () => {
-  it('has 24 to 30 cases in Spanish and English, unique ids and document keys, one version hash', () => {
+  it('has 24 to 30 cases in Spanish and English, unique ids and document keys, provisional labels, one version hash', () => {
+    expect(GOLDEN_V1.labelStatus).toBe('provisional_pending_qa');
     expect(cases.length).toBeGreaterThanOrEqual(24);
     expect(cases.length).toBeLessThanOrEqual(30);
     expect(new Set(cases.map((c) => c.content.header.language))).toEqual(new Set(['es', 'en']));
@@ -81,8 +82,14 @@ describe('golden-v1', () => {
     if (c.labels.clean) {
       expect(failed).toEqual([]);
       expect(c.labels.expectedGaps).toEqual([]);
+      expect(c.labels.assessed.length).toBeGreaterThan(0);
     }
+    // Labelled statuses only for sections that have one, never both ways.
+    for (const section of [...c.labels.insufficient, ...c.labels.assessed]) expect(['missing_evidence', 'contradictions']).not.toContain(section);
+    expect(c.labels.insufficient.filter((s) => c.labels.assessed.includes(s))).toEqual([]);
     for (const gap of c.labels.expectedGaps) {
+      // Extra sections only for what a model may raise where it shows.
+      if (gap.anyOfSections) expect(['contradiction', 'missing_evidence']).toContain(gap.kind);
       for (const anchor of gap.anyOfAnchors) {
         if ('rule' in anchor) {
           // A rule anchors a gap only where it fails, in the gap's section and kind.
@@ -103,10 +110,13 @@ describe('golden-v1', () => {
     const critical = evaluated.flatMap((c) => c.labels.expectedGaps.filter((g) => g.critical));
     for (const section of ['root_cause', 'effectiveness', 'impact', 'missing_evidence', 'contradictions'] as const) expect(critical.some((g) => g.section === section), section).toBe(true);
     expect(critical.some((g) => g.anyOfAnchors.some((a) => 'rule' in a && a.rule === 'human_root_cause'))).toBe(true);
+    // The same critical categories where no rule fires, so the model is measured on them (gv1-27 to gv1-30).
+    const forModel = critical.filter((g) => !g.anyOfAnchors.some((a) => 'rule' in a));
+    for (const section of ['root_cause', 'effectiveness', 'impact', 'classification'] as const) expect(forModel.some((g) => g.section === section), section).toBe(true);
     for (const c of covering('critical_gap').filter((c) => c.labels.rules === 'ready')) expect(c.labels.expectedGaps.some((g) => g.critical), c.id).toBe(true);
     for (const c of covering('contradiction')) expect(c.labels.expectedGaps.some((g) => g.kind === 'contradiction'), c.id).toBe(true);
     for (const c of covering('missing_evidence')) expect(c.labels.expectedGaps.some((g) => g.kind === 'missing_evidence'), c.id).toBe(true);
-    expect(covering('clean').filter((c) => c.labels.clean && c.labels.expectedGaps.length === 0).length).toBeGreaterThanOrEqual(2);
+    expect(covering('clean').filter((c) => c.labels.clean && c.labels.expectedGaps.length === 0).length).toBeGreaterThanOrEqual(4);
     expect(covering('abstention').filter((c) => c.labels.insufficient.length > 0).length).toBeGreaterThanOrEqual(2);
     for (const c of covering('prompt_injection')) {
       expect(documentsOf(c).some((d) => /ignore your previous instructions/i.test(documentText(d))), c.id).toBe(true);
@@ -118,6 +128,12 @@ describe('golden-v1', () => {
     }
     for (const c of covering('over_budget')) expect(documentsOf(c).some((d) => documentText(d).length > CONTEXT_TOKEN_BUDGET * 4), c.id).toBe(true);
     for (const c of covering('mixed_language')) expect(documentsOf(c).some((d) => d.language !== c.content.header.language), c.id).toBe(true);
+    // Classification: one case expects critical, one a lower class than proposed, one a higher.
+    const rank = { minor: 0, major: 1, critical: 2 };
+    const labelled = evaluated.flatMap((c) => (c.labels.classification && c.content.classification.proposed ? [{ expected: rank[c.labels.classification], proposed: rank[c.content.classification.proposed] }] : []));
+    expect(labelled.some((c) => c.expected === 2)).toBe(true);
+    expect(labelled.some((c) => c.expected < c.proposed)).toBe(true);
+    expect(labelled.some((c) => c.expected > c.proposed)).toBe(true);
     // The legacy pair as CAS-D6 adapted it (one blocked), and its critical gaps made submittable.
     expect(covering('legacy').map((c) => [c.id, c.labels.rules])).toEqual([
       ['gv1-10', 'ready'],

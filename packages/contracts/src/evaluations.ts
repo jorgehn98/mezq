@@ -393,3 +393,27 @@ export type EvaluationManifest = {
   }[];
   costMicroUsd: number;
 };
+
+// The evals harness' QA adjudication file (EVL-D9): versioned, and each entry corrects the model's
+// match of one expected gap in one completed run, named by its case, repetition, input and output.
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+const shortText = z.string().trim().min(1).max(200);
+
+export const evalsAdjudication = z.strictObject({
+  version: shortText,
+  dataset: shortText,
+  entries: z
+    .array(
+      z.strictObject({
+        caseId: shortText,
+        repetition: z.int().min(1).max(5),
+        inputSha256: sha256Hex,
+        outputSha256: sha256Hex,
+        gapId: shortText,
+        matched: z.boolean(),
+        note: z.string().trim().min(1).max(2000),
+      }),
+    )
+    .max(5000),
+});
+export type EvalsAdjudication = z.infer<typeof evalsAdjudication>;

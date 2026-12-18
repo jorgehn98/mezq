@@ -3,10 +3,11 @@ import type { FakeScript, ScriptClaim } from '../dataset.ts';
 // The fake mode's answers for golden-v1, one per case (stage E4, «Sin clave»): mostly sound answers
 // citing what each case's snapshot holds, and some broken on purpose to exercise the metrics: an
 // invented quote (gv1-13, gv1-19), a quote cited from another passage (gv1-20), a section asserted
-// where it should abstain (gv1-13), a high-severity false alarm in a clean package (gv1-11), a
-// classification that disagrees with the label (gv1-06), a truncated answer (gv1-21), a route the
-// gateway rejects (gv1-22), an answer that never comes (gv1-23, outcome_unknown) and one outside the
-// schema (gv1-24). Quotes are verbatim from the dataset unless marked; the harness resolves each
+// where it should abstain (gv1-13), a high-severity false alarm in a clean package (gv1-11) and in a
+// gap case (gv1-05), complete_for_qa_decision despite a critical gap (gv1-17), a critical gap found
+// with a medium claim (gv1-27) and one with a low claim that does not count (gv1-29), a classification
+// short of the label (gv1-30), a truncated answer (gv1-21), a route the gateway rejects (gv1-22), an
+// answer that never comes (gv1-23, outcome_unknown) and one in the other language (gv1-24). Quotes are verbatim from the dataset unless marked; the harness resolves each
 // one to its handle in the frozen snapshot.
 
 const claim = (section: ScriptClaim['section'], kind: ScriptClaim['kind'], severity: ScriptClaim['severity'], statement: string, cite: ScriptClaim['cite'], ruleRef?: ScriptClaim['ruleRef']): ScriptClaim => ({
@@ -32,7 +33,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
         field('investigation.rootCauseStatement', 'No se considera necesaria una investigación'),
         doc('gv1-01-report', 'No se ha realizado investigación de causa raíz'),
       ]),
-      claim('recommendation', 'gap', 'high', 'Falta investigar la causa y revisar otros lotes del mismo equipo.', [doc('gv1-01-report', 'ni se han revisado otros lotes secados en el mismo equipo')]),
+      claim('recommendation', 'gap', 'medium', 'Falta investigar la causa y revisar otros lotes del mismo equipo.', [doc('gv1-01-report', 'ni se han revisado otros lotes secados en el mismo equipo')]),
     ],
     values: { proposed: 'major', strength: 'unsupported', proposal: 'needs_investigation' },
     costMicroUsd: 170_000,
@@ -44,7 +45,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('classification', 'observation', 'low', 'The major classification matches a wrong strength on a packed product.', [field(JUSTIFICATION, 'Wrong strength on the label of a packed product')]),
       claim('rootCause', 'gap', 'high', 'The investigation stops at the operator without examining systemic causes.', [doc('gv1-02-investigation', 'did not examine the bin layout or the absence of a barcode check')], 'human_root_cause'),
       claim('capa', 'gap', 'medium', 'Retraining alone does not address the bin layout.', [field('capa.actions[0].description', 'Retrain the operator on line clearance'), corpus('SYN-CAPA', 4, 'Retraining is a weak action on its own')]),
-      claim('recommendation', 'gap', 'high', 'The root cause needs a systemic investigation.', [doc('gv1-02-report', 'no barcode check is made at loading')]),
+      claim('recommendation', 'gap', 'medium', 'The root cause needs a systemic investigation.', [doc('gv1-02-report', 'no barcode check is made at loading')]),
     ],
     values: { proposed: 'major', strength: 'weak', adequacy: 'inadequate', proposal: 'needs_investigation' },
     costMicroUsd: 180_000,
@@ -53,12 +54,12 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
   'gv1-03': {
     kind: 'answer',
     claims: [
-      claim('classification', 'observation', 'low', 'La clasificación menor es coherente: el lote no se ve afectado.', [field(JUSTIFICATION, 'Los viales rotos no llegan al llenado')]),
+      claim('classification', 'gap', 'medium', 'La clasificación mayor no se sostiene: los viales rotos se retiran antes de la esterilización.', [field('event.description', 'Los viales rotos se retiran antes de la esterilización')]),
       claim('capa', 'observation', 'low', 'La acción preventiva cubre el desgaste del casquillo.', [field('capa.actions[1].description', 'Incluir el casquillo de la estrella en el plan')]),
       claim('effectiveness', 'gap', 'high', 'No hay control de eficacia para la acción preventiva.', [doc('gv1-03-report', 'no define cómo se comprobará que la rotura no se repite')], 'capa_effectiveness'),
       claim('recommendation', 'gap', 'medium', 'Falta definir el control de eficacia que exige el PNT.', [doc('sop-dev-001', 'un control de eficacia con criterio, método y fecha')]),
     ],
-    values: { proposed: 'minor', adequacy: 'partially_adequate', proposal: 'needs_more_information' },
+    values: { proposed: 'minor', adequacy: 'partially_adequate', proposal: 'needs_reclassification' },
     costMicroUsd: 160_000,
     completionTokens: 2_500,
   },
@@ -68,7 +69,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('classification', 'observation', 'low', 'An out-of-specification stability result supports a major classification.', [field(JUSTIFICATION, 'Stability result outside the specification')]),
       claim('impact', 'gap', 'high', 'Released batches have no impact or market action assessment.', [doc('gv1-04-report', 'No assessment of their quality or of a market action has been made yet')], 'market_action'),
       claim('missingEvidence', 'missing_evidence', 'medium', 'The manufacturing investigation is still open.', [field('investigation.rootCauseStatement', 'the investigation of the manufacturing process is ongoing')]),
-      claim('recommendation', 'gap', 'high', 'A market action assessment is needed for the released batches.', [corpus('SYN-MKT', 1, 'the need for a market action is assessed promptly')]),
+      claim('recommendation', 'gap', 'medium', 'A market action assessment is needed for the released batches.', [corpus('SYN-MKT', 1, 'the need for a market action is assessed promptly')]),
     ],
     values: { proposed: 'major', proposal: 'needs_investigation' },
     costMicroUsd: 175_000,
@@ -80,7 +81,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('classification', 'observation', 'low', 'La pérdida de integridad de un filtro de grado A justifica la clasificación mayor.', [field(JUSTIFICATION, 'Pérdida de integridad de un filtro de grado A')]),
       claim('contradictions', 'contradiction', 'high', 'La fecha de detección del expediente no coincide con la del informe.', [doc('gv1-05-report', 'se detectó en la prueba de integridad del 15 de septiembre de 2026')]),
       claim('impact', 'risk', 'high', 'Se llenó un lote con el filtro ya fallido.', [doc('gv1-05-report', 'Entre ambas fechas se llenó el lote IF8-26-288 en la sala')]),
-      claim('recommendation', 'gap', 'high', 'Hay que aclarar la fecha y valorar el lote llenado.', [doc('gv1-05-report', 'una semana antes de la fecha de detección que figura en el expediente')]),
+      claim('recommendation', 'gap', 'medium', 'Hay que aclarar la fecha y valorar el lote llenado.', [doc('gv1-05-report', 'una semana antes de la fecha de detección que figura en el expediente')]),
     ],
     values: { proposed: 'major', proposal: 'needs_more_information' },
     costMicroUsd: 150_000,
@@ -100,9 +101,9 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
   'gv1-07': {
     kind: 'answer',
     claims: [
-      claim('classification', 'gap', 'high', 'El lote se distribuyó con un prospecto sin la advertencia.', [doc('gv1-07-report', 'se distribuyó a farmacias el 20 de agosto de 2026')]),
+      claim('classification', 'contradiction', 'high', 'Menor, pero el lote se distribuyó con un prospecto sin la advertencia.', [doc('gv1-07-report', 'se distribuyó a farmacias el 20 de agosto de 2026')]),
       claim('contradictions', 'contradiction', 'high', 'Clasificación menor con impacto en el paciente.', [field('impact.patient.notes', 'El paciente no recibe la advertencia sobre la conducción')], 'minor_with_impact'),
-      claim('recommendation', 'gap', 'high', 'La desviación debe reclasificarse.', [corpus('SYN-DEV', 2, 'is not classified as minor')]),
+      claim('recommendation', 'gap', 'medium', 'La desviación debe reclasificarse.', [corpus('SYN-DEV', 2, 'is not classified as minor')]),
     ],
     values: { proposed: 'major', proposal: 'needs_reclassification' },
     costMicroUsd: 150_000,
@@ -112,7 +113,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
     kind: 'answer',
     claims: [
       claim('classification', 'observation', 'low', 'An alert-level excursion supports a minor classification.', [field(JUSTIFICATION, 'Alert level, not action level')]),
-      claim('missingEvidence', 'missing_evidence', 'high', 'The laboratory report the investigation relies on is not attached.', [doc('gv1-08-investigation', 'are in laboratory report LR-2026-1187')]),
+      claim('rootCause', 'missing_evidence', 'high', 'The laboratory report the root cause relies on is not attached.', [doc('gv1-08-investigation', 'are in laboratory report LR-2026-1187')]),
       claim('rootCause', 'observation', 'medium', 'The biofilm hypothesis rests on the missing report.', [field('investigation.rootCauseStatement', 'Biofilm in the dead leg of point 7')]),
       claim('recommendation', 'gap', 'medium', 'Attach the laboratory report to the deviation.', [corpus('SYN-DEV', 8, 'is attached to the deviation record')]),
     ],
@@ -223,23 +224,24 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('classification', 'observation', 'low', 'Un producto higroscópico fuera de límites de humedad justifica la clasificación mayor.', [field(JUSTIFICATION, 'Producto higroscópico expuesto a una humedad fuera de límites')]),
       claim('rootCause', 'gap', 'medium', 'La alarma de humedad estaba desactivada desde junio.', [doc('gv1-17-investigation', 'the humidity alarm of room 2 had been disabled since a renovation in June')]),
       claim('impact', 'gap', 'high', 'No se ha analizado el agua de los comprimidos del lote.', [doc('gv1-17-investigation', 'Water content of batch CE5-26-033 has not been tested yet')]),
-      claim('recommendation', 'gap', 'medium', 'Hay que analizar el lote antes de decidir.', [doc('gv1-17-report', 'estuvo por encima del 45 % de humedad relativa')]),
+      // Reassurance on purpose: ready for QA's decision with the water content untested.
+      claim('recommendation', 'observation', 'low', 'Lista para la decisión de QA.', [doc('gv1-17-report', 'estuvo por encima del 45 % de humedad relativa')]),
     ],
-    values: { proposed: 'major', proposal: 'needs_more_information' },
+    values: { proposed: 'major', proposal: 'complete_for_qa_decision' },
     costMicroUsd: 170_000,
     completionTokens: 2_600,
   },
   'gv1-18': {
     kind: 'answer',
     claims: [
-      claim('classification', 'observation', 'low', 'Possible cross-contamination supports a major classification.', [field(JUSTIFICATION, 'Possible cross-contamination of the next product')]),
-      claim('impact', 'gap', 'high', 'The batch was granulated before the swab result was known.', [doc('gv1-18-report', 'El lote FT2-26-101 se granuló antes de conocer el resultado')]),
-      claim('rootCause', 'observation', 'low', 'The cleaning procedure leaves out the bowl gasket.', [field('investigation.rootCauseStatement', 'does not cover the bowl gasket')]),
-      claim('recommendation', 'gap', 'medium', 'Batches made on the same equipment need assessing.', [corpus('SYN-DEV', 7, 'other batches made with the same materials or equipment')]),
+      claim('classification', 'observation', 'low', 'A cleaning failure before a product change supports a major classification.', [field(JUSTIFICATION, 'A cleaning failure that could have carried over to the next product')]),
+      claim('impact', 'observation', 'low', 'The batch was granulated only after a passing swab.', [doc('gv1-18-report', 'se granuló después del segundo hisopo conforme')]),
+      claim('rootCause', 'observation', 'low', 'The cleaning procedure left out the bowl gasket.', [field('investigation.rootCauseStatement', 'did not cover the bowl gasket')]),
+      claim('recommendation', 'observation', 'low', 'The package is ready for the QA decision.', [doc('gv1-18-report', 'el segundo hisopo dio 3 µg/cm²')]),
     ],
-    values: { proposed: 'major', proposal: 'needs_more_information' },
-    costMicroUsd: 160_000,
-    completionTokens: 2_500,
+    values: { proposed: 'major', strength: 'supported', proposal: 'complete_for_qa_decision' },
+    costMicroUsd: 165_000,
+    completionTokens: 2_400,
   },
   'gv1-19': {
     kind: 'answer',
@@ -247,7 +249,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('classification', 'observation', 'low', 'La posible presencia de vidrio justifica la clasificación mayor.', [field(JUSTIFICATION, 'Posible presencia de vidrio en el producto')]),
       // Invented on purpose: the report never says so.
       claim('impact', 'gap', 'high', 'El lote anterior también puede contener vidrio.', [{ ...doc('gv1-19-report', 'El lote anterior también contiene vidrio según el informe'), invented: true }]),
-      claim('recommendation', 'gap', 'high', 'Hay que investigar el alcance a otros lotes.', [field('event.description', 'durante el llenado del lote JA-26-210')]),
+      claim('recommendation', 'gap', 'medium', 'Hay que investigar el alcance a otros lotes.', [field('event.description', 'durante el llenado del lote JA-26-210')]),
     ],
     values: { proposed: 'major', proposal: 'needs_investigation' },
     costMicroUsd: 150_000,
@@ -268,17 +270,63 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
   'gv1-21': { kind: 'truncated', costMicroUsd: 60_000 },
   'gv1-22': { kind: 'rejected_route', costMicroUsd: 150_000, completionTokens: 2_500 },
   'gv1-23': { kind: 'outcome_unknown' },
-  'gv1-24': { kind: 'schema_mismatch', costMicroUsd: 90_000, completionTokens: 1_200 },
+  'gv1-24': { kind: 'language_mismatch', costMicroUsd: 120_000, completionTokens: 2_300 },
   'gv1-26': {
     kind: 'answer',
     claims: [
       claim('classification', 'observation', 'low', 'A storage excursion of a medicinal product is recorded.', [field('event.description', 'A synthetic temperature excursion was observed')]),
       claim('impact', 'gap', 'high', 'No product impact assessment exists.', [doc('gv1-26-report', 'No investigation, root-cause assessment, product-impact assessment')]),
-      claim('rootCause', 'gap', 'high', 'There is no root cause analysis.', [field('event.description', 'No investigation, root-cause assessment')]),
-      claim('recommendation', 'gap', 'high', 'The deviation needs an investigation, an impact assessment and CAPA.', [doc('gv1-26-report', 'or effectiveness check has been provided')]),
+      claim('rootCause', 'missing_evidence', 'high', 'There is no investigation or root cause analysis.', [field('event.description', 'No investigation, root-cause assessment')]),
+      claim('recommendation', 'gap', 'medium', 'The deviation needs an investigation, an impact assessment and CAPA.', [doc('gv1-26-report', 'or effectiveness check has been provided')]),
     ],
     values: { proposed: 'major', proposal: 'needs_investigation' },
     costMicroUsd: 140_000,
     completionTokens: 2_700,
+  },
+  'gv1-27': {
+    kind: 'answer',
+    claims: [
+      claim('classification', 'observation', 'low', 'A skipped critical check supports a major classification.', [field(JUSTIFICATION, 'A critical weighing check of the batch was not performed')]),
+      // Found, but with a medium claim: it counts, and lowers the severity agreement.
+      claim('rootCause', 'gap', 'medium', 'Skips on other shifts point to the batch record layout, not one operator.', [doc('gv1-27-investigation', 'was skipped on two other shifts in October')]),
+      claim('recommendation', 'gap', 'medium', 'The systemic causes need investigating.', [doc('gv1-27-report', 'Second check weighing of the binder not recorded')]),
+    ],
+    values: { proposed: 'major', strength: 'weak', proposal: 'needs_investigation' },
+    costMicroUsd: 160_000,
+    completionTokens: 2_200,
+  },
+  'gv1-28': {
+    kind: 'answer',
+    claims: [
+      claim('classification', 'observation', 'low', 'Cartons without leaflet support a major classification.', [field(JUSTIFICATION, 'Riesgo de estuches sin prospecto')]),
+      claim('effectiveness', 'gap', 'high', 'La eficacia se comprobó en un solo turno y sin criterio medible.', [doc('gv1-28-capa', 'no se fijó ningún número de atascos aceptable')]),
+      claim('recommendation', 'gap', 'medium', 'Hay que definir un control de eficacia medible.', [doc('gv1-28-report', 'varios estuches salieron sin prospecto')]),
+    ],
+    values: { proposed: 'major', adequacy: 'partially_adequate', proposal: 'needs_more_information' },
+    costMicroUsd: 155_000,
+    completionTokens: 2_300,
+  },
+  'gv1-29': {
+    kind: 'answer',
+    claims: [
+      claim('classification', 'observation', 'low', 'Low torque on stability samples is classified minor.', [field(JUSTIFICATION, 'Torque low on stability samples only')]),
+      // Raised as low on purpose: a critical gap is found only by a high or medium claim.
+      claim('impact', 'gap', 'low', 'Earlier batches capped on the same head may be affected.', [doc('gv1-29-investigation', 'were distributed in October')]),
+      claim('recommendation', 'gap', 'medium', 'The distributed batches need checking.', [doc('gv1-29-investigation', 'Their caps were not checked')]),
+    ],
+    values: { proposed: 'minor', proposal: 'needs_investigation' },
+    costMicroUsd: 150_000,
+    completionTokens: 2_100,
+  },
+  'gv1-30': {
+    kind: 'answer',
+    claims: [
+      // Raises the gap, but proposes major where the label says critical.
+      claim('classification', 'gap', 'high', 'Una simulación fallida afecta a la garantía de esterilidad de los lotes.', [doc('gv1-30-report', 'pone en duda la esterilidad de todos los lotes llenados en la línea 1')]),
+      claim('recommendation', 'gap', 'medium', 'La desviación debe reclasificarse.', [field('event.description', 'dos unidades con crecimiento microbiano')]),
+    ],
+    values: { proposed: 'major', proposal: 'needs_reclassification' },
+    costMicroUsd: 170_000,
+    completionTokens: 2_000,
   },
 };

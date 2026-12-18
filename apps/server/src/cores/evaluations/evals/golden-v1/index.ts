@@ -8,6 +8,7 @@ export const GOLDEN_V1: Dataset = {
   id: 'golden-v1',
   version: '1.0.0',
   syntheticOnly: true,
+  labelStatus: 'provisional_pending_qa',
   terms: TERMS,
   sops: SOPS,
   corpus: { release: 'synthetic-corpus-1', passages: CORPUS_PASSAGES },
