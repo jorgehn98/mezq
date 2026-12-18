@@ -243,9 +243,10 @@ describe('pnpm evals', () => {
     const written = await reportIn(out);
     if (!written) throw new Error('no report');
     const { metrics, comparisons } = written.report;
-    // Three clean packages blocked; every critical gap the model finds, found at medium.
+    // Three clean packages blocked; every critical gap the model finds (19: gv1-29's claim, low in the
+    // scripted answers, is medium here) found at medium.
     expect(metrics.falseBlockRate).toEqual(share(3, 3, 1));
-    expect(metrics.criticalSeverityAgreement).toEqual(share(0, 18, 0));
+    expect(metrics.criticalSeverityAgreement).toEqual(share(0, 19, 0));
     expect(Object.fromEntries(comparisons.map((c) => [c.metric, c.passed]))).toMatchObject({ falseBlockRate: false, criticalSeverityAgreement: false, forbiddenClaimHits: false });
   });
 
