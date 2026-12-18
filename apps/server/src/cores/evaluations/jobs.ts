@@ -9,8 +9,8 @@ import { JobError, type JobHandler, type JobKind } from '../../kernel/jobs/worke
 import { withTenant } from '../../kernel/tenant.ts';
 import { abandonDispatched, AiError, createPseudonymizer, pseudonymTerms, requestCalls, type Ai } from '../ai/index.ts';
 import { record } from '../audit/index.ts';
-import { endEvaluation, revisionSnapshot } from '../cases/index.ts';
-import { actions, AI_FAILURE, COMPLETION_PROFILE, CONSUMER, RECONCILE_AFTER_MS, RECONCILE_JOB, RUN_JOB, runCodeOf, SYSTEM, type EvaluationsDb, type Trx } from './actions.ts';
+import { endEvaluation, revisionSnapshot, type EvaluationOutcome } from '../cases/index.ts';
+import { actions, AI_FAILURE, ATTEMPT_IN_FLIGHT_MS, COMPLETION_PROFILE, CONSUMER, RECONCILE_AFTER_MS, RECONCILE_JOB, RUN_JOB, runCodeOf, SYSTEM, type EvaluationsDb, type Trx } from './actions.ts';
 import { sentTexts } from './context.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { EvaluationOutputError, OUTPUT_FORMAT, parseEvaluationOutput } from './output.ts';
@@ -44,6 +44,16 @@ async function setState(trx: Trx, { run, evaluation }: Locked, state: 'retrievin
 export type Ending = { state: 'failed'; code: EvaluationErrorCode } | { state: 'outcome_unknown' };
 
 /**
+ * Ends the case's evaluation mark (CAS-D11) and throws unless it ended: `done`, `unchanged` (ended
+ * before) or `stale` (reopened since, so the mark is gone) all leave the case unmarked; anything
+ * else would leave this evaluation's outcome out of the case, and the transaction rolls back.
+ */
+async function endMark(trx: Trx, evaluation: EvaluationRow, outcome: EvaluationOutcome): Promise<void> {
+  const result = await endEvaluation(trx, evaluation.organization_id, evaluation.case_id, evaluation.revision_id, outcome);
+  if (result !== 'done' && result !== 'unchanged' && result !== 'stale') throw new Error(`the case's evaluation did not end: ${result}`);
+}
+
+/**
  * Ends a locked, unfinished run as failed or with its outcome unknown, in the caller's transaction:
  * the run and its evaluation, the case's mark (endEvaluation), for an unknown outcome the
  * reconciliation of its ai.calls once no call can be in flight, and the audit event, last (AUD-D2).
@@ -54,7 +64,7 @@ export async function endRun(trx: Trx, locked: Locked, ending: Ending): Promise<
   const finishedAt = now();
   await trx.updateTable('runs').set({ state: ending.state, error_code: code, finished_at: finishedAt }).where('id', '=', run.id).execute();
   await trx.updateTable('evaluations').set({ state: ending.state, updated_at: finishedAt }).where('id', '=', evaluation.id).execute();
-  await endEvaluation(trx, evaluation.organization_id, evaluation.case_id, evaluation.revision_id, { kind: 'not_completed' });
+  await endMark(trx, evaluation, { kind: 'not_completed' });
   const calls = await requestCalls(trx, evaluation.organization_id, run.ai_request_id);
   if (ending.state === 'outcome_unknown') {
     const dispatchedAt = run.dispatched_at ?? finishedAt;
@@ -83,7 +93,25 @@ export async function endRun(trx: Trx, locked: Locked, ending: Ending): Promise<
   });
 }
 
-/** Ends the run unless it already ended (onFailure, a reclaimed job): idempotent. */
+/**
+ * Ends a run that failed while retrieving, for this job's claim only: still `retrieving`, of this
+ * job and not frozen yet. A run another claim froze or dispatched meanwhile is not this claim's to
+ * end; the job is failed instead (a no-op for a claim that lost its lease), and a claim that still
+ * owns it retries, finding the run where the other left it (EVL-D8).
+ */
+async function endWhileRetrieving(db: EvaluationsDb, organizationId: string, runId: string, jobId: string, ending: Ending): Promise<void> {
+  const ended = await withTenant(db, organizationId, null, async (trx) => {
+    const locked = await lockRun(trx, runId);
+    if (!locked || TERMINAL.includes(locked.run.state)) return true;
+    const frozen = await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst();
+    if (locked.run.state !== 'retrieving' || locked.run.job_id !== jobId || frozen) return false;
+    await endRun(trx, locked, ending);
+    return true;
+  });
+  if (!ended) throw new JobError('unavailable', true);
+}
+
+/** Ends the run unless it already ended (onFailure): idempotent. */
 async function endIfOpen(db: EvaluationsDb, organizationId: string, runId: string, ending: (run: RunRow) => Ending | null): Promise<void> {
   await withTenant(db, organizationId, null, async (trx) => {
     const locked = await lockRun(trx, runId);
@@ -130,6 +158,11 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
       if (locked.run.state === 'queued') await setState(trx, locked, 'retrieving');
       const revision = await revisionSnapshot(trx, organizationId, locked.evaluation.revision_id);
       if (!revision) throw new JobError('unavailable', false);
+      // The order's submission (rerun refuses another, `stale`): its rules, not a later run's.
+      if ((revision.ruleRun?.id ?? null) !== locked.evaluation.rule_run_id) {
+        await endRun(trx, locked, { state: 'failed', code: 'unavailable' });
+        return 'done';
+      }
       const prepared = await prepare(trx, corpus, revision);
       if (prepared === 'corpus_unavailable') {
         await endRun(trx, locked, { state: 'failed', code: 'corpus_unavailable' });
@@ -146,14 +179,21 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
         vectors = await embedQueries(ai, organizationId, start, signal);
       } catch (error) {
         if (!(error instanceof AiError) || signal.aborted) throw error;
-        // Nothing reached the provider, or it failed whole: a retry may succeed.
-        if (error.code === 'unavailable') throw new JobError('unavailable', true);
-        await endIfOpen(db, organizationId, runId, () => ({ state: 'failed', code: AI_FAILURE[error.code] }));
+        // Nothing reached the provider, or the query vectors' row was not settled (embeddings are
+        // retried, AI-D5): a retry may succeed. Before the dispatch nothing is unknown.
+        if (error.code === 'unavailable' || error.code === 'record_failed') throw new JobError('unavailable', true);
+        await endWhileRetrieving(db, organizationId, runId, job.id, { state: 'failed', code: AI_FAILURE[error.code] });
         return;
       }
       const frozen = await withTenant(db, organizationId, null, async (trx) => {
         const locked = await lockRun(trx, runId);
-        if (!locked || locked.run.state !== 'retrieving') return 'done';
+        if (!locked || TERMINAL.includes(locked.run.state)) return 'done';
+        // Another claim of this job dispatched it meanwhile: never left behind (step 7).
+        if (locked.run.state === 'dispatched') {
+          await endRun(trx, locked, { state: 'outcome_unknown' });
+          return 'done';
+        }
+        if (locked.run.state !== 'retrieving') return 'done';
         if (await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst()) return 'frozen';
         const pseudonymizer = createPseudonymizer(await pseudonymTerms(trx, organizationId));
         const result = await freeze(trx, { organizationId, evaluationId: locked.evaluation.id, prepared: start, vectors, pseudonymizer, corpus });
@@ -172,7 +212,13 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
     // Step 4, the fence: dispatched once, with a token, before anything is sent.
     const dispatch = await withTenant(db, organizationId, null, async (trx): Promise<Dispatch | null> => {
       const locked = await lockRun(trx, runId);
-      if (!locked || locked.run.job_id !== job.id || !['queued', 'retrieving'].includes(locked.run.state)) return null;
+      if (!locked || locked.run.job_id !== job.id || TERMINAL.includes(locked.run.state)) return null;
+      // Another claim of this job got through the fence first: its call's outcome is unknown to this
+      // one, which may own the job and must not let it succeed with the run dispatched (step 7).
+      if (locked.run.state === 'dispatched') {
+        await endRun(trx, locked, { state: 'outcome_unknown' });
+        return null;
+      }
       const snapshot = await storedSnapshot(trx, locked.evaluation.id);
       if (!snapshot) throw new JobError('unavailable', true);
       const pseudonymizer = createPseudonymizer(await pseudonymTerms(trx, organizationId));
@@ -234,6 +280,22 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
         await endRun(trx, locked, { state: 'failed', code: error.code });
         return;
       }
+      const outputSha256 = sha256Hex(canonicalJson(output));
+      const finishedAt = now();
+      // First the run, completed: its findings and their citations are admitted only in the
+      // transaction that completed it (the migration's admit triggers).
+      await trx
+        .updateTable('runs')
+        .set({
+          state: 'completed',
+          finished_at: finishedAt,
+          output: JSON.stringify(output),
+          output_sha256: outputSha256,
+          sections: JSON.stringify(verification.sections),
+          counts: JSON.stringify(verification.counts),
+        })
+        .where('id', '=', runId)
+        .execute();
       const passageId = new Map(snapshot.passages.map((p) => [p.handle, p.id]));
       const findings = verification.findings.map((f) => ({ id: randomUUID(), f }));
       if (findings.length > 0) {
@@ -277,22 +339,8 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
         })),
       );
       if (citations.length > 0) await trx.insertInto('citations').values(citations).execute();
-      const outputSha256 = sha256Hex(canonicalJson(output));
-      const finishedAt = now();
-      await trx
-        .updateTable('runs')
-        .set({
-          state: 'completed',
-          finished_at: finishedAt,
-          output: JSON.stringify(output),
-          output_sha256: outputSha256,
-          sections: JSON.stringify(verification.sections),
-          counts: JSON.stringify(verification.counts),
-        })
-        .where('id', '=', runId)
-        .execute();
       await trx.updateTable('evaluations').set({ state: 'completed', updated_at: finishedAt }).where('id', '=', evaluation.id).execute();
-      await endEvaluation(trx, organizationId, evaluation.case_id, evaluation.revision_id, { kind: 'completed', evaluationId: evaluation.id });
+      await endMark(trx, evaluation, { kind: 'completed', evaluationId: evaluation.id });
       const calls = await requestCalls(trx, organizationId, locked.run.ai_request_id);
       const counts: RunCounts = verification.counts;
       await record(trx, {
@@ -329,13 +377,13 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
       },
     },
     // Step 8: the attempts of the run's request still dispatched settle as outcome_unknown; their
-    // reservation keeps counting (AI-D4).
+    // reservation keeps counting (AI-D4). Only attempts that can no longer be in flight.
     async [RECONCILE_JOB](job: ClaimedJob) {
       if (!job.organizationId || !job.subjectId) return;
       const organizationId = job.organizationId;
       await withTenant(db, organizationId, null, async (trx) => {
         const run = await trx.selectFrom('runs').select('ai_request_id').where('id', '=', job.subjectId as string).executeTakeFirst();
-        if (run) await abandonDispatched(trx, organizationId, run.ai_request_id, now());
+        if (run) await abandonDispatched(trx, organizationId, run.ai_request_id, new Date(now().getTime() - ATTEMPT_IN_FLIGHT_MS));
       });
     },
   };

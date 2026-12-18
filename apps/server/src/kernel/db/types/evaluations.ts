@@ -9,6 +9,8 @@ export type Generated<T> = T extends ColumnType<infer S, infer I, infer U>
   ? ColumnType<S, I | undefined, U>
   : ColumnType<T, T | undefined, T>;
 
+export type Int8 = ColumnType<string, bigint | number | string, bigint | number | string>;
+
 export type Json = JsonValue;
 
 export type JsonArray = JsonValue[];
@@ -106,6 +108,7 @@ export interface Passages {
 
 export interface Runs {
   ai_request_id: string;
+  closed_txid: Int8 | null;
   counts: Json | null;
   created_at: Generated<Timestamp>;
   dispatch_token: string | null;
@@ -139,11 +142,12 @@ export interface Snapshots {
   corpus_manifest_sha256: string;
   corpus_release_id: string;
   corpus_release_number: number;
+  created_txid: Generated<Int8>;
   embedding_call_ids: string[];
   evaluation_id: string;
   facts_sent: string;
   failed_rules: Json;
-  frozen_at: Generated<Timestamp>;
+  frozen_at: Timestamp;
   id: string;
   input_sha256: string;
   language: string;

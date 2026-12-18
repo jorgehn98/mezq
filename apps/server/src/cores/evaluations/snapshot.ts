@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Locale } from '@mezq/contracts';
 import type { CaseDocumentRole, RuleResult } from '@mezq/contracts/cases';
 import type { PassageKind } from '@mezq/contracts/evaluations';
+import { now } from '../../kernel/clock.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { PROFILES, type Ai, type EmbeddingProfileId, type TermPseudonymizer } from '../ai/index.ts';
 import type { RevisionSnapshot } from '../cases/index.ts';
@@ -103,25 +104,36 @@ export async function freeze(
   const sops = await currentSops(trx, organizationId);
   const sopIds = sops.map((s) => s.versionId).filter((id) => !linkedIds.includes(id));
 
-  const documentHits: QueryHits<SearchHit>[] = [];
+  const failedRules = (revision.ruleRun?.results ?? []).filter((r) => r.outcome === 'failed');
   const sopHits: QueryHits<SearchHit>[] = [];
   const corpusHits: QueryHits<CorpusHit>[] = [];
+  const vectorOf = (i: number) => ({ profile: EMBEDDING_PROFILE, values: vectors.library[i] as number[] });
   for (const [i, query] of queries.entries()) {
-    const vector = { profile: EMBEDDING_PROFILE, values: vectors.library[i] as number[] };
-    if (linkedIds.length > 0) documentHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector, sourceIds: linkedIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
-    if (sopIds.length > 0) sopHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector, sourceIds: sopIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
+    if (sopIds.length > 0) sopHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector: vectorOf(i), sourceIds: sopIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
     const found = await input.corpus.searchActiveRelease(trx, { query: query.text, vector: vectors.corpus[i], limit: CONTEXT_LIMITS.hitsPerQuery, states: ['current'] });
     // Another release activated since prepare: its vectors may be of another profile.
     if (!found || found.release.id !== release.id) return { ok: false, code: 'corpus_unavailable' };
     corpusHits.push({ queryId: query.id, hits: found.hits });
   }
 
-  const failedRules = (revision.ruleRun?.results ?? []).filter((r) => r.outcome === 'failed');
-  const built = buildContext({ content: revision.content, ruleResults: failedRules, documents, documentHits, sopHits, corpusHits, pseudonymizer });
+  // Which linked documents do not go whole does not depend on what search finds within them: a first
+  // build without those hits tells, and search looks within those documents only, so a document that
+  // went whole never takes their hits' places (EVL-D8).
+  const whole = buildContext({ content: revision.content, ruleResults: failedRules, documents, documentHits: [], sopHits, corpusHits, pseudonymizer });
+  if (!whole.ok) return whole;
+  const notWhole = whole.context.omittedDocuments;
+  const documentHits: QueryHits<SearchHit>[] = [];
+  if (notWhole.length > 0) {
+    for (const [i, query] of queries.entries()) {
+      documentHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector: vectorOf(i), sourceIds: notWhole, limit: CONTEXT_LIMITS.hitsPerQuery }) });
+    }
+  }
+  const built = notWhole.length > 0 ? buildContext({ content: revision.content, ruleResults: failedRules, documents, documentHits, sopHits, corpusHits, pseudonymizer }) : whole;
   if (!built.ok) return built;
   const context = built.context;
 
   const snapshotId = randomUUID();
+  const frozenAt = now();
   const passages = context.passages.map((p) => ({ id: randomUUID(), passage: p, sha256: passageHash(p) }));
   const pseudonymization = { enabled: pseudonymizer.enabled, termCount: pseudonymizer.termCount, termsSha256: pseudonymizer.termsSha256, schemeVersion: pseudonymizer.schemeVersion };
   const sources = {
@@ -150,6 +162,9 @@ export async function freeze(
       partialDocuments: context.partialDocuments,
       omittedDocuments: context.omittedDocuments,
       inputSha256,
+      tokens: context.tokens,
+      requestBytes: context.requestBytes,
+      frozenAt: frozenAt.toISOString(),
       passages: passages.map((p) => ({ handle: p.passage.handle, sha256: p.sha256 })),
     }),
   );
@@ -160,6 +175,7 @@ export async function freeze(
       id: snapshotId,
       organization_id: organizationId,
       evaluation_id: evaluationId,
+      frozen_at: frozenAt,
       failed_rules: JSON.stringify(context.failedRules),
       corpus_release_id: release.id,
       corpus_release_number: release.number,

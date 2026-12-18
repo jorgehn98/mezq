@@ -690,7 +690,7 @@
           "evaluations.runs": ["select", "insert"],
           "evaluations.runs.state": ["update"],
           "evaluations.runs.dispatch_token": ["update"],
-            "evaluations.runs.input_sha256": ["update"],
+          "evaluations.runs.input_sha256": ["update"],
           "evaluations.runs.dispatched_at": ["update"],
           "evaluations.runs.finished_at": ["update"],
           "evaluations.runs.error_code": ["update"],

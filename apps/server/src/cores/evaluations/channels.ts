@@ -26,7 +26,7 @@ import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { DB as EvaluationsDB, Evaluations, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
 import { identityPseudonymizer, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
 import { userProfiles } from '../identity/index.ts';
-import { COMPLETION_PROFILE } from './actions.ts';
+import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
 import { verifyCitation, type CitationCheck } from './verify.ts';
@@ -35,8 +35,6 @@ import { verifyCitation, type CitationCheck } from './verify.ts';
 // scope: for the web (T23) and, as channels, for E5. Every query also names the organization.
 
 const view = <DB>(trx: Transaction<DB>) => (trx as unknown as Kysely<EvaluationsDB>).withoutPlugins().withSchema('evaluations');
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The most one evaluation reserves against the month: the hard ceiling of the body and its two messages (stage E4). */
 export const MAX_RESERVATION_MICRO_USD = maxReservationMicroUsd(COMPLETION_PROFILE, MAX_REQUEST_BYTES, 2);

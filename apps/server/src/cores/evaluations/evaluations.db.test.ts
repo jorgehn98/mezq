@@ -11,11 +11,11 @@ import { startJobWorker, type JobHandler, type JobKind } from '../../kernel/jobs
 import { createObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
-import { claimJob, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
+import { claimJob, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { setPseudonymTerms } from '../ai/index.ts';
-import { budget, callsOf, fakeAi, platformBudget } from '../ai/testing/db.ts';
+import { ageDispatched, budget, callsOf, fakeAi, platformBudget } from '../ai/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
@@ -24,8 +24,11 @@ import { createDocuments, SCAN_JOB } from '../documents/index.ts';
 import { addVersion } from '../documents/testing.ts';
 import { addAccount } from '../identity/testing.ts';
 import { extractTxt } from '../knowledge/extract/txt.ts';
-import { chunksOf, DIMENSIONS, ingest, storeEmbeddings } from '../knowledge/index.ts';
+import { chunksOf, DIMENSIONS, ingest, search, storeEmbeddings } from '../knowledge/index.ts';
+import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { addMember, addOrganization } from '../organizations/testing.ts';
+import { ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS } from './actions.ts';
+import { queriesFor } from './queries.ts';
 import { createEvaluations, evaluationForReview, evaluationManifest, listEvaluations, RECONCILE_JOB, RUN_JOB, verifyQuote, type CorpusReader, type Evaluations } from './index.ts';
 
 // The evaluations core on the local stack as mezq_app (stage E4, SC-11, SC-12; EVL-D1, EVL-D8):
@@ -61,19 +64,22 @@ const REPORT = [
 const SOP = 'PNT de acondicionamiento.\n\nEn cada cambio de formato se limpia el cabezal de impresión de la etiquetadora antes de arrancar el lote.';
 const CORPUS_TEXT = 'An appropriate level of root cause analysis is applied during the investigation of deviations and corrective actions follow.';
 
+/** Every query's vector on the fake points this way ((n + 1)(i + 1) / 10⁶): a chunk stored with it is nearest to all of them. */
+const QUERY_DIRECTION = Array.from({ length: DIMENSIONS }, (_, i) => (i + 1) / 1e6);
+const AXIS = Array.from({ length: DIMENSIONS }, (_, i) => (i === 0 ? 1 : 0));
+
 /** Stores a version's text in knowledge, as extraction would, with a vector for each chunk so every search finds them. */
-async function indexText(organizationId: string, versionId: string, text: string): Promise<void> {
+async function indexText(organizationId: string, versionId: string, text: string, values: number[] = AXIS): Promise<void> {
   await withTenant(db, organizationId, null, async (trx) => {
     const source = { kind: 'document_version', id: versionId };
     await ingest(trx, { scope: { organizationId }, source, title: 'texto.txt', extraction: extractTxt(Buffer.from(text, 'utf8'), 'document') });
     const chunks = await chunksOf(trx, { organizationId }, source);
-    const values = Array.from({ length: DIMENSIONS }, (_, i) => (i === 0 ? 1 : 0));
     await storeEmbeddings(trx, { scope: { organizationId }, profile: PROFILE, vectors: chunks.map((c) => ({ chunkId: c.chunkId, values })) });
   });
 }
 
 /** An organization with a reviewer and an administrator, 10 USD of budget, a deviation report and a current SOP, and a case submitted with them. */
-async function world(options: { content?: CaseContentV1; extraDocuments?: { role: 'evidence'; evidenceKind: 'other'; versionId: string }[]; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
+async function world(options: { content?: CaseContentV1; report?: { text: string; vector: number[] }; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
   const org = await addOrganization();
   const reviewer = randomUUID();
   const admin = randomUUID();
@@ -83,7 +89,7 @@ async function world(options: { content?: CaseContentV1; extraDocuments?: { role
   await addMember(org, admin, ['org_admin']);
   await budget(owner, org, 10_000_000);
   const report = await addVersion(org, { state: 'indexed', name: 'informe.txt' });
-  await indexText(org, report.versionId, REPORT);
+  await indexText(org, report.versionId, options.report?.text ?? REPORT, options.report?.vector);
   const sop = await addVersion(org, { state: 'indexed', kind: 'sop', name: 'PNT-ACO-002.txt' });
   await indexText(org, sop.versionId, SOP);
   const extra = (await options.prepare?.(org)) ?? [];
@@ -205,6 +211,56 @@ async function claimFor(organizationId: string, leaseMs: number): Promise<Claime
     if (!job) await sleep(20);
   }
   throw new Error('no run job of this organization');
+}
+
+/** Waits until `n` backends wait behind the backend `pid` (a row lock a test holds), directly or behind another waiter. */
+async function blockedBy(pid: number, n: number): Promise<void> {
+  await until(async () => {
+    const { rows } = await owner.query<{ n: number }>(
+      `with recursive waiting(pid) as (
+         select a.pid from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid))
+         union
+         select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+       ) select count(*)::int as n from waiting`,
+      [pid],
+    );
+    return (rows[0]?.n ?? 0) >= n;
+  }, `${n} waiting behind ${pid}`);
+}
+
+/** Holds a run's row locked from another connection until `end()`. */
+async function holdRun(runId: string) {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
+  await client.query('begin');
+  await client.query('select id from evaluations.runs where id = $1 for update', [runId]);
+  return {
+    pid,
+    async end() {
+      await client.query('commit');
+      await client.end();
+    },
+  };
+}
+
+/** An evaluation whose first run ended outcome_unknown (the generation hung past the gateway's timeout), frozen. */
+async function unknownEvaluation(w: World) {
+  const first = setup({ timeoutMs: 500 });
+  first.fake.next({}, { hang: true });
+  const requested = await first.evaluations.request(w.request());
+  if (typeof requested === 'string') throw new Error(requested);
+  expect(await settle(first.evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'outcome_unknown' });
+  return { ...first, requested };
+}
+
+/** A run's job claimed with a short lease and its handler started, waiting on the held chat once dispatched. */
+async function dispatchedByAStaleClaim(w: World, evaluations: Evaluations, runId: string) {
+  const first = await claimFor(w.org, 300);
+  const late = evaluations.jobKinds()[RUN_JOB].run(first, new AbortController().signal);
+  await until(async () => (await runRow(runId))?.state === 'dispatched', 'the dispatch');
+  await sleep(350);
+  return { first, late };
 }
 
 type Claim = { statement: string; citations: { ref: string; quote: string }[]; kind?: string; severity?: string; ruleRef?: RuleId | null };
@@ -351,8 +407,8 @@ describe('an evaluation', () => {
     if (typeof a === 'string' || typeof b === 'string') throw new Error(`${JSON.stringify(a)} ${JSON.stringify(b)}`);
     expect(a.evaluationId).toBe(b.evaluationId);
     expect([a.created, b.created].sort()).toEqual([false, true]);
-    const { rows: jobs } = await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [a.evaluationId]);
-    expect(jobs[0]).toEqual({ n: 1 });
+    expect(await jobsOf(app, RUN_JOB, a.runId)).toHaveLength(1);
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [a.evaluationId])).rows[0]).toEqual({ n: 1 });
     await settle(evaluations, w.org, a.evaluationId);
     // Asked again afterwards: the same evaluation, finished, and nothing new.
     expect(await evaluations.request(w.request({ key }))).toEqual({ evaluationId: a.evaluationId, runId: a.runId, state: 'completed', created: false });
@@ -363,42 +419,174 @@ describe('an evaluation', () => {
     expect((await owner.query('select count(*)::int as n from evaluations.evaluations where organization_id = $1', [w.org])).rows[0]).toEqual({ n: 1 });
   });
 
-  it('ends outcome_unknown when its job is claimed again while dispatched: no second call, the late result is dropped, reconcile settles ai.calls (SC-12)', async () => {
+  it('ends outcome_unknown when its job is claimed again while dispatched, without a second call; a valid late answer is then dropped (SC-12)', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
-    const kinds = evaluations.jobKinds();
     const held = heldAnswer();
     fake.next({}, held.scripted);
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
-
     // The first claim's handler sends the call and waits on it past its lease, as a worker cut off would.
-    const first = await claimFor(w.org, 300);
-    const late = kinds[RUN_JOB].run(first, new AbortController().signal);
-    await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
-    await sleep(350);
+    const { first, late } = await dispatchedByAStaleClaim(w, evaluations, requested.runId);
     const second = await claimFor(w.org, 60_000);
     expect(second).toMatchObject({ id: first.id, attempt: 2 });
-    await kinds[RUN_JOB].run(second, new AbortController().signal);
-    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown', error_code: 'outcome_unknown' });
+    await evaluations.jobKinds()[RUN_JOB].run(second, new AbortController().signal);
+    const ended = await runRow(requested.runId);
+    expect(ended).toMatchObject({ state: 'outcome_unknown', error_code: 'outcome_unknown' });
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
     expect(chats(fake)).toHaveLength(1);
 
-    // The reconciliation is queued for five minutes after the dispatch: not due yet.
-    for (let job = await claimJob(app, RECONCILE_JOB, 1); job; job = await claimJob(app, RECONCILE_JOB, 1)) expect(job.subjectId).not.toBe(requested.runId);
-    await kinds[RECONCILE_JOB]({ id: randomUUID(), kind: RECONCILE_JOB, organizationId: w.org, subjectId: requested.runId, attempt: 1, maxAttempts: 1, token: '' }, new AbortController().signal);
-    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['outcome_unknown', 'abandoned']]);
-
-    // The provider answers at last: the first handler's result finds the run no longer dispatched.
+    // The provider answers at last, validly and in time for the gateway: the run is no longer dispatched under its token.
     held.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
     await late;
-    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
+    expect((await generations(w.org)).map((c) => c.status)).toEqual(['succeeded']);
+    expect(await runRow(requested.runId)).toEqual(ended);
+    expect(await evaluationRow(requested.evaluationId)).toMatchObject({ state: 'outcome_unknown' });
     expect((await owner.query('select count(*)::int as n from evaluations.findings where run_id = $1', [requested.runId])).rows[0]).toEqual({ n: 0 });
-    expect((await generations(w.org)).map((c) => c.status)).toEqual(['outcome_unknown']);
     expect(chats(fake)).toHaveLength(1);
     expect((await evaluationEvents(w.org)).map((e) => e.action)).toEqual(['evaluations.evaluation.requested', 'evaluations.evaluation.outcome_unknown']);
   });
 
+  it('queues the reconciliation of an unknown run for when no attempt can be in flight, and it settles the attempts still dispatched (SC-12)', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const held = heldAnswer();
+    fake.next({}, held.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const { late } = await dispatchedByAStaleClaim(w, evaluations, requested.runId);
+    await evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, 60_000), new AbortController().signal);
+    const run = await runRow(requested.runId);
+    const { rows } = await owner.query<{ dispatched_at: Date }>('select dispatched_at from evaluations.runs where id = $1', [requested.runId]);
+    const [reconcile] = await jobsOf(app, RECONCILE_JOB, requested.runId);
+    expect(reconcile).toMatchObject({ organizationId: w.org, state: 'queued' });
+    expect((reconcile?.runAfter.getTime() ?? 0) - (rows[0]?.dispatched_at.getTime() ?? 0)).toBe(RECONCILE_AFTER_MS);
+    expect((await generations(w.org)).map((c) => c.status)).toEqual(['dispatched']);
+
+    // Time passes: the job is due and the attempt was reserved longer ago than any attempt lasts.
+    await makeDue(app, reconcile?.id as string);
+    await ageDispatched(owner, run?.ai_request_id as string, ATTEMPT_IN_FLIGHT_MS + 1_000);
+    const worker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
+    try {
+      await until(async () => (await jobsOf(app, RECONCILE_JOB, requested.runId))[0]?.state === 'succeeded', 'the reconciliation');
+    } finally {
+      await worker.stop();
+    }
+    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['outcome_unknown', 'abandoned']]);
+    // The late answer can no longer settle it.
+    held.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await late;
+    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['outcome_unknown', 'abandoned']]);
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
+  });
+
+  it('ends outcome_unknown when a claim finds at its fence that another claim of the job dispatched the run', async () => {
+    const w = await world();
+    const { requested } = await unknownEvaluation(w);
+    const { fake, evaluations } = setup();
+    const held = heldAnswer();
+    fake.next(held.scripted);
+    const rerun = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Sin respuesta', actor: w.actor, ctx });
+    if (typeof rerun === 'string') throw new Error(rerun);
+    const run = evaluations.jobKinds()[RUN_JOB].run;
+    // Both claims wait for the run's row; the first takes it, the second's first step comes next, and
+    // each one's fence then queues behind the other's step: the second fence finds the run dispatched.
+    const lock = await holdRun(rerun.runId);
+    const a = run(await claimFor(w.org, 300), new AbortController().signal);
+    await blockedBy(lock.pid, 1);
+    await sleep(350);
+    const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
+    await blockedBy(lock.pid, 2);
+    await lock.end();
+    await until(async () => (await runRow(rerun.runId))?.state === 'outcome_unknown', 'the second fence');
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    expect(await jobsOf(app, RECONCILE_JOB, rerun.runId)).toHaveLength(1);
+    held.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await Promise.all([a, b]);
+    expect(chats(fake)).toHaveLength(1);
+    expect(await runRow(rerun.runId)).toMatchObject({ state: 'outcome_unknown' });
+    expect((await owner.query('select count(*)::int as n from evaluations.findings where run_id = $1', [rerun.runId])).rows[0]).toEqual({ n: 0 });
+  });
+
+  it('ends outcome_unknown when a claim still retrieving finds that another claim dispatched the run', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const embedding = heldAnswer();
+    const chat = heldAnswer();
+    fake.next(embedding.scripted, {}, chat.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const run = evaluations.jobKinds()[RUN_JOB].run;
+    // The first claim waits for its query vectors past its lease; the second freezes and dispatches.
+    const a = run(await claimFor(w.org, 300), new AbortController().signal);
+    await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
+    await sleep(350);
+    const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
+    await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
+    embedding.release();
+    await a;
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    chat.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await b;
+    expect(chats(fake)).toHaveLength(1);
+    expect((await owner.query('select count(*)::int as n from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId])).rows[0]).toEqual({ n: 1 });
+  });
+
+  it('a late failure of the query embeddings of a claim that lost its lease leaves alone the run another claim dispatched', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const embedding = heldAnswer();
+    const chat = heldAnswer();
+    // The first claim's embeddings will be refused (a 400), after the second claim dispatched.
+    fake.next({ ...embedding.scripted, status: 400 }, {}, chat.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const run = evaluations.jobKinds()[RUN_JOB].run;
+    const a = run(await claimFor(w.org, 300), new AbortController().signal);
+    await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
+    await sleep(350);
+    const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
+    await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
+    const dispatched = await runRow(requested.runId);
+    embedding.release();
+    await expect(a).rejects.toMatchObject({ code: 'unavailable', retryable: true });
+    expect(await runRow(requested.runId)).toEqual(dispatched);
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: true });
+    chat.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await b;
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'completed' });
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
+  });
+
+  it('ends outcome_unknown through onFailure when its last lease ran out while dispatched, once, with the reconciliation queued', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const held = heldAnswer();
+    fake.next({}, held.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const { late } = await dispatchedByAStaleClaim(w, evaluations, requested.runId);
+    for (const attempt of [2, 3]) {
+      expect(await claimFor(w.org, 1)).toMatchObject({ attempt });
+      await sleep(20);
+    }
+    await claimJob(app, RUN_JOB, 1);
+    const onFailure = (lane(evaluations, w.org)[RUN_JOB] as JobKind).onFailure;
+    await reconcileJobFailures(app, RUN_JOB, onFailure);
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown', error_code: 'outcome_unknown' });
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    expect(await jobsOf(app, RECONCILE_JOB, requested.runId)).toHaveLength(1);
+    // Delivered again: nothing changes.
+    const [job] = await jobsOf(app, RUN_JOB, requested.runId);
+    await onFailure({ id: job?.id as string, kind: RUN_JOB, organizationId: w.org, subjectId: requested.runId, state: 'dead', code: 'lease_expired' });
+    expect((await evaluationEvents(w.org)).map((e) => e.action)).toEqual(['evaluations.evaluation.requested', 'evaluations.evaluation.outcome_unknown']);
+    expect(await jobsOf(app, RECONCILE_JOB, requested.runId)).toHaveLength(1);
+    held.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await late;
+    expect(chats(fake)).toHaveLength(1);
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
+  });
   it('fails lease_expired when its last lease ran out before the dispatch, and the case is unmarked', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
@@ -488,10 +676,13 @@ describe('an evaluation', () => {
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
   });
 
-  it('marks context_truncated when a linked document is larger than the budget, with its passages found by search', async () => {
+  it('marks context_truncated when a linked document is larger than the budget, its passages found by search within it even when a whole document ranks above them', async () => {
     const paragraph = 'Registro de lote con la desviación de etiquetado, el cabezal de impresión y la limpieza del cambio de formato en la línea 2. ';
+    // The report goes whole, in a dozen chunks or more, each stored nearest to every query.
+    const sections = Array.from({ length: 14 }, (_, i) => `${i + 1}. Sección del informe sobre el cabezal y el cambio de formato. ${'El operario revisó la etiquetadora y anotó el lote afectado. '.repeat(30)}`);
     let large = '';
     const w = await world({
+      report: { text: [REPORT, ...sections].join('\n\n'), vector: QUERY_DIRECTION },
       prepare: async (org) => {
         const version = await addVersion(org, { state: 'indexed', name: 'registro.txt' });
         await indexText(org, version.versionId, Array.from({ length: 1400 }, (_, i) => `${i + 1}. ${paragraph.repeat(3)}`).join('\n\n'));
@@ -499,6 +690,13 @@ describe('an evaluation', () => {
         return [{ role: 'evidence', evidenceKind: 'other', versionId: version.versionId }];
       },
     });
+    // Searched together with the evaluation's own queries, the report takes all ten best places.
+    for (const query of queriesFor(CONTENT)) {
+      const together = await withTenant(db, w.org, null, (trx) =>
+        search(trx, { scope: { organizationId: w.org }, query: query.text, vector: { profile: PROFILE, values: QUERY_DIRECTION }, sourceIds: [w.report.versionId, large], limit: 10 }),
+      );
+      expect(together.map((h) => h.sourceId)).toEqual(Array.from({ length: 10 }, () => w.report.versionId));
+    }
     const { fake, evaluations } = setup();
     fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
     const requested = await evaluations.request(w.request());
@@ -509,16 +707,18 @@ describe('an evaluation', () => {
       [requested.evaluationId],
     );
     expect(rows[0]).toEqual({ context_truncated: true, partial_documents: [large], omitted_documents: [] });
-    const fromLarge = (await passagesOf(requested.evaluationId)).filter((p) => p.source_id === large);
+    const passages = await passagesOf(requested.evaluationId);
+    const fromLarge = passages.filter((p) => p.source_id === large);
     expect(fromLarge.length).toBeGreaterThan(0);
     expect(fromLarge.every((p) => p.provenance.every((x) => x.source === 'search'))).toBe(true);
     // The report still went whole, and the request stayed under its ceiling.
-    expect((await passagesOf(requested.evaluationId)).find((p) => p.source_id === w.report.versionId)?.provenance).toEqual([{ source: 'full_document' }]);
+    const report = passages.filter((p) => p.source_id === w.report.versionId);
+    expect(report.length).toBeGreaterThan(10);
+    expect(report.every((p) => p.provenance.every((x) => x.source === 'full_document'))).toBe(true);
     expect(Buffer.byteLength(chats(fake)[0]?.text ?? '', 'utf8')).toBeLessThanOrEqual(720_000);
     const listed = await evaluations.listEvaluations(w.org, w.reviewer, w.caseId);
     expect(listed[0]).toMatchObject({ contextTruncated: true, partialDocumentVersionIds: [large] });
   });
-
   it('sends no pseudonymized term to the model and restores them in what it stores; the snapshot keeps only their count and hash', async () => {
     const w = await world();
     const terms = ['Producto ficticio PF-210', 'Acondicionamiento'];
@@ -584,6 +784,55 @@ describe('a rerun', () => {
     ]);
   });
 
+  it('with the same key twice at once makes one run', async () => {
+    const w = await world();
+    const { requested } = await unknownEvaluation(w);
+    const { fake, evaluations } = setup();
+    fake.next({ content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const key = randomUUID();
+    const rerun = () => evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: key, reason: 'El proveedor no respondió', actor: w.actor, ctx });
+    const [a, b] = await Promise.all([rerun(), rerun()]);
+    if (typeof a === 'string' || typeof b === 'string') throw new Error(`${JSON.stringify(a)} ${JSON.stringify(b)}`);
+    expect(a.runId).toBe(b.runId);
+    expect([a.created, b.created].sort()).toEqual([false, true]);
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [requested.evaluationId])).rows[0]).toEqual({ n: 2 });
+    expect(await jobsOf(app, RUN_JOB, a.runId)).toHaveLength(1);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed', current_run_id: a.runId });
+    expect(chats(fake)).toHaveLength(1);
+  });
+
+  it('is refused as stale once the case was submitted again: that submission needs an evaluation of its own', async () => {
+    const w = await world();
+    const { evaluations } = setup({ reader: corpusReader(null).reader });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
+    // Reopened and submitted again with the same head: another rule run.
+    expect(await cases.reopen(w.actor, w.org, w.caseId, { reason: 'Revisar la clasificación' }, ctx)).toBe('done');
+    const again = await cases.submit(w.actor, w.org, w.caseId, { expectedHeadRevisionId: w.revisionId }, ctx);
+    expect(typeof again === 'object' && again.outcome).toBe('submitted');
+    expect(await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx })).toBe('stale');
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [requested.evaluationId])).rows[0]).toEqual({ n: 1 });
+    const fresh = await evaluations.request(w.request());
+    expect(typeof fresh === 'object' && fresh.created).toBe(true);
+    if (typeof fresh === 'object') await settle(evaluations, w.org, fresh.evaluationId);
+  });
+
+  it('fails pseudonym_terms_changed without calling the model when the terms changed since the snapshot froze', async () => {
+    const w = await world();
+    const { requested } = await unknownEvaluation(w);
+    await withTenant(db, w.org, w.admin, (trx) =>
+      setPseudonymTerms(trx, { organizationId: w.org, terms: ['Acondicionamiento'], actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }),
+    );
+    const { fake, evaluations } = setup();
+    const rerun = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    if (typeof rerun === 'string') throw new Error(rerun);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
+    expect(await runRow(rerun.runId)).toMatchObject({ state: 'failed', error_code: 'pseudonym_terms_changed', dispatch_token: null });
+    expect(fake.inferences()).toHaveLength(0);
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+  });
   it('of an evaluated revision needs a reason and makes another evaluation with another snapshot; both are listed', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
@@ -648,6 +897,105 @@ describe('isolation and immutability', () => {
   });
 });
 
+describe('what a snapshot and a run hold', () => {
+  /** A completed evaluation of a world of its own. */
+  async function completed() {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    await settle(evaluations, w.org, requested.evaluationId);
+    const ids = (
+      await owner.query<{ snapshot_id: string; finding_id: string; passage_id: string }>(
+        `select s.id as snapshot_id, f.id as finding_id, (select p.id from evaluations.passages p where p.snapshot_id = s.id and p.handle = 'P004') as passage_id
+         from evaluations.snapshots s join evaluations.findings f on f.run_id = $2 where s.evaluation_id = $1 limit 1`,
+        [requested.evaluationId, requested.runId],
+      )
+    ).rows[0] as { snapshot_id: string; finding_id: string; passage_id: string };
+    return { w, requested, ...ids };
+  }
+
+  it('takes passages only in the transaction that froze the snapshot, findings and citations only in the one that completed the run, also from the tables’ owner', async () => {
+    const { w, requested, snapshot_id, finding_id, passage_id } = await completed();
+    const passage = { id: randomUUID(), organization_id: w.org, snapshot_id, handle: 'P998', kind: 'corpus', ordinal: 0, section_path: [], content: 'Añadido después', content_sha256: sha256Hex('x'), sent: 'Añadido después', sent_sha256: sha256Hex('x'), corpus: '{}', provenance: '[]', tokens: 1 };
+    const finding = { id: randomUUID(), organization_id: w.org, run_id: requested.runId, ordinal: 99, origin: 'model', section: 'capa', kind: 'gap', severity: 'high', statement: 'Añadido después', support: 'supported', downgraded: false, ai_generated: true };
+    const citation = { id: randomUUID(), organization_id: w.org, finding_id, ordinal: 9, passage_handle: 'P004', passage_id, quote: DESCRIPTION_QUOTE, verified: true };
+    await expect(withTenant(db, w.org, null, (trx) => trx.insertInto('passages').values(passage).execute())).rejects.toThrow(/only when it is frozen/);
+    await expect(withTenant(db, w.org, null, (trx) => trx.insertInto('findings').values(finding).execute())).rejects.toThrow(/only when it is completed/);
+    await expect(withTenant(db, w.org, null, (trx) => trx.insertInto('citations').values(citation).execute())).rejects.toThrow(/only when its run is completed/);
+    const insert = (table: string, row: Record<string, unknown>) => {
+      const columns = Object.keys(row);
+      return owner.query(`insert into evaluations.${table} (${columns.join(', ')}) values (${columns.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
+    };
+    await expect(insert('passages', passage)).rejects.toThrow(/only when it is frozen/);
+    await expect(insert('findings', finding)).rejects.toThrow(/only when it is completed/);
+    await expect(insert('citations', citation)).rejects.toThrow(/only when its run is completed/);
+  });
+
+  it('has a snapshot_sha256 that its rows give back, and that a changed passage would not', async () => {
+    const { requested } = await completed();
+    const evaluation = (await owner.query<Record<string, unknown>>('select * from evaluations.evaluations where id = $1', [requested.evaluationId])).rows[0] as Record<string, unknown>;
+    const snapshot = (await owner.query<Record<string, unknown>>('select * from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId])).rows[0] as Record<string, unknown>;
+    const rows = (await owner.query<Record<string, unknown>>('select * from evaluations.passages where snapshot_id = $1 order by handle', [snapshot.id])).rows;
+    // The hash as EVL-D8 defines it, rebuilt from what is stored.
+    const passageSha = (p: Record<string, unknown>) =>
+      sha256Hex(
+        canonicalJson({
+          handle: p.handle,
+          kind: p.kind,
+          path: p.path,
+          role: p.role,
+          sourceId: p.source_id,
+          chunkId: p.chunk_id,
+          ordinal: p.ordinal,
+          content: p.content,
+          sent: p.sent,
+          sectionPath: p.section_path,
+          pageStart: p.page_start,
+          pageEnd: p.page_end,
+          pageLabelStart: p.page_label_start,
+          pageLabelEnd: p.page_label_end,
+          paragraphStart: p.paragraph_start,
+          paragraphEnd: p.paragraph_end,
+          charStart: p.char_start,
+          charEnd: p.char_end,
+          corpus: p.corpus,
+          tokens: p.tokens,
+          provenance: (p.provenance as Record<string, unknown>[]).map((x) => ('score' in x ? { ...x, score: String(x.score) } : x)),
+        }),
+      );
+    const rebuilt = (passages: Record<string, unknown>[]) =>
+      sha256Hex(
+        canonicalJson({
+          evaluationId: evaluation.id,
+          revision: { caseId: evaluation.case_id, revisionId: evaluation.revision_id, contentSha256: evaluation.revision_sha256 },
+          ruleset: { runId: evaluation.rule_run_id, version: evaluation.ruleset_version, sha256: evaluation.ruleset_sha256 },
+          failedRules: snapshot.failed_rules,
+          corpusRelease: { id: snapshot.corpus_release_id, number: snapshot.corpus_release_number, manifestSha256: snapshot.corpus_manifest_sha256, embeddingProfile: snapshot.corpus_embedding_profile },
+          libraryEmbeddingProfile: snapshot.library_embedding_profile,
+          retrieval: { version: snapshot.retrieval_version, params: snapshot.retrieval_params },
+          sources: snapshot.sources,
+          queries: snapshot.queries,
+          embeddingCallIds: snapshot.embedding_call_ids,
+          pseudonymization: snapshot.pseudonymization,
+          language: snapshot.language,
+          factsSha256: sha256Hex(snapshot.facts_sent as string),
+          rulesSha256: sha256Hex(snapshot.rules_sent as string),
+          contextTruncated: snapshot.context_truncated,
+          partialDocuments: snapshot.partial_documents,
+          omittedDocuments: snapshot.omitted_documents,
+          inputSha256: snapshot.input_sha256,
+          tokens: snapshot.tokens,
+          requestBytes: snapshot.request_bytes,
+          frozenAt: (snapshot.frozen_at as Date).toISOString(),
+          passages: passages.map((p) => ({ handle: p.handle, sha256: passageSha(p) })),
+        }),
+      );
+    expect(rebuilt(rows)).toBe(snapshot.snapshot_sha256);
+    expect(rebuilt(rows.map((p) => (p.handle === 'P004' ? { ...p, content: `${p.content as string}.` } : p)))).not.toBe(snapshot.snapshot_sha256);
+  });
+});
 describe('the evaluations lane', () => {
   it('lets a documents.scan run while an evaluation waits for the model', async () => {
     const w = await world();
@@ -657,21 +1005,21 @@ describe('the evaluations lane', () => {
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const documents = createDocuments({ pool: app, store: createObjectStore(localStorageConfig()), clamd: localClamd(), scanAttempts: 1 });
-    const bytes = Buffer.from(`Nota ${randomUUID()}: temperatura fuera de rango en la cámara 3.\n`);
     const uploader = { ...w.actor, role: 'qa_reviewer' };
-    const upload = await documents.createUpload(uploader, w.org, { fileName: 'nota.txt', size: bytes.length });
-    if (typeof upload === 'string') throw new Error(upload);
-    expect(await documents.receiveUpload(uploader, w.org, upload.versionId, new Response(bytes).body, ctx)).toBe('done');
-
-    // As main.ts: the general worker without the evaluations' kinds, and the evaluations' lane.
+    // As main.ts: the evaluations' lane, and the general worker without their kinds.
     const evaluationWorker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
     const general = startJobWorker(app, { [SCAN_JOB]: documents.jobKinds()[SCAN_JOB] as JobKind }, { idleMs: 20 });
     try {
+      // The evaluation's lane is held by the generation before the upload exists.
       await until(async () => (await evaluationRow(requested.evaluationId))?.state === 'dispatched', 'the dispatch');
-      await until(async () => {
-        const version = (await documents.documentDetail(w.org, w.reviewer, upload.documentId))?.versions.find((v) => v.id === upload.versionId);
-        return version !== undefined && version.state !== 'scanning';
-      }, 'the scan');
+      await until(() => Promise.resolve(chats(fake).length === 1), 'the generation');
+      const bytes = Buffer.from(`Nota ${randomUUID()}: temperatura fuera de rango en la cámara 3.\n`);
+      const upload = await documents.createUpload(uploader, w.org, { fileName: 'nota.txt', size: bytes.length });
+      if (typeof upload === 'string') throw new Error(upload);
+      expect(await documents.receiveUpload(uploader, w.org, upload.versionId, new Response(bytes).body, ctx)).toBe('done');
+      await until(async () => (await streamEvents(w.org)).some((e) => e.action === 'documents.version.scanned' && e.object_id === upload.versionId), 'the scan');
+      const scanned = (await streamEvents(w.org)).find((e) => e.action === 'documents.version.scanned' && e.object_id === upload.versionId);
+      expect(scanned).toMatchObject({ old_values: { state: 'scanning' }, new_values: { state: 'clean' } });
       expect((await evaluationRow(requested.evaluationId))?.state).toBe('dispatched');
       held.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
       await until(async () => (await evaluationRow(requested.evaluationId))?.state === 'completed', 'the completion');

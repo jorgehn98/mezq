@@ -115,6 +115,7 @@ export async function seedEvaluation(
           id: snapshotId,
           organization_id: input.organizationId,
           evaluation_id: evaluationId,
+          frozen_at: finishedAt,
           failed_rules: '[]',
           corpus_release_id: randomUUID(),
           corpus_release_number: 1,

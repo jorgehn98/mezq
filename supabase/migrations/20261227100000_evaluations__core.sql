@@ -43,7 +43,10 @@ create table evaluations.snapshots (
   id uuid primary key,
   organization_id uuid not null,
   evaluation_id uuid not null unique,
-  frozen_at timestamptz(3) not null default now(),
+  -- Set by the core and covered by snapshot_sha256.
+  frozen_at timestamptz(3) not null,
+  -- The transaction that froze it: the only one that may add its passages (set by a trigger).
+  created_txid bigint not null default txid_current(),
   failed_rules jsonb not null check (jsonb_typeof(failed_rules) = 'array'),
   corpus_release_id uuid not null,
   corpus_release_number integer not null,
@@ -137,6 +140,9 @@ create table evaluations.runs (
   output_sha256 text check (output_sha256 ~ '^[0-9a-f]{64}$'),
   sections jsonb check (jsonb_typeof(sections) = 'array'),
   counts jsonb check (jsonb_typeof(counts) = 'object'),
+  -- The transaction that finished it: the only one that may add its findings and their citations
+  -- (set by a trigger, like the snapshot's created_txid).
+  closed_txid bigint,
   created_at timestamptz(3) not null default now(),
   unique (evaluation_id, number),
   unique (organization_id, idempotency_key),
@@ -253,6 +259,87 @@ create trigger runs_no_truncate before truncate on evaluations.runs
   for each statement execute function evaluations.reject_change();
 create trigger runs_finished before update on evaluations.runs
   for each row execute function evaluations.keep_finished_run();
+-- What a snapshot or a run holds is written with it, once: passages only in the transaction that
+-- froze their snapshot, findings and citations only in the one that finished their run as completed.
+-- As cases.admit_revision_document (CAS-D9), also binding on the tables' owner.
+create function evaluations.stamp_snapshot() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  new.created_txid := txid_current();
+  return new;
+end
+$$;
+revoke all on function evaluations.stamp_snapshot() from public;
+create trigger snapshots_stamp before insert on evaluations.snapshots
+  for each row execute function evaluations.stamp_snapshot();
+
+create function evaluations.stamp_run_close() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if new.state in ('completed', 'failed', 'outcome_unknown') then
+    new.closed_txid := txid_current();
+  else
+    new.closed_txid := null;
+  end if;
+  return new;
+end
+$$;
+revoke all on function evaluations.stamp_run_close() from public;
+create trigger runs_stamp_close before insert or update on evaluations.runs
+  for each row execute function evaluations.stamp_run_close();
+
+create function evaluations.admit_passage() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if not exists (select from evaluations.snapshots s where s.id = new.snapshot_id and s.created_txid = txid_current()) then
+    raise exception 'a snapshot takes its passages only when it is frozen' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+revoke all on function evaluations.admit_passage() from public;
+create trigger passages_admit before insert on evaluations.passages
+  for each row execute function evaluations.admit_passage();
+
+create function evaluations.admit_finding() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if not exists (select from evaluations.runs r where r.id = new.run_id and r.state = 'completed' and r.closed_txid = txid_current()) then
+    raise exception 'a run takes its findings only when it is completed' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+revoke all on function evaluations.admit_finding() from public;
+create trigger findings_admit before insert on evaluations.findings
+  for each row execute function evaluations.admit_finding();
+
+create function evaluations.admit_citation() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if not exists (
+    select from evaluations.findings f join evaluations.runs r on r.id = f.run_id
+    where f.id = new.finding_id and r.closed_txid = txid_current()
+  ) then
+    raise exception 'a finding takes its citations only when its run is completed' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+revoke all on function evaluations.admit_citation() from public;
+create trigger citations_admit before insert on evaluations.citations
+  for each row execute function evaluations.admit_citation();
+
 create trigger evaluations_no_delete before delete on evaluations.evaluations
   for each row execute function evaluations.reject_change();
 create trigger evaluations_no_truncate before truncate on evaluations.evaluations

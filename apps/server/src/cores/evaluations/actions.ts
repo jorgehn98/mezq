@@ -2,7 +2,7 @@ import type { EvaluationErrorCode } from '@mezq/contracts/evaluations';
 import type { Kysely, Transaction } from 'kysely';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { defineAction, type AuditActor } from '../audit/index.ts';
-import type { AiError, CompletionProfileId } from '../ai/index.ts';
+import { PROFILES, type AiError, type CompletionProfileId } from '../ai/index.ts';
 
 // What the evaluations core shares between its commands, its jobs and its reads.
 
@@ -15,11 +15,24 @@ export const RUN_JOB = 'evaluations.run';
 export const RECONCILE_JOB = 'evaluations.reconcile';
 /** Attempts of a run's job: a retry repeats the freeze, never a dispatched call (the fence). */
 export const RUN_ATTEMPTS = 3;
-/** After a run's dispatch, when its call can no longer be in flight: the profile's 180 s plus the route lookup (AI-D2). */
-export const RECONCILE_AFTER_MS = 5 * 60_000;
 
 /** The generation profile of every run (AI-D1); T25 chooses the model. */
 export const COMPLETION_PROFILE: CompletionProfileId = 'completion-sonnet-5-5';
+
+/**
+ * The longest one attempt of a generation can stay in flight with the gateway's defaults (AI-D2,
+ * AI-D5): the profile's timeout, the route lookup (5 tries of up to 10 s, 500 ms apart) and a minute
+ * of margin. An attempt reserved longer ago than this has ended, whatever its row says.
+ */
+export const ATTEMPT_IN_FLIGHT_MS = PROFILES[COMPLETION_PROFILE].timeoutMs + 5 * 10_000 + 4 * 500 + 60_000;
+/**
+ * After a run's dispatch, when none of its call's attempts can still be in flight: the gateway sends
+ * a generation again only when nothing reached the provider (not_sent), up to 3 attempts with 1 s and
+ * 2 s between them, and each attempt lasts at most ATTEMPT_IN_FLIGHT_MS (EVL-D8).
+ */
+export const RECONCILE_AFTER_MS = 3 * ATTEMPT_IN_FLIGHT_MS + 3_000;
+
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The consumers named in ai.calls. */
 export const CONSUMER = { retrieve: 'evaluations.retrieve', run: 'evaluations.run' } as const;
 

@@ -3,6 +3,7 @@ import { reasonText } from '@mezq/contracts/auth';
 import type { EvaluationDetail, EvaluationEstimate, EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
 import type pg from 'pg';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
+import { now } from '../../kernel/clock.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { withTenant } from '../../kernel/tenant.ts';
@@ -10,7 +11,7 @@ import { monthlyBudget, PROFILES, profileHash, type Ai } from '../ai/index.ts';
 import { record } from '../audit/index.ts';
 import { beginEvaluation } from '../cases/index.ts';
 import type { RequestContext } from '../identity/index.ts';
-import { actions, COMPLETION_PROFILE, RUN_ATTEMPTS, RUN_JOB, type Actor, type Trx } from './actions.ts';
+import { actions, COMPLETION_PROFILE, RUN_ATTEMPTS, RUN_JOB, UUID, type Actor, type Trx } from './actions.ts';
 import { estimate, evaluationDetail, listEvaluations, MAX_RESERVATION_MICRO_USD } from './channels.ts';
 import { evaluationJobs } from './jobs.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
@@ -192,8 +193,9 @@ export function createEvaluations(options: EvaluationsOptions) {
     /**
      * Runs a failed or unknown evaluation again, with a reason (stage E4, «Ciclo, valla y leases»
      * 10): its next run on the same snapshot, straight to dispatch, while the revision is still the
-     * case's submission and the actor may write it (beginEvaluation). The same key for the same
-     * evaluation gives back the same run.
+     * case's submission, by the same rule run (`stale` once it was submitted again), and the actor may
+     * write it (beginEvaluation). The same key for the same evaluation gives back the same run, also
+     * when two arrive at once.
      */
     async rerun(input: { organizationId: string; evaluationId: string; idempotencyKey: string; reason: string; actor: Actor; ctx: RequestContext }): Promise<Requested | EvaluationRefusal> {
       const { organizationId, evaluationId, idempotencyKey, actor } = input;
@@ -207,17 +209,23 @@ export function createEvaluations(options: EvaluationsOptions) {
         async (trx) => {
           const existing = await again(trx);
           if (existing) return existing;
-          if (!/^[0-9a-f-]{36}$/.test(evaluationId)) return 'not_found';
+          if (!UUID.test(evaluationId)) return 'not_found';
           const evaluation = await trx.selectFrom('evaluations').selectAll().where('organization_id', '=', organizationId).where('id', '=', evaluationId).forUpdate().executeTakeFirst();
           if (!evaluation) return 'not_found';
+          // A rerun with the same key that committed while this one waited for the evaluation.
+          const raced = await again(trx);
+          if (raced) return raced;
           if (evaluation.state !== 'failed' && evaluation.state !== 'outcome_unknown') return 'not_rerunnable';
           const start = await beginEvaluation(trx, organizationId, evaluation.case_id, evaluation.revision_id, actor.userId);
           if (typeof start === 'string') return start;
+          // The case was submitted again since (reopened and resubmitted: another rule run). Its rules
+          // are not this evaluation's: a new evaluation evaluates that submission (EVL-D8).
+          if ((start.ruleRun?.id ?? null) !== evaluation.rule_run_id) throw new Refused('stale');
           const last = await trx.selectFrom('runs').select((eb) => eb.fn.max('number').as('n')).where('evaluation_id', '=', evaluationId).executeTakeFirstOrThrow();
           const runId = randomUUID();
           const number = (last.n ?? 0) + 1;
           await queueRun(trx, organizationId, evaluationId, { id: runId, number, idempotencyKey, reason: parsed.data, requestedBy: actor.userId });
-          await trx.updateTable('evaluations').set({ state: 'queued', current_run_id: runId, updated_at: new Date() }).where('id', '=', evaluationId).execute();
+          await trx.updateTable('evaluations').set({ state: 'queued', current_run_id: runId, updated_at: now() }).where('id', '=', evaluationId).execute();
           await record(trx, {
             organizationId,
             actor: { ...actor, role: start.actorRole },
