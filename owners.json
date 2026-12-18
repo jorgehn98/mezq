@@ -314,8 +314,88 @@
     "knowledge": {
       "kind": "core",
       "level": 4,
-      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and for the platform's corpus (HNSW). It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, search, remove and textStatus.",
-      "paths": ["apps/server/src/cores/knowledge"]
+      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and for the platform's corpus (no organization, HNSW). It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, search, remove and textOf.",
+      "paths": ["apps/server/src/cores/knowledge"],
+      "schemas": ["knowledge"],
+      "grants": {
+        "mezq_app": {
+          "schema knowledge": ["usage"],
+          "knowledge.texts": ["select", "insert", "delete"],
+          "knowledge.chunks": ["select", "insert"],
+          "knowledge.embeddings": ["select", "insert"]
+        }
+      },
+      "policies": {
+        "knowledge.texts": {
+          "texts_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "texts_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          },
+          "texts_corpus_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id IS NULL)",
+            "check": null
+          }
+        },
+        "knowledge.chunks": {
+          "chunks_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "chunks_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          },
+          "chunks_corpus_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id IS NULL)",
+            "check": null
+          }
+        },
+        "knowledge.embeddings": {
+          "embeddings_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          },
+          "embeddings_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
+            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          },
+          "embeddings_corpus_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id IS NULL)",
+            "check": null
+          }
+        }
+      }
     },
     "documents": {
       "kind": "core",
