@@ -73,6 +73,17 @@ describe('PDF', () => {
     expect(x.text).toBe('Lectura 1 de la cámara.\n\nLectura 2 de la cámara.\n\nLectura 3 de la cámara.');
   });
 
+  it.each([
+    ['numbers that do not grow page after page', ['Lote 1234', 'Lote 8654', 'Lote 3290']],
+    ['a number that repeats', ['Lote 1234', 'Lote 1234', 'Lote 1235']],
+  ])('keeps a lot number in a margin that is no pagination: %s', async (_, footers) => {
+    const pages = footers.map((footer, n) => ({ footer, lines: [`Lectura ${n + 1} de la cámara.`] }));
+    for (const profile of ['document', 'eudralex-numbered'] as const) {
+      const x = await extract(textPdf(pages), 'pdf', profile);
+      for (const footer of footers) expect(x.text).toContain(footer);
+    }
+  });
+
   it('drops a running header and a paginated footer, and counts a page left with nothing else as without text', async () => {
     const page = (n: number, lines: string[], image = false) => ({ header: 'PNT-QA-014 · Uso interno', footer: `Página ${n} de 3`, lines, image });
     const x = await extract(textPdf([page(1, ['Primera página.']), page(2, ['Segunda página.']), page(3, [], true)]), 'pdf', 'document');
