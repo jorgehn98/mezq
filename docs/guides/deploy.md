@@ -60,11 +60,11 @@ Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm
 
 ## Documentos
 
-La biblioteca ([decisión 0005](../decisions/0005-upload-quarantine-clamav.md), [DOC-D1 a DOC-D8](../decisions/documents.md)) guarda los ficheros en dos buckets privados de Supabase Storage: `quarantine` (subidas aún sin analizar) y `documents` (versiones limpias). El navegador nunca habla con Storage: subidas y descargas pasan por el servidor con las claves S3 de arriba.
+La biblioteca ([decisión 0005](../decisions/0005-upload-quarantine-clamav.md), [DOC-D1 a DOC-D8](../decisions/documents.md)) guarda los ficheros en dos buckets privados de Supabase Storage: `quarantine` (subidas aún sin analizar) y `documents` (versiones limpias). El corpus regulatorio ([CRP-D3](../decisions/corpus.md)) usa los suyos con el mismo pipeline: `corpus-quarantine` y `corpus`. El navegador nunca habla con Storage: subidas y descargas pasan por el servidor con las claves S3 de arriba. La carga del corpus está en [corpus.md](corpus.md).
 
 Antes del primer despliegue con documentos:
 
-1. Crear los buckets tal como los declara `supabase/config.jsonc` (`quarantine` y `documents`, privados y con `file_size_limit` de 50 MiB), con el proyecto enlazado: `supabase seed buckets --remote`, o a mano desde *Storage → New bucket* con esos mismos valores. El límite de 50 MiB es además una regla de la aplicación, porque el protocolo S3 no aplica el límite global de tamaño.
+1. Crear los buckets tal como los declara `supabase/config.jsonc` (`quarantine`, `documents`, `corpus-quarantine` y `corpus`, privados y con `file_size_limit` de 50 MiB), con el proyecto enlazado: `supabase seed buckets --remote`, o a mano desde *Storage → New bucket* con esos mismos valores. El límite de 50 MiB es además una regla de la aplicación, porque el protocolo S3 no aplica el límite global de tamaño.
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
