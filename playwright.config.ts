@@ -50,9 +50,10 @@ export default defineConfig({
     },
     },
     // Vite's development server, for the checks React only makes in development (duplicate keys);
-    // those tests answer every API request themselves.
+    // those tests answer every API request themselves. `--force` starts it without the dependency
+    // cache of an earlier run, as a first `pnpm dev` does, so account-switch.spec.ts checks that start.
     {
-      command: 'pnpm --filter @mezq/web exec react-router dev --port 5173 --strictPort',
+      command: 'pnpm --filter @mezq/web exec react-router dev --port 5173 --strictPort --force',
       url: 'http://localhost:5173/es',
       reuseExistingServer: false,
       timeout: 120_000,
