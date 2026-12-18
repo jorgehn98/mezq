@@ -265,10 +265,14 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.evaluate(() => window.scrollTo(0, 0));
     for (let i = 0; i < 6; i++) {
       await page.keyboard.press('Tab');
-      const focused = page.locator(':focus');
-      const [field, bar] = await Promise.all([focused.boundingBox(), page.locator('[data-save-bar]').boundingBox()]);
-      if (!field || !bar) throw new Error('no focused field or save bar');
-      expect(field.y + field.height).toBeLessThanOrEqual(bar.y);
+      // Read in the page: the focused control and the bar, in window coordinates, at the same moment.
+      const { tag, bottom, barTop } = await page.evaluate(() => {
+        const focused = document.activeElement as HTMLElement;
+        const bar = document.querySelector('[data-save-bar]') as HTMLElement;
+        return { tag: focused.tagName, bottom: focused.getBoundingClientRect().bottom, barTop: bar.getBoundingClientRect().top };
+      });
+      expect(['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']).toContain(tag);
+      expect(bottom).toBeLessThanOrEqual(barTop);
     }
   });
 
