@@ -21,6 +21,7 @@ export { maxReservationMicroUsd } from './cost.ts';
 export { AiError } from './errors.ts';
 export {
   createAi,
+  GATEWAY_DEFAULTS,
   MAX_EMBED_BATCH,
   type Ai,
   type AiOptions,

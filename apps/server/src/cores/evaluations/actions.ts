@@ -2,7 +2,7 @@ import type { EvaluationErrorCode } from '@mezq/contracts/evaluations';
 import type { Kysely, Transaction } from 'kysely';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { defineAction, type AuditActor } from '../audit/index.ts';
-import { PROFILES, type AiError, type CompletionProfileId } from '../ai/index.ts';
+import { GATEWAY_DEFAULTS, PROFILES, type AiError, type CompletionProfileId } from '../ai/index.ts';
 
 // What the evaluations core shares between its commands, its jobs and its reads.
 
@@ -19,18 +19,20 @@ export const RUN_ATTEMPTS = 3;
 /** The generation profile of every run (AI-D1); T25 chooses the model. */
 export const COMPLETION_PROFILE: CompletionProfileId = 'completion-sonnet-5-5';
 
+const G = GATEWAY_DEFAULTS;
 /**
  * The longest one attempt of a generation can stay in flight with the gateway's defaults (AI-D2,
- * AI-D5): the profile's timeout, the route lookup (5 tries of up to 10 s, 500 ms apart) and a minute
- * of margin. An attempt reserved longer ago than this has ended, whatever its row says.
+ * AI-D5, GATEWAY_DEFAULTS): the profile's timeout, every try of the route lookup with the waits
+ * between them, and a minute of margin. An attempt reserved longer ago than this has ended, whatever
+ * its row says.
  */
-export const ATTEMPT_IN_FLIGHT_MS = PROFILES[COMPLETION_PROFILE].timeoutMs + 5 * 10_000 + 4 * 500 + 60_000;
+export const ATTEMPT_IN_FLIGHT_MS = PROFILES[COMPLETION_PROFILE].timeoutMs + G.lookupAttempts * G.lookupTimeoutMs + (G.lookupAttempts - 1) * G.lookupDelayMs + 60_000;
 /**
  * After a run's dispatch, when none of its call's attempts can still be in flight: the gateway sends
- * a generation again only when nothing reached the provider (not_sent), up to 3 attempts with 1 s and
- * 2 s between them, and each attempt lasts at most ATTEMPT_IN_FLIGHT_MS (EVL-D8).
+ * a generation again only when nothing reached the provider (not_sent), up to its attempts with the
+ * doubling waits between them, and each attempt lasts at most ATTEMPT_IN_FLIGHT_MS (EVL-D8).
  */
-export const RECONCILE_AFTER_MS = 3 * ATTEMPT_IN_FLIGHT_MS + 3_000;
+export const RECONCILE_AFTER_MS = G.attempts * ATTEMPT_IN_FLIGHT_MS + G.retryDelayMs * (2 ** (G.attempts - 1) - 1);
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The consumers named in ai.calls. */

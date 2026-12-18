@@ -228,13 +228,13 @@ async function blockedBy(pid: number, n: number): Promise<void> {
   }, `${n} waiting behind ${pid}`);
 }
 
-/** Holds a run's row locked from another connection until `end()`. */
-async function holdRun(runId: string) {
+/** Holds a row of the evaluations schema locked from another connection until `end()`, which the test calls in a finally. */
+async function holdRow(table: 'evaluations' | 'runs', id: string) {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
   const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
   await client.query('begin');
-  await client.query('select id from evaluations.runs where id = $1 for update', [runId]);
+  await client.query(`select id from evaluations.${table} where id = $1 for update`, [id]);
   return {
     pid,
     async end() {
@@ -256,12 +256,19 @@ async function unknownEvaluation(w: World) {
 
 /** A run's job claimed with a short lease and its handler started, waiting on the held chat once dispatched. */
 async function dispatchedByAStaleClaim(w: World, evaluations: Evaluations, runId: string) {
-  const first = await claimFor(w.org, 300);
+  // Long enough to get through the freeze and the fence while it owns the job, even under load.
+  const leaseMs = 3_000;
+  const claimedAt = Date.now();
+  const first = await claimFor(w.org, leaseMs);
   const late = evaluations.jobKinds()[RUN_JOB].run(first, new AbortController().signal);
   await until(async () => (await runRow(runId))?.state === 'dispatched', 'the dispatch');
-  await sleep(350);
+  await sleep(Math.max(claimedAt + leaseMs + 200 - Date.now(), 0));
   return { first, late };
 }
+
+/** A short lease, for a claim that then waits past it on its query vectors. */
+const SHORT_LEASE_MS = 500;
+const pastShortLease = () => sleep(SHORT_LEASE_MS + 200);
 
 type Claim = { statement: string; citations: { ref: string; quote: string }[]; kind?: string; severity?: string; ruleRef?: RuleId | null };
 
@@ -480,35 +487,31 @@ describe('an evaluation', () => {
     expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
   });
 
-  it('ends outcome_unknown when a claim finds at its fence that another claim of the job dispatched the run', async () => {
+  it('reconciles only attempts that can no longer be in flight: a recent reservation is kept, and its own answer settles it', async () => {
     const w = await world();
-    const { requested } = await unknownEvaluation(w);
     const { fake, evaluations } = setup();
     const held = heldAnswer();
-    fake.next(held.scripted);
-    const rerun = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Sin respuesta', actor: w.actor, ctx });
-    if (typeof rerun === 'string') throw new Error(rerun);
-    const run = evaluations.jobKinds()[RUN_JOB].run;
-    // Both claims wait for the run's row; the first takes it, the second's first step comes next, and
-    // each one's fence then queues behind the other's step: the second fence finds the run dispatched.
-    const lock = await holdRun(rerun.runId);
-    const a = run(await claimFor(w.org, 300), new AbortController().signal);
-    await blockedBy(lock.pid, 1);
-    await sleep(350);
-    const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
-    await blockedBy(lock.pid, 2);
-    await lock.end();
-    await until(async () => (await runRow(rerun.runId))?.state === 'outcome_unknown', 'the second fence');
-    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
-    expect(await jobsOf(app, RECONCILE_JOB, rerun.runId)).toHaveLength(1);
+    fake.next({}, held.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const { late } = await dispatchedByAStaleClaim(w, evaluations, requested.runId);
+    await evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, 60_000), new AbortController().signal);
+    const [reconcile] = await jobsOf(app, RECONCILE_JOB, requested.runId);
+    // Run early, while the attempt is still newer than any attempt can last: it stays dispatched.
+    await makeDue(app, reconcile?.id as string);
+    const worker = startJobWorker(app, lane(evaluations, w.org), { idleMs: 20 });
+    try {
+      await until(async () => (await jobsOf(app, RECONCILE_JOB, requested.runId))[0]?.state === 'succeeded', 'the reconciliation');
+    } finally {
+      await worker.stop();
+    }
+    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['dispatched', null]]);
     held.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
-    await Promise.all([a, b]);
-    expect(chats(fake)).toHaveLength(1);
-    expect(await runRow(rerun.runId)).toMatchObject({ state: 'outcome_unknown' });
-    expect((await owner.query('select count(*)::int as n from evaluations.findings where run_id = $1', [rerun.runId])).rows[0]).toEqual({ n: 0 });
+    await late;
+    expect((await generations(w.org)).map((c) => c.status)).toEqual(['succeeded']);
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
   });
-
-  it('ends outcome_unknown when a claim still retrieving finds that another claim dispatched the run', async () => {
+  it('lets the claim that owns the job finish when a claim that lost its lease gets its query vectors late: the late one writes nothing', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
     const embedding = heldAnswer();
@@ -518,21 +521,53 @@ describe('an evaluation', () => {
     if (typeof requested === 'string') throw new Error(requested);
     const run = evaluations.jobKinds()[RUN_JOB].run;
     // The first claim waits for its query vectors past its lease; the second freezes and dispatches.
-    const a = run(await claimFor(w.org, 300), new AbortController().signal);
+    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-    await sleep(350);
+    await pastShortLease();
     const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
     await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
+    const dispatched = await runRow(requested.runId);
     embedding.release();
-    await a;
-    expect(await runRow(requested.runId)).toMatchObject({ state: 'outcome_unknown' });
-    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
-    chat.release(answer('es', { classification: [{ statement: 'Tarde.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await expect(a).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
+    expect(await runRow(requested.runId)).toEqual(dispatched);
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: true });
+    chat.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
     await b;
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'completed' });
+    // The rule's finding and the model's.
+    expect((await owner.query('select origin from evaluations.findings where run_id = $1 order by ordinal', [requested.runId])).rows).toEqual([{ origin: 'rule' }, { origin: 'model' }]);
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
     expect(chats(fake)).toHaveLength(1);
     expect((await owner.query('select count(*)::int as n from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId])).rows[0]).toEqual({ n: 1 });
   });
 
+  it('a late failure of the query embeddings of a claim that lost its lease leaves alone the run the owning claim is still retrieving', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const stale = heldAnswer();
+    const owning = heldAnswer();
+    // The first claim's embeddings will be refused (a 400) while the second still waits for its own.
+    fake.next({ ...stale.scripted, status: 400 }, owning.scripted, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const run = evaluations.jobKinds()[RUN_JOB].run;
+    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
+    await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
+    await pastShortLease();
+    const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
+    await until(() => Promise.resolve(fake.inferences().length === 2), 'the second embedding');
+    const retrieving = await runRow(requested.runId);
+    expect(retrieving).toMatchObject({ state: 'retrieving' });
+    stale.release();
+    await expect(a).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
+    expect(await runRow(requested.runId)).toEqual(retrieving);
+    expect(await evaluationRow(requested.evaluationId)).toMatchObject({ state: 'retrieving' });
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: true });
+    owning.release();
+    await b;
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'completed' });
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
+  });
   it('a late failure of the query embeddings of a claim that lost its lease leaves alone the run another claim dispatched', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
@@ -543,14 +578,14 @@ describe('an evaluation', () => {
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const run = evaluations.jobKinds()[RUN_JOB].run;
-    const a = run(await claimFor(w.org, 300), new AbortController().signal);
+    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-    await sleep(350);
+    await pastShortLease();
     const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
     await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
     const dispatched = await runRow(requested.runId);
     embedding.release();
-    await expect(a).rejects.toMatchObject({ code: 'unavailable', retryable: true });
+    await expect(a).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
     expect(await runRow(requested.runId)).toEqual(dispatched);
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: true });
     chat.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
@@ -791,7 +826,16 @@ describe('a rerun', () => {
     fake.next({ content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
     const key = randomUUID();
     const rerun = () => evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: key, reason: 'El proveedor no respondió', actor: w.actor, ctx });
-    const [a, b] = await Promise.all([rerun(), rerun()]);
+    // Both wait for the evaluation's row, then go one after the other.
+    const lock = await holdRow('evaluations', requested.evaluationId);
+    let both: Promise<[Awaited<ReturnType<typeof rerun>>, Awaited<ReturnType<typeof rerun>>]>;
+    try {
+      both = Promise.all([rerun(), rerun()]);
+      await blockedBy(lock.pid, 2);
+    } finally {
+      await lock.end();
+    }
+    const [a, b] = await both;
     if (typeof a === 'string' || typeof b === 'string') throw new Error(`${JSON.stringify(a)} ${JSON.stringify(b)}`);
     expect(a.runId).toBe(b.runId);
     expect([a.created, b.created].sort()).toEqual([false, true]);

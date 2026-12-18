@@ -46,7 +46,7 @@ create table evaluations.snapshots (
   -- Set by the core and covered by snapshot_sha256.
   frozen_at timestamptz(3) not null,
   -- The transaction that froze it: the only one that may add its passages (set by a trigger).
-  created_txid bigint not null default txid_current(),
+  created_txid xid8 not null default pg_current_xact_id(),
   failed_rules jsonb not null check (jsonb_typeof(failed_rules) = 'array'),
   corpus_release_id uuid not null,
   corpus_release_number integer not null,
@@ -142,7 +142,7 @@ create table evaluations.runs (
   counts jsonb check (jsonb_typeof(counts) = 'object'),
   -- The transaction that finished it: the only one that may add its findings and their citations
   -- (set by a trigger, like the snapshot's created_txid).
-  closed_txid bigint,
+  closed_txid xid8,
   created_at timestamptz(3) not null default now(),
   unique (evaluation_id, number),
   unique (organization_id, idempotency_key),
@@ -261,13 +261,13 @@ create trigger runs_finished before update on evaluations.runs
   for each row execute function evaluations.keep_finished_run();
 -- What a snapshot or a run holds is written with it, once: passages only in the transaction that
 -- froze their snapshot, findings and citations only in the one that finished their run as completed.
--- As cases.admit_revision_document (CAS-D9), also binding on the tables' owner.
+-- As cases.admit_revision_document (CAS-D9), with pg_current_xact_id(), also binding on the tables' owner.
 create function evaluations.stamp_snapshot() returns trigger
   language plpgsql
   set search_path = ''
 as $$
 begin
-  new.created_txid := txid_current();
+  new.created_txid := pg_current_xact_id();
   return new;
 end
 $$;
@@ -281,7 +281,7 @@ create function evaluations.stamp_run_close() returns trigger
 as $$
 begin
   if new.state in ('completed', 'failed', 'outcome_unknown') then
-    new.closed_txid := txid_current();
+    new.closed_txid := pg_current_xact_id();
   else
     new.closed_txid := null;
   end if;
@@ -297,7 +297,7 @@ create function evaluations.admit_passage() returns trigger
   set search_path = ''
 as $$
 begin
-  if not exists (select from evaluations.snapshots s where s.id = new.snapshot_id and s.created_txid = txid_current()) then
+  if not exists (select from evaluations.snapshots s where s.id = new.snapshot_id and s.created_txid = pg_current_xact_id()) then
     raise exception 'a snapshot takes its passages only when it is frozen' using errcode = 'P0001';
   end if;
   return new;
@@ -312,7 +312,7 @@ create function evaluations.admit_finding() returns trigger
   set search_path = ''
 as $$
 begin
-  if not exists (select from evaluations.runs r where r.id = new.run_id and r.state = 'completed' and r.closed_txid = txid_current()) then
+  if not exists (select from evaluations.runs r where r.id = new.run_id and r.state = 'completed' and r.closed_txid = pg_current_xact_id()) then
     raise exception 'a run takes its findings only when it is completed' using errcode = 'P0001';
   end if;
   return new;
@@ -329,7 +329,7 @@ as $$
 begin
   if not exists (
     select from evaluations.findings f join evaluations.runs r on r.id = f.run_id
-    where f.id = new.finding_id and r.closed_txid = txid_current()
+    where f.id = new.finding_id and r.closed_txid = pg_current_xact_id()
   ) then
     raise exception 'a finding takes its citations only when its run is completed' using errcode = 'P0001';
   end if;

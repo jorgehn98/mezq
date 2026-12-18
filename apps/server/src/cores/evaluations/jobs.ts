@@ -4,7 +4,7 @@ import type { Selectable } from 'kysely';
 import { now } from '../../kernel/clock.ts';
 import type { Evaluations, Runs } from '../../kernel/db/types/evaluations.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { enqueue, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
+import { enqueue, holdsClaim, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler, type JobKind } from '../../kernel/jobs/worker.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { abandonDispatched, AiError, createPseudonymizer, pseudonymTerms, requestCalls, type Ai } from '../ai/index.ts';
@@ -27,6 +27,17 @@ type EvaluationRow = Selectable<Evaluations>;
 type Locked = { run: RunRow; evaluation: EvaluationRow };
 
 const TERMINAL = ['completed', 'failed', 'outcome_unknown'];
+
+/**
+ * Only the claim that owns the run's job writes on the run (EVL-D8): checked first in each of the
+ * handler's transactions, which then holds the job's row so it cannot change owner before the
+ * commit. A claim whose lease ran out while it waited (on embeddings, a lock) writes nothing and
+ * fails retryably; its failure is not recorded either (the kernel's fail needs the token), so the
+ * owner's run goes on untouched.
+ */
+async function assertOwner(trx: Trx, job: ClaimedJob): Promise<void> {
+  if (!(await holdsClaim(trx, job))) throw new JobError('claim_lost', true);
+}
 
 /** The run and its evaluation, the run's row locked until the transaction ends. */
 async function lockRun(trx: Trx, runId: string): Promise<Locked | undefined> {
@@ -99,12 +110,13 @@ export async function endRun(trx: Trx, locked: Locked, ending: Ending): Promise<
  * end; the job is failed instead (a no-op for a claim that lost its lease), and a claim that still
  * owns it retries, finding the run where the other left it (EVL-D8).
  */
-async function endWhileRetrieving(db: EvaluationsDb, organizationId: string, runId: string, jobId: string, ending: Ending): Promise<void> {
+async function endWhileRetrieving(db: EvaluationsDb, organizationId: string, runId: string, job: ClaimedJob, ending: Ending): Promise<void> {
   const ended = await withTenant(db, organizationId, null, async (trx) => {
+    await assertOwner(trx, job);
     const locked = await lockRun(trx, runId);
     if (!locked || TERMINAL.includes(locked.run.state)) return true;
     const frozen = await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst();
-    if (locked.run.state !== 'retrieving' || locked.run.job_id !== jobId || frozen) return false;
+    if (locked.run.state !== 'retrieving' || locked.run.job_id !== job.id || frozen) return false;
     await endRun(trx, locked, ending);
     return true;
   });
@@ -147,6 +159,7 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
 
     // A reclaimed job whose run is dispatched never calls again (step 7); a finished run is done.
     const start = await withTenant(db, organizationId, null, async (trx): Promise<'done' | 'dispatch' | Prepared> => {
+      await assertOwner(trx, job);
       const locked = await lockRun(trx, runId);
       if (!locked || TERMINAL.includes(locked.run.state)) return 'done';
       if (locked.run.state === 'dispatched') {
@@ -182,13 +195,14 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
         // Nothing reached the provider, or the query vectors' row was not settled (embeddings are
         // retried, AI-D5): a retry may succeed. Before the dispatch nothing is unknown.
         if (error.code === 'unavailable' || error.code === 'record_failed') throw new JobError('unavailable', true);
-        await endWhileRetrieving(db, organizationId, runId, job.id, { state: 'failed', code: AI_FAILURE[error.code] });
+        await endWhileRetrieving(db, organizationId, runId, job, { state: 'failed', code: AI_FAILURE[error.code] });
         return;
       }
       const frozen = await withTenant(db, organizationId, null, async (trx) => {
+        await assertOwner(trx, job);
         const locked = await lockRun(trx, runId);
         if (!locked || TERMINAL.includes(locked.run.state)) return 'done';
-        // Another claim of this job dispatched it meanwhile: never left behind (step 7).
+        // An earlier claim of this job dispatched it before losing its lease: never left behind (step 7).
         if (locked.run.state === 'dispatched') {
           await endRun(trx, locked, { state: 'outcome_unknown' });
           return 'done';
@@ -211,10 +225,12 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
     signal.throwIfAborted();
     // Step 4, the fence: dispatched once, with a token, before anything is sent.
     const dispatch = await withTenant(db, organizationId, null, async (trx): Promise<Dispatch | null> => {
+      await assertOwner(trx, job);
       const locked = await lockRun(trx, runId);
       if (!locked || locked.run.job_id !== job.id || TERMINAL.includes(locked.run.state)) return null;
-      // Another claim of this job got through the fence first: its call's outcome is unknown to this
-      // one, which may own the job and must not let it succeed with the run dispatched (step 7).
+      // An earlier claim of this job got through the fence before losing its lease: its call's outcome
+      // is unknown to this one, the owner, which must not let the job succeed with the run dispatched
+      // (step 7). With the owner check first, only a claim that owned the job dispatched it.
       if (locked.run.state === 'dispatched') {
         await endRun(trx, locked, { state: 'outcome_unknown' });
         return null;

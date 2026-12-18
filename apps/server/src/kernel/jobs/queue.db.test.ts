@@ -7,7 +7,7 @@ import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
-import { claim, complete, enqueue, fail, heartbeat, reconcileFailures, release, type ClaimedJob } from './queue.ts';
+import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
 const otherPool = new pg.Pool({ connectionString: urls.app });
@@ -175,6 +175,32 @@ describe('claim', () => {
     await sleep(150);
     expect(await claim(kernel, kind, 60_000)).toBeUndefined();
     expect(await jobRow(id)).toEqual({ state: 'dead', attempts: 1, last_error_code: 'lease_expired' });
+  });
+});
+
+describe('holdsClaim', () => {
+  it('is true only for the claim that owns the job, and keeps it from changing owner while the caller’s transaction lasts', async () => {
+    const kind = newKind();
+    await enqueueOne(kind);
+    const first = (await claim(kernel, kind, 200)) as ClaimedJob;
+    expect(await kernel.transaction().execute((trx) => holdsClaim(trx, first))).toBe(true);
+    expect(await kernel.transaction().execute((trx) => holdsClaim(trx, { id: first.id, token: randomUUID() }))).toBe(false);
+    // While a transaction holds it, the expired lease cannot be claimed again; once it ends, it can.
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const holding = kernel.transaction().execute(async (trx) => {
+      expect(await holdsClaim(trx, first)).toBe(true);
+      await held;
+    });
+    await sleep(250);
+    expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
+    finish();
+    await holding;
+    const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
+    expect(second).toMatchObject({ id: first.id, attempt: 2 });
+    // The old claim no longer owns it; the new one does.
+    expect(await kernel.transaction().execute((trx) => holdsClaim(trx, first))).toBe(false);
+    expect(await kernel.transaction().execute((trx) => holdsClaim(trx, second))).toBe(true);
   });
 });
 
