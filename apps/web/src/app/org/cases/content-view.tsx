@@ -1,5 +1,5 @@
 import type { Locale } from '@mezq/contracts';
-import { useLocale, useMessages, type Messages } from '~/i18n';
+import { fill, useLocale, useMessages, type Messages } from '~/i18n';
 import { formatDay } from '../../format.ts';
 import { atRow, getAt, groupRows, optionLabel, pathLabel, SECTIONS, specOf, type FieldSpec } from './fields.ts';
 
@@ -29,64 +29,97 @@ export function formatField(t: CaseMessages, locale: Locale, path: string, value
   return value;
 }
 
-function Rows({ fields, content, at }: { fields: FieldSpec[]; content: unknown; at: (path: string) => string }) {
+/**
+ * Blank fields QA needs to see blank before approving, so they are never folded away: the
+ * assessment of a market action, the «no procede» justifications and the effectiveness check.
+ */
+export const RELEVANT_WHEN_BLANK: readonly string[] = [
+  'product.marketActionAssessment',
+  'event.immediateActionsNotApplicable',
+  'capa.notApplicable',
+  'capa.effectiveness.criterion',
+  'capa.effectiveness.method',
+  'capa.effectiveness.plannedOn',
+  'capa.effectiveness.notNeededJustification',
+];
+
+type Shown = { f: FieldSpec; path: string; text: string };
+
+function Rows({ items }: { items: Shown[] }) {
   const t = useMessages().app.cases;
-  const locale = useLocale();
-  // A field left blank is left out: the read-only view shows what the revision says.
-  const shown = fields.map((f) => ({ f, text: formatField(t, locale, at(f.path), getAt(content, at(f.path))) })).filter(({ text }) => text !== t.empty);
-  if (shown.length === 0) return null;
+  if (items.length === 0) return null;
   return (
     <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-      {shown.map(({ f, text }) => (
-        <div key={f.path} className={f.wide ? 'grid gap-0.5 sm:col-span-2' : 'grid gap-0.5'}>
-          <dt className="text-xs text-muted-foreground">{(t.fields as Record<string, string>)[f.path]}</dt>
-          <dd className="break-words whitespace-pre-wrap">{text}</dd>
+      {items.map(({ f, path, text }) => (
+        <div key={path} className={f.wide ? 'grid gap-0.5 sm:col-span-2' : 'grid gap-0.5'}>
+          <dt className="text-xs text-muted-foreground">{pathLabel(t, path).split(' · ').pop()}</dt>
+          <dd className={text === t.empty ? 'text-muted-foreground' : 'break-words whitespace-pre-wrap'}>{text}</dd>
         </div>
       ))}
     </dl>
   );
 }
 
-/** Whether any field of a section holds something: a section with nothing says so in one line. */
-function sectionHasData(t: CaseMessages, locale: Locale, content: unknown, rows: (typeof SECTIONS)[number]['rows']): boolean {
-  return rows.some((row) => ('list' in row ? ((getAt(content, row.list) ?? []) as unknown[]).length > 0 : formatField(t, locale, row.path, getAt(content, row.path)) !== t.empty));
-}
-
-/** A revision's content read-only, section by section, without blank fields: for whoever reads without editing (CAS-D8). */
+/**
+ * A revision's content read-only, section by section, for whoever reads without editing (CAS-D8).
+ * What is filled in is shown; what is not is never hidden: the blanks QA must weigh stay in place
+ * with «—», and the rest are folded under «N fields not filled in».
+ */
 export function ReadView({ content }: { content: unknown }) {
   const t = useMessages().app.cases;
   const locale = useLocale();
+  const read = (f: FieldSpec, path: string): Shown => ({ f, path, text: formatField(t, locale, path, getAt(content, path)) });
   return (
     <>
-      {SECTIONS.map((section) => (
-        <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
-          <h2 id={`section-${section.id}`} className="text-base font-semibold">
-            {t.sections[section.id]}
-          </h2>
-          {!sectionHasData(t, locale, content, section.rows) ? (
-            <p className="text-sm text-muted-foreground">{t.emptySection}</p>
-          ) : (
-            groupRows(section.rows).map((group, g) => {
-              if (!('list' in group)) return <Rows key={g} fields={group.fields} content={content} at={(p) => p} />;
-              const items = (getAt(content, group.list) ?? []) as unknown[];
-              if (items.length === 0) return null;
-              return (
-                <div key={group.list} className="grid gap-2">
-                  <h3 className="text-sm font-medium">{t.fields[group.list]}</h3>
-                  <ol className="grid gap-3">
-                    {items.map((_, i) => (
-                      <li key={i} className="grid gap-2 border-l-2 pl-3">
-                        <span className="text-xs font-medium">{pathLabel(t, `${group.list}[${i}]`)}</span>
-                        <Rows fields={group.fields} content={content} at={(p) => atRow(p, i)} />
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              );
-            })
-          )}
-        </section>
-      ))}
+      {SECTIONS.map((section) => {
+        const blanks: Shown[] = [];
+        const visible = (items: Shown[]) => {
+          for (const item of items) if (item.text === t.empty && !RELEVANT_WHEN_BLANK.includes(item.path)) blanks.push(item);
+          return items.filter((item) => item.text !== t.empty || RELEVANT_WHEN_BLANK.includes(item.path));
+        };
+        const groups = groupRows(section.rows).map((group, g) => {
+          if (!('list' in group)) return <Rows key={g} items={visible(group.fields.map((f) => read(f, f.path)))} />;
+          const rows = (getAt(content, group.list) ?? []) as unknown[];
+          if (rows.length === 0) {
+            blanks.push({ f: { path: group.list, kind: { type: 'line' } }, path: group.list, text: t.empty });
+            return null;
+          }
+          return (
+            <div key={group.list} className="grid gap-2">
+              <h3 className="text-sm font-medium">{t.fields[group.list]}</h3>
+              <ol className="grid gap-3">
+                {rows.map((_, i) => (
+                  <li key={i} className="grid gap-2 border-l-2 pl-3">
+                    <span className="text-xs font-medium">{pathLabel(t, `${group.list}[${i}]`)}</span>
+                    <Rows items={visible(group.fields.map((f) => read(f, atRow(f.path, i))))} />
+                  </li>
+                ))}
+              </ol>
+            </div>
+          );
+        });
+        return (
+          <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
+            <h2 id={`section-${section.id}`} className="text-base font-semibold">
+              {t.sections[section.id]}
+            </h2>
+            {groups}
+            {blanks.length > 0 && (
+              <details className="text-sm">
+                <summary className="w-fit cursor-pointer rounded-sm text-link">{blanks.length === 1 ? t.emptyField : fill(t.emptyFields, { count: blanks.length })}</summary>
+                <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
+                  {blanks.map(({ path }) => (
+                    <div key={path} className="contents">
+                      <dt className="text-muted-foreground">{pathLabel(t, path)}</dt>
+                      <dd className="text-muted-foreground">{t.empty}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            )}
+          </section>
+        );
+      })}
     </>
   );
 }

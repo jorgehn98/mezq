@@ -36,6 +36,7 @@ const TITLE = 'Etiqueta con el lote ilegible en la línea 3';
 /** A calendar day `offset` days from today (UTC): the case's dates stay before the submission. */
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
+const json = (status: number, error: string) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
 
 /** Accepts the mailed invitation as a new account, enrolls TOTP and lands in the organization. */
 async function acceptInvitation(page: Page, email: string, name: string) {
@@ -325,6 +326,11 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByRole('button', { name: c.save })).toHaveCount(0);
     await expect(page.getByRole('button', { name: c.readiness.submit })).toHaveCount(0);
     await expect(page.getByText('Durante el control en proceso se detectan etiquetas con el número de lote ilegible.')).toBeVisible();
+    // Blanks are not hidden: those QA weighs before approving stay in place, the rest are counted and folded.
+    await expect(section(page, c.sections.product).getByText(c.fields['product.marketActionAssessment'], { exact: true })).toBeVisible();
+    await expect(section(page, c.sections.impact).getByText(fill(c.emptyFields, { count: 10 }))).toBeVisible();
+    await section(page, c.sections.investigation).getByText(fill(c.emptyFields, { count: 5 })).click();
+    await expect(section(page, c.sections.investigation).getByText(c.fields['investigation.rootCauseStatement'], { exact: true })).toBeVisible();
     await capture(page, 'case-approver');
     await page.getByRole('button', { name: c.actions.menu }).click();
     await expect(page.getByRole('menuitem')).toHaveText([c.actions.reassign]);
@@ -415,8 +421,12 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     const alert = page.getByRole('alert').filter({ hasText: c.staleSubmitTitle });
     await expect(alert).toBeVisible();
     await expect(alert.getByRole('button', { name: c.reload })).toBeEnabled();
+    // The form is not on the head that would be submitted: submitting waits for the reload.
+    await expect(readiness(page).getByRole('button', { name: c.readiness.submit })).toBeDisabled();
+    await expect(readiness(page).getByText(c.readiness.submitNewer)).toBeVisible();
     await capture(page, 'case-submit-conflict');
     await alert.getByRole('button', { name: c.reload }).click();
+    await expect(readiness(page).getByRole('button', { name: c.readiness.submit })).toBeEnabled();
     await expect(page.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true })).toHaveValue('Cabezal de impresión desgastado.');
     await readiness(page).getByRole('button', { name: c.readiness.submit }).click();
     await expect(page.getByText(c.readiness.submitted)).toBeVisible();
@@ -440,6 +450,78 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
       window.dispatchEvent(new StorageEvent('storage'));
     });
     await expect(page.getByRole('heading', { name: c.readiness.title })).toBeVisible();
+  });
+
+  await test.step('a command that ends editing asks to discard the unsaved changes in its own dialog', async () => {
+    const { page } = reviewer;
+    await page.getByLabel(c.fields['event.areaOrProcess'], { exact: true }).fill('Acondicionamiento, línea 3 (revisado)');
+    await page.getByRole('button', { name: c.actions.menu }).click();
+    await page.getByRole('menuitem', { name: c.actions.withdraw }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(c.actions.discardWithdraw)).toBeVisible();
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Duplicado');
+    await dialog.getByRole('button', { name: c.actions.withdraw }).click();
+    await expect(dialog.getByText(c.actions.discardRequired)).toBeVisible();
+    await capture(page, 'case-withdraw-discard');
+    await dialog.getByRole('button', { name: t.app.cancel }).click();
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+  });
+
+  await test.step('a failed refresh keeps the draft on screen; a refusal that withdraws access replaces it', async () => {
+    const { page } = reviewer;
+    const caseApi = `**/api${caseUrl.replace('/app/o/', '/orgs/')}`;
+    const answer = (status: number, error: string) => page.route(caseApi, (route) => (route.request().method() === 'GET' ? route.fulfill(json(status, error)) : route.continue()));
+    await answer(503, 'internal');
+    await page.getByRole('button', { name: c.save }).click();
+    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Área precisada');
+    await page.getByRole('dialog').getByRole('button', { name: c.save }).click();
+    const failed = page.getByRole('alert').filter({ hasText: c.refreshFailed });
+    await expect(failed).toBeVisible();
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+    await capture(page, 'case-refresh-failed');
+    await page.unroute(caseApi);
+    await answer(404, 'not_found');
+    await failed.getByRole('button', { name: t.app.retry }).click();
+    await expect(page.getByRole('heading', { name: c.notFoundTitle })).toBeVisible();
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveCount(0);
+    await capture(page, 'case-access-lost');
+    await page.unroute(caseApi);
+  });
+
+  await test.step('an ended session goes to the login whatever is unsaved; signing out asks before revoking anything', async () => {
+    const { page, context } = reviewer;
+    const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
+    await page.goto(caseUrl);
+    await area.fill('Cambio sin guardar');
+    // The session ends elsewhere (another tab signs out): the forced redirect is not held back.
+    await page.route('**/api/auth/session', (route) => route.fulfill(json(401, 'unauthenticated')));
+    const other = await context.newPage();
+    await other.goto('/es');
+    await other.evaluate(() => localStorage.setItem('mezq.session', String(Date.now())));
+    await expect(page).toHaveURL(/\/app\/login$/);
+    await expect(page.getByText(c.leaveTitle)).toHaveCount(0);
+    await page.unroute('**/api/auth/session');
+    await other.close();
+
+    let logouts = 0;
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/auth/logout')) logouts += 1;
+    });
+    await page.goto(caseUrl);
+    await area.fill('Cambio sin guardar');
+    await page.getByRole('button', { name: t.app.user.menu }).first().click();
+    await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
+    const ask = page.getByRole('dialog');
+    await expect(ask.getByText(t.app.user.unsavedTitle)).toBeVisible();
+    await capture(page, 'sign-out-unsaved');
+    await ask.getByRole('button', { name: t.app.user.keepEditing }).click();
+    await expect(area).toHaveValue('Cambio sin guardar');
+    expect(logouts).toBe(0);
+    await page.getByRole('button', { name: t.app.user.menu }).first().click();
+    await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
+    await page.getByRole('dialog').getByRole('button', { name: t.app.user.signOutAnyway }).click();
+    await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
+    expect(logouts).toBe(1);
   });
 
   for (const { page, errors } of [operator, admin, reviewer, approver]) {

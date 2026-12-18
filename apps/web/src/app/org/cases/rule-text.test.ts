@@ -114,6 +114,8 @@ describe('the text of a rule result', () => {
     // Not applicable with the root cause left blank: it does not claim the cause is not human.
     expect(say('human_root_cause', 'not_applicable')).toBe('La causa raíz no es humana o todavía no se ha indicado.');
     expect(say('minor_with_impact', 'not_applicable')).toBe('La clasificación propuesta no es menor o todavía no se ha indicado.');
+    // Compared with the newest version that has text, not with the newest version at all.
+    expect(say('latest_versions', 'passed')).toBe('Cada documento vinculado está en la última versión con texto de su documento.');
   });
 
   it('names the target field, the document and its state, and writes days in the interface language', () => {
