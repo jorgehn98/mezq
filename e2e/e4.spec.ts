@@ -1,4 +1,5 @@
 import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
+import type { EvaluationDetail, EvaluationState, EvaluationView } from '../packages/contracts/src/evaluations.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { SYNTHETIC_CASES } from '../apps/server/src/cores/cases/rules/fixtures.ts';
 import { addVersion } from '../apps/server/src/cores/documents/testing.ts';
@@ -8,6 +9,8 @@ import { es } from '../apps/web/src/i18n/es.ts';
 import { capture, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
 
 // Stage E4 end to end (T23): the evaluation tab of a submitted case and the terms to pseudonymize.
+// What only a model could produce (a run that progresses and ends) is simulated over HTTP in one step:
+// the order answers 202 and the history and the detail move from queued to generating to completed.
 // This server has no OpenRouter key (server-env.ts), so nothing reaches a model: «Evaluate with AI»
 // is off with its notice, and an order sent anyway (the dialog opened over an estimate that still
 // said AI was on) is refused in the dialog. The results are seeded in the local database with
@@ -34,13 +37,18 @@ const content = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input
 /** What seedEvaluation cites: the description's first sentence. */
 const QUOTE = (content?.event.description as string).split('. ')[0] as string;
 const REPORT = `Registro de desviación E4 ${run}.txt`;
+const SOP = `SOP-QA-012 Gestión de desviaciones ${run}.txt`;
+/** What seedEvaluation cites in the linked report and in ICH Q9 (cores/evaluations/testing.ts). */
+const DOCUMENT_QUOTE = 'se detectan cajas con el lote ilegible en la línea 2';
+const CORPUS_QUOTE = 'should be commensurate with the level of risk';
+const ATTRIBUTION = 'ICH Q9(R1) Quality Risk Management, © ICH 2023 (modified)';
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 /**
  * seedEvaluation (cores/evaluations/testing.ts), loaded when the test runs: its imports reach the
  * server's storage module, whose fetch body types clash with the DOM library support.ts references,
  * so it stays out of this program's type check. Its signature, as this test uses it:
  */
-type Seed = (appUrl: string, input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' | 'outcome_unknown' }) => Promise<unknown>;
+type Seed = (appUrl: string, input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' | 'failed' | 'outcome_unknown' }) => Promise<unknown>;
 const SEED_MODULE = '../apps/server/src/cores/evaluations/testing.ts';
 const seedEvaluation: Seed = async (appUrl, input) => ((await import(SEED_MODULE)) as { seedEvaluation: Seed }).seedEvaluation(appUrl, input);
 const post = (page: Page, path: string, data: unknown) => page.request.post(path, { data, headers: { origin: ORIGIN } });
@@ -77,6 +85,21 @@ async function speak(page: Page, locale: 'es' | 'en') {
 }
 
 const section = (page: Page, name: string) => page.locator('section', { has: page.getByRole('heading', { name, exact: true }) }).last();
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** «Show» in the history, named by its evaluation's state and date: the one in `state`. */
+const showEvaluation = (page: Page, messages: typeof es, state: EvaluationState) =>
+  page.getByRole('button', { name: new RegExp(`\\(${escape(messages.app.evaluation.states[state])}\\)$`) });
+/** The view's one live region. */
+const announced = (page: Page, text: string) => page.getByRole('status').filter({ hasText: text });
+/** Answers the estimate as a server with AI would, over the real budget: the buttons that need AI are on. */
+async function withAi(page: Page) {
+  const estimate = `**/api/orgs/${slug}/cases/*/evaluations/estimate`;
+  await page.route(estimate, async (route) => {
+    const real = await route.fetch();
+    await route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
+  });
+  return () => page.unroute(estimate);
+}
 
 test.use({ actionTimeout: 30_000 });
 
@@ -133,6 +156,8 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
   await test.step('the reviewer has a submitted case: its report is readable (marked indexed, CAS-D10)', async () => {
     const { page } = reviewer;
     const report = await addVersion(orgId, { state: 'indexed', name: REPORT });
+    // A current SOP of the library, which the seeded evaluation cites.
+    await addVersion(orgId, { state: 'indexed', name: SOP, kind: 'sop' });
     const assignees = (await (await page.request.get(`/api/orgs/${slug}/cases/assignees`)).json()) as { items: CaseAssignee[] };
     const approverId = assignees.items.find((a) => a.displayName === people.approver.name)?.userId;
     const created = await post(page, `/api/orgs/${slug}/cases`, { content, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approverId });
@@ -147,23 +172,20 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
   await test.step('a ready case shows «Evaluate with AI», off with its notice: this server has no AI', async () => {
     const { page } = reviewer;
     await page.goto(`/app/o/${slug}/cases/${caseId}`);
-    await page.getByRole('link', { name: t.app.cases.tabs.evaluation }).click();
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`${tab}$`));
     await expect(page.getByRole('heading', { name: v.title })).toBeVisible();
     await expect(page.getByRole('heading', { name: v.emptyTitle })).toBeVisible();
     const launch = page.getByRole('button', { name: v.launch });
     await expect(launch).toBeDisabled();
     await expect(page.getByText(v.aiUnavailable)).toBeVisible();
+    await expect(launch).toHaveAccessibleDescription(v.aiUnavailable);
     await capture(page, 'evaluation-empty');
   });
 
   await test.step('an order sent anyway (an estimate that still said AI was on) is refused in the dialog, which says why', async () => {
     const { page } = reviewer;
-    const estimate = `**/api/orgs/${slug}/cases/${caseId}/evaluations/estimate`;
-    await page.route(estimate, async (route) => {
-      const real = await route.fetch();
-      await route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
-    });
+    const off = await withAi(page);
     await page.reload();
     const launch = page.getByRole('button', { name: v.launch });
     await expect(launch).toBeEnabled();
@@ -179,7 +201,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(dialog.getByText(v.errors.ai_unavailable)).toBeVisible();
     await capture(page, 'evaluation-launch-refused');
     await dialog.getByRole('button', { name: t.app.cancel }).click();
-    await page.unroute(estimate);
+    await off();
   });
 
   await test.step('the assigned approver and the auditor read the tab without asking', async () => {
@@ -190,7 +212,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     }
   });
 
-  await test.step('a completed evaluation: AI band, sections, a rule finding, a citation unfolded with its phrase highlighted, insufficient evidence', async () => {
+  await test.step('a completed evaluation: AI band, sections, a rule finding, citations of the case, a linked document, an SOP and ICH, insufficient evidence', async () => {
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'completed' });
     const { page } = reviewer;
     await page.goto(tab);
@@ -199,38 +221,69 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(page.getByText(t.app.cases.states.evaluated).first()).toBeVisible();
     const classification = section(page, v.sections.classification);
     await expect(classification.getByText(v.values.minor, { exact: true })).toBeVisible();
-    // The rule's finding, in the catalog's words, marked as a rule's.
+    // The rule's finding, in the catalog's words, marked as a rule's, under the model's own verdict on the section.
     const effectiveness = section(page, v.sections.effectiveness);
     await expect(effectiveness.getByText(t.app.cases.rules.capa_effectiveness.failed)).toBeVisible();
     await expect(effectiveness.getByText(v.ruleBadge, { exact: true })).toBeVisible();
     await expect(effectiveness.getByText(v.insufficient, { exact: true })).toBeVisible();
+    await expect(effectiveness.getByText(v.insufficientSection)).toBeVisible();
     // A downgraded claim shows as insufficient evidence, never its conclusion.
     const impact = section(page, v.sections.impact);
     await expect(impact.getByText(v.insufficientClaim)).toBeVisible();
     await expect(page.getByText('El impacto en otros lotes no está descartado.')).toHaveCount(0);
-    // The verified citation, with its note; unfolded, the passage with the quote highlighted.
+    // The verified citation, between the language's quotes, with its note; unfolded, the passage with the quote highlighted.
+    await expect(classification.getByText(fill(v.quoted, { text: QUOTE }))).toBeVisible();
     await expect(classification.getByText(v.citationNote)).toBeVisible();
     const show = classification.getByRole('button', { name: v.showPassage });
     await show.focus();
     await page.keyboard.press('Enter');
     await expect(classification.getByRole('button', { name: v.hidePassage })).toHaveAttribute('aria-expanded', 'true');
     await expect(classification.locator('mark')).toHaveText(QUOTE);
+    // The passage handles (P001…) are internal: never shown.
+    await expect(page.getByText(/\bP\d{3}\b/)).toHaveCount(0);
     await expect(page.getByRole('heading', { name: v.questions })).toBeVisible();
     await capture(page, 'evaluation-result');
+
+    // A linked document: its role, name, version, section and page.
+    const missing = section(page, v.sections.missing_evidence);
+    await expect(missing.getByText(`${t.app.cases.documents.roles.deviation_report} · ${REPORT} · ${fill(v.anchorVersion, { number: 1 })} · 2 Descripción · ${fill(v.anchorPages, { pages: '2' })}`)).toBeVisible();
+    await missing.getByRole('button', { name: v.showPassage }).click();
+    await expect(missing.locator('mark')).toHaveText(DOCUMENT_QUOTE);
+    await missing.scrollIntoViewIfNeeded();
+    await capture(page, 'evaluation-citation-document');
+    // An SOP of the library and ICH Q9 with its attribution, in the CAPA section.
+    const capa = section(page, v.sections.capa);
+    await expect(capa.getByText(v.values.partially_adequate, { exact: true })).toBeVisible();
+    await expect(capa.getByText(`${v.anchorSop} · ${SOP} · ${fill(v.anchorVersion, { number: 1 })} · 5 Evaluación`)).toBeVisible();
+    await expect(capa.getByText(fill(v.anchorCorpus, { code: 'ICH-Q9', title: 'Quality Risk Management', edition: 'R1 (2023)', state: t.corpus.regulatory.current }))).toBeVisible();
+    await expect(capa.getByText(fill(v.attribution, { text: ATTRIBUTION }))).toBeVisible();
+    await capa.getByRole('button', { name: v.showPassage }).last().click();
+    await expect(capa.locator('mark')).toHaveText(CORPUS_QUOTE);
+    await capa.scrollIntoViewIfNeeded();
+    await capture(page, 'evaluation-citation-corpus');
   });
 
-  await test.step('an unknown outcome says it may have been charged and asks a reason to run again; the history keeps both', async () => {
+  await test.step('an unknown outcome says it may have been charged; «Run again» is off without AI, and asks a reason; the history keeps both', async () => {
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'outcome_unknown' });
     const { page } = reviewer;
     await page.goto(tab);
-    await expect(page.getByRole('alert').filter({ hasText: v.outcomeUnknown })).toBeVisible();
+    await expect(page.getByText(v.outcomeUnknown)).toBeVisible();
+    // No reservation is pending for this one: no line for it.
+    await expect(page.getByText(v.reserved.split('{amount}')[0] as string)).toHaveCount(0);
+    const rerun = page.getByRole('button', { name: v.rerun });
+    await expect(rerun).toBeDisabled();
+    await expect(rerun).toHaveAccessibleDescription(v.aiUnavailable);
     const history = section(page, v.history);
     await expect(history.getByRole('listitem')).toHaveCount(2);
-    await expect(history.getByText(v.states.outcome_unknown)).toBeVisible();
-    await expect(history.getByText(v.states.completed)).toBeVisible();
+    await expect(history.getByRole('listitem').first()).toHaveAttribute('aria-current', 'true');
+    await expect(showEvaluation(page, es, 'completed')).toBeVisible();
     await capture(page, 'evaluation-outcome-unknown');
+
+    const off = await withAi(page);
+    await page.reload();
     await page.getByRole('button', { name: v.rerun }).click();
     const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(v.reservation)).toBeVisible();
     await dialog.getByRole('button', { name: v.rerun }).click();
     await expect(dialog.getByText(t.auth.fields.reason)).toBeVisible();
     await capture(page, 'evaluation-rerun-dialog');
@@ -238,9 +291,93 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await dialog.getByRole('button', { name: v.rerun }).click();
     await expect(dialog.getByText(v.errors.ai_unavailable)).toBeVisible();
     await dialog.getByRole('button', { name: t.app.cancel }).click();
+    await off();
     // The completed one is still there, one click away.
-    await history.getByRole('button', { name: v.show }).click();
+    await showEvaluation(page, es, 'completed').click();
     await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
+  });
+
+  await test.step('an evaluation asked for: 202, its progress, polling that stops when it ends and when the tab is left (simulated over HTTP)', async () => {
+    const { page } = reviewer;
+    const base = `/api/orgs/${slug}/cases/${caseId}/evaluations`;
+    const history = (await (await page.request.get(`${base}?revisionId=${revisionId}`)).json()) as { items: EvaluationView[] };
+    const done = history.items.find((e) => e.state === 'completed') as EvaluationView;
+    const template = (await (await page.request.get(`${base}/${done.id}`)).json()) as EvaluationDetail;
+    const FAKE = '00000000-0000-4000-8000-0000000000e4';
+    let state: EvaluationState = 'queued';
+    let asked = false;
+    let reads = 0;
+    const fakeView = (): EvaluationView => ({ ...done, id: FAKE, state, reason: 'Nueva evaluación de prueba', currentRun: { ...done.currentRun, state } });
+    const evaluations = (url: URL) => url.pathname.startsWith(base);
+    await page.route(
+      evaluations,
+      async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (path === `${base}/estimate`) {
+          const real = await route.fetch();
+          return route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
+        }
+        if (path === base && request.method() === 'POST') {
+          asked = true;
+          return route.fulfill({ status: 202, json: { evaluationId: FAKE, created: true } });
+        }
+        if (path === base && asked) {
+          reads += 1;
+          const real = await route.fetch();
+          const body = (await real.json()) as { items: EvaluationView[] };
+          return route.fulfill({ response: real, json: { items: [fakeView(), ...body.items] } });
+        }
+        if (path === `${base}/${FAKE}`) {
+          reads += 1;
+          return route.fulfill({ json: { ...template, evaluation: fakeView(), runs: [{ ...template.runs[0], state }] } });
+        }
+        return route.continue();
+      },
+    );
+    await page.goto(tab);
+    await page.getByRole('button', { name: v.launch }).click();
+    const dialog = page.getByRole('dialog');
+    // The revision has a completed evaluation: a new one needs a reason.
+    await expect(dialog.getByText(v.reasonNeeded)).toBeVisible();
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Nueva evaluación de prueba');
+    await dialog.getByRole('button', { name: v.launch }).click();
+    const progress = page.getByRole('region', { name: v.progressLabel });
+    await expect(progress).toBeFocused();
+    await expect(progress.locator('[aria-current="step"]')).toContainText(v.step.queued);
+    await expect(announced(page, v.announce.launched)).toHaveCount(1);
+    await capture(page, 'evaluation-progress-queued');
+    state = 'dispatched';
+    await expect(progress.locator('[aria-current="step"]')).toContainText(v.step.dispatched, { timeout: 10_000 });
+    await capture(page, 'evaluation-progress-generating');
+
+    // Left: nothing is read while the tab is not shown.
+    await page.getByRole('link', { name: t.app.cases.tabs.content, exact: true }).click();
+    let before = reads;
+    await page.waitForTimeout(7_000);
+    expect(reads).toBe(before);
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
+    await expect(progress).toBeVisible();
+
+    // Ended: announced once, the result shown, and nothing more is read.
+    state = 'completed';
+    await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible({ timeout: 10_000 });
+    await expect(announced(page, v.announce.completed)).toHaveCount(1);
+    await expect(showEvaluation(page, es, 'outcome_unknown')).toBeVisible();
+    before = reads;
+    await page.waitForTimeout(7_000);
+    expect(reads).toBe(before);
+    await page.unroute(evaluations);
+  });
+
+  await test.step('a failed evaluation says what happened and what to do; «Run again» stays off without AI', async () => {
+    await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'failed' });
+    const { page } = reviewer;
+    await page.goto(tab);
+    await expect(page.getByText(v.failed)).toBeVisible();
+    await expect(page.getByText(v.errors.unavailable)).toBeVisible();
+    await expect(page.getByRole('button', { name: v.rerun })).toBeDisabled();
+    await capture(page, 'evaluation-failed');
   });
 
   await test.step('the same tab in English', async () => {
@@ -251,16 +388,22 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(page.getByRole('heading', { name: v.title })).toBeVisible();
     await speak(page, 'en');
     await expect(page.getByRole('heading', { name: w.title })).toBeVisible();
-    await expect(page.getByRole('alert').filter({ hasText: w.outcomeUnknown })).toBeVisible();
-    await expect(page.getByRole('button', { name: w.rerun })).toBeVisible();
+    await expect(page.getByText(w.errors.unavailable)).toBeVisible();
+    await expect(page.getByRole('button', { name: w.rerun })).toBeDisabled();
     await expect(page.getByText(w.aiUnavailable)).toBeVisible();
-    await section(page, w.history).getByRole('button', { name: w.show }).click();
+    await showEvaluation(page, en, 'outcome_unknown').click();
+    await expect(page.getByText(w.outcomeUnknown)).toBeVisible();
+    await showEvaluation(page, en, 'completed').click();
     await expect(page.getByRole('note').filter({ hasText: w.aiBand })).toBeVisible();
     await expect(section(page, w.sections.impact).getByText(w.insufficientClaim)).toBeVisible();
+    await expect(section(page, w.sections.effectiveness).getByText(w.insufficientSection)).toBeVisible();
     await expect(section(page, w.sections.effectiveness).getByText(en.app.cases.rules.capa_effectiveness.failed)).toBeVisible();
-    await section(page, w.sections.classification).getByRole('button', { name: w.showPassage }).click();
-    await expect(section(page, w.sections.classification).locator('mark')).toHaveText(QUOTE);
-    await expect(section(page, w.sections.classification).getByText(w.citationNote)).toBeVisible();
+    const classification = section(page, w.sections.classification);
+    await expect(classification.getByText(fill(w.quoted, { text: QUOTE }))).toBeVisible();
+    await classification.getByRole('button', { name: w.showPassage }).click();
+    await expect(classification.locator('mark')).toHaveText(QUOTE);
+    await expect(classification.getByText(w.citationNote)).toBeVisible();
+    await expect(section(page, w.sections.capa).getByText(fill(w.attribution, { text: ATTRIBUTION }))).toBeVisible();
     await speak(page, 'es');
   });
 
@@ -273,9 +416,10 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await capture(page, 'evaluation-budget-exhausted');
   });
 
-  await test.step('administration adds and removes terms with a reason; a reason naming a term is refused, saying which', async () => {
+  await test.step('administration adds and removes terms with a reason; a reason naming a term is refused, saying which; a change made meanwhile is caught', async () => {
     const { page } = admin;
     const p = t.app.pseudonymTerms;
+    const url = `/api/orgs/${slug}/ai/pseudonym-terms`;
     await page.goto(`/app/o/${slug}`);
     await page.getByRole('link', { name: t.app.nav.pseudonymTerms }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: p.title })).toBeVisible();
@@ -306,16 +450,54 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     const list = page.getByRole('list', { name: p.listLabel });
     await expect(list.getByRole('listitem')).toHaveText([/Acme Pharma/, /Planta Norte/]);
     await capture(page, 'pseudonym-terms');
+
+    // Someone else changes the list while the dialog is open: the change is refused, said, and the list read again.
+    await page.getByRole('button', { name: fill(p.removeLabel, { term: 'Acme Pharma' }) }).click();
+    const read = (await (await page.request.get(url)).json()) as { terms: string[]; sha256: string };
+    const other = await page.request.put(url, { data: { terms: [...read.terms, 'Laboratorio Sur'], reason: 'Tercer nombre del cliente', expectedSha256: read.sha256 }, headers: { origin: ORIGIN } });
+    expect(other.status()).toBe(200);
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Ya no es proveedor');
+    await dialog.getByRole('button', { name: p.remove }).click();
+    await expect(dialog.getByText(p.changed)).toBeVisible();
+    // Behind the modal dialog the page is out of the accessibility tree: read the list by its markup.
+    await expect(page.locator(`ul[aria-label="${p.listLabel}"] > li`)).toHaveText([/Acme Pharma/, /Laboratorio Sur/, /Planta Norte/]);
+    await capture(page, 'pseudonym-terms-conflict');
+    await dialog.getByRole('button', { name: p.remove }).click();
+    await expect(page.getByText(p.removed)).toBeVisible();
+    await expect(list.getByRole('listitem')).toHaveText([/Laboratorio Sur/, /Planta Norte/]);
+
     await speak(page, 'en');
     const q = en.app.pseudonymTerms;
     await expect(page.getByRole('heading', { level: 1, name: q.title })).toBeVisible();
-    await page.getByRole('button', { name: fill(q.removeLabel, { term: 'Acme Pharma' }) }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByLabel(en.app.reason, { exact: true }).fill('No longer a supplier');
-    await dialog.getByRole('button', { name: q.remove }).click();
+    await page.getByRole('button', { name: fill(q.removeLabel, { term: 'Laboratorio Sur' }) }).click();
+    const englishDialog = page.getByRole('dialog');
+    await englishDialog.getByLabel(en.app.reason, { exact: true }).fill('No longer needed');
+    await englishDialog.getByRole('button', { name: q.remove }).click();
     await expect(page.getByText(q.removed)).toBeVisible();
     await expect(page.getByRole('list', { name: q.listLabel }).getByRole('listitem')).toHaveText([/Planta Norte/]);
     await speak(page, 'es');
+  });
+
+  await test.step('an administrator who loses the role while the page is open: the change is refused and nothing of the terms stays on screen', async () => {
+    const { page } = admin;
+    const p = t.app.pseudonymTerms;
+    const adminId = ((await (await page.request.get('/api/auth/session')).json()) as { user: { id: string } }).user.id;
+    await expect(page.getByRole('list', { name: p.listLabel }).getByRole('listitem')).toHaveText([/Planta Norte/]);
+    // The only step outside the app: another administrator would change the role; here it is changed on the local stack.
+    const pool = openPool(urls.admin, 1);
+    try {
+      await pool.query("update organizations.memberships set roles = '{auditor}' where organization_id = $1 and user_id = $2", [orgId, adminId]);
+    } finally {
+      await pool.end();
+    }
+    await page.getByRole('button', { name: fill(p.removeLabel, { term: 'Planta Norte' }) }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Ya no hace falta');
+    await dialog.getByRole('button', { name: p.remove }).click();
+    await expect(page.getByRole('heading', { name: t.app.pageError.forbiddenTitle })).toBeVisible();
+    await expect(page.getByText('Planta Norte')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: t.app.nav.pseudonymTerms })).toHaveCount(0);
   });
 
   await test.step('nobody else reaches the terms', async () => {
