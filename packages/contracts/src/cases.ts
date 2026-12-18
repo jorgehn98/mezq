@@ -115,6 +115,8 @@ export const caseContentV1 = z.strictObject({
       method: optional(z.enum(INVESTIGATION_METHODS)),
       rootCauseCategory: optional(z.enum(ROOT_CAUSE_CATEGORIES)),
       rootCauseStatement: optional(paragraph(20_000)),
+      /** Why a human root cause is not a systemic one (procedure, training, workload, design): EU GMP chapter 1, 1.4(xiv). */
+      systemicCausesExcluded: optional(paragraph(4000)),
       closedOn: optional(isoDate),
     })
     .prefault({}),

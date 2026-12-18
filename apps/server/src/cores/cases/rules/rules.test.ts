@@ -213,13 +213,16 @@ describe('findings that do not block', () => {
     expect(outcome(input((c) => (c.capa.actions = [])), 'capa_effectiveness')).toEqual(['not_applicable']);
   });
 
+  const excluded = 'Procedure, training and workload reviewed: no systemic cause.';
   it.each([
-    ['analysed with a method and stated', 'five_whys', 'Operator skipped step 4.', []],
-    ['without a method', 'none', 'Operator skipped step 4.', ['investigation.method']],
-    ['with an unknown method', null, 'Operator skipped step 4.', ['investigation.method']],
-    ['without a statement', 'ishikawa', null, ['investigation.rootCauseStatement']],
-  ] as const)('human_root_cause: a human root cause %s', (_, method, rootCauseStatement, targets) => {
-    const inp = input((c) => Object.assign(c.investigation, { rootCauseCategory: 'human', method, rootCauseStatement }));
+    ['analysed with a method, stated and with systemic causes excluded', 'five_whys', 'Operator skipped step 4.', excluded, []],
+    ['without saying why systemic causes were excluded (EU GMP 1.4(xiv))', 'five_whys', 'Operator skipped step 4.', null, ['investigation.systemicCausesExcluded']],
+    ['without a method', 'none', 'Operator skipped step 4.', excluded, ['investigation.method']],
+    ['with an unknown method', null, 'Operator skipped step 4.', excluded, ['investigation.method']],
+    ['without a statement', 'ishikawa', null, excluded, ['investigation.rootCauseStatement']],
+    ['with nothing but its category', 'none', null, null, ['investigation.method', 'investigation.rootCauseStatement', 'investigation.systemicCausesExcluded']],
+  ] as const)('human_root_cause: a human root cause %s', (_, method, rootCauseStatement, systemicCausesExcluded, targets) => {
+    const inp = input((c) => Object.assign(c.investigation, { rootCauseCategory: 'human', method, rootCauseStatement, systemicCausesExcluded }));
     expect(failed(inp, 'human_root_cause')).toEqual(targets);
     expect(runRules(inp).passed).toBe(true);
   });

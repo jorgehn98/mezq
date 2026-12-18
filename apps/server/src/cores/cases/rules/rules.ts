@@ -159,6 +159,8 @@ const CHECKS: Record<RuleId, Check> = {
     const failures: Failure[] = [];
     if (inv.method === null || inv.method === 'none') failures.push({ target: 'investigation.method' });
     if (inv.rootCauseStatement === null) failures.push({ target: 'investigation.rootCauseStatement' });
+    // EU GMP chapter 1, 1.4(xiv): human error is a root cause only once systemic causes are ruled out.
+    if (inv.systemicCausesExcluded === null) failures.push({ target: 'investigation.systemicCausesExcluded' });
     return failures;
   },
 
