@@ -121,8 +121,8 @@ const CHECKS: Record<RuleId, Check> = {
 
   // Occurrence, detection, record and submission, in that order: each known date against the
   // previous known one, so a missing date does not hide a disorder around it. Immediate actions, the
-  // investigation's closure and the completion of CAPA actions answer a detected event: never before the detection (the occurrence
-  // when the detection is unknown), never after the submission.
+  // investigation's closure and the completion of CAPA actions answer a detected event: never before
+  // the detection (the occurrence when the detection is unknown), never after the submission.
   date_order: ({ content: c }, submittedOn) => {
     const event = c.event;
     const chain = knownDates([
