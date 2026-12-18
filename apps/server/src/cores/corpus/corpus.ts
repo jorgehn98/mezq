@@ -56,6 +56,8 @@ import { dayOf, manifestOf, nextChange, startOfDay, stateOn, type Manifest, type
 
 /** A version's PDF until scanned clean (CRP-D3); nothing ever reads or serves it from here. */
 export const QUARANTINE_BUCKET = 'corpus-quarantine';
+/** One quarantine key per upload attempt: an attempt writes and removes only its own (CRP-D3). */
+export const quarantineKey = (versionId: string, uploadToken: string) => `${versionId}/${uploadToken}`;
 /** Clean PDFs of the corpus' versions. */
 export const CORPUS_BUCKET = 'corpus';
 /** How a version is named as a source of knowledge (KNW-D1). */
@@ -403,16 +405,16 @@ export function createCorpus(options: CorpusOptions) {
    * is postponed and tried again until no settled version keeps quarantined bytes.
    */
   async function cleanUpIfDone(versionId: string): Promise<void> {
-    const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
-    if (version && (version.promoted_at !== null || version.state === 'rejected')) await store.delete(QUARANTINE_BUCKET, versionId);
+    const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'promoted_at', 'upload_token']).where('id', '=', versionId).executeTakeFirst());
+    if (version?.upload_token && (version.promoted_at !== null || version.state === 'rejected')) await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token));
   }
 
   /** The version this job may work on (it still owns it), or undefined. */
   const owned = (versionId: string, jobId: string) => platform(null, (trx) => versions(trx).where('id', '=', versionId).where('active_job_id', '=', jobId).executeTakeFirst());
 
   /** All of an object's bytes, at most `limit`: more is not the recorded file. */
-  async function readObject(bucket: string, versionId: string, limit: number, signal: AbortSignal): Promise<Buffer | undefined> {
-    const object = await store.get(bucket, versionId, { signal });
+  async function readObject(bucket: string, key: string, limit: number, signal: AbortSignal): Promise<Buffer | undefined> {
+    const object = await store.get(bucket, key, { signal });
     if (!object) return undefined;
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -434,7 +436,7 @@ export function createCorpus(options: CorpusOptions) {
   const matches = (bytes: Buffer, v: VersionRow) => bytes.length === Number(v.size_bytes) && createHash('sha256').update(bytes).digest('hex') === v.sha256;
 
   /** The scan's outcome for the job that owns the version: clean (promoted, extraction queued) or rejected. */
-  async function settleScan(versionId: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
+  async function settleScan(versionId: string, uploadToken: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
     const recorded = await platform(null, async (trx) => {
       const object = { type: 'corpus_version', id: versionId };
       if (outcome.clean) {
@@ -449,19 +451,20 @@ export function createCorpus(options: CorpusOptions) {
       }
       return true;
     });
-    if (recorded) await store.delete(QUARANTINE_BUCKET, versionId);
+    if (recorded) await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, uploadToken));
   }
 
   /** The scan job: hash again, clamd, the structural check (kernel, DOC-D8), then promotion of those very bytes. */
   async function runScan(versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await platform(null, (trx) => versions(trx).where('id', '=', versionId).executeTakeFirst());
-    if (!version) return;
+    if (!version?.upload_token) return;
+    const key = quarantineKey(versionId, version.upload_token);
     if (version.state !== 'scanning') {
-      if (version.state !== 'failed') await store.delete(QUARANTINE_BUCKET, versionId, { signal });
+      if (version.state !== 'failed') await store.delete(QUARANTINE_BUCKET, key, { signal });
       return;
     }
     if (version.active_job_id !== jobId) return;
-    const bytes = await readObject(QUARANTINE_BUCKET, versionId, Number(version.size_bytes), signal);
+    const bytes = await readObject(QUARANTINE_BUCKET, key, Number(version.size_bytes), signal);
     if (!bytes) throw new JobError('object_missing', false);
     if (!matches(bytes, version)) throw new JobError('integrity_mismatch', false);
     let verdict;
@@ -471,7 +474,7 @@ export function createCorpus(options: CorpusOptions) {
       if (error instanceof ScanError) throw new JobError(error.code, error.code === 'scan_unavailable' || error.code === 'scan_incomplete');
       throw error;
     }
-    if (!verdict.clean) return settleScan(versionId, jobId, { clean: false, code: 'malware', detail: verdict.signature });
+    if (!verdict.clean) return settleScan(versionId, version.upload_token, jobId, { clean: false, code: 'malware', detail: verdict.signature });
     let refusal: string | undefined;
     try {
       refusal = await structuralCheck('pdf', bytes, signal);
@@ -479,9 +482,9 @@ export function createCorpus(options: CorpusOptions) {
       if (error instanceof IsolateError) throw new JobError(error.code, true);
       throw error;
     }
-    if (refusal) return settleScan(versionId, jobId, { clean: false, code: refusal });
+    if (refusal) return settleScan(versionId, version.upload_token, jobId, { clean: false, code: refusal });
     await store.put(CORPUS_BUCKET, versionId, bytes, { size: bytes.length, signal });
-    await settleScan(versionId, jobId, { clean: true });
+    await settleScan(versionId, version.upload_token, jobId, { clean: true });
   }
 
   /**
@@ -811,23 +814,26 @@ export function createCorpus(options: CorpusOptions) {
       });
       let failure: string | undefined;
       try {
-        await store.put(QUARANTINE_BUCKET, versionId, body.pipeThrough(intake), { signal: AbortSignal.timeout(RECEIVE_TIMEOUT_MS) });
+        await store.put(QUARANTINE_BUCKET, quarantineKey(versionId, token), body.pipeThrough(intake), { signal: AbortSignal.timeout(RECEIVE_TIMEOUT_MS) });
       } catch (error) {
         failure = refusal ?? (error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
       }
+      // Whatever happens to this attempt, it removes only its own key: another attempt may have taken
+      // the reservation over and be the one whose bytes count.
+      const dropOwn = () => store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, token)).catch(() => undefined);
       if (failure) {
-        // The reservation goes back, if still this upload's, and nothing stays in quarantine.
+        // The reservation goes back only if it is still this attempt's.
         await platform(actor.userId, (trx) =>
           trx.updateTable('source_versions').set({ state: 'awaiting_file', receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` }).where('id', '=', versionId).where('receive_token', '=', token).execute(),
         );
-        await store.delete(QUARANTINE_BUCKET, versionId).catch(() => undefined);
+        await dropOwn();
         return failure as 'file_too_large';
       }
       const sha256 = hash.digest('hex');
       const arrived = await platform(actor.userId, async (trx) => {
         const moved = await trx
           .updateTable('source_versions')
-          .set({ state: 'scanning', file_name: fileName, size_bytes: size, sha256, receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` })
+          .set({ state: 'scanning', file_name: fileName, size_bytes: size, sha256, upload_token: token, receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` })
           .where('id', '=', versionId)
           .where('state', '=', 'receiving')
           .where('receive_token', '=', token)
@@ -838,8 +844,10 @@ export function createCorpus(options: CorpusOptions) {
         await audit(trx, ctx, actor, actions.versionUploaded, { type: 'corpus_version', id: versionId }, { new: { file_name: fileName, size_bytes: size, sha256 } });
         return true;
       });
+      if (arrived) return 'done';
       // Taken over meanwhile: these bytes are not the version's.
-      return arrived ? 'done' : 'conflict';
+      await dropOwn();
+      return 'conflict';
     },
 
     /** «Retry»: queues the failed stage again for a version a retry can help, audited. */

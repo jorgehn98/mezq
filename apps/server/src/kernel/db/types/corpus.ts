@@ -101,6 +101,7 @@ export interface SourceVersions {
   source_id: string;
   state: Generated<string>;
   updated_at: Generated<Timestamp>;
+  upload_token: string | null;
   url: string;
 }
 

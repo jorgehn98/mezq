@@ -58,6 +58,9 @@ create table corpus.source_versions (
   -- The one upload receiving the PDF, and since when (CRP-D3); a stale one may be taken over.
   receive_token uuid,
   receiving_since timestamptz(3),
+  -- The upload whose bytes arrived: its quarantine key is <version>/<token>, one per attempt, so an
+  -- attempt only ever writes and removes its own.
+  upload_token uuid,
   active_job_id uuid,
   promoted_at timestamptz(3),
   -- The canonical text knowledge stored, and how it came out (KNW-D2), once extracted.
@@ -74,7 +77,7 @@ create table corpus.source_versions (
   check (effective_to is null or (effective_from is not null and effective_to > effective_from)),
   check ((state in ('awaiting_file', 'receiving')) = (sha256 is null)),
   check ((state = 'receiving') = (receive_token is not null and receiving_since is not null)),
-  check ((sha256 is null) = (file_name is null) and (sha256 is null) = (size_bytes is null)),
+  check ((sha256 is null) = (file_name is null) and (sha256 is null) = (size_bytes is null) and (sha256 is null) = (upload_token is null)),
   check ((state = 'rejected') = (rejection_code is not null)),
   check ((state = 'failed') = (failure_code is not null and failed_stage is not null)),
   check (state not in ('extracting', 'requires_ocr', 'indexing', 'indexed') or promoted_at is not null),
@@ -99,7 +102,8 @@ begin
     or new.url is distinct from old.url
     or new.created_by is distinct from old.created_by
     or (old.sha256 is not null and (new.sha256 is distinct from old.sha256
-      or new.file_name is distinct from old.file_name or new.size_bytes is distinct from old.size_bytes))
+      or new.file_name is distinct from old.file_name or new.size_bytes is distinct from old.size_bytes
+      or new.upload_token is distinct from old.upload_token))
     or (old.promoted_at is not null and new.promoted_at is distinct from old.promoted_at)
     or (old.content_sha256 is not null and (new.content_sha256 is distinct from old.content_sha256
       or new.chunks is distinct from old.chunks or new.pages_without_text is distinct from old.pages_without_text)) then
@@ -276,7 +280,7 @@ create policy regression_runs_platform on corpus.regression_runs to mezq_app
 -- Nothing is deleted: a source or version no release needs is left alone; a release is history.
 grant select, insert on corpus.sources to mezq_app;
 grant select, insert on corpus.source_versions to mezq_app;
-grant update (draft, effective_from, effective_to, receive_token, receiving_since, file_name, size_bytes, sha256, state, rejection_code, rejection_detail,
+grant update (draft, effective_from, effective_to, receive_token, receiving_since, upload_token, file_name, size_bytes, sha256, state, rejection_code, rejection_detail,
   failure_code, failed_stage, retries, active_job_id, promoted_at, content_sha256, chunks, pages_without_text, updated_at)
   on corpus.source_versions to mezq_app;
 grant select, insert on corpus.releases to mezq_app;

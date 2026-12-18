@@ -15,7 +15,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
-import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, SCAN_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
+import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, SCAN_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
 import { chapterPdf, directivePdf, guidelinePdf } from './testing.ts';
 
@@ -87,6 +87,14 @@ async function settle(c: Corpus, actor: Actor, versionId: string, done = (v: Cor
 }
 
 const stream = (bytes: Uint8Array) => new Response(bytes).body;
+
+/** Whether the quarantine still holds the version's PDF, under the key of the upload that counted. */
+async function quarantined(versionId: string): Promise<boolean> {
+  const { rows } = await owner.query<{ upload_token: string | null }>('select upload_token from corpus.source_versions where id = $1', [versionId]);
+  const token = rows[0]?.upload_token;
+  if (!token) throw new Error('no upload counted for this version');
+  return (await real.get(QUARANTINE_BUCKET, quarantineKey(versionId, token))) !== null;
+}
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const unique = (code: string) => `${code}-${randomUUID().slice(0, 8)}`;
 type Dates = { draft: boolean; effectiveFrom: string | null; effectiveTo: string | null };
@@ -138,7 +146,7 @@ describe('a source version', () => {
     const bytes = guidelinePdf();
     const { versionId, version } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes });
     expect(version).toMatchObject({ state: 'indexed', sha256: sha(bytes), sizeBytes: bytes.length, chunks: 4, pagesWithoutText: 0, retryable: false, revision: 1 });
-    expect(await store.get(QUARANTINE_BUCKET, versionId)).toBeNull();
+    expect(await quarantined(versionId)).toBe(false);
     expect((await store.get(CORPUS_BUCKET, versionId))?.size).toBe(bytes.length);
     expect((await storedCorpusChunks(owner, versionId)).map((r) => [r.section_path.at(-1), r.vectors])).toEqual([
       ['4.1 Responsibilities', 1],
@@ -170,7 +178,7 @@ describe('a source version', () => {
     expect(await corpus.receiveFile(actor, version.id, 'x.pdf', stream(active), ctx)).toBe('done');
     expect(await corpus.receiveFile(actor, version.id, 'x.pdf', stream(active), ctx)).toBe('conflict');
     expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' } });
-    expect(await store.get(QUARANTINE_BUCKET, version.id)).toBeNull();
+    expect(await quarantined(version.id)).toBe(false);
     expect(await store.get(CORPUS_BUCKET, version.id)).toBeNull();
     // The same edition and language once per source, unless it is a new revision.
     const again = { edition: 'E', language: 'en' as const, url: 'https://eur-lex.europa.eu/y', draft: true, effectiveFrom: null, effectiveTo: null };
@@ -212,6 +220,32 @@ describe('a source version', () => {
     await settle(corpus, actor, first.id);
   });
 
+  it('keeps each upload attempt’s quarantine apart: an attempt taken over never removes the bytes of the one that took it over', async () => {
+    const actor = operator();
+    const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
+    const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    const bytes = guidelinePdf();
+    let cut!: () => void;
+    const gate = new Promise<void>((resolve) => (cut = resolve));
+    let step = 0;
+    const dying = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (step++ === 0) return controller.enqueue(bytes.subarray(0, 100));
+        await gate;
+        controller.error(new Error('connection lost'));
+      },
+    });
+    const first = corpus.receiveFile(actor, version.id, 'a.pdf', dying, ctx);
+    await expect.poll(async () => (await versionOf(corpus, actor, version.id))?.state, { timeout: 10_000 }).toBe('receiving');
+    // The first attempt looks dead: a second one takes the reservation over and finishes.
+    await owner.query("update corpus.source_versions set receiving_since = now() - interval '20 minutes' where id = $1", [version.id]);
+    expect(await corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx)).toBe('done');
+    // Then the first one fails: it cleans only what it wrote.
+    cut();
+    expect(await first).toBe('upload_interrupted');
+    expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'indexed', sha256: sha(bytes) });
+  });
+
   it('cleans a settled version’s quarantine when removing it failed, and keeps trying while Storage fails', async () => {
     const actor = operator();
     faults.delete = () => Promise.reject(new StorageError(503));
@@ -219,13 +253,13 @@ describe('a source version', () => {
     try {
       ({ versionId } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() }));
       // Promoted and indexed, but its quarantine could not be removed.
-      expect(await real.get(QUARANTINE_BUCKET, versionId)).not.toBeNull();
+      expect(await quarantined(versionId)).toBe(true);
       const failed = { id: randomUUID(), kind: SCAN_JOB, organizationId: null, subjectId: versionId, code: 'storage_failed' };
       // The failure handler propagates Storage's error, so it is tried again later.
       await expect(corpus.jobKinds()[SCAN_JOB]?.onFailure(failed as never)).rejects.toBeInstanceOf(StorageError);
       delete faults.delete;
       await corpus.jobKinds()[SCAN_JOB]?.onFailure(failed as never);
-      expect(await real.get(QUARANTINE_BUCKET, versionId)).toBeNull();
+      expect(await quarantined(versionId)).toBe(false);
     } finally {
       delete faults.delete;
     }

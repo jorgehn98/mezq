@@ -478,6 +478,7 @@
           "corpus.source_versions.effective_to": ["update"],
           "corpus.source_versions.receive_token": ["update"],
           "corpus.source_versions.receiving_since": ["update"],
+          "corpus.source_versions.upload_token": ["update"],
           "corpus.source_versions.file_name": ["update"],
           "corpus.source_versions.size_bytes": ["update"],
           "corpus.source_versions.sha256": ["update"],

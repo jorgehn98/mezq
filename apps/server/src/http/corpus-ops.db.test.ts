@@ -19,12 +19,20 @@ const h = harness({ jobs: 'organizations', corpus: {} });
 afterAll(() => h.end());
 
 const IP = '192.0.2.7';
-function put(b: Browser, path: string, body: Uint8Array, headers: Record<string, string> = {}) {
-  return h.app.request(path, {
-    method: 'PUT',
-    headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-real-ip': IP, 'content-type': 'application/octet-stream', cookie: `__Host-mezq_sid=${b.cookie}`, ...headers },
-    body,
-  });
+/**
+ * The PDF's PUT. The corpus takes one upload at a time across the whole platform (CRP-D3), and the
+ * core's tests hold uploads in other files meanwhile: a busy answer is waited out (at most 30 s).
+ */
+async function put(b: Browser, path: string, body: Uint8Array, headers: Record<string, string> = {}) {
+  for (let tries = 0; ; tries++) {
+    const res = await h.app.request(path, {
+      method: 'PUT',
+      headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-real-ip': IP, 'content-type': 'application/octet-stream', cookie: `__Host-mezq_sid=${b.cookie}`, ...headers },
+      body,
+    });
+    if (res.status !== 429 || tries >= 300) return res;
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 const source = (code: string) => ({ code, title: 'ICH Q9(R1) synthetic', publisher: 'ich', licence: 'ich-reuse', attribution: '© ICH', anchorProfile: 'ich-decimal' });
 const version = { edition: 'EU Step 5', language: 'en', url: 'https://www.ema.europa.eu/en/q9.pdf', draft: false, effectiveFrom: '2023-07-26', effectiveTo: null };

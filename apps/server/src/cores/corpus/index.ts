@@ -10,6 +10,7 @@ export {
   EXTRACT_JOB,
   INDEX_JOB,
   QUARANTINE_BUCKET,
+  quarantineKey,
   RECEIVE_STALE_MS,
   SCAN_JOB,
   searchActiveRelease,
