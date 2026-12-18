@@ -251,6 +251,13 @@ describe('the corpus', () => {
     ]) {
       await expect(admin.query(statement), statement).rejects.toThrow(/sealed/);
     }
+    // Nor can a chunk of an unsealed text be moved into it.
+    const loose = randomUUID();
+    const looseChunk = randomUUID();
+    await admin.query("insert into knowledge.corpus_texts (source_kind, source_id, pipeline_version, format, title, status, content, content_sha256) values ('corpus_version', $1, 2, 'txt', 'Loose', 'complete', 'x', repeat('0', 64))", [loose]);
+    await admin.query("insert into knowledge.corpus_chunks (id, source_kind, source_id, ordinal, content, char_start, char_end, tokens) values ($1, 'corpus_version', $2, 50, 'Moved.', 0, 1, 1)", [looseChunk, loose]);
+    await expect(admin.query('update knowledge.corpus_chunks set source_id = $2 where id = $1', [looseChunk, src.id])).rejects.toThrow(/sealed/);
+    await admin.query('delete from knowledge.corpus_texts where source_id = $1', [loose]);
     // Vectors are still added: a new embedding profile indexes a sealed text.
     expect(await inPlatform((trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'another-profile', vectors: [{ chunkId, values: unit(5) }] }))).toBe(1);
     expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ chunks: 1 });

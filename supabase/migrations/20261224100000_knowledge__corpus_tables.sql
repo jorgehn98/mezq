@@ -139,11 +139,10 @@ create function knowledge.keep_corpus_rows_sealed() returns trigger
   language plpgsql
   set search_path = ''
 as $$
-declare
-  row_kind text := case when tg_op = 'INSERT' then new.source_kind else old.source_kind end;
-  row_id uuid := case when tg_op = 'INSERT' then new.source_id else old.source_id end;
 begin
-  if exists (select from knowledge.corpus_texts t where t.source_kind = row_kind and t.source_id = row_id and t.sealed_at is not null) then
+  -- The row's text before (an update or delete) and after (an insert or update): neither may be sealed.
+  if (tg_op <> 'INSERT' and exists (select from knowledge.corpus_texts t where t.source_kind = old.source_kind and t.source_id = old.source_id and t.sealed_at is not null))
+    or (tg_op <> 'DELETE' and exists (select from knowledge.corpus_texts t where t.source_kind = new.source_kind and t.source_id = new.source_id and t.sealed_at is not null)) then
     raise exception 'the chunks and vectors of a sealed corpus text never change' using errcode = 'P0001';
   end if;
   return case when tg_op = 'DELETE' then old else new end;
