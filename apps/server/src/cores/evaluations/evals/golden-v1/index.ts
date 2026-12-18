@@ -3,7 +3,7 @@ import { CASES } from './cases.ts';
 import { CONSERVATIVE_ANSWERS, FAKE_ANSWERS } from './fake.ts';
 import { CORPUS_PASSAGES, SOPS, TERMS } from './library.ts';
 
-/** golden-v1: the synthetic dataset of the evals harness (EVL-D9). Changing anything in it is a new version. */
+/** golden-v1: the synthetic dataset of the evals harness (EVL-D10). Changing anything in it is a new version. */
 export const GOLDEN_V1: Dataset = {
   id: 'golden-v1',
   version: '1.0.0',

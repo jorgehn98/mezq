@@ -5,7 +5,7 @@ import type { CapaAdequacy, FindingKind, FindingSection, FindingSeverity, Output
 import { canonicalJson, sha256Hex } from '../../../kernel/hash.ts';
 import { paragraphStyle, wordDocx } from '../../knowledge/testing/documents.ts';
 
-// The shape of an evals dataset (stage E4, «Harness de evals»; EVL-D9): synthetic cases with their
+// The shape of an evals dataset (stage E4, «Harness de evals»; EVL-D10): synthetic cases with their
 // documents, the organization's SOP library and pseudonymized terms, a synthetic corpus, structural
 // labels per case and, apart, the scripted answers of the fake mode. Everything here is data: the
 // dataset's SHA-256 is the one of its canonical JSON, so any change to it changes the manifest.

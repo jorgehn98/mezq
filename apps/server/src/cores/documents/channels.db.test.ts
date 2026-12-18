@@ -52,7 +52,7 @@ describe('versionsForCase', () => {
     await addVersion(org, { state: 'indexing', documentId: v1.documentId });
     const lone = await addVersion(org, { state: 'scanning' });
     const found = await withTenant(app, org, actor.userId, (trx) => versionsForCase(trx, org, [v1.versionId, lone.versionId]));
-    expect(found.get(v1.versionId)).toEqual({ versionId: v1.versionId, documentId: v1.documentId, number: 1, sha256: v1.sha256, state: 'indexed', kind: 'other', latestVersionId: v2.versionId });
+    expect(found.get(v1.versionId)).toEqual({ versionId: v1.versionId, documentId: v1.documentId, number: 1, sha256: v1.sha256, state: 'indexed', kind: 'other', name: 'doc.pdf', latestVersionId: v2.versionId });
     expect(found.get(lone.versionId)).toMatchObject({ state: 'scanning', latestVersionId: null });
   });
 

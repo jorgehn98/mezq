@@ -2,7 +2,7 @@ import type { Classification, RuleId } from '@mezq/contracts/cases';
 import { evalsAdjudication, type EvalsAdjudication, type EvaluationState, type FindingKind, type FindingOrigin, type FindingSection, type FindingSeverity, type SectionView } from '@mezq/contracts/evaluations';
 import { anchorHolds, type Anchor, type CaseSpec, type ExpectedGap, type ForbiddenClaim, type PassageRef } from './dataset.ts';
 
-// The harness' scoring (stage E4, «Etiquetas estructurales» and «Métricas»; EVL-D9): pure functions
+// The harness' scoring (stage E4, «Etiquetas estructurales» and «Métricas»; EVL-D10): pure functions
 // from what a run left (its findings with their verified citations, sections and calls) and the
 // case's structural labels. Matching is by section, kind, severity and the anchor of a verified
 // citation, or a rule's finding: never by prose, and no LLM judges anything. The thresholded recall

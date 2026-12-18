@@ -22,7 +22,7 @@ import { GOLDEN_V1 } from './golden-v1/index.ts';
 import { harnessEvaluations, REFERENCE_DIR, setUpOrganization, syntheticCorpus } from './run.ts';
 import { referenceName, type Recording, type Report } from './report.ts';
 
-// `pnpm evals` on the local stack (stage E4, «Harness de evals»; EVL-D9), as a person runs it: the
+// `pnpm evals` on the local stack (stage E4, «Harness de evals»; EVL-D10), as a person runs it: the
 // fake mode end to end through the evaluations core, its report checked against the metrics worked
 // out by hand from golden-v1's labels and scripted answers, and no job of another organization
 // touched; a conservative variant of the answers failing the rubric; the committed reference

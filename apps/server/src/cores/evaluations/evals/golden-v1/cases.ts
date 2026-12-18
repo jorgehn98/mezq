@@ -7,7 +7,7 @@ import type { CaseSpec, Labels } from '../dataset.ts';
 // `critical-gap` (mezq-golden-v2.6), as CAS-D6 did. gv1-27 to gv1-30 are the critical gaps of the
 // stage (human cause, CAPA effectiveness, market, classification) where no rule fires, so only the
 // model can find them. Text fields of gv1-16 carry no digits: its logger document is digits only, so
-// no query matches it by its words but its one note (EVL-D9). The labels are provisional until QA
+// no query matches it by its words but its one note (EVL-D10). The labels are provisional until QA
 // of the pilot reviews them (labelStatus).
 
 const ready = (labels: Partial<Labels> & Pick<Labels, 'covers'>): Labels => ({

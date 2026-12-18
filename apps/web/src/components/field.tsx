@@ -34,15 +34,18 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
   );
 }
 
-/** A form-level message: an error (announced at once) or a neutral notice. */
-export function FormMessage({ tone, children }: { tone: 'error' | 'info' | 'success'; children: ReactNode }) {
+/**
+ * A form-level message: an error (announced at once) or a neutral notice. `live={false}` for a notice
+ * that stays on screen while a page announces its changes elsewhere (one live region per view).
+ */
+export function FormMessage({ tone, live = true, children }: { tone: 'error' | 'info' | 'success'; live?: boolean; children: ReactNode }) {
   const styles = {
     error: 'border-danger-border bg-danger-surface text-danger',
     info: 'border-info-border bg-info-surface text-info',
     success: 'border-success-border bg-success-surface text-success',
   }[tone];
   return (
-    <p role={tone === 'error' ? 'alert' : 'status'} className={`rounded-md border px-3 py-2 text-sm ${styles}`}>
+    <p role={live ? (tone === 'error' ? 'alert' : 'status') : undefined} className={`rounded-md border px-3 py-2 text-sm ${styles}`}>
       {children}
     </p>
   );

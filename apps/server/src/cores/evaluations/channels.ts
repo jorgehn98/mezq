@@ -25,6 +25,7 @@ import type {
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { DB as EvaluationsDB, Evaluations, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
 import { identityPseudonymizer, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
+import { versionsForCase } from '../documents/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
@@ -88,6 +89,7 @@ async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string,
       corpusReleaseNumber: snapshot?.corpus_release_number ?? null,
       retrievalVersion: snapshot?.retrieval_version ?? RETRIEVAL_VERSION,
       contextTruncated: snapshot?.context_truncated ?? false,
+      frozen: snapshot !== undefined,
       partialDocumentVersionIds: snapshot?.partial_documents ?? [],
       omittedDocumentVersionIds: snapshot?.omitted_documents ?? [],
     };
@@ -148,6 +150,15 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
         }),
       ),
   }));
+  // The library versions the cited document and SOP passages were copied from, as the library holds them now.
+  const fromLibrary = passages.filter((p) => (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null).map((p) => p.source_id as string);
+  const versions = await versionsForCase(trx, organizationId, [...new Set(fromLibrary)]);
+  const documentOf = (p: (typeof passages)[number]): CitedPassageView['document'] => {
+    const v = (p.kind === 'case_document' || p.kind === 'sop') && p.source_id !== null ? versions.get(p.source_id) : undefined;
+    if (!v) return null;
+    const current = v.latestVersionId === v.versionId && (p.kind !== 'sop' || v.kind === 'sop');
+    return { documentId: v.documentId, versionId: v.versionId, name: v.name, number: v.number, current };
+  };
   const passageViews: CitedPassageView[] = passages.map((p) => ({
     handle: p.handle,
     kind: p.kind as PassageKind,
@@ -158,6 +169,7 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
     pageLabelStart: p.page_label_start,
     pageLabelEnd: p.page_label_end,
     content: p.content,
+    document: documentOf(p),
     corpus: p.corpus as CitedPassageView['corpus'],
   }));
   const output = run.output as { questions?: string[] } | null;

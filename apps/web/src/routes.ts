@@ -30,10 +30,12 @@ export default [
         route('cases/new', 'app/org/cases/case-new.tsx'),
         route('cases/:caseId', 'app/org/cases/case.tsx', [
           index('app/org/cases/case-content.tsx'),
+          route('evaluation', 'app/org/cases/evaluation.tsx'),
           route('history', 'app/org/cases/case-history.tsx'),
           route('audit', 'app/org/cases/case-audit.tsx'),
         ]),
         route('ai-usage', 'app/org/ai-usage.tsx'),
+        route('pseudonym-terms', 'app/org/pseudonym-terms.tsx'),
       ]),
     ]),
   ]),

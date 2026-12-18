@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { manifestFor, readReplay, RECORDING_FORMAT, renderMarkdown, replayRefusals, ReplayError, serializeRecording, writeReport, type ManifestCore, type Recording, type Report } from './report.ts';
 import { metricsOf } from './score.ts';
 
-// The report's contract (EVL-D9): only a live run is evidence of the model and every other report
+// The report's contract (EVL-D10): only a live run is evidence of the model and every other report
 // says so first; a replay is refused before running when its report was made with another pipeline
 // or its recording is not its own, and reads the recording only with the hash the report names.
 

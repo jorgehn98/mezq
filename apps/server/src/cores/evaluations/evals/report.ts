@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { sha256Hex } from '../../../kernel/hash.ts';
 import { METRIC_LEGEND, valueOf, type CaseScore, type Comparison, type Metrics } from './score.ts';
 
-// The harness' versioned report (stage E4, «Informe versionado»; EVL-D9): JSON and Markdown with a
+// The harness' versioned report (stage E4, «Informe versionado»; EVL-D10): JSON and Markdown with a
 // manifest of what was measured, and next to them the recording of the answers, which --replay
 // scores again. The report carries case ids, codes, hashes, metrics and the ids of matched claims;
 // the dataset's content stays out of it (the recording holds the answers, quotes included).
@@ -39,7 +39,7 @@ export type Recording = { format: typeof RECORDING_FORMAT; mode: Mode; dataset: 
 
 export type Manifest = {
   mode: Mode;
-  /** True only for a live run; fake and replay never are (EVL-D9). */
+  /** True only for a live run; fake and replay never are (EVL-D10). */
   modelEvidence: boolean;
   notice: string;
   createdAt: string;
@@ -100,7 +100,7 @@ const COMPARED: [string, (m: ManifestCore) => unknown[]][] = [
 ];
 
 /**
- * Why a report cannot be replayed now, before anything runs (EVL-D9): each manifest item that is not
+ * Why a report cannot be replayed now, before anything runs (EVL-D10): each manifest item that is not
  * the current one, and any way its recording does not belong to it (mode, dataset, runs with their
  * input and output hashes, repetitions). Empty when it can.
  */

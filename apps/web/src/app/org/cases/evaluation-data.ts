@@ -1,0 +1,51 @@
+import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
+import { api, query } from '../../api.ts';
+import { caseBase } from './data.ts';
+
+// The reads and orders of /api/orgs/:slug/cases/:caseId/evaluations (T23). Their query keys start
+// with [account, 'org', slug, 'cases'], so a change to the case refreshes them too.
+
+const base = (slug: string, caseId: string) => `${caseBase(slug, caseId)}/evaluations`;
+
+// The history and the detail are read again every few seconds while an evaluation runs: polls
+// (POLL_HEADER), so a tab left open on a running evaluation never keeps the session alive (IDN-D4).
+export const listEvaluations = (slug: string, caseId: string, revisionId: string) => api<{ items: EvaluationView[] }>(`${base(slug, caseId)}${query({ revisionId })}`, { poll: true });
+export const readEvaluation = (slug: string, caseId: string, evaluationId: string) => api<EvaluationDetail>(`${base(slug, caseId)}/${encodeURIComponent(evaluationId)}`, { poll: true });
+export const readEstimate = (slug: string, caseId: string) => api<EvaluationEstimateView>(`${base(slug, caseId)}/estimate`);
+export const requestEvaluation = (slug: string, caseId: string, body: { revisionId: string; idempotencyKey: string; reason?: string }) =>
+  api<EvaluationRequested>(base(slug, caseId), { method: 'POST', body });
+export const rerunEvaluation = (slug: string, caseId: string, evaluationId: string, body: { idempotencyKey: string; reason: string }) =>
+  api<EvaluationRequested>(`${base(slug, caseId)}/${encodeURIComponent(evaluationId)}/reruns`, { method: 'POST', body });
+
+export const isTerminal = (state: EvaluationState) => TERMINAL_STATES.includes(state);
+/** How often a running evaluation is read again: there is no push (no SSE), and a run takes minutes. */
+export const POLL_MS = 3_000;
+
+/** Whether the month has room for another run (AI-D4); the server decides again. */
+export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;
+
+/**
+ * Whether a query under a case key prefix (`[account…, 'org', slug, 'cases']`) is not one of the
+ * evaluations' own: judged by the domain segment right after the prefix, never by any segment (an
+ * organization may be called `evaluations`).
+ */
+export const outsideEvaluations = (casesKey: readonly unknown[]) => (query: { queryKey: readonly unknown[] }) => query.queryKey[casesKey.length] !== 'evaluations';
+
+/** The state of each evaluation in a history read, by id: what the next read is compared with. */
+export const statesOf = (items: readonly EvaluationView[]) => new Map(items.map((e) => [e.id, e.state]));
+
+/**
+ * The evaluations of a history read that this page saw running and that have ended since, whichever
+ * one is shown: the case they belong to changed (evaluated, its mark cleared).
+ */
+export function endedSince(previous: ReadonlyMap<string, EvaluationState> | undefined, items: readonly EvaluationView[]): EvaluationView[] {
+  if (!previous) return [];
+  return items.filter((e) => isTerminal(e.state) && previous.has(e.id) && !isTerminal(previous.get(e.id) as EvaluationState));
+}
+
+/**
+ * Whether the case as read says otherwise than the history: it is marked as being evaluated and no
+ * evaluation runs (it ended before this page first read it), or the other way round (another tab
+ * asked for one). Either way the case is read again.
+ */
+export const caseDisagrees = (caseEvaluating: boolean, items: readonly EvaluationView[]) => caseEvaluating !== items.some((e) => !isTerminal(e.state));

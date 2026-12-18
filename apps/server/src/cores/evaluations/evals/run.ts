@@ -32,7 +32,7 @@ import { GOLDEN_V1, GOLDEN_V1_CONSERVATIVE, GOLDEN_V1_FAKE } from './golden-v1/i
 import { manifestFor, RECORDING_FORMAT, referenceName, replayRefusals, reportName, serializeRecording, writeReport, type ManifestCore, type Mode, type RecordedReply, type RecordedRun, type Recording, type Report } from './report.ts';
 import { compare, metricsOf, parseAdjudication, scoreCase, type Observation, type Rubric } from './score.ts';
 
-// The evals harness' runner (stage E4, «Harness de evals»; EVL-D9). It runs every case of the dataset
+// The evals harness' runner (stage E4, «Harness de evals»; EVL-D10). It runs every case of the dataset
 // through the evaluations core as production runs it (the request, the worker lane, the freeze with
 // its retrieval and context, the prompt, the fence, the gateway, verification and the writes) on the
 // local stack, and only who answers the generation changes with the mode: the fake OpenRouter with
@@ -271,7 +271,7 @@ const STALE_PARKED_MS = 60 * 60 * 1000;
 /**
  * The evaluations core as the harness runs it: every job it queues (runs, reconciliations) parked in
  * the transaction that queues it (kernel/testing/jobs.ts, decision 0004), so no ordinary worker ever
- * takes one, not even after the harness was interrupted (EVL-D9).
+ * takes one, not even after the harness was interrupted (EVL-D10).
  */
 export const harnessEvaluations = (pool: pg.Pool, ai: Pick<Ai, 'embed' | 'complete'>, corpus: CorpusReader) => createEvaluations({ pool, ai, corpus, jobsRunAfter: PARKED_UNTIL });
 
@@ -553,7 +553,7 @@ export type EvaluateInput = {
   /** --replay: the report whose recording is scored again. */
   replayReport?: { report: Report; recording: Recording; reportFile: { file: string; sha256: string } };
   repetitions?: number;
-  /** A QA adjudication file (EVL-D9), validated whole: its version and its hash go into the manifest. */
+  /** A QA adjudication file (EVL-D10), validated whole: its version and its hash go into the manifest. */
   adjudicationPath?: string;
   now?: () => Date;
   log?: (line: string) => void;

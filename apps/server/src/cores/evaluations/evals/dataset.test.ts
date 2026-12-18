@@ -8,7 +8,7 @@ import { COVERAGE, contentSha256, documentText, type Anchor, type CaseSpec, type
 import { GOLDEN_V1, GOLDEN_V1_FAKE } from './golden-v1/index.ts';
 import { syntheticCorpus } from './run.ts';
 
-// golden-v1 checked by its labels (EVL-D9): enough cases, every coverage the stage asks for backed by
+// golden-v1 checked by its labels (EVL-D10): enough cases, every coverage the stage asks for backed by
 // what the labels and documents say, valid contents whose rules give the labelled outcome on any
 // day, anchors that exist, and scripted quotes found where they say (or, on purpose, not).
 

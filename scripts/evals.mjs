@@ -1,4 +1,4 @@
-// The evals harness of stage E4 (EVL-D9): every case of the golden-v1 dataset through the
+// The evals harness of stage E4 (EVL-D10): every case of the golden-v1 dataset through the
 // evaluations core on the local stack (`pnpm db:start`), scored against rubric-v1, with a report in
 // JSON and Markdown and the recording of its answers.
 //

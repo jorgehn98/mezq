@@ -176,7 +176,7 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter }: RunOptions): { 
       if (!revision) throw new JobError('unavailable', false);
       // The order's submission (rerun refuses another, `stale`): its rules, not a later run's.
       if ((revision.ruleRun?.id ?? null) !== locked.evaluation.rule_run_id) {
-        await endRun(trx, locked, { state: 'failed', code: 'unavailable' }, jobsRunAfter);
+        await endRun(trx, locked, { state: 'failed', code: 'submission_changed' }, jobsRunAfter);
         return 'done';
       }
       const prepared = await prepare(trx, corpus, revision);

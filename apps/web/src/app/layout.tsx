@@ -2,7 +2,7 @@ import { LOCALES } from '@mezq/contracts';
 import { CASE_READERS } from '@mezq/contracts/cases';
 import { DOCUMENT_READERS } from '@mezq/contracts/documents';
 import { holdsAny, ORG_ADMINS, ORG_READERS } from '@mezq/contracts/orgs';
-import { Building2, ChevronsUpDown, FileText, FolderOpen, Gauge, Inbox, KeyRound, Library, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
+import { Building2, ChevronsUpDown, EyeOff, FileText, FolderOpen, Gauge, Inbox, KeyRound, Library, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
@@ -189,6 +189,7 @@ function NavItems({ horizontal = false }: { horizontal?: boolean }) {
         ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/invitations`, label: m.invitations, icon: UserRoundPlus }] : []),
         ...(holdsAny(roles, ORG_READERS) ? [{ to: `/app/o/${slug}/audit`, label: m.audit, icon: ScrollText }] : []),
         ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/ai-usage`, label: m.aiUsage, icon: Gauge }] : []),
+        ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/pseudonym-terms`, label: m.pseudonymTerms, icon: EyeOff }] : []),
       ]
     : [];
   if (operator.data) items.push({ to: '/app/ops', label: m.operator, icon: ServerCog }, { to: '/app/corpus', label: m.corpus, icon: Library });

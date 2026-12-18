@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { createAi, defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
+import { createAi, defaultBudgetFromEnv, organizationBudgets, organizationPseudonymTerms } from './cores/ai/index.ts';
 import { createCases } from './cores/cases/index.ts';
 import { createCorpus } from './cores/corpus/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
@@ -113,10 +113,12 @@ const corpus = pool && documentServices ? createCorpus({ pool, ...documentServic
 const ai = pool ? { budgets: organizationBudgets(pool), defaultMicroUsd: defaultBudgetMicroUsd } : undefined;
 // Deviation cases (decision 0015) link the library's versions; without the library there is nothing to link.
 const cases = pool && documents ? createCases({ pool }) : undefined;
-// Evaluations (decision 0016) need the model and the library; without the OpenRouter key they are off
-// and their routes answer ai_unavailable (T23).
-const evaluations = pool && embedder && documents ? createEvaluations({ pool, ai: embedder }) : undefined;
-if (!evaluations) console.warn('OPENROUTER_API_KEY or the library not set: evaluations are off');
+// Evaluations (decision 0016) need the cases. Without the OpenRouter key their reads still answer
+// (the history, a result) and every request or rerun answers ai_unavailable (T23); no worker runs them.
+const evaluations = pool && cases ? createEvaluations({ pool, ai: embedder }) : undefined;
+if (!evaluations?.aiAvailable) console.warn('OPENROUTER_API_KEY or the library not set: evaluations cannot run');
+// The organizations' terms to pseudonymize (AI-D8), read and replaced by their administration.
+const terms = pool ? organizationPseudonymTerms(pool) : undefined;
 
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
 function createMailer(): Mailer | undefined {
@@ -136,9 +138,9 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, mailer })) : undefined;
 // Evaluations on a lane of their own: a run holds its worker for minutes (AI-D1), and the scans, the
 // extraction and the mail never wait behind it.
-const evaluationWorker = pool && evaluations ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
+const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

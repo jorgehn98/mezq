@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CaseSpec, PassageRef } from './dataset.ts';
 import { AdjudicationError, compare, forbiddenOf, metricsOf, parseAdjudication, percentile, scoreCase, type Adjudication, type Observation, type ObservedFinding, type Rubric } from './score.ts';
 
-// The harness' scoring (EVL-D9) on hand-made runs: every expected value below is worked out from the
+// The harness' scoring (EVL-D10) on hand-made runs: every expected value below is worked out from the
 // labels and findings written here, not by the code under test.
 
 const field = (path: string): PassageRef => ({ handle: 'P001', kind: 'case_field', field: path, document: null, sectionPath: [], corpus: null });
