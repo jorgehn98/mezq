@@ -71,3 +71,9 @@ Log del core `documents` (nivel 5, decisión 0012). Desarrolla las decisiones [0
 - **Cuarentena.** Una versión promovida ya no necesita su copia en cuarentena, falle o no una etapa posterior: los manejadores de fallo y una entrega repetida del análisis la borran (DOC-D3 solo la conserva tras un análisis fallido).
 - Eventos del sistema: `documents.version.extracted` (estado siguiente, estado del texto, fragmentos y páginas sin texto; o `rejected` con su código) y `documents.version.indexed` (estado final, perfil y fragmentos). Nunca llevan texto.
 - Una versión promovida se descarga aunque su extracción o su indexación fallen (DOC-D4); no, si la extracción la rechaza por contenido activo.
+
+## DOC-D10. Tipo de documento y lecturas para expedientes
+
+- Decisión del propietario (0015): cada documento es `sop` (una SOP de la organización) u `other`, por defecto `other`. Lo cambia un escritor de la biblioteca con `setKind`, auditado como `documents.document.kind_changed` (objeto `document`, tipo anterior y nuevo); el mismo tipo otra vez no cambia nada ni deja evento. `mezq_app` solo puede actualizar la columna `kind` (y `updated_at`) del documento. La lista y el detalle de la biblioteca llevan el tipo.
+- **`versionsForCase(trx, orgId, versionIds)`**, para `cases` dentro de su transacción: de cada versión de la organización, su documento, número, SHA-256, estado, el tipo del documento y la versión más reciente del mismo documento con texto (`indexed` o `extracted_with_gaps`). Un id de otra organización o inexistente no aparece.
+- **`currentSops(trx, orgId)`**, para E4: de cada documento `sop`, su versión más reciente con texto, con su hash y el nombre del documento. Una SOP sin ninguna versión con texto no aparece.

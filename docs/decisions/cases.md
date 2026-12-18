@@ -1,6 +1,6 @@
 # Decisiones del core `cases`
 
-Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0015-e3-cases-rules.md) y el diseño de la etapa E3. El código cita estas entradas por su número. T17 implementa los contratos (CAS-D2, CAS-D5) y las reglas (CAS-D6, CAS-D7); el esquema, los comandos y los canales llegan con T18, y las rutas y pantallas con T19.
+Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0015-e3-cases-rules.md) y el diseño de la etapa E3. El código cita estas entradas por su número. T17 implementa los contratos (CAS-D2, CAS-D5) y las reglas (CAS-D6, CAS-D7); T18, el esquema, los comandos, las lecturas y los canales (CAS-D3, CAS-D4, CAS-D8, CAS-D9); T19, las rutas y las pantallas.
 
 ## CAS-D1. Qué es suyo y quién lo lee
 
@@ -22,6 +22,8 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 - Guardar y enviar exigen `expectedHeadRevisionId` bajo un `for update` del expediente; si no coincide, 409 `stale`.
 - Enviar fija `submitted_revision_id` y guarda la ejecución de reglas; un resultado bloqueante fallido deja el expediente en `draft` (SC-10).
 - Editar tras un envío, o tras devolverse el expediente, exige motivo, crea una revisión nueva y vuelve a `draft`. Mientras hay una evaluación en curso no se edita (`beginEvaluation`, para E4).
+- **Reabrir** devuelve a `draft` un expediente enviado, con motivo y sin revisión nueva. **Retirar** (desde `draft` o `ready_for_evaluation`, con motivo) es definitivo: ningún comando actúa después sobre el expediente, que se conserva y sale de las listas de trabajo. Ni se reabre, ni se retira, ni se reenvía un expediente en evaluación.
+- `ready_for_evaluation` equivale a tener `submitted_revision_id` y `submitted_at`, y la revisión enviada es siempre la cabeza (CHECK): guardar, reabrir o retirar los vacían. La historia de envíos queda en `rule_runs` y en la auditoría.
 
 ## CAS-D4. Revisiones inmutables
 
@@ -60,9 +62,10 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 - **E4** copia los resultados fallidos como hallazgos con `origin: 'rule'` y se los pasa al modelo como huecos ya conocidos.
 - **Pruebas**: tests por tabla de cada regla (`rules.test.ts`), seis expedientes sintéticos en español e inglés y dos adaptados del dataset dorado del legacy (`mezq-golden-v2.6`): `critical-gap` queda bloqueado y `valid-package`, completado con lo que dice su resumen y con su registro de desviación, pasa sin hallazgos (`fixtures.ts`).
 
-- **Para T18** (envío):
-  - Las reglas se ejecutan con el `submitted_at` ya guardado, truncado a milisegundos (Postgres guarda microsegundos; `Date` y el hash de la entrada, milisegundos), así que volver a ejecutarlas con la fila guardada da el mismo `input_sha256`.
-  - La ejecución conserva lo que las reglas vieron de cada versión vinculada (rol, documento, versión, estado y `latestVersionId`), no solo su hash: esos datos cambian después en `documents` y sin ellos no se podría explicar ni repetir el resultado.
+- **Envío** (T18):
+  - Las reglas se ejecutan con el instante de la transacción según el reloj de la base, truncado a milisegundos (`date_trunc`), que es lo que guarda `timestamptz(3)` y lo que tiene `Date`: volver a ejecutarlas con la fila guardada da el mismo `input_sha256` y los mismos resultados (test).
+  - La ejecución conserva lo que las reglas vieron de cada versión vinculada (rol, documento, versión, estado y `latestVersionId`, que da `documents.versionsForCase`), no solo su hash: esos datos cambian después en `documents` y sin ellos no se podría explicar ni repetir el resultado.
+  - Se guarda la ejecución de cada envío, también la de uno bloqueado, que así cita su evento `submission_blocked`. La comprobación del panel de preparación (`readiness`) ejecuta las mismas reglas sin guardar nada.
 
 - **Para T19** (interfaz):
   - El editor hace que el usuario fije el `status` de cada acción CAPA: el contenido no le da valor por defecto, y una acción sin estado bloquea el envío (`capa_action_complete`).
@@ -78,6 +81,18 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 
 ## CAS-D8. Asignación, «Mi trabajo» y auditoría
 
-- El revisor por defecto es quien crea el expediente; lo reasigna un aprobador o el propio revisor, con motivo. El aprobador se puede indicar en E3 y es obligatorio en E5; un `CHECK` impide que revisor y aprobador sean la misma persona. Los miembros se validan con `organizations.activeMemberRoles`.
+- **Quién escribe.** El core lo comprueba en la transacción con `organizations.activeMemberRoles`: crear, guardar, enviar, reabrir y retirar son de miembros activos con un rol de `CASE_WRITERS`, y salvo crear, solo del creador del expediente o de su revisor asignado (`forbidden`). La administración y el auditor no escriben nada. Las lecturas las autorizan las rutas con `CASE_READERS` (T19), como DOC-D7.
+- El revisor por defecto es quien crea el expediente; lo reasigna un aprobador (cualquier miembro activo con `qa_approver`) o el propio revisor, con motivo. El nuevo revisor tiene que ser miembro activo con un rol de `CASE_WRITERS` y el aprobador, con `qa_approver`; solo se validan los que cambian. El aprobador se puede indicar en E3 y es obligatorio en E5; un `CHECK` impide que revisor y aprobador sean la misma persona. Los miembros se validan con `organizations.activeMemberRoles`.
 - «Mi trabajo» muestra los expedientes en `draft` y `ready_for_evaluation` del revisor; si el asignado está desactivado, aparece «sin asignar».
 - Eventos (objeto `case`): `created`, `revision.saved` (hashes, claves de los campos cambiados y cambios de vínculos, sin contenido), `submitted`, `submission_blocked`, `reopened`, `assignment.changed` y `withdrawn`. El motivo es obligatorio al reabrir, reasignar, retirar y en cualquier guardado posterior a un envío.
+
+## CAS-D9. Persistencia, lecturas y canales (T18)
+
+- **Tablas** (`cases`, todas con `organization_id` y la política de organización): `cases` (estado, cabeza, envío, marca de evaluación y asignación), `revisions`, `revision_documents` y `rule_runs`. `mezq_app` solo inserta y lee las tres últimas, y del expediente solo actualiza título, estado, cabeza, envío, marca de evaluación, asignación y `updated_at` (grants por columna en `owners.json`). Nada se borra (E7).
+- **Revisiones inalterables.** Un trigger rechaza `update`, `delete` y `truncate` de revisiones, vínculos y ejecuciones, también al dueño de las tablas. Un vínculo solo entra en la transacción que creó su revisión (`created_txid`, como las versiones del corpus, CRP-D4), así que el hash de la revisión cubre todos los vínculos que tendrá. Las lecturas recalculan el hash con el contenido y los vínculos guardados y rechazan una revisión que no coincide (`CaseIntegrityError`).
+- **Guardar** inserta la revisión `n + 1` con su padre bajo el `for update` del expediente. Unos contenido y vínculos iguales a los de la cabeza no guardan nada (`unchanged`). Cada vínculo tiene que ser una versión de la organización cuyos bytes ya llegaron (con hash); otra da `document_not_found` o `document_not_ready`.
+- **Referencia.** `DEV-0001`, `DEV-0002`…: un número por organización, dado bajo un bloqueo consultivo de la organización, del que la base deriva la referencia. La referencia del cliente vive en el contenido (`header.externalReference`). El título del expediente es el de su cabeza, para las listas; ni el título ni el contenido van a la auditoría.
+- **Lecturas** para T19, todas en `withTenant` y con el expediente de otra organización como inexistente: `listCases` (más nuevos primero, con total y cursor sobre `created_at` e `id`; por estado, o `mine`: «Mi trabajo», los expedientes del revisor en `draft` y `ready_for_evaluation`), `caseDetail` (cabeza con sus vínculos y cómo están ahora en `documents`, y la última ejecución guardada de la cabeza), `readRevision` (una revisión entera, para comparar), `listRevisions` (más nuevas primero, con las rutas de los campos cambiados y los vínculos añadidos y quitados respecto a su padre, sin contenido) y `readiness`. Un revisor o aprobador que ya no es miembro activo con su rol, o cuya cuenta está desactivada, se muestra como `null` («sin asignar»). La pista de auditoría del expediente es la de `audit` filtrada por objeto `case` y su id.
+- **Canales para E4 y E5**, dentro de la transacción de quien llama:
+  - `revisionSnapshot(trx, orgId, revisionId)`: contenido, `content_sha256` verificado, vínculos con el hash de cada versión, y la última ejecución aprobada de esa revisión, con la versión y el hash del ruleset.
+  - `beginEvaluation(trx, orgId, caseId, revisionId)`: bloquea el expediente, exige `ready_for_evaluation` con esa revisión enviada (`stale` si no) y sin otra evaluación, marca `evaluation_started_at` y devuelve la instantánea. Mientras está marcada no se guarda, reabre, reenvía ni retira. El canal que la termina, y los estados que añada, los define E4.
