@@ -154,7 +154,7 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 
 ## 12. Idioma y tono
 
-- Español por defecto (España, tuteo sobrio) e inglés británico (la audiencia es la UE: `organisation`, `judgement`). Los textos viven en `apps/web/src/i18n/es.ts` y `en.ts`; `en` debe tener exactamente la forma de `es` y el compilador lo comprueba. Ningún texto visible va escrito en un componente.
+- Español por defecto (España, tuteo sobrio) e inglés británico (la audiencia es la UE: `organisation`, `judgement`). Los textos viven en `apps/web/src/i18n/es.ts` y `en.ts`; `en` debe tener exactamente la forma de `es` y el compilador lo comprueba. Ningún texto visible va escrito en un componente. **Excepción:** los significados de las firmas y su declaración viven en `@mezq/contracts/signatures` (decisión 0017, REV-D3), porque lo que se muestra en el diálogo de firma, lo que el servidor guarda con la firma y lo que imprime el PDF tiene que ser idéntico. Llevan versión y la misma forma en ES y EN; cambiar una palabra es una versión nueva.
 - En las páginas públicas el idioma va en la URL (`/es`, `/en`); `/` redirige según `Accept-Language`. Dentro de `/app` es el idioma de la cuenta (IDN-D17): la app lo adopta al entrar y el menú de cuenta lo guarda; antes de entrar, las pantallas de acceso usan la preferencia del navegador (`mezq.locale`).
 - Frases cortas, verbos concretos, sin exclamaciones ni superlativos. Se describe lo que hace el producto, no lo que promete.
 - Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".

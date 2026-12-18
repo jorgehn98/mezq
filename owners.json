@@ -760,6 +760,18 @@
         }
       }
     },
+    "reviews": {
+      "kind": "core",
+      "level": 8,
+      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings, submissions, returns and the two electronic signatures over the canonical record (mezq.review-record.v1). So far the pure record builder (T26); its schema, commands and channels arrive with T28.",
+      "paths": ["apps/server/src/cores/reviews"]
+    },
+    "exports": {
+      "kind": "core",
+      "level": 9,
+      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), the hand-written PDF writer, its fonts and ICC profile, the jobs and the download. So far the pure report model (T26); the rest arrives with T29.",
+      "paths": ["apps/server/src/cores/exports"]
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

@@ -1,0 +1,276 @@
+import { CASE_DOCUMENT_ROLES, RULE_IDS, type RuleResult } from '@mezq/contracts/cases';
+import type { CitedPassageView, EvaluationManifest, EvaluationReview, EvaluationView } from '@mezq/contracts/evaluations';
+import { REPORT_MODEL_SCHEMA, type ReportAnchor, type ReportDocument, type ReportFinding, type ReportModelV1, type ReportPerson } from '@mezq/contracts/exports';
+import type { Role } from '@mezq/contracts/orgs';
+import type { ReviewRecordV1, SignatureView } from '@mezq/contracts/reviews';
+import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
+import type { RevisionSnapshot, StoredRuleRun } from '../cases/index.ts';
+
+// The model of a QA review report (EXP-D4, `mezq.report.v1`): everything the PDF prints, as data and
+// in no language. The renderer adds the labels of the PDF's language; the model has none, so the ES
+// and the EN report share its `content_sha256`. A pure function of what the channels give; the
+// decisions and manual findings come from the approved submission's record, the one both
+// signatures signed, so the PDF prints what was signed.
+
+type Instant = Date | string;
+
+export type ReportInput = {
+  organization: { id: string; name: string };
+  caseReference: string;
+  revision: Pick<RevisionSnapshot, 'caseId' | 'revisionId' | 'number' | 'contentSha256' | 'content' | 'documents'>;
+  /** The library's name and number of each linked version (`documents.versionsForCase`). */
+  library: { versionId: string; name: string; number: number }[];
+  ruleRun: Pick<StoredRuleRun, 'id' | 'rulesetVersion' | 'rulesetSha256' | 'inputSha256' | 'submittedAt' | 'results'>;
+  /** The reviewed evaluation (`evaluationForReview`) and its manifest. */
+  evaluation: Pick<EvaluationReview, 'evaluation' | 'findings' | 'passages' | 'questions'>;
+  manifest: EvaluationManifest;
+  /** Every evaluation of the revision (`listEvaluations`). */
+  evaluations: Pick<EvaluationView, 'id' | 'revisionId' | 'requestedBy' | 'requestedAt' | 'reason' | 'state' | 'currentRun'>[];
+  /** The approved submission's record and hash, verified by `reviews` against its rows. */
+  record: ReviewRecordV1;
+  recordSha256: string;
+  submissions: { number: number; submittedBy: string; submittedRole: Role; submittedAt: Instant; recordSha256: string; returned: { by: string; role: Role; reason: string; at: Instant } | null }[];
+  signatures: { review: SignatureView; approval: SignatureView };
+  /** The passages the manual citations name (`evaluations.passagesByIds`). */
+  manualPassages: (CitedPassageView & { id: string; contentSha256: string })[];
+  /** The `reviews.review.approved` event. */
+  auditHead: { eventId: string; seq: number; hash: string };
+  /** The name of everyone the report names, by user id. */
+  names: Record<string, string | null>;
+};
+
+/** An input the report cannot be drawn from: it would print something other than what was signed. Messages name identifiers only. */
+export class ReportModelError extends Error {
+  constructor(message: string) {
+    super(`report model: ${message}`);
+    this.name = 'ReportModelError';
+  }
+}
+
+const fail = (message: string): never => {
+  throw new ReportModelError(message);
+};
+
+function iso(value: Instant, what: string): string {
+  const date = typeof value === 'string' ? new Date(value) : value;
+  if (Number.isNaN(date.getTime())) fail(`${what} is not an instant`);
+  return date.toISOString();
+}
+
+/** Code-unit order, never the locale's. */
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The anchor of a passage, field by field: nothing else of the input (its text, its id) reaches the model. */
+const anchorOf = (p: CitedPassageView): ReportAnchor => ({
+  kind: p.kind,
+  path: p.path,
+  role: p.role,
+  sourceId: p.sourceId,
+  sectionPath: [...p.sectionPath],
+  pageLabelStart: p.pageLabelStart,
+  pageLabelEnd: p.pageLabelEnd,
+  document: p.document && { documentId: p.document.documentId, versionId: p.document.versionId, name: p.document.name, number: p.document.number, current: p.document.current },
+  corpus: p.corpus && {
+    sourceCode: p.corpus.sourceCode,
+    sourceTitle: p.corpus.sourceTitle,
+    edition: p.corpus.edition,
+    language: p.corpus.language,
+    state: p.corpus.state,
+    licence: p.corpus.licence,
+    attribution: p.corpus.attribution,
+  },
+});
+
+const signatureOf = (s: SignatureView, kind: SignatureView['kind']): SignatureView => {
+  if (s.kind !== kind) fail(`signature ${s.id} is not the ${kind} signature`);
+  return {
+    id: s.id,
+    kind: s.kind,
+    signerName: s.signerName,
+    signerRole: s.signerRole,
+    meaningCode: s.meaningCode,
+    meaningVersion: s.meaningVersion,
+    meaningLocale: s.meaningLocale,
+    meaningText: s.meaningText,
+    declarationVersion: s.declarationVersion,
+    signedAt: iso(s.signedAt, `signature ${s.id}`),
+    method: s.method,
+    recordSha256: s.recordSha256,
+    previousSignatureSha256: s.previousSignatureSha256,
+    manifestSha256: s.manifestSha256,
+  };
+};
+
+const ruleOrder = (r: Pick<RuleResult, 'ruleId' | 'target' | 'params'>) => [RULE_IDS.indexOf(r.ruleId), r.target ?? '', canonicalJson(r.params)] as const;
+
+/**
+ * The model of the report of an approved QA review. Lists come out in a fixed order whatever the
+ * input's: documents by role, document and version; failed rules by rule, target and parameters;
+ * evaluations by `requestedAt` and id; calls by attempt; submissions by number; the run's findings by
+ * ordinal, then the manual ones as the record orders them. A finding's citations keep the order the
+ * evaluation stored them in (`evaluationForReview` reads them by ordinal), and only verified ones
+ * are printed: the PDF says each is a checked literal quote. Throws ReportModelError when the
+ * record, the signatures, the submissions or the evaluation do not belong together.
+ */
+export function buildReportModel(input: ReportInput): ReportModelV1 {
+  const { record, revision, manifest, recordSha256 } = input;
+  const { evaluation } = input.evaluation;
+  const person = (userId: string): ReportPerson => (Object.hasOwn(input.names, userId) ? { userId, name: input.names[userId] ?? null } : fail(`user ${userId} has no name entry`));
+
+  if (record.organizationId !== input.organization.id || record.caseId !== revision.caseId || record.caseReference !== input.caseReference) fail(`record of review ${record.reviewId} is of another case`);
+  if (record.revision.id !== revision.revisionId || record.revision.contentSha256 !== revision.contentSha256 || record.ruleRun.id !== input.ruleRun.id) fail(`record of review ${record.reviewId} is of another revision or rule run`);
+  if (record.evaluation.id !== evaluation.id || manifest.evaluationId !== evaluation.id || evaluation.revisionId !== revision.revisionId) fail(`evaluation ${evaluation.id} is not the record's`);
+
+  const review = signatureOf(input.signatures.review, 'review');
+  const approval = signatureOf(input.signatures.approval, 'approval');
+  if (review.recordSha256 !== recordSha256 || approval.recordSha256 !== recordSha256 || approval.previousSignatureSha256 !== review.manifestSha256) fail(`signatures ${review.id} and ${approval.id} do not sign record ${recordSha256}`);
+
+  const submissions = [...input.submissions]
+    .sort((a, b) => a.number - b.number)
+    .map((s) => ({
+      number: s.number,
+      submittedBy: person(s.submittedBy),
+      submittedRole: s.submittedRole,
+      submittedAt: iso(s.submittedAt, `submission ${s.number}`),
+      recordSha256: s.recordSha256,
+      returned: s.returned && { by: person(s.returned.by), role: s.returned.role, reason: s.returned.reason, at: iso(s.returned.at, `return of submission ${s.number}`) },
+    }));
+  const approved = submissions.at(-1);
+  if (!approved || approved.number !== record.submissionNumber || approved.recordSha256 !== recordSha256 || approved.returned !== null) fail(`the last submission is not the approved one (${record.submissionNumber})`);
+
+  const partial = new Set(evaluation.partialDocumentVersionIds);
+  const omitted = new Set(evaluation.omittedDocumentVersionIds);
+  const documents: ReportDocument[] = revision.documents
+    .map((link) => {
+      const version = input.library.find((v) => v.versionId === link.versionId) ?? fail(`linked version ${link.versionId} has no library entry`);
+      return {
+        role: link.role,
+        evidenceKind: link.evidenceKind,
+        documentId: link.documentId,
+        versionId: link.versionId,
+        name: version.name,
+        versionNumber: version.number,
+        sha256: link.sha256,
+        context: omitted.has(link.versionId) ? ('omitted' as const) : partial.has(link.versionId) ? ('partial' as const) : ('whole' as const),
+      };
+    })
+    .sort((a, b) => CASE_DOCUMENT_ROLES.indexOf(a.role) - CASE_DOCUMENT_ROLES.indexOf(b.role) || byText(a.documentId, b.documentId) || byText(a.versionId, b.versionId));
+
+  const failed = input.ruleRun.results
+    .filter((r) => r.outcome === 'failed')
+    .map((r) => ({ ruleId: r.ruleId, blocking: r.blocking, severity: r.severity, findingType: r.findingType, target: r.target, messageKey: r.messageKey, params: { ...r.params } }))
+    .sort((a, b) => {
+      const [x, y] = [ruleOrder(a), ruleOrder(b)];
+      return x[0] - y[0] || byText(x[1], y[1]) || byText(x[2], y[2]);
+    });
+
+  const evaluations = input.evaluations
+    .map((e) => {
+      if (e.revisionId !== revision.revisionId) fail(`evaluation ${e.id} is of another revision`);
+      return { id: e.id, requestedBy: person(e.requestedBy.userId), requestedAt: iso(e.requestedAt, `evaluation ${e.id}`), reason: e.reason, state: e.state, runs: e.currentRun.number, errorCode: e.currentRun.errorCode };
+    })
+    .sort((a, b) => byText(a.requestedAt, b.requestedAt) || byText(a.id, b.id));
+
+  const run = manifest.runs.find((r) => r.runId === record.evaluation.runId) ?? fail(`run ${record.evaluation.runId} is not in the manifest`);
+  const snapshot = manifest.snapshot ?? fail(`evaluation ${evaluation.id} has no snapshot`);
+  if (run.outputSha256 !== record.evaluation.outputSha256 || snapshot.sha256 !== record.evaluation.snapshotSha256) fail(`manifest of evaluation ${evaluation.id} is not the record's`);
+
+  const passages = new Map(input.evaluation.passages.map((p) => [p.handle, p]));
+  const signed = new Map(record.findings.map((f) => [f.findingId, f.decision]));
+  if (signed.size !== input.evaluation.findings.length) fail(`the findings of evaluation ${evaluation.id} are not the record's`);
+  const runFindings: ReportFinding[] = [...input.evaluation.findings]
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .map((f) => {
+      const d = signed.get(f.id) ?? fail(`finding ${f.id} is not in the record`);
+      return {
+        id: f.id,
+        origin: f.origin,
+        section: f.section,
+        kind: f.kind,
+        severity: f.severity,
+        statement: f.statement,
+        messageKey: f.messageKey,
+        params: f.params && { ...f.params },
+        ruleRef: f.ruleRef && { ruleId: f.ruleRef.ruleId, target: f.ruleRef.target },
+        downgraded: f.downgraded,
+        aiGenerated: f.aiGenerated,
+        citations: f.citations
+          .filter((c) => c.verified)
+          .map((c) => ({ quote: c.quote, anchor: anchorOf(passages.get(c.passageHandle) ?? fail(`citation ${c.id} names no passage`)) })),
+        decision: {
+          decision: d.decision,
+          correctedStatement: d.correctedStatement,
+          correctedSeverity: d.correctedSeverity,
+          comment: d.comment,
+          decidedBy: person(d.decidedBy),
+          decidedRole: d.decidedRole,
+          decidedAt: d.decidedAt,
+        },
+        author: null,
+      };
+    });
+
+  const manualPassages = new Map(input.manualPassages.map((p) => [p.id, p]));
+  const manualFindings: ReportFinding[] = record.manualFindings.map((m) => ({
+    id: m.id,
+    origin: 'manual',
+    section: m.section,
+    kind: m.kind,
+    severity: m.severity,
+    statement: m.statement,
+    messageKey: null,
+    params: null,
+    ruleRef: null,
+    downgraded: false,
+    aiGenerated: false,
+    citations: m.citations.map((c) => {
+      const passage = manualPassages.get(c.passageId);
+      if (!passage || passage.contentSha256 !== c.passageContentSha256) fail(`manual citation of passage ${c.passageId} does not match it`);
+      return { quote: c.quote, anchor: anchorOf(passage as CitedPassageView) };
+    }),
+    decision: null,
+    author: { by: person(m.createdBy), role: m.createdRole, at: m.createdAt },
+  }));
+
+  return {
+    schema: REPORT_MODEL_SCHEMA,
+    organization: { id: input.organization.id, name: input.organization.name },
+    case: { id: revision.caseId, reference: input.caseReference },
+    revision: { id: revision.revisionId, number: revision.number, contentSha256: revision.contentSha256, content: revision.content, documents },
+    review: { id: record.reviewId, submissionNumber: record.submissionNumber, recordSha256 },
+    auditHead: { eventId: input.auditHead.eventId, seq: input.auditHead.seq, hash: input.auditHead.hash },
+    signatures: { review, approval },
+    submissions,
+    ruleRun: { id: input.ruleRun.id, rulesetVersion: input.ruleRun.rulesetVersion, rulesetSha256: input.ruleRun.rulesetSha256, inputSha256: input.ruleRun.inputSha256, submittedAt: iso(input.ruleRun.submittedAt, `rule run ${input.ruleRun.id}`), failed },
+    evaluations,
+    evaluation: {
+      id: evaluation.id,
+      language: evaluation.language,
+      runId: run.runId,
+      profile: { id: run.profile.id, hash: run.profile.hash },
+      calls: [...run.calls].sort((a, b) => a.attempt - b.attempt || byText(a.callId, b.callId)).map((c) => ({ attempt: c.attempt, status: c.status, provider: c.provider, model: c.model })),
+      prompt: { version: run.prompt.version, sha256: run.prompt.sha256 },
+      outputSchema: { version: run.outputSchema.version, sha256: run.outputSchema.sha256 },
+      retrievalVersion: snapshot.retrievalVersion,
+      corpusRelease: { id: snapshot.corpusRelease.id, number: snapshot.corpusRelease.number, manifestSha256: snapshot.corpusRelease.manifestSha256 },
+      ruleset: { version: manifest.ruleset.version, sha256: manifest.ruleset.sha256 },
+      snapshotSha256: snapshot.sha256,
+      inputSha256: snapshot.inputSha256,
+      outputSha256: record.evaluation.outputSha256,
+      pseudonymization: { enabled: snapshot.pseudonymization.enabled, termCount: snapshot.pseudonymization.termCount, schemeVersion: snapshot.pseudonymization.schemeVersion },
+      contextTruncated: evaluation.contextTruncated,
+    },
+    proposals: record.proposals.map((p) => ({
+      section: p.section,
+      aiValue: p.aiValue,
+      decision: { decision: p.decision.decision, correctedValue: p.decision.correctedValue, comment: p.decision.comment, decidedBy: person(p.decision.decidedBy), decidedRole: p.decision.decidedRole, decidedAt: p.decision.decidedAt },
+    })),
+    findings: [...runFindings, ...manualFindings],
+    questions: [...input.evaluation.questions],
+  };
+}
+
+/** The report's `content_sha256`: RFC 8785 (`canonicalJson`, integers only) and SHA-256 of the model, the same for every language. */
+export function reportContentSha256(model: ReportModelV1): string {
+  return sha256Hex(canonicalJson(model));
+}

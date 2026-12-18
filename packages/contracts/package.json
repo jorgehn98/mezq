@@ -10,7 +10,10 @@
     "./ai": "./src/ai.ts",
     "./corpus": "./src/corpus.ts",
     "./cases": "./src/cases.ts",
-    "./evaluations": "./src/evaluations.ts"
+    "./evaluations": "./src/evaluations.ts",
+    "./reviews": "./src/reviews.ts",
+    "./signatures": "./src/signatures.ts",
+    "./exports": "./src/exports.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
