@@ -1,8 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { extract, ExtractionError } from './extract/index.ts';
+import { openZip } from '../../kernel/files.ts';
+import { DOCX_ZIP_LIMITS, extract as extractWith, ExtractionError, type AnchorProfile, type SourceFormat } from './extract/index.ts';
 import { extractText } from './extraction.ts';
 import { inflationBombPdf } from './testing/documents.ts';
+
+/** As the isolated task runs it, here in the test's own process. */
+const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile) => extractWith(bytes, format, profile, (b) => openZip(b, DOCX_ZIP_LIMITS));
 
 const fixture = (name: string) => readFileSync(new URL(`./testing/fixtures/${name}`, import.meta.url));
 

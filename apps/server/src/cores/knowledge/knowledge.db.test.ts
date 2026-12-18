@@ -7,8 +7,12 @@ import type { DB as KnowledgeDB } from '../../kernel/db/types/knowledge.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
-import { extract, type Extraction } from './extract/index.ts';
+import { openZip } from '../../kernel/files.ts';
+import { DOCX_ZIP_LIMITS, extract as extractWith, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
 import { DIMENSIONS, ingest, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
+
+/** As the isolated task runs it, here in the test's own process. */
+const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile) => extractWith(bytes, format, profile, (b) => openZip(b, DOCX_ZIP_LIMITS));
 
 // The knowledge tables on Postgres as mezq_app: storage of extractions and vectors, hybrid search and
 // isolation between organizations and the platform's corpus (KNW-D1, KNW-D4, KNW-D5).
