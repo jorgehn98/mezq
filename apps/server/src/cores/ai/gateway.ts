@@ -43,6 +43,8 @@ export interface EmbedRequest {
   texts: readonly string[];
   /** Who asks, as an identifier (`documents.index`). */
   consumer: string;
+  /** A job's signal: once aborted no attempt starts, and the one in flight is cut. */
+  signal?: AbortSignal;
 }
 
 export interface Embedding {
@@ -104,6 +106,7 @@ interface CallSpec {
    * cheap, so yes; a generation is not repeated blindly.
    */
   retryUnknown: boolean;
+  signal?: AbortSignal;
 }
 
 const CONSUMER = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
@@ -143,7 +146,9 @@ export function createAi(options: AiOptions): Ai {
     const reservedMicroUsd = worstCaseMicroUsd(spec.profile, inputBytes, spec.items);
     let last: AiError | null = null;
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      if (attempt > 1) await sleep(retryDelayMs * 2 ** (attempt - 2));
+      spec.signal?.throwIfAborted();
+      // An abort during the wait ends the call with the signal's own reason.
+      if (attempt > 1) await sleep(retryDelayMs * 2 ** (attempt - 2), undefined, spec.signal ? { signal: spec.signal } : undefined).catch(() => spec.signal?.throwIfAborted());
       const callId = randomUUID();
       // Throws budget_exhausted before anything leaves.
       await reserve(db, {
@@ -161,7 +166,7 @@ export function createAi(options: AiOptions): Ai {
         createdAt: now(),
       });
       const started = performance.now();
-      const outcome = await client.send(spec.operation, spec.body, options.timeoutMs ?? spec.profile.timeoutMs);
+      const outcome = await client.send(spec.operation, spec.body, options.timeoutMs ?? spec.profile.timeoutMs, spec.signal);
       // Settles the attempt's row, exactly one; when that fails the outcome is not recorded, which
       // the caller learns with the row's id instead of the result (AI-D3).
       const finish = async (s: Omit<Settlement, 'latencyMs' | 'finishedAt'>) => {
@@ -217,6 +222,8 @@ export function createAi(options: AiOptions): Ai {
       await finish({ status: 'succeeded', errorCode: null, outputHash: result.outputHash, ...route });
       return { callId, value: result.value };
     }
+    // An attempt cut by the signal ends the call with the signal's reason, not as unavailable.
+    spec.signal?.throwIfAborted();
     throw last as AiError;
   }
 
@@ -235,7 +242,7 @@ export function createAi(options: AiOptions): Ai {
         provider: routing(profile),
       });
       const { callId, value } = await run(
-        { organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, operation: 'embeddings', body, retryUnknown: true },
+        { organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, operation: 'embeddings', body, retryUnknown: true, signal: request.signal },
         (answer) => Promise.resolve(vectorsOf(answer, texts.length, profile.dimensions)),
       );
       return { callId, profileId: profile.id, profileHash: profileHash(profile), vectors: value };

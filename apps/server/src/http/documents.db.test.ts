@@ -1,23 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { POLL_HEADER } from '@mezq/contracts/auth';
-import type { DocumentDetail, VersionView } from '@mezq/contracts/documents';
+import { IN_PROGRESS_STATES, type DocumentDetail, type VersionView } from '@mezq/contracts/documents';
+import pg from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { Ai } from '../cores/ai/index.ts';
+import { callsOf, fakeAi } from '../cores/ai/testing/db.ts';
 import { streamEvents } from '../cores/audit/testing.ts';
-import { DOCUMENTS_BUCKET, EXTRACT_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
+import { ExtractionError } from '../cores/knowledge/index.ts';
+import { storedChunks, storedVectors } from '../cores/knowledge/testing/db.ts';
+import { DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../cores/documents/testing/fixtures.ts';
 import { idleSessions, openSessions } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';
-import { queuedJobIds, queuedJobs } from '../kernel/testing/db.ts';
+import { queuedJobIds, queuedJobs, urls } from '../kernel/testing/db.ts';
 import { localStorageConfig } from '../kernel/testing/local-db.ts';
 import { EICAR } from '../kernel/testing/zip.ts';
 import { harness, ORIGIN, type Browser } from './auth-testing.ts';
 import { inviteMember, operator, organizationWithAdmin, type Member } from './org-testing.ts';
 
-// The library over HTTP on the local stack (SC-07): the two-step upload into quarantine, the scan job
-// with the real clamd and the structural check, promotion of the verified bytes and their verified,
-// audited download, visible states that never hang, «Retry», the limits, the roles (DOC-D7) and
-// isolation between organizations.
+// The library over HTTP on the local stack (SC-07, SC-08): the two-step upload into quarantine, the
+// scan job with the real clamd and the structural check, promotion of the verified bytes and their
+// verified, audited download, extraction and indexing through knowledge and the AI gateway (on the
+// fake OpenRouter), visible states that never hang, «Retry», the limits, the roles (DOC-D7) and
+// isolation between organizations. The pipeline's jobs run only in this file's workers: workers of
+// other files never register them.
 
 const real = createObjectStore(localStorageConfig());
 /** Storage as the core sees it; a test may replace some of its calls for a while. */
@@ -34,8 +42,17 @@ vi.setConfig({ testTimeout: 60_000 });
 
 // One clamd config object: a test points it away and back to make scans fail and succeed.
 const clamd = { ...localClamd() };
-const h = harness({ jobs: 'organizations', documents: { clamd, store, scanAttempts: 1 }, poolMax: 4 });
-afterAll(() => h.end());
+// The AI gateway on the fake OpenRouter, with organizations born with a budget. By default its
+// embeddings come with a generation record, so their route is verified; a test switches to the
+// fake's default (no record: route_unverified, AI-D2) for a while.
+const aiPool = new pg.Pool({ connectionString: urls.app, max: 2 });
+const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 1 });
+const verified = fakeAi(aiPool, {}, { embeddingRecords: true });
+const unverified = fakeAi(aiPool);
+const embedding: { current: Pick<Ai, 'embed'> } = { current: verified.ai };
+const ai: Pick<Ai, 'embed'> = { embed: (request) => embedding.current.embed(request) };
+const h = harness({ jobs: 'organizations', documents: { clamd, store, scanAttempts: 1, ai }, aiBudgetMicroUsd: 10_000_000, poolMax: 4 });
+afterAll(() => Promise.all([h.end(), aiPool.end(), ownerPool.end()]));
 const op = operator(h);
 
 const clean = () => ({ name: 'informe.txt', bytes: Buffer.from(`Desviación ${randomUUID()}: temperatura fuera de rango en la cámara 3.\n`) });
@@ -73,8 +90,8 @@ async function upload(member: Member, slug: string, file: { name: string; bytes:
 const versionOf = async (member: Member, slug: string, documentId: string, versionId: string) =>
   ((await member.browser.call('GET', `/api/orgs/${slug}/documents/${documentId}`)).body as DocumentDetail).versions.find((v) => v.id === versionId) as VersionView;
 
-/** The version once `done` says so, running the worker meanwhile. */
-async function until(member: Member, slug: string, documentId: string, versionId: string, done = (v: VersionView) => !['uploading', 'receiving', 'scanning'].includes(v.state), on = h): Promise<VersionView> {
+/** The version once `done` says so (by default, once it stops moving), running the worker meanwhile. */
+async function until(member: Member, slug: string, documentId: string, versionId: string, done = (v: VersionView) => !IN_PROGRESS_STATES.includes(v.state), on = h): Promise<VersionView> {
   return on.runJobs(async () => {
     let last: VersionView | undefined;
     for (let tries = 0; tries < 450; tries++) {
@@ -109,7 +126,7 @@ function paused(first: Uint8Array, rest: Uint8Array) {
 }
 
 describe('an upload', () => {
-  it('goes to quarantine, is scanned clean, promoted with its extraction queued, and downloads verified and audited', async () => {
+  it('goes to quarantine, is scanned clean, promoted with its extraction queued, indexed, and downloads verified and audited', async () => {
     const { orgId, slug, reviewer } = await lab();
     const file = { name: 'Informe de desviación – cámara 3.txt', bytes: clean().bytes };
     const up = await upload(reviewer, slug, file);
@@ -118,7 +135,7 @@ describe('an upload', () => {
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).not.toBeNull();
 
     const version = await until(reviewer, slug, up.documentId, up.versionId);
-    expect(version).toMatchObject({ state: 'clean', number: 1, fileName: file.name, format: 'txt', sizeBytes: file.bytes.length, downloadable: true, retryable: false, sha256: sha(file.bytes) });
+    expect(version).toMatchObject({ state: 'indexed', number: 1, fileName: file.name, format: 'txt', sizeBytes: file.bytes.length, downloadable: true, retryable: false, sha256: sha(file.bytes) });
     expect(await queuedJobs(EXTRACT_JOB, up.versionId)).toEqual([`${EXTRACT_JOB}:${up.versionId}:0`]);
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).toBeNull();
 
@@ -131,14 +148,16 @@ describe('an upload', () => {
     expect(events.map((e) => [e.action, e.actor_role])).toEqual([
       ['documents.version.uploaded', 'qa_reviewer'],
       ['documents.version.scanned', 'system'],
+      ['documents.version.extracted', 'system'],
+      ['documents.version.indexed', 'system'],
       ['documents.version.downloaded', 'qa_reviewer'],
     ]);
-    expect(events[2]).toMatchObject({ actor_user_id: reviewer.id, new_values: { document_id: up.documentId, number: 1, sha256: version.sha256 }, ip: '192.0.2.1' });
+    expect(events[4]).toMatchObject({ actor_user_id: reviewer.id, new_values: { document_id: up.documentId, number: 1, sha256: version.sha256 }, ip: '192.0.2.1' });
 
     // A second version of the same document; the library reads only the latest and the count.
     const second = await upload(reviewer, slug, clean(), up.documentId);
     await until(reviewer, slug, up.documentId, second.versionId);
-    expect((await reviewer.browser.call('GET', `/api/orgs/${slug}/documents`)).body).toMatchObject({ total: 1, items: [{ id: up.documentId, versions: 2, latest: { number: 2, state: 'clean' } }] });
+    expect((await reviewer.browser.call('GET', `/api/orgs/${slug}/documents`)).body).toMatchObject({ total: 1, items: [{ id: up.documentId, versions: 2, latest: { number: 2, state: 'indexed' } }] });
   });
 
   it('is promoted with the very bytes the scan verified, even if quarantine changes meanwhile', async () => {
@@ -154,7 +173,7 @@ describe('an upload', () => {
       return { body: new Response(bytes).body as ReadableStream<Uint8Array>, size: bytes.length };
     };
     try {
-      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'clean' });
+      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed' });
     } finally {
       delete faults.get;
     }
@@ -175,7 +194,7 @@ describe('an upload', () => {
     expect([second.status, await second.json()]).toEqual([409, { error: 'conflict' }]);
     slow.release();
     expect((await first).status).toBe(200);
-    expect(await until(reviewer, slug, created.documentId, created.versionId)).toMatchObject({ state: 'clean', sha256: sha(file.bytes) });
+    expect(await until(reviewer, slug, created.documentId, created.versionId)).toMatchObject({ state: 'indexed', sha256: sha(file.bytes) });
   });
 
   it('downloads a stored copy that no longer matches neither whole nor at all, audited and logged by id', async () => {
@@ -233,7 +252,7 @@ describe('the scan', () => {
     const { slug, reviewer } = await lab();
     for (const file of [{ name: 'acta.pdf', bytes: pdf() }, { name: 'sop.docx', bytes: docx() }]) {
       const up = await upload(reviewer, slug, file);
-      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'clean', fileName: file.name });
+      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', fileName: file.name, downloadable: true });
     }
   });
 
@@ -258,7 +277,7 @@ describe('the scan', () => {
     await scanKind?.onFailure({ id: oldJob as string, kind: SCAN_JOB, organizationId: orgId, subjectId: up.versionId, state: 'dead', code: 'scan_unavailable' });
     await scanKind?.run({ id: oldJob as string, kind: SCAN_JOB, organizationId: orgId, subjectId: up.versionId, attempt: 1, maxAttempts: 1, token: randomUUID() }, new AbortController().signal);
     expect(await versionOf(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'scanning', failure: null });
-    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'clean', failure: null });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null });
     expect(await reviewer.browser.call('POST', retry, {})).toMatchObject({ status: 409, body: { error: 'not_retryable' } });
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId).map((e) => [e.action, e.actor_role]);
     expect(events).toEqual([
@@ -266,6 +285,8 @@ describe('the scan', () => {
       ['documents.version.failed', 'system'],
       ['documents.version.retried', 'qa_reviewer'],
       ['documents.version.scanned', 'system'],
+      ['documents.version.extracted', 'system'],
+      ['documents.version.indexed', 'system'],
     ]);
     expect(await queuedJobs(EXTRACT_JOB, up.versionId)).toEqual([`${EXTRACT_JOB}:${up.versionId}:1`]);
   });
@@ -291,7 +312,7 @@ describe('quarantine', () => {
       delete faults.get;
     }
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).not.toBeNull();
-    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'clean' });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed' });
   });
 
   it('never stays with a terminal version: a cleanup that keeps failing is tried again by the failure handlers', async () => {
@@ -300,10 +321,14 @@ describe('quarantine', () => {
     await until(reviewer, slug, rejected.documentId, rejected.versionId);
     const refused = (await intent(reviewer, slug, clean())).body as { versionId: string; uploadUrl: string };
     expect((await put(reviewer.browser, refused.uploadUrl, Buffer.from('x'))).status).toBe(400);
+    // Promoted, then failed at a later stage: its quarantine is no longer needed either.
+    const unreadable = await upload(reviewer, slug, { name: 'roto.pdf', bytes: Buffer.from('%PDF-1.7\nnada que leer\n') });
+    expect(await until(reviewer, slug, unreadable.documentId, unreadable.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'extract' }, downloadable: true });
     const kinds = h.documents?.jobKinds();
     const cases = [
       { versionId: rejected.versionId, kind: SCAN_JOB },
       { versionId: refused.versionId, kind: UPLOAD_EXPIRY_JOB },
+      { versionId: unreadable.versionId, kind: SCAN_JOB },
     ];
     // Bytes left behind by cleanups whose attempts all failed.
     for (const { versionId } of cases) await real.put(QUARANTINE_BUCKET, `${orgId}/${versionId}`, Buffer.from('restos'));
@@ -321,6 +346,11 @@ describe('quarantine', () => {
       await kinds?.[kind]?.onFailure({ id: randomUUID(), kind, organizationId: orgId, subjectId: versionId, state: 'dead', code: 'storage_failed' });
       expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${versionId}`)).toBeNull();
     }
+    // A scan job delivered again after the version moved on removes leftover bytes too.
+    await real.put(QUARANTINE_BUCKET, `${orgId}/${unreadable.versionId}`, Buffer.from('restos'));
+    const [scanJob] = await queuedJobIds(SCAN_JOB, unreadable.versionId);
+    await kinds?.[SCAN_JOB]?.run({ id: scanJob as string, kind: SCAN_JOB, organizationId: orgId, subjectId: unreadable.versionId, attempt: 1, maxAttempts: 1, token: randomUUID() }, new AbortController().signal);
+    expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${unreadable.versionId}`)).toBeNull();
   });
 });
 
@@ -429,7 +459,8 @@ describe('the intent’s time', () => {
       expect(await versionOf(reviewer, slug, crossing.documentId, crossing.versionId)).toMatchObject({ state: 'receiving' });
       slow.release();
       expect((await crossingPut).status).toBe(200);
-      expect(await settle(crossing, (v) => v.state === 'clean')).toMatchObject({ state: 'clean' });
+      // Promoted: from here the knowledge pipeline takes it (this harness has no AI gateway).
+      expect(await settle(crossing, (v) => v.downloadable)).toMatchObject({ downloadable: true, failure: null });
       // The stalled one is cut at its own deadline.
       const cut = await stalledPut;
       expect([cut.status, await cut.json()]).toEqual([400, { error: 'upload_interrupted' }]);
@@ -451,14 +482,14 @@ describe('the intent’s time', () => {
 });
 
 describe('the pipeline’s limit', () => {
-  it('admits at most 20 moving versions, under concurrent intents too; clean ones wait outside it until T13', async () => {
+  it('admits at most 20 moving versions, under concurrent intents too', async () => {
     const { slug, reviewer } = await lab();
     const answers = await Promise.all(Array.from({ length: 25 }, () => intent(reviewer, slug, clean())));
     expect(answers.filter((a) => a.status === 201)).toHaveLength(20);
     expect(answers.filter((a) => a.status === 429).map((a) => a.body)).toEqual(Array.from({ length: 5 }, () => ({ error: 'uploads_busy' })));
   });
 
-  it('holds «Retry» to the same limit, under concurrency, and lets clean versions out of it', async () => {
+  it('holds «Retry» to the same limit, under concurrency, and lets versions out of it once they stop moving', async () => {
     const small = harness({ jobs: 'organizations', documents: { clamd, scanAttempts: 1, maxInProgress: 2 }, poolMax: 3 });
     try {
       const { slug, reviewer } = await lab(small);
@@ -476,7 +507,7 @@ describe('the pipeline’s limit', () => {
       } finally {
         clamd.port = port;
       }
-      // One clean, two failed: one intent fills a place, and the two retries race for the other.
+      // One done (its indexing failed: this harness has no AI gateway), two failed scans: one intent fills a place, and the two retries race for the other.
       expect((await intent(reviewer, slug, clean())).status).toBe(201);
       const retries = await Promise.all(failed.map((f) => reviewer.browser.call('POST', `/api/orgs/${slug}/documents/${f.documentId}/versions/${f.versionId}/retry`, {})));
       expect(retries.map((r) => r.status).sort()).toEqual([200, 429]);
@@ -528,5 +559,201 @@ describe('who sees the library', () => {
     expect((await reviewer.browser.call('GET', `/api/orgs/${slug}/documents`, undefined, { [POLL_HEADER]: '1' })).status).toBe(200);
     const [after] = await openSessions(reviewer.id);
     expect(after?.last_seen_at).toEqual(before?.last_seen_at);
+  });
+});
+
+describe('the knowledge pipeline (SC-08)', () => {
+  const knowledgeFixture = (name: string) => readFileSync(new URL(`../cores/knowledge/testing/fixtures/${name}`, import.meta.url));
+  const chunksOf = (versionId: string) => storedChunks(ownerPool, versionId);
+  const vectorsOf = (versionId: string) => storedVectors(ownerPool, versionId);
+  const job = (kind: string, id: string, orgId: string, versionId: string) => ({ id, kind, organizationId: orgId, subjectId: versionId, attempt: 1, maxAttempts: 1, token: randomUUID() });
+
+  it('extracts, chunks and indexes a clean PDF with its pages, labels and sections; delivering its jobs again stores nothing twice', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, { name: 'PNT-QA-014.pdf', bytes: knowledgeFixture('libreoffice.pdf') });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null, retryable: false, downloadable: true });
+    const chunks = await chunksOf(up.versionId);
+    expect(chunks.map((c) => [c.ordinal, c.page_start, c.page_label_start, c.section_path.at(-1) ?? null])).toEqual([
+      [0, 1, 'i', null],
+      [1, 2, '1', '1 Objeto'],
+      [2, 2, '1', '2 Alcance'],
+      [3, 3, '2', '3.1 Garantía de calidad'],
+      [4, 3, '2', '3.2 Producción'],
+      [5, 4, '3', '4 Tendencias'],
+    ]);
+    expect(chunks.every((c) => c.organization_id === orgId)).toBe(true);
+    expect(await vectorsOf(up.versionId)).toBe(6);
+    const calls = (await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index');
+    expect(calls.map((c) => [c.status, c.input_items])).toEqual([['succeeded', 6]]);
+
+    // Both jobs delivered again (at least once, decision 0014): nothing moves, nothing is stored or paid twice.
+    const kinds = h.documents?.jobKinds();
+    const [extractJob] = await queuedJobIds(EXTRACT_JOB, up.versionId);
+    const [indexJob] = await queuedJobIds(INDEX_JOB, up.versionId);
+    await kinds?.[EXTRACT_JOB]?.run(job(EXTRACT_JOB, extractJob as string, orgId, up.versionId), new AbortController().signal);
+    await kinds?.[INDEX_JOB]?.run(job(INDEX_JOB, indexJob as string, orgId, up.versionId), new AbortController().signal);
+    expect((await chunksOf(up.versionId)).length).toBe(6);
+    expect(await vectorsOf(up.versionId)).toBe(6);
+    expect((await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index')).toHaveLength(1);
+    const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId);
+    expect(events.map((e) => e.action)).toEqual(['documents.version.uploaded', 'documents.version.scanned', 'documents.version.extracted', 'documents.version.indexed']);
+    expect(events[2]?.new_values).toEqual({ state: 'indexing', text: 'complete', chunks: 6, pages_without_text: 0 });
+  });
+
+  it('indexes a DOCX with its paragraph numbers and sections', async () => {
+    const { slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, { name: 'PNT-QA-014.docx', bytes: knowledgeFixture('libreoffice.docx') });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed' });
+    expect((await chunksOf(up.versionId))[3]).toMatchObject({ paragraph_start: 8, page_start: null, section_path: ['3 Responsabilidades', '3.1 Garantía de calidad'] });
+  });
+
+  it('stops a scanned PDF at «requires OCR»: no chunks, no indexing, nothing to retry', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, { name: 'escaneado.pdf', bytes: knowledgeFixture('scanned.pdf') });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'requires_ocr', failure: null, retryable: false, downloadable: true });
+    expect(await chunksOf(up.versionId)).toEqual([]);
+    expect(await queuedJobs(INDEX_JOB, up.versionId)).toEqual([]);
+    expect((await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index')).toEqual([]);
+  });
+
+  it('indexes the pages with text of a PDF with a page without it, as «with gaps»', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, { name: 'parcial.pdf', bytes: knowledgeFixture('gaps.pdf') });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'extracted_with_gaps', failure: null });
+    expect(await vectorsOf(up.versionId)).toBe((await chunksOf(up.versionId)).length);
+    const extracted = (await streamEvents(orgId)).find((e) => e.object_id === up.versionId && e.action === 'documents.version.extracted');
+    expect(extracted?.new_values).toMatchObject({ text: 'with_gaps', pages_without_text: 1 });
+  });
+
+  it('fails indexing visibly when the route of the embeddings cannot be verified, and «Retry» indexes it', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    embedding.current = unverified.ai;
+    let up: Awaited<ReturnType<typeof upload>>;
+    try {
+      up = await upload(reviewer, slug, { name: 'sop.docx', bytes: knowledgeFixture('libreoffice.docx') });
+      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'index', code: 'indexing_unavailable' }, retryable: true });
+    } finally {
+      embedding.current = verified.ai;
+    }
+    expect(await vectorsOf(up.versionId)).toBe(0);
+    expect((await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index').map((c) => [c.status, c.error_code])).toEqual([['rejected_route', 'route_unverified']]);
+    const retry = `/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/retry`;
+    expect(await reviewer.browser.call('POST', retry, {})).toMatchObject({ status: 200 });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null });
+    expect(await vectorsOf(up.versionId)).toBe(6);
+    const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId).map((e) => e.action);
+    expect(events.slice(2)).toEqual(['documents.version.extracted', 'documents.version.failed', 'documents.version.retried', 'documents.version.indexed']);
+  });
+
+  it('refuses for good a file whose text cannot be read, keeping it downloadable', async () => {
+    const { slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, { name: 'roto.pdf', bytes: Buffer.from('%PDF-1.7\nnada que leer\n') });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'extract', code: 'pdf_unreadable' }, retryable: false, downloadable: true });
+    expect(await chunksOf(up.versionId)).toEqual([]);
+  });
+
+  it('retries an extraction whose read of storage is cut, passing it the job’s signal; a changed copy fails for good', async () => {
+    const { slug, reviewer } = await lab();
+    const signals: unknown[] = [];
+    let cuts = 1;
+    faults.get = async (bucket, key, options) => {
+      const object = await real.get(bucket, key, options);
+      if (bucket !== DOCUMENTS_BUCKET || !object) return object;
+      signals.push(options?.signal);
+      if (cuts-- <= 0) return object;
+      // The connection drops after the first bytes: a transport failure, not a changed copy.
+      const reader = object.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { value } = await reader.read();
+          if (value) controller.enqueue(value.subarray(0, 4));
+          controller.error(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+          await reader.cancel();
+        },
+      });
+      return { ...object, body };
+    };
+    try {
+      const up = await upload(reviewer, slug, clean());
+      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null });
+      expect(signals.length).toBeGreaterThanOrEqual(2);
+      expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+
+      // Another copy of the same size where the version's bytes should be: not the bytes it recorded.
+      const file = clean();
+      faults.get = async (bucket, key, options) => {
+        const object = await real.get(bucket, key, options);
+        if (bucket !== DOCUMENTS_BUCKET || !object) return object;
+        await object.body.cancel();
+        return { ...object, body: new Response(Buffer.alloc(file.bytes.length, 0x61)).body as ReadableStream<Uint8Array> };
+      };
+      const changed = await upload(reviewer, slug, file);
+      expect(await until(reviewer, slug, changed.documentId, changed.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'extract', code: 'integrity_mismatch' }, retryable: false });
+    } finally {
+      delete faults.get;
+    }
+  });
+
+  it('embeds more than one batch, and a failed second batch keeps the first for «Retry»', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    // 70 paragraphs of about 1 900 characters: one chunk each, two batches of embeddings (64 + 6).
+    const paragraph = (i: number) => `Párrafo ${i}. ${'La cámara frigorífica mantuvo su temperatura durante el turno de noche. '.repeat(26).trim()}`;
+    const bytes = Buffer.from(Array.from({ length: 70 }, (_, i) => paragraph(i + 1)).join('\n\n'), 'utf8');
+    // The second request is refused by OpenRouter (503: no provider for the route), once.
+    verified.fake.next({}, { status: 503 });
+    const up = await upload(reviewer, slug, { name: 'largo.txt', bytes });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'index', code: 'indexing_failed' }, retryable: true });
+    expect((await chunksOf(up.versionId)).length).toBe(70);
+    expect(await vectorsOf(up.versionId)).toBe(64);
+    expect(await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/retry`, {})).toMatchObject({ status: 200 });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed' });
+    expect(await vectorsOf(up.versionId)).toBe(70);
+    const calls = (await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index');
+    expect(calls.map((c) => [c.status, c.input_items])).toEqual([
+      ['succeeded', 64],
+      ['failed', 6],
+      ['succeeded', 6],
+    ]);
+  });
+
+  it('rejects a version whose extraction finds active content the scan did not see, and stops offering it for download', async () => {
+    // pdf.js's second structural layer (KNW-D2) refusing what the byte scan let through: no file can
+    // be made to do that on purpose (both look for the same names), so the extraction is stood in for.
+    const seen = harness({
+      jobs: 'organizations',
+      documents: { clamd, ai, extraction: () => Promise.reject(new ExtractionError('pdf_javascript')) },
+      aiBudgetMicroUsd: 1_000_000,
+      poolMax: 3,
+    });
+    try {
+      const { orgId, slug, reviewer } = await lab(seen);
+      const up = await upload(reviewer, slug, clean(), undefined, seen);
+      expect(await until(reviewer, slug, up.documentId, up.versionId, undefined, seen)).toMatchObject({
+        state: 'rejected',
+        rejection: { code: 'pdf_javascript', detail: null },
+        failure: null,
+        downloadable: false,
+        retryable: false,
+      });
+      const res = await seen.app.request(`/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/download`, {
+        headers: { cookie: `__Host-mezq_sid=${reviewer.browser.cookie}`, 'x-real-ip': '192.0.2.1' },
+      });
+      expect([res.status, await res.json()]).toEqual([409, { error: 'not_available' }]);
+      const extracted = (await streamEvents(orgId)).find((e) => e.object_id === up.versionId && e.action === 'documents.version.extracted');
+      expect(extracted?.new_values).toEqual({ state: 'rejected', code: 'pdf_javascript' });
+    } finally {
+      await seen.end();
+    }
+  });
+
+  it('fails indexing visibly without an AI gateway (no OpenRouter key yet)', async () => {
+    const bare = harness({ jobs: 'organizations', documents: { clamd }, poolMax: 3 });
+    try {
+      const { slug, reviewer } = await lab(bare);
+      const up = await upload(reviewer, slug, clean(), undefined, bare);
+      expect(await until(reviewer, slug, up.documentId, up.versionId, undefined, bare)).toMatchObject({ state: 'failed', failure: { stage: 'index', code: 'indexing_unavailable' }, retryable: true });
+    } finally {
+      await bare.end();
+    }
   });
 });

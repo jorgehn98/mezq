@@ -30,6 +30,7 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 | `MEZQ_S3_ENDPOINT`, `MEZQ_S3_REGION` | Protocolo S3 de Supabase Storage: `https://<project-ref>.storage.supabase.co/storage/v1/s3` y la región del proyecto (`eu-central-1`). Ver «Documentos». |
 | `MEZQ_S3_ACCESS_KEY_ID`, `MEZQ_S3_SECRET_ACCESS_KEY` | Claves S3 dedicadas del proyecto (*Storage → S3 Connection → New access key*). Solo las usa el servidor; nunca se registran en logs. |
 | `MEZQ_CLAMD_HOST`, `MEZQ_CLAMD_PORT` | `clamav.railway.internal` y `3310`: el servicio `clamav` por la red privada. |
+| `OPENROUTER_API_KEY` | Clave de OpenRouter del despliegue (ver «IA»). Opcional mientras el propietario no la tenga: sin ella el servidor arranca, extrae los documentos y su indexación queda `indexing_unavailable` ([DOC-D9](../decisions/documents.md)). |
 | `MEZQ_DEFAULT_ORG_AI_BUDGET_USD` | Presupuesto mensual de IA con el que nace cada organización, en USD con hasta dos decimales. Opcional: por defecto 50 ([AI-D4](../decisions/ai.md)). Con un valor no válido el servidor no arranca. |
 
 `NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores (salvo las marcadas como opcionales) o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
@@ -38,7 +39,7 @@ Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan
 
 ## IA (OpenRouter UE)
 
-La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrails.md), [AI-D1 a AI-D8](../decisions/ai.md)) llama solo a `https://eu.openrouter.ai/api/v1` con la clave `OPENROUTER_API_KEY` del plan Business. Ningún proceso del servidor la lee todavía: la conectan los jobs de documentos y conocimiento de E2, y esta sección se completa entonces con la variable del servicio `app`. Antes del primer uso real:
+La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrails.md), [AI-D1 a AI-D8](../decisions/ai.md)) llama solo a `https://eu.openrouter.ai/api/v1` con la clave `OPENROUTER_API_KEY` del plan Business. El servidor la usa para los vectores de los documentos (DOC-D9): sin ella, las versiones se extraen y su indexación falla de forma visible como `indexing_unavailable`; al definirla, «Reintentar» las indexa. Antes del primer uso real:
 
 1. Crear en OpenRouter el Guardrail de `apps/server/src/cores/ai/guardrail.json`, con el límite mensual en USD que decida el propietario, y asignarle la clave del despliegue.
 2. Comprobarlo desde el equipo del propietario, con una clave de gestión que nunca va al servidor:
@@ -48,7 +49,8 @@ La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrail
    ```
 
    Sale con 0 si coincide y con 1 si algo difiere (imprime solo los nombres de los campos). Repetirlo tras cualquier cambio del Guardrail o de los perfiles.
-3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests.
+3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests. Si la ruta de los embeddings no se puede verificar (AI-D2), toda indexación quedará `indexing_unavailable` hasta decidir otra forma de verificarla.
+4. Con la misma autorización, `OPENROUTER_API_KEY=<clave de medición> pnpm knowledge:benchmark --live` (sin base de datos): recall de cada modelo candidato de embeddings con textos sintéticos ([KNW-D6](../decisions/knowledge.md)). La clave del despliegue no sirve: su Guardrail solo admite los modelos de los perfiles; hace falta una clave aparte, con ZDR y región UE, que no va al servidor. Antes, confirmar en openrouter.ai los endpoints y nombres de proveedor de los candidatos que fija el script.
 
 Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. La creación de la organización fija el valor por defecto (`MEZQ_DEFAULT_ORG_AI_BUDGET_USD`, 50 USD si no se define) en la misma transacción, y queda auditado. Después lo cambia el operador desde su consola, con motivo; la administración de la organización ve el consumo del mes en «Uso de IA». Las organizaciones creadas antes de desplegar T12 no tienen fila: el operador les fija el presupuesto desde la consola.
 
@@ -66,7 +68,7 @@ Antes del primer despliegue con documentos:
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
-Una versión en `clean` espera a su extracción, que llega con el pipeline de conocimiento (T13); hasta entonces el job `documents.extract` queda en cola y esas versiones no cuentan para el límite de 20 versiones en curso por organización (DOC-D5).
+Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), una a la vez por instancia porque el worker ejecuta un job cada vez: el servicio `app` necesita ese margen sobre su consumo normal, así que su límite de memoria no debe bajar de 2 GB. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
 ## Primer operador
 

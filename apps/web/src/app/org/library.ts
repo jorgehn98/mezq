@@ -24,8 +24,8 @@ export interface PollMemory {
 }
 
 /**
- * The wait before the next refresh: none while no shown version is moving (`clean` waits for T13 and
- * is not polled), POLL_FIRST_MS after a change, and twice as long after each refresh that changed
+ * The wait before the next refresh: none while no shown version is moving (a `clean` one is: its
+ * extraction is queued), POLL_FIRST_MS after a change, and twice as long after each refresh that changed
  * nothing, up to POLL_MAX_MS.
  */
 export function nextPoll(memory: PollMemory, versions: readonly Pick<VersionView, 'id' | 'state'>[]): number | false {

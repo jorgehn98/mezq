@@ -47,3 +47,17 @@ export function withTenant<DB, T>(
     return fn(trx);
   });
 }
+
+/**
+ * Runs `fn` in the platform's scope: no organization, and the marker `app.platform` that lets the
+ * platform's policies (the regulatory corpus, KNW-D1) accept a user, `actorUserId` (an operator
+ * acting), or null for the system. Without the marker a scope with a user is never the platform's:
+ * withUser() reads the corpus but cannot write it. Transaction-local, like withTenant().
+ */
+export function withPlatform<DB, T>(db: Kysely<DB>, actorUserId: string | null, fn: (trx: Transaction<DB>) => Promise<T>): Promise<T> {
+  if (actorUserId !== null) assertUuid(actorUserId, 'actorUserId');
+  return db.transaction().execute(async (trx) => {
+    await sql`select set_config('app.platform', 'on', true), set_config('app.user_id', ${actorUserId ?? ''}, true)`.execute(trx);
+    return fn(trx);
+  });
+}

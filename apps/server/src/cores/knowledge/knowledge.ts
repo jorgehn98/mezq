@@ -1,0 +1,335 @@
+import { sql, type Kysely, type Transaction } from 'kysely';
+import type { DB as KnowledgeDB } from '../../kernel/db/types/knowledge.ts';
+import { sha256Hex } from '../../kernel/hash.ts';
+import { chunk, chunkId, embeddingText, PIPELINE_VERSION } from './chunk.ts';
+import type { Extraction } from './extract/index.ts';
+
+/**
+ * The knowledge core's channels on its tables (KNW-D1, KNW-D5). Each runs in the caller's
+ * transaction, so a source's text changes together with its owner's state: an organization's
+ * sources inside its withTenant scope, the corpus in the platform's scope (no organization). Row level
+ * security keeps every other organization's rows out of reach, whatever the arguments say.
+ */
+
+/** A source of text: `document_version` (documents) or the corpus' own kind, and its id. */
+export interface SourceRef {
+  kind: string;
+  id: string;
+}
+
+/** The dimensions of every stored vector (decision 0014). */
+export const DIMENSIONS = 1024;
+/** Reciprocal rank fusion's constant (KNW-D5). */
+export const RRF_K = 60;
+/** Most hits one search returns, and candidates each ranking contributes to the fusion. */
+export const MAX_SEARCH_LIMIT = 50;
+const CANDIDATES = 100;
+const INSERT_BATCH = 500;
+
+type Db = Kysely<KnowledgeDB>;
+const view = <DB>(trx: Transaction<DB>): Db => (trx as unknown as Db).withoutPlugins().withSchema('knowledge');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const KIND = /^[a-z][a-z_]{0,62}$/;
+const PROFILE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+function assertSource(source: SourceRef): void {
+  if (!KIND.test(source.kind) || !UUID.test(source.id)) throw new TypeError('a source is a lowercase kind and a UUID');
+}
+
+function vectorLiteral(values: readonly number[]): string {
+  if (values.length !== DIMENSIONS || !values.every((x) => typeof x === 'number' && Number.isFinite(x))) throw new TypeError(`a vector has ${DIMENSIONS} finite numbers`);
+  return `[${values.join(',')}]`;
+}
+
+export interface Ingested {
+  status: Extraction['status'];
+  chunks: number;
+  /** False when the same pipeline version had already stored this very text: nothing changed, vectors kept. */
+  stored: boolean;
+}
+
+/**
+ * Stores a source's extraction and its chunks (KNW-D4): `organizationId` null is the corpus. Storing
+ * the same text again with the same pipeline version changes nothing (chunk ids are deterministic),
+ * so a repeated delivery keeps the vectors already paid for; a different text or version replaces
+ * the source whole. A text without words (`requires_ocr`) is stored without chunks.
+ */
+export async function ingest<DB>(trx: Transaction<DB>, input: { organizationId: string | null; source: SourceRef; title: string; extraction: Extraction }): Promise<Ingested> {
+  const { organizationId, source, title, extraction } = input;
+  assertSource(source);
+  const db = view(trx);
+  const contentSha256 = sha256Hex(extraction.text);
+  // Two deliveries of one source store one after the other (rows are never updated, so no row lock).
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`knowledge.ingest:${source.kind}:${source.id}`}, 0))`.execute(trx);
+  const existing = await db
+    .selectFrom('texts')
+    .select(['pipeline_version', 'content_sha256', 'status'])
+    .where('source_kind', '=', source.kind)
+    .where('source_id', '=', source.id)
+    .executeTakeFirst();
+  if (existing && existing.pipeline_version === PIPELINE_VERSION && existing.content_sha256 === contentSha256) {
+    const { n } = await db
+      .selectFrom('chunks')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('source_kind', '=', source.kind)
+      .where('source_id', '=', source.id)
+      .executeTakeFirstOrThrow();
+    return { status: existing.status as Extraction['status'], chunks: Number(n), stored: false };
+  }
+  if (existing) await remove(trx, source);
+
+  await db
+    .insertInto('texts')
+    .values({
+      source_kind: source.kind,
+      source_id: source.id,
+      organization_id: organizationId,
+      pipeline_version: PIPELINE_VERSION,
+      format: extraction.format,
+      title,
+      status: extraction.status,
+      content: extraction.text,
+      content_sha256: contentSha256,
+      pages: extraction.pages === null ? null : JSON.stringify(extraction.pages),
+      pages_without_text: extraction.pagesWithoutText,
+    })
+    .execute();
+  // A text without words has nothing to index, whatever its blocks say.
+  const chunks = extraction.status === 'requires_ocr' ? [] : chunk(extraction);
+  const rows = chunks.map((c) => ({
+    id: chunkId(source.kind, source.id, PIPELINE_VERSION, c.ordinal),
+    source_kind: source.kind,
+    source_id: source.id,
+    organization_id: organizationId,
+    ordinal: c.ordinal,
+    content: extraction.text.slice(c.start, c.end),
+    section_path: c.sectionPath,
+    char_start: c.start,
+    char_end: c.end,
+    page_start: c.pageStart,
+    page_end: c.pageEnd,
+    page_label_start: c.pageLabelStart?.slice(0, 64) ?? null,
+    page_label_end: c.pageLabelEnd?.slice(0, 64) ?? null,
+    paragraph_start: c.paragraphStart,
+    paragraph_end: c.paragraphEnd,
+    tokens: c.tokens,
+  }));
+  for (let i = 0; i < rows.length; i += INSERT_BATCH) await db.insertInto('chunks').values(rows.slice(i, i + INSERT_BATCH)).execute();
+  return { status: extraction.status, chunks: rows.length, stored: true };
+}
+
+/** A chunk waiting for its vector: its id and the text to embed («source › section», then the chunk). */
+export interface PendingChunk {
+  chunkId: string;
+  text: string;
+}
+
+/** The source's chunks still without a vector under `profile`, in order, at most `limit`. */
+export async function pendingEmbeddings<DB>(trx: Transaction<DB>, input: { source: SourceRef; profile: string; limit: number }): Promise<PendingChunk[]> {
+  assertSource(input.source);
+  if (!PROFILE.test(input.profile)) throw new TypeError('an embedding profile id');
+  const db = view(trx);
+  const rows = await db
+    .selectFrom('chunks as c')
+    .innerJoin('texts as t', (j) => j.onRef('t.source_kind', '=', 'c.source_kind').onRef('t.source_id', '=', 'c.source_id'))
+    .select(['c.id', 'c.content', 'c.section_path', 't.title'])
+    .where('c.source_kind', '=', input.source.kind)
+    .where('c.source_id', '=', input.source.id)
+    .where((eb) => eb.not(eb.exists(eb.selectFrom('embeddings as e').select('e.chunk_id').whereRef('e.chunk_id', '=', 'c.id').where('e.profile', '=', input.profile))))
+    .orderBy('c.ordinal')
+    .limit(input.limit)
+    .execute();
+  return rows.map((r) => ({ chunkId: r.id, text: embeddingText(r.title, r.section_path, r.content) }));
+}
+
+/**
+ * Stores vectors computed by `ai` for chunks (KNW-D1: knowledge never calls it). Each vector takes
+ * its chunk's source and organization from the chunk itself, so a chunk the scope cannot see stores
+ * nothing; a vector already stored is kept. Returns how many were stored now.
+ */
+export async function storeEmbeddings<DB>(trx: Transaction<DB>, input: { profile: string; vectors: readonly { chunkId: string; values: readonly number[] }[] }): Promise<number> {
+  if (!PROFILE.test(input.profile)) throw new TypeError('an embedding profile id');
+  if (input.vectors.length === 0) return 0;
+  const ids = input.vectors.map((v) => {
+    if (!UUID.test(v.chunkId)) throw new TypeError('a chunk id is a UUID');
+    return v.chunkId;
+  });
+  const literals = input.vectors.map((v) => vectorLiteral(v.values));
+  const result = await sql`
+    insert into knowledge.embeddings (chunk_id, profile, source_kind, source_id, organization_id, embedding)
+    select c.id, ${input.profile}, c.source_kind, c.source_id, c.organization_id, v.embedding::extensions.vector
+    from unnest(${ids}::uuid[], ${literals}::text[]) as v (chunk_id, embedding)
+    join knowledge.chunks c on c.id = v.chunk_id
+    on conflict (chunk_id, profile) do nothing`.execute(trx);
+  return Number(result.numAffectedRows ?? 0);
+}
+
+/** A chunk found by search, with its anchors and how it ranked in each list. */
+export interface SearchHit {
+  chunkId: string;
+  sourceKind: string;
+  sourceId: string;
+  ordinal: number;
+  content: string;
+  sectionPath: string[];
+  pageStart: number | null;
+  pageEnd: number | null;
+  pageLabelStart: string | null;
+  pageLabelEnd: string | null;
+  paragraphStart: number | null;
+  paragraphEnd: number | null;
+  charStart: number;
+  charEnd: number;
+  /** Reciprocal rank fusion: the sum of 1 / (60 + rank) over the lists that found it. */
+  score: number;
+  textRank: number | null;
+  vectorRank: number | null;
+}
+
+export interface SearchRequest {
+  /** One organization's sources (exact vector search), or the platform's corpus (HNSW). */
+  scope: { organizationId: string } | 'corpus';
+  query: string;
+  /** The query's vector under `profile`, from ai.embed with purpose `query`; without it, full text only. */
+  vector?: { profile: string; values: readonly number[] };
+  /** Only these sources (a corpus release's items, a case's documents). */
+  sourceIds?: readonly string[];
+  limit?: number;
+}
+
+/**
+ * Hybrid search (KNW-D5): full text over Spanish and English together and vector distance (cosine),
+ * each ranked on its own and fused with reciprocal rank fusion (k = 60) in one query; ties by chunk
+ * id, so the order is deterministic (an organization's candidates are cut after that tie-break too).
+ * An organization's scope searches only its own rows (and row level security would hide any other);
+ * its vectors are compared exactly, all of them. Full text reaches the scope's chunks through the
+ * organization index and matches them there: under row level security `@@`, which is not leakproof,
+ * cannot drive a GIN index. The corpus orders its vectors through its HNSW index, with an iterative
+ * scan so filters do not starve the candidates.
+ */
+export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): Promise<SearchHit[]> {
+  const limit = request.limit ?? 10;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) throw new TypeError(`a limit from 1 to ${MAX_SEARCH_LIMIT}`);
+  const query = request.query.trim();
+  if (query === '' || query.length > 1000) throw new TypeError('a query of 1 to 1000 characters');
+  const corpus = request.scope === 'corpus';
+  if (!corpus && !UUID.test((request.scope as { organizationId: string }).organizationId)) throw new TypeError('an organization id');
+  const sourceIds = request.sourceIds === undefined ? null : [...request.sourceIds];
+  if (sourceIds?.some((id) => !UUID.test(id))) throw new TypeError('source ids are UUIDs');
+
+  const scopeOf = (alias: 'c' | 'e') => {
+    const column = sql.ref(`${alias}.organization_id`);
+    return corpus ? sql`${column} is null` : sql`${column} = ${(request.scope as { organizationId: string }).organizationId}::uuid`;
+  };
+  const sourcesOf = (alias: 'c' | 'e') => (sourceIds === null ? sql`` : sql`and ${sql.ref(`${alias}.source_id`)} = any(${sourceIds}::uuid[])`);
+
+  let vectorRanked = sql`select null::uuid as id, null::bigint as rank where false`;
+  if (request.vector) {
+    if (!PROFILE.test(request.vector.profile)) throw new TypeError('an embedding profile id');
+    const literal = vectorLiteral(request.vector.values);
+    if (corpus) {
+      // Enough candidates from the graph, in exact distance order even when filters drop some.
+      await sql`set local hnsw.ef_search = 200`.execute(trx);
+      await sql`set local hnsw.iterative_scan = strict_order`.execute(trx);
+    }
+    vectorRanked = sql`
+      select chunk_id as id, row_number() over (order by distance, chunk_id) as rank from (
+        select e.chunk_id, e.embedding operator(extensions.<=>) ${literal}::extensions.vector as distance
+        from knowledge.embeddings e
+        where e.profile = ${request.vector.profile} and ${scopeOf('e')} ${sourcesOf('e')}
+        order by e.embedding operator(extensions.<=>) ${literal}::extensions.vector${corpus ? sql`` : sql`, e.chunk_id`}
+        limit ${CANDIDATES}
+      ) nearest`;
+  }
+
+  const { rows } = await sql<{
+    id: string;
+    source_kind: string;
+    source_id: string;
+    ordinal: number;
+    content: string;
+    section_path: string[];
+    page_start: number | null;
+    page_end: number | null;
+    page_label_start: string | null;
+    page_label_end: string | null;
+    paragraph_start: number | null;
+    paragraph_end: number | null;
+    char_start: number;
+    char_end: number;
+    score: string;
+    text_rank: string | null;
+    vector_rank: string | null;
+  }>`
+    with q as (select websearch_to_tsquery('spanish'::regconfig, ${query}) || websearch_to_tsquery('english'::regconfig, ${query}) as tsq),
+    text_ranked as (
+      select id, row_number() over (order by relevance desc, id) as rank from (
+        select c.id, ts_rank_cd(c.search, q.tsq) as relevance
+        from knowledge.chunks c, q
+        where c.search @@ q.tsq and ${scopeOf('c')} ${sourcesOf('c')}
+        order by relevance desc, c.id
+        limit ${CANDIDATES}
+      ) matches
+    ),
+    vector_ranked as (${vectorRanked}),
+    fused as (
+      select id, sum(1.0 / (${RRF_K} + rank)) as score, min(text_rank) as text_rank, min(vector_rank) as vector_rank
+      from (
+        select id, rank, rank as text_rank, null::bigint as vector_rank from text_ranked
+        union all
+        select id, rank, null::bigint, rank from vector_ranked
+      ) ranks
+      group by id
+    )
+    select c.id, c.source_kind, c.source_id, c.ordinal, c.content, c.section_path, c.page_start, c.page_end,
+      c.page_label_start, c.page_label_end, c.paragraph_start, c.paragraph_end, c.char_start, c.char_end,
+      f.score, f.text_rank, f.vector_rank
+    from fused f join knowledge.chunks c on c.id = f.id
+    order by f.score desc, c.id
+    limit ${limit}`.execute(trx);
+  return rows.map((r) => ({
+    chunkId: r.id,
+    sourceKind: r.source_kind,
+    sourceId: r.source_id,
+    ordinal: r.ordinal,
+    content: r.content,
+    sectionPath: r.section_path,
+    pageStart: r.page_start,
+    pageEnd: r.page_end,
+    pageLabelStart: r.page_label_start,
+    pageLabelEnd: r.page_label_end,
+    paragraphStart: r.paragraph_start,
+    paragraphEnd: r.paragraph_end,
+    charStart: r.char_start,
+    charEnd: r.char_end,
+    score: Number(r.score),
+    textRank: r.text_rank === null ? null : Number(r.text_rank),
+    vectorRank: r.vector_rank === null ? null : Number(r.vector_rank),
+  }));
+}
+
+/**
+ * Removes a source's text with its chunks and vectors (the foreign keys cascade), in the caller's
+ * transaction: its owner calls it in the one that deletes the source (stage E2 design). Returns
+ * whether there was anything to remove.
+ */
+export async function remove<DB>(trx: Transaction<DB>, source: SourceRef): Promise<boolean> {
+  assertSource(source);
+  const deleted = await view(trx).deleteFrom('texts').where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
+  return Number(deleted.numDeletedRows) > 0;
+}
+
+/** What is stored for a source: its status, the PDF pages without text and how many chunks; undefined if nothing. */
+export async function textOf<DB>(trx: Transaction<DB>, source: SourceRef): Promise<{ status: Extraction['status']; pagesWithoutText: number[]; chunks: number } | undefined> {
+  assertSource(source);
+  const db = view(trx);
+  const text = await db.selectFrom('texts').select(['status', 'pages_without_text']).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
+  if (!text) return undefined;
+  const { n } = await db
+    .selectFrom('chunks')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('source_kind', '=', source.kind)
+    .where('source_id', '=', source.id)
+    .executeTakeFirstOrThrow();
+  return { status: text.status as Extraction['status'], pagesWithoutText: text.pages_without_text, chunks: Number(n) };
+}

@@ -85,8 +85,8 @@ async function discard(response: Response): Promise<void> {
 }
 
 export interface Client {
-  /** POSTs `payload` (already serialized: its bytes are what ai.calls hashes). */
-  send(operation: Operation, payload: string, timeoutMs: number): Promise<Outcome>;
+  /** POSTs `payload` (already serialized: its bytes are what ai.calls hashes); `signal` cuts it like its timeout. */
+  send(operation: Operation, payload: string, timeoutMs: number, signal?: AbortSignal): Promise<Outcome>;
   /** The generation record of `id`, once it names its provider and region; null if it never does. */
   generation(id: string, operation: Operation): Promise<Generation | null>;
 }
@@ -111,9 +111,10 @@ export interface ClientOptions {
 export function openRouterClient(options: ClientOptions): Client {
   const headers = { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json' };
 
-  function request(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  function request(path: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+    const deadline = AbortSignal.timeout(timeoutMs);
     // A redirect would carry the request, and the key, to another URL: refuse it.
-    return options.fetch(`${OPENROUTER_BASE_URL}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+    return options.fetch(`${OPENROUTER_BASE_URL}${path}`, { ...init, redirect: 'error', signal: signal ? AbortSignal.any([deadline, signal]) : deadline });
   }
 
   async function lookup(id: string, operation: Operation): Promise<Generation | null> {
@@ -132,10 +133,10 @@ export function openRouterClient(options: ClientOptions): Client {
   }
 
   return {
-    async send(operation, payload, timeoutMs) {
+    async send(operation, payload, timeoutMs, signal) {
       let response: Response;
       try {
-        response = await request(PATHS[operation], { method: 'POST', headers, body: payload }, timeoutMs);
+        response = await request(PATHS[operation], { method: 'POST', headers, body: payload }, timeoutMs, signal);
       } catch (error) {
         if (isTimeout(error)) return { kind: 'unknown', code: 'timeout' };
         const code = causeCode(error);

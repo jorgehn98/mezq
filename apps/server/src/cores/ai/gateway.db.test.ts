@@ -222,6 +222,23 @@ describe('embed()', () => {
     expect((await callsOf(pools.owner, id)).map((r) => r.error_code)).toEqual(['rate_limited', 'rate_limited', 'rate_limited']);
   });
 
+  it('stops with its caller’s signal: nothing is sent once aborted, and the attempt in flight is cut and not retried', async () => {
+    const id = await org();
+    const { ai, fake } = gateway({ attempts: 3 });
+    const aborted = new AbortController();
+    aborted.abort(new Error('lease lost'));
+    await expect(ai.embed({ ...embedOf(id), signal: aborted.signal })).rejects.toThrow('lease lost');
+    expect(fake.inferences()).toHaveLength(0);
+
+    fake.next({ hang: true });
+    const live = new AbortController();
+    const call = ai.embed({ ...embedOf(id), signal: live.signal });
+    setTimeout(() => live.abort(new Error('worker stopping')), 50);
+    await expect(call).rejects.toThrow('worker stopping');
+    expect(fake.inferences()).toHaveLength(1);
+    expect((await callsOf(pools.owner, id)).map((r) => r.status)).toEqual(['outcome_unknown']);
+  });
+
   it('refuses vectors of another length than the profile fixes', async () => {
     const id = await org();
     const { ai, fake } = gateway();

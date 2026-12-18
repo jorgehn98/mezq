@@ -5,14 +5,34 @@ import { describe, expect, it } from 'vitest';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 /** Runs a script with only `env` (and PATH): nothing of the caller's environment, such as a real key, leaks in. */
-function run(script: string, env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [script], { cwd: repoRoot, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env }, timeout: 30_000 });
+function run(script: string, env: Record<string, string> = {}, args: string[] = []) {
+  return spawnSync(process.execPath, [script, ...args], { cwd: repoRoot, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env }, timeout: 30_000 });
 }
 
 describe('the manual AI scripts refuse to start without their keys, before any connection', () => {
   it('pnpm ai:smoke', () => {
     const result = run('scripts/ai-smoke.mjs');
     expect([result.status, result.stderr]).toEqual([2, "ai-smoke: set OPENROUTER_API_KEY (live call: only with the owner's authorization)\n"]);
+  });
+
+  it.each([
+    ['without --live or --fake', [], {}],
+    ['with a key but without --live', [], { OPENROUTER_API_KEY: 'sk-or-x' }],
+    ['with --live but without a key', ['--live'], {}],
+  ])('pnpm knowledge:benchmark %s', (_case, args, env) => {
+    const result = run('scripts/knowledge-embeddings-benchmark.mjs', env, args);
+    expect([result.status, result.stderr]).toEqual([
+      2,
+      "knowledge-benchmark: live calls need --live and OPENROUTER_API_KEY, a measurement key (only with the owner's authorization); or pass --fake\n",
+    ]);
+  });
+});
+
+describe('pnpm knowledge:benchmark --fake', () => {
+  it('runs every candidate on the fake OpenRouter, each answered by its own provider, and ends with 0', () => {
+    const result = run('scripts/knowledge-embeddings-benchmark.mjs', {}, ['--fake']);
+    expect(result.status).toBe(0);
+    for (const name of ['titan', 'cohere', 'openai', 'mistral']) expect(result.stdout).toMatch(new RegExp(`^${name} .*: route verified `, 'm'));
   });
 
   it.each([

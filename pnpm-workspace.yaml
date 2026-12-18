@@ -4,3 +4,6 @@ packages:
 
 engineStrict: true
 saveExact: true
+# pdfjs-dist only reads text on the server; its optional native canvas (rendering) stays out.
+ignoredOptionalDependencies:
+  - '@napi-rs/canvas'

@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { schemaDb } from './db.ts';
-import { withTenant, withUser } from './tenant.ts';
+import { withPlatform, withTenant, withUser } from './tenant.ts';
 import { urls, type ProbeDB } from './testing/db.ts';
 
 const orgA = randomUUID();
@@ -157,6 +157,24 @@ describe('the transaction pooler under concurrency', () => {
       leave();
       await transaction.catch(() => undefined);
       await Promise.all([holderPool.end(), readers.end()]);
+    }
+  });
+});
+
+describe('withPlatform', () => {
+  it('marks the transaction as the platform’s, with its actor, and leaves nothing behind it', async () => {
+    const pool = new pg.Pool({ connectionString: urls.app, max: 1 });
+    const db = schemaDb<ProbeDB>(pool, 'probe');
+    const marker = sql<{ platform: string | null; org: string | null; user: string | null }>`
+      select current_setting('app.platform', true) as platform, current_setting('app.org_id', true) as org, current_setting('app.user_id', true) as user`;
+    try {
+      const operator = randomUUID();
+      expect((await withPlatform(db, operator, (trx) => marker.execute(trx))).rows[0]).toMatchObject({ platform: 'on', user: operator });
+      expect((await withPlatform(db, null, (trx) => marker.execute(trx))).rows[0]).toMatchObject({ platform: 'on', user: '' });
+      const after = (await withUser(db, operator, (trx) => marker.execute(trx))).rows[0];
+      expect([after?.platform ?? '', after?.org ?? '']).toEqual(['', '']);
+    } finally {
+      await pool.end();
     }
   });
 });
