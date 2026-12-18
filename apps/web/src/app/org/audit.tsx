@@ -252,7 +252,8 @@ export default function Audit() {
   );
 }
 
-function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<string, string> }) {
+/** One event of the trail: who, what and about what, with its values and hash on request. Shared with a case's own trail. */
+export function AuditRow({ event, names }: { event: AuditEventView; names: ReadonlyMap<string, string> }) {
   const m = useMessages();
   const t = m.app.audit;
   const locale = useLocale();

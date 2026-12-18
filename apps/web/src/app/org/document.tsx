@@ -1,12 +1,13 @@
-import { DOCUMENT_READERS, DOCUMENT_WRITERS, type VersionView } from '@mezq/contracts/documents';
+import { DOCUMENT_READERS, DOCUMENT_WRITERS, type DocumentKind, type VersionView } from '@mezq/contracts/documents';
 import { holdsAny } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Download, RotateCcw } from 'lucide-react';
+import { ArrowLeft, BookMarked, Download, RotateCcw } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
+import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
@@ -41,11 +42,19 @@ export default function DocumentPage() {
     refetchInterval: (current) => nextPoll(poll.current, current.state.data?.versions ?? []),
   });
   // Kept as a choice of text, so it follows a change of language.
-  const [notice, setNotice] = useState<'retried'>();
+  const [notice, setNotice] = useState<'retried' | 'kindChanged'>();
   const retry = useMutation({
     mutationFn: (version: VersionView) => api(`${base}/versions/${version.id}/retry`, { method: 'POST', body: {} }),
     onSuccess: () => {
       setNotice('retried');
+      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'documents'] });
+    },
+  });
+  // The SOP mark (DOC-D10): E4 consults every current SOP of the organization, linked or not.
+  const setKind = useMutation({
+    mutationFn: (kind: DocumentKind) => api(`${base}/kind`, { method: 'POST', body: { kind } }),
+    onSuccess: () => {
+      setNotice('kindChanged');
       void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'documents'] });
     },
   });
@@ -72,6 +81,31 @@ export default function DocumentPage() {
         <UploadList items={uploads.items} versions={new Map(doc.versions.map((v) => [v.id, v]))} onDismiss={uploads.dismiss} />
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
         {retry.error && <FormMessage tone="error">{errorText(m, retry.error)}</FormMessage>}
+        {setKind.error && <FormMessage tone="error">{errorText(m, setKind.error)}</FormMessage>}
+
+        <section aria-labelledby="kind-title" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-sm">
+          <div className="grid gap-1">
+            <h2 id="kind-title" className="flex items-center gap-2 font-medium">
+              {t.kind}
+              <Badge variant={doc.kind === 'sop' ? 'info' : 'outline'}>{t.kinds[doc.kind]}</Badge>
+            </h2>
+            <p className="text-muted-foreground">{doc.kind === 'sop' ? t.kindSop : t.kindOther}</p>
+          </div>
+          {canWrite && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={setKind.isPending}
+              onClick={() => {
+                setNotice(undefined);
+                setKind.mutate(doc.kind === 'sop' ? 'other' : 'sop');
+              }}
+            >
+              <BookMarked aria-hidden data-icon="inline-start" />
+              {doc.kind === 'sop' ? t.unmarkSop : t.markSop}
+            </Button>
+          )}
+        </section>
         {fetchFile.error && <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, fetchFile.error)}`}</FormMessage>}
 
         <section aria-labelledby="versions-title" className="grid gap-3">

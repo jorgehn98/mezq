@@ -14,4 +14,9 @@ function NativeSelect({ className, ...props }: ComponentProps<'select'>) {
   return <select data-slot="native-select" className={cn(control, 'h-9 py-1 pr-8', className)} {...props} />;
 }
 
-export { Input, NativeSelect };
+/** Several lines of text (a case's descriptions and justifications); grows by hand, never shrinks below three lines. */
+function Textarea({ className, ...props }: ComponentProps<'textarea'>) {
+  return <textarea data-slot="textarea" className={cn(control, 'min-h-[5.5rem] resize-y py-2 leading-relaxed', className)} rows={3} {...props} />;
+}
+
+export { Input, NativeSelect, Textarea };

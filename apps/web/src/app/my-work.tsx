@@ -1,28 +1,68 @@
+import { CASE_READERS } from '@mezq/contracts/cases';
+import { holdsAny } from '@mezq/contracts/orgs';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Inbox } from 'lucide-react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
+import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { useLocale, useMessages } from '~/i18n';
+import { useAccountKey } from './account.ts';
+import { LoadMore } from './load-more.tsx';
+import { CaseTable } from './org/cases/case-table.tsx';
+import { listCases } from './org/cases/data.ts';
+import { useOrganization } from './org/context.ts';
+import { PageError } from './org/page-error.tsx';
 
-/** `/app/o/:slug`: the records assigned to the user in this organization; none exist before E3. */
+/** `/app/o/:slug`: the cases the user reviews in this organization, draft or ready for evaluation (CAS-D8). */
 export default function MyWork() {
-  const m = useMessages().app.myWork;
+  const m = useMessages().app;
   const locale = useLocale();
+  const org = useOrganization();
+  const accountKey = useAccountKey();
+  const readsCases = holdsAny(org.roles, CASE_READERS);
+  const cases = useInfiniteQuery({
+    queryKey: [...accountKey, 'org', org.slug, 'cases', 'mine'],
+    queryFn: ({ pageParam }) => listCases(org.slug, { mine: '1', cursor: pageParam, limit: 50 }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled: readsCases,
+  });
+  const items = cases.data?.pages.flatMap((p) => p.items) ?? [];
+  const empty = (
+    <EmptyState
+      icon={Inbox}
+      title={m.myWork.emptyTitle}
+      text={m.myWork.emptyText}
+      action={
+        <Link to={`/${locale}#how-it-works`} className={buttonVariants({ variant: 'outline' })}>
+          {m.myWork.emptyAction}
+        </Link>
+      }
+    />
+  );
   return (
     <>
-      <PageHeader title={m.title} description={m.description} />
-      <div className="mt-8">
-        <EmptyState
-          icon={Inbox}
-          title={m.emptyTitle}
-          text={m.emptyText}
-          action={
-            <Link to={`/${locale}#how-it-works`} className={buttonVariants({ variant: 'outline' })}>
-              {m.emptyAction}
-            </Link>
-          }
-        />
+      <PageHeader title={m.myWork.title} description={m.myWork.description} />
+      <div className="mt-8 grid gap-4">
+        {!readsCases ? (
+          empty
+        ) : cases.isPending ? (
+          <ContentSkeleton />
+        ) : cases.error ? (
+          <PageError error={cases.error} onRetry={() => void cases.refetch()} />
+        ) : items.length === 0 ? (
+          empty
+        ) : (
+          <section aria-labelledby="mine-title" className="grid gap-3">
+            <h2 id="mine-title" className="text-base font-semibold">
+              {m.cases.mineTitle}
+            </h2>
+            <CaseTable slug={org.slug} items={items} />
+          </section>
+        )}
+        {cases.data && <LoadMore query={cases} shown={items.length} total={cases.data.pages[0]?.total ?? 0} />}
       </div>
     </>
   );

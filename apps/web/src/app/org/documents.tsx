@@ -8,6 +8,7 @@ import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
+import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { fill, useLocale, useMessages } from '~/i18n';
@@ -105,9 +106,12 @@ export default function Documents() {
                   return (
                     <tr key={doc.id}>
                       <td className="px-4 py-3">
-                        <Link to={`/app/o/${org.slug}/documents/${doc.id}`} className="font-medium break-all text-link underline-offset-4 hover:underline">
-                          {doc.name}
-                        </Link>
+                        <span className="flex flex-wrap items-center gap-2">
+                          <Link to={`/app/o/${org.slug}/documents/${doc.id}`} className="font-medium break-all text-link underline-offset-4 hover:underline">
+                            {doc.name}
+                          </Link>
+                          {doc.kind === 'sop' && <Badge variant="outline">{t.kinds.sop}</Badge>}
+                        </span>
                         <span className="block text-xs text-muted-foreground">
                           {fill(t.version, { number: doc.latest.number })} · {doc.latest.format.toUpperCase()} · {formatBytes(locale, doc.latest.sizeBytes)}
                           {doc.versions > 1 && ` · ${fill(t.versions, { count: doc.versions })}`}
