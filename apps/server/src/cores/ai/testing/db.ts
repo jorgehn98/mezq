@@ -73,3 +73,11 @@ export async function callsOf(owner: pg.Pool, organizationId: string | null): Pr
   );
   return rows;
 }
+/**
+ * Moves back the reservation time of a request's attempts still dispatched, as the owner, as minutes
+ * passing would: for the tests of a reconciliation that settles only attempts that can no longer be
+ * in flight (abandonDispatched's olderThan).
+ */
+export async function ageDispatched(owner: pg.Pool, requestId: string, ms: number): Promise<void> {
+  await owner.query("update ai.calls set created_at = created_at - $2::int * interval '1 millisecond' where request_id = $1 and status = 'dispatched'", [requestId, ms]);
+}

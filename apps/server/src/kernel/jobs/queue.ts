@@ -144,6 +144,29 @@ export function claim(db: KernelDb, kind: string, leaseMs: number): Promise<Clai
   });
 }
 
+/**
+ * Whether `job` is still the claim that owns its job (its token, its job running, its lease live),
+ * checked inside the caller's domain transaction, which then holds the job's row until it ends: the
+ * job cannot change owner meanwhile (a new claim skips it), so what that transaction writes is the
+ * owner's. A handler whose lease ran out while it waited (on a model, a network) asks this before
+ * writing its domain state, and writes nothing when the answer is false: another claim may be
+ * running the same job. Take it before any other row lock of the domain, so every handler locks in
+ * the same order.
+ */
+export async function holdsClaim<DB>(trx: Transaction<DB>, job: Pick<ClaimedJob, 'id' | 'token'>): Promise<boolean> {
+  const kernel = (trx as unknown as Transaction<KernelDB>).withoutPlugins().withSchema('kernel');
+  const row = await kernel
+    .selectFrom('jobs')
+    .select('id')
+    .where('id', '=', job.id)
+    .where('state', '=', 'running')
+    .where('claim_token', '=', job.token)
+    .where('lease_until', '>', clock)
+    .forUpdate()
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 // heartbeat, complete, fail and release act only for the claim whose token they carry and while its
 // lease is live: an expired lease is up for grabs even before another worker takes it, so its old
 // holder may no longer write.

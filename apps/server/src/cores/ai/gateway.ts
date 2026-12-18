@@ -15,6 +15,12 @@ import type { Restorer } from './pseudonymize.ts';
 /** Most texts per embeddings request. */
 export const MAX_EMBED_BATCH = 64;
 
+/**
+ * The gateway's retry and route-lookup settings unless AiOptions says otherwise. Evaluations derive
+ * from them how long a generation can stay in flight (EVL-D8: ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS).
+ */
+export const GATEWAY_DEFAULTS = { attempts: 3, retryDelayMs: 1_000, lookupAttempts: 5, lookupDelayMs: 500, lookupTimeoutMs: 10_000 } as const;
+
 export interface AiOptions {
   /** The mezq_app pool. */
   pool: pg.Pool;
@@ -147,14 +153,14 @@ export function createAi(options: AiOptions): Ai {
   const client = openRouterClient({
     apiKey: options.apiKey,
     fetch: options.fetch ?? ((input, init) => fetch(input, init)),
-    lookupAttempts: options.lookupAttempts ?? 5,
-    lookupDelayMs: options.lookupDelayMs ?? 500,
-    lookupTimeoutMs: options.lookupTimeoutMs ?? 10_000,
+    lookupAttempts: options.lookupAttempts ?? GATEWAY_DEFAULTS.lookupAttempts,
+    lookupDelayMs: options.lookupDelayMs ?? GATEWAY_DEFAULTS.lookupDelayMs,
+    lookupTimeoutMs: options.lookupTimeoutMs ?? GATEWAY_DEFAULTS.lookupTimeoutMs,
   });
-  const attempts = options.attempts ?? 3;
+  const attempts = options.attempts ?? GATEWAY_DEFAULTS.attempts;
   // ai.calls.attempt is 1 to 10: a setting outside that would only fail once a call is under way.
   if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10) throw new AiError('invalid_request', 'attempts is a whole number from 1 to 10');
-  const retryDelayMs = options.retryDelayMs ?? 1_000;
+  const retryDelayMs = options.retryDelayMs ?? GATEWAY_DEFAULTS.retryDelayMs;
 
   async function run<T>(spec: CallSpec, interpret: (body: Record<string, unknown>) => Promise<Interpreted<T>>) {
     if (!CONSUMER.test(spec.consumer)) throw new AiError('invalid_request', 'consumer is a lowercase dotted identifier');

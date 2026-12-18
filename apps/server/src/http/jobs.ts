@@ -8,7 +8,9 @@ import type { Mailer } from '../kernel/mail/mailer.ts';
 /**
  * The job kinds the server's worker runs, one set per core. Without a mailer the mail jobs wait in
  * the queue, while the jobs that send nothing (the Auth ban, pending platform events, access-event
- * copies, documents, corpus) still run. A kind without a handler stays queued.
+ * copies, documents, corpus) still run. A kind without a handler stays queued. The evaluations'
+ * kinds are not here: they run on their own worker (main.ts), so a run that waits minutes for the
+ * model never holds up a scan or a mail.
  */
 export function jobHandlers({
   identity,
