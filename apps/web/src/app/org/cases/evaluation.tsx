@@ -1,4 +1,4 @@
-import type { EvaluationView } from '@mezq/contracts/evaluations';
+import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScanSearch } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -13,15 +13,19 @@ import { formatDateTime } from '../../format.ts';
 import { LoadError } from '../../load-error.tsx';
 import { PageError } from '../page-error.tsx';
 import { useCaseContext } from './data.ts';
-import { budgetCovers, isTerminal, listEvaluations, POLL_MS, readEstimate, readEvaluation, runErrorText } from './evaluation-data.ts';
+import { budgetCovers, caseDisagrees, endedSince, isTerminal, listEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
 import { LaunchEvaluation, RerunEvaluation } from './evaluation-launch.tsx';
 import { EvaluationProgress, EvaluationResult, EvaluationStateBadge } from './evaluation-result.tsx';
+import { runErrorText } from './evaluation-text.ts';
+
+const NOTICE_ID = 'evaluation-launch-notice';
 
 /**
  * `/app/o/:slug/cases/:caseId/evaluation`: the AI evaluations of the case's current revision (stage
  * E4, «Interfaz»): ask for one, follow it while it runs (read again every few seconds while this tab
- * is open, never pushed), its result, an unknown outcome or a failure with «Run again», and every
- * evaluation of the revision. The API says who may ask; it checks again.
+ * is open, as polls that never extend the session; nothing is pushed), its result, an unknown outcome
+ * or a failure with «Run again», and every evaluation of the revision. The API says who may ask; it
+ * checks again.
  */
 export default function CaseEvaluation() {
   const { org, detail, refresh } = useCaseContext();
@@ -39,7 +43,6 @@ export default function CaseEvaluation() {
   const canEvaluate = detail.permissions.evaluate;
   const estimate = useQuery({ queryKey: [...key, 'estimate'], queryFn: () => readEstimate(org.slug, detail.id), enabled: canEvaluate, staleTime: 0 });
   const [chosen, setChosen] = useState<string>();
-  const [notice, setNotice] = useState<{ kind: 'launched' | 'rerunDone'; evaluationId: string }>();
   const items = list.data?.items ?? [];
   const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : items[0]?.id;
   const shown = useQuery({
@@ -48,42 +51,70 @@ export default function CaseEvaluation() {
     enabled: shownId !== undefined,
     refetchInterval: (q) => (q.state.data && !isTerminal(q.state.data.evaluation.state) ? POLL_MS : false),
   });
+  // The view's one live region: what was asked for and how a followed evaluation ended.
+  const live = useRef<HTMLParagraphElement>(null);
+  const announce = (text: string) => {
+    if (live.current) live.current.textContent = text;
+  };
 
-  // When an evaluation this page followed ends, the case changes too (evaluated, the mark cleared,
-  // who may evaluate): read it again, with the history and the month's budget.
-  const state = shown.data?.evaluation.state;
-  const followed = useRef(false);
+  // The history tells this page that the case changed: an evaluation it saw running has ended,
+  // whichever one is shown, or the case says otherwise than the history (one ended before this page
+  // first read it, or another tab asked for one). Then the case, its lists and «My work» are read
+  // again; the evaluations' own reads poll by themselves.
+  const seen = useRef<Map<string, EvaluationState>>(undefined);
+  const history = list.data?.items;
+  const evaluating = detail.evaluationInProgress;
   useEffect(() => {
-    if (state === undefined) return;
-    if (!isTerminal(state)) followed.current = true;
-    else if (followed.current) {
-      followed.current = false;
-      void refresh();
-      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases', 'evaluations', detail.id] });
+    if (!history) return;
+    const ended = endedSince(seen.current, history);
+    seen.current = statesOf(history);
+    const last = ended[0]?.state;
+    if (last === 'completed' || last === 'failed' || last === 'outcome_unknown') {
+      if (live.current) live.current.textContent = t.announce[last];
     }
-  }, [state, refresh, queryClient, accountKey, org.slug, detail.id]);
+    if (ended.length > 0 || caseDisagrees(evaluating, history)) {
+      void refresh();
+      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'], predicate: (q) => !q.queryKey.includes('evaluations') });
+    }
+  }, [history, evaluating, refresh, queryClient, accountKey, org.slug, t.announce]);
+
+  // After asking, the focus goes to the progress block once it is there.
+  const progress = useRef<HTMLElement>(null);
+  const focusProgress = useRef(false);
+  useEffect(() => {
+    if (focusProgress.current && progress.current) {
+      progress.current.focus();
+      focusProgress.current = false;
+    }
+  });
 
   if (list.isPending) return <ContentSkeleton />;
   if (!list.data) return <PageError error={list.error} onRetry={() => void list.refetch()} />;
 
-  const changed = (evaluationId: string, kind: 'launched' | 'rerunDone') => {
+  const asked = (evaluationId: string, text: string) => {
     setChosen(evaluationId);
-    setNotice({ kind, evaluationId });
+    announce(text);
+    focusProgress.current = true;
     void queryClient.invalidateQueries({ queryKey: key });
     void refresh();
   };
   const evaluatedBefore = items.some((e) => e.state === 'completed');
   const e = estimate.data;
-  // Why «Evaluate with AI» is off; both can hold at once, and each is said.
-  const launchNotices = canEvaluate && e ? [...(e.aiAvailable ? [] : [t.aiUnavailable]), ...(budgetCovers(e) ? [] : [t.budgetExhausted])] : [];
+  // Why «Evaluate with AI» and «Run again» are off; both can hold at once, and each is said.
+  const notices = canEvaluate && e ? [...(e.aiAvailable ? [] : [t.aiUnavailable]), ...(budgetCovers(e) ? [] : [t.budgetExhausted])] : [];
+  const estimateFailed = canEvaluate && !e && estimate.error;
+  const noticeId = notices.length > 0 || estimateFailed ? NOTICE_ID : undefined;
   const submitted = detail.state === 'ready_for_evaluation' || detail.state === 'evaluated';
-  const rerun =
-    canEvaluate && shownId && shown.data && (shown.data.evaluation.state === 'failed' || shown.data.evaluation.state === 'outcome_unknown') ? (
-      <RerunEvaluation slug={org.slug} caseId={detail.id} evaluationId={shownId} onDone={() => changed(shownId, 'rerunDone')} />
+  const s = shown.data?.evaluation;
+  // A run whose pseudonym terms changed cannot be sent again: its text says to ask for a new one.
+  const next =
+    canEvaluate && s && (s.state === 'failed' || s.state === 'outcome_unknown') && s.currentRun.errorCode !== 'pseudonym_terms_changed' ? (
+      <RerunEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseId={detail.id} evaluationId={s.id} onDone={() => asked(s.id, t.announce.rerun)} />
     ) : undefined;
 
   return (
     <section aria-labelledby="evaluation-title" className="grid gap-6">
+      <p ref={live} role="status" className="sr-only" />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="evaluation-title" className="text-base font-semibold">
@@ -91,20 +122,19 @@ export default function CaseEvaluation() {
           </h2>
           <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
         </div>
-        {canEvaluate && <LaunchEvaluation slug={org.slug} caseDetail={detail} estimate={e} evaluatedBefore={evaluatedBefore} onLaunched={(id) => changed(id, 'launched')} />}
+        {canEvaluate && <LaunchEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseDetail={detail} evaluatedBefore={evaluatedBefore} onLaunched={(id) => asked(id, t.announce.launched)} />}
       </div>
-      {launchNotices.length > 0 && (
-        <div id="evaluation-launch-notice" className="grid gap-2">
-          {launchNotices.map((text) => (
-            <FormMessage key={text} tone="info">
+      {noticeId && (
+        <div id={NOTICE_ID} className="grid gap-2">
+          {estimateFailed && <LoadError text={t.estimateFailed} onRetry={() => void estimate.refetch()} />}
+          {notices.map((text) => (
+            <FormMessage key={text} tone="info" live={false}>
               {text}
             </FormMessage>
           ))}
         </div>
       )}
-      {estimate.error && <LoadError text={t.refreshFailed} onRetry={() => void estimate.refetch()} />}
       {list.error && <LoadError text={t.refreshFailed} onRetry={() => void list.refetch()} />}
-      {notice && notice.evaluationId === shownId && <FormMessage tone="success">{t[notice.kind]}</FormMessage>}
       {items.length === 0 ? (
         <EmptyState icon={ScanSearch} title={t.emptyTitle} text={submitted ? fill(t.emptyText, { number: detail.head.number }) : t.notSubmitted} />
       ) : (
@@ -112,9 +142,9 @@ export default function CaseEvaluation() {
           {shown.error && <LoadError text={t.refreshFailed} onRetry={() => void shown.refetch()} />}
           {shown.data ? (
             isTerminal(shown.data.evaluation.state) ? (
-              <EvaluationResult detail={shown.data} caseDetail={detail} slug={org.slug} rerun={rerun} />
+              <EvaluationResult detail={shown.data} caseDetail={detail} slug={org.slug} next={next} />
             ) : (
-              <EvaluationProgress state={shown.data.evaluation.state} />
+              <EvaluationProgress ref={progress} state={shown.data.evaluation.state} />
             )
           ) : (
             !shown.error && <ContentSkeleton />
@@ -126,8 +156,10 @@ export default function CaseEvaluation() {
   );
 }
 
+type RunLine = { id: string; number: number; state: EvaluationState; reason: string | null; errorCode: Parameters<typeof runErrorText>[1] };
+
 /** Every evaluation of the revision, newest first, with the runs of the one shown (stage E4: all of them stay visible). */
-function History({ items, shownId, runs, number, onShow }: { items: EvaluationView[]; shownId: string | undefined; runs: { id: string; number: number; state: EvaluationView['state']; reason: string | null; errorCode: string | null }[] | undefined; number: number; onShow: (id: string) => void }) {
+function History({ items, shownId, runs, number, onShow }: { items: EvaluationView[]; shownId: string | undefined; runs: RunLine[] | undefined; number: number; onShow: (id: string) => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
@@ -140,36 +172,39 @@ function History({ items, shownId, runs, number, onShow }: { items: EvaluationVi
         <p className="mt-1 text-xs text-muted-foreground">{fill(t.historyText, { number })}</p>
       </div>
       <ol className="divide-y rounded-lg border bg-card">
-        {items.map((e) => (
-          <li key={e.id} className="grid gap-2 px-4 py-3 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="flex flex-wrap items-center gap-2">
-                <EvaluationStateBadge state={e.state} />
-                <span className="text-muted-foreground">{fill(t.requestedBy, { name: e.requestedBy.displayName ?? t.none, date: formatDateTime(locale, e.requestedAt) })}</span>
-              </span>
-              {e.id === shownId ? (
-                <Badge variant="outline">{t.shown}</Badge>
-              ) : (
-                <Button type="button" variant="ghost" size="sm" onClick={() => onShow(e.id)}>
-                  {t.show}
-                </Button>
+        {items.map((e) => {
+          const date = formatDateTime(locale, e.requestedAt);
+          return (
+            <li key={e.id} aria-current={e.id === shownId ? 'true' : undefined} className="grid gap-2 px-4 py-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="flex flex-wrap items-center gap-2">
+                  <EvaluationStateBadge state={e.state} />
+                  <span className="text-muted-foreground">{fill(t.requestedBy, { name: e.requestedBy.displayName ?? t.none, date })}</span>
+                </span>
+                {e.id === shownId ? (
+                  <Badge variant="outline">{t.shown}</Badge>
+                ) : (
+                  <Button type="button" variant="ghost" size="sm" aria-label={fill(t.showLabel, { date, state: t.states[e.state] })} onClick={() => onShow(e.id)}>
+                    {t.show}
+                  </Button>
+                )}
+              </div>
+              {e.reason && <p className="break-words text-muted-foreground">{fill(t.reasonLine, { reason: e.reason })}</p>}
+              {e.id === shownId && runs && runs.length > 1 && (
+                <ol className="grid gap-1 border-l-2 border-border pl-3 text-xs">
+                  {runs.map((r) => (
+                    <li key={r.id} className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{fill(t.run, { number: r.number })}</span>
+                      <span>{t.states[r.state]}</span>
+                      {(r.state === 'failed' || r.state === 'outcome_unknown') && <span className="text-muted-foreground">{runErrorText(m, r.errorCode)}</span>}
+                      {r.reason && <span className="break-words text-muted-foreground">{fill(t.reasonLine, { reason: r.reason })}</span>}
+                    </li>
+                  ))}
+                </ol>
               )}
-            </div>
-            {e.reason && <p className="break-words text-muted-foreground">{fill(t.reasonLine, { reason: e.reason })}</p>}
-            {e.id === shownId && runs && runs.length > 1 && (
-              <ol className="grid gap-1 border-l-2 border-border pl-3 text-xs">
-                {runs.map((r) => (
-                  <li key={r.id} className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{fill(t.run, { number: r.number })}</span>
-                    <span>{t.states[r.state]}</span>
-                    {(r.state === 'failed' || r.state === 'outcome_unknown') && <span className="text-muted-foreground">{runErrorText(m, r.errorCode)}</span>}
-                    {r.reason && <span className="break-words text-muted-foreground">{fill(t.reasonLine, { reason: r.reason })}</span>}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ol>
     </section>
   );

@@ -7,7 +7,37 @@ import { fill, useLocale, useMessages } from '~/i18n';
 import { isApiError } from '../../api.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { formatUsd } from '../../format.ts';
-import { budgetCovers, evaluationErrorText, requestEvaluation, rerunEvaluation } from './evaluation-data.ts';
+import { budgetCovers, requestEvaluation, rerunEvaluation } from './evaluation-data.ts';
+import { evaluationErrorText } from './evaluation-text.ts';
+
+/** Whether a new run can be asked for now: AI on the server and room in the month for its largest reservation. */
+export const canRun = (estimate: EvaluationEstimateView | undefined): estimate is EvaluationEstimateView => estimate !== undefined && estimate.aiAvailable && budgetCovers(estimate);
+
+/** The largest reservation of one run and what is left of the month, in the dialogs that ask for one (AI-D4). */
+function Reservation({ estimate }: { estimate: EvaluationEstimateView }) {
+  const t = useMessages().app.evaluation;
+  const locale = useLocale();
+  return (
+    <dl className="grid gap-3 rounded-md border bg-muted px-3 py-2 text-sm sm:grid-cols-2">
+      <div>
+        <dt className="text-xs text-muted-foreground">{t.reservation}</dt>
+        <dd className="tabular-nums">{formatUsd(locale, estimate.maxReservationMicroUsd)}</dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted-foreground">{t.remaining}</dt>
+        <dd className="tabular-nums">{formatUsd(locale, estimate.remainingMicroUsd)}</dd>
+      </div>
+      <p className="text-xs text-muted-foreground sm:col-span-2">{t.reservationHint}</p>
+    </dl>
+  );
+}
+
+interface RunButtonProps {
+  slug: string;
+  estimate: EvaluationEstimateView | undefined;
+  /** The id of the notice that says why the button is off, when the page shows one. */
+  noticeId: string | undefined;
+}
 
 /**
  * «Evaluate with AI» and its dialog (stage E4, «Interfaz»): the largest reservation and what is left
@@ -16,15 +46,14 @@ import { budgetCovers, evaluationErrorText, requestEvaluation, rerunEvaluation }
  * send from it, so a repeated click never makes a second evaluation. Without AI on the server, or
  * without budget, the button is off and the page says why.
  */
-export function LaunchEvaluation({ slug, caseDetail, estimate, evaluatedBefore, onLaunched }: { slug: string; caseDetail: CaseDetail; estimate: EvaluationEstimateView | undefined; evaluatedBefore: boolean; onLaunched: (evaluationId: string) => void }) {
+export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluatedBefore, onLaunched }: RunButtonProps & { caseDetail: CaseDetail; evaluatedBefore: boolean; onLaunched: (evaluationId: string) => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
-  const locale = useLocale();
   const [key, setKey] = useState<string>();
   // The server asked for a reason this page did not know was needed (another tab completed one).
   const [reasonAsked, setReasonAsked] = useState(false);
   const needsReason = evaluatedBefore || reasonAsked;
-  const ready = estimate !== undefined && estimate.aiAvailable && budgetCovers(estimate);
+  const ready = canRun(estimate);
   const command: Command | undefined =
     key && estimate
       ? {
@@ -34,17 +63,7 @@ export function LaunchEvaluation({ slug, caseDetail, estimate, evaluatedBefore, 
           reason: needsReason,
           extra: (
             <>
-              <dl className="grid gap-3 rounded-md border bg-muted px-3 py-2 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t.reservation}</dt>
-                  <dd className="tabular-nums">{formatUsd(locale, estimate.maxReservationMicroUsd)}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t.remaining}</dt>
-                  <dd className="tabular-nums">{formatUsd(locale, estimate.remainingMicroUsd)}</dd>
-                </div>
-                <p className="text-xs text-muted-foreground sm:col-span-2">{t.reservationHint}</p>
-              </dl>
+              <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
             </>
           ),
@@ -62,7 +81,7 @@ export function LaunchEvaluation({ slug, caseDetail, estimate, evaluatedBefore, 
       : undefined;
   return (
     <>
-      <Button type="button" disabled={!ready} aria-describedby={ready ? undefined : 'evaluation-launch-notice'} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" disabled={!ready} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         {t.launch}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />
@@ -70,29 +89,32 @@ export function LaunchEvaluation({ slug, caseDetail, estimate, evaluatedBefore, 
   );
 }
 
-/** «Run again» for a failed or unknown evaluation, always with a reason; one key per opened dialog. */
-export function RerunEvaluation({ slug, caseId, evaluationId, onDone }: { slug: string; caseId: string; evaluationId: string; onDone: () => void }) {
+/** «Run again» for a failed or unknown evaluation, always with a reason; one key per opened dialog. Off, like «Evaluate with AI», without AI or budget. */
+export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId, onDone }: RunButtonProps & { caseId: string; evaluationId: string; onDone: () => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [key, setKey] = useState<string>();
-  const command: Command | undefined = key
-    ? {
-        title: t.rerunTitle,
-        text: t.rerunText,
-        submit: t.rerun,
-        reason: true,
-        run: (reason) => rerunEvaluation(slug, caseId, evaluationId, { idempotencyKey: key, reason }),
-        onDone,
-        errorText: (error) => evaluationErrorText(m, error),
-      }
-    : undefined;
+  const ready = canRun(estimate);
+  const command: Command | undefined =
+    key && estimate
+      ? {
+          title: t.rerunTitle,
+          text: t.rerunText,
+          submit: t.rerun,
+          reason: true,
+          extra: <Reservation estimate={estimate} />,
+          run: (reason) => rerunEvaluation(slug, caseId, evaluationId, { idempotencyKey: key, reason }),
+          onDone,
+          errorText: (error) => evaluationErrorText(m, error),
+        }
+      : undefined;
   return (
-    <>
-      <Button type="button" variant="outline" onClick={() => setKey(crypto.randomUUID())}>
+    <div>
+      <Button type="button" variant="outline" disabled={!ready} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         <RotateCcw aria-hidden data-icon="inline-start" />
         {t.rerun}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />
-    </>
+    </div>
   );
 }

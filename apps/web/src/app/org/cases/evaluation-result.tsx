@@ -1,16 +1,16 @@
 import { FINDING_SECTIONS, type CitationView, type CitedPassageView, type EvaluationDetail, type EvaluationState, type FindingKind, type FindingSection, type FindingView } from '@mezq/contracts/evaluations';
 import type { CaseDetail } from '@mezq/contracts/cases';
 import { Check, Circle, CircleDot } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode, type Ref } from 'react';
 import { FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages, type Messages } from '~/i18n';
 import { formatUsd } from '../../format.ts';
-import { runErrorText } from './evaluation-data.ts';
-import { passageParts } from './passage-parts.ts';
+import { runErrorText } from './evaluation-text.ts';
 import { pathLabel } from './fields.ts';
 import { useLinkedDocuments, versionName } from './linked-documents.tsx';
+import { passageParts } from './passage-parts.ts';
 import { ruleText } from './rule-text.ts';
 
 // What an evaluation shows (stage E4, «Interfaz»): its progress while it runs, and once it ends its
@@ -35,12 +35,15 @@ export function EvaluationStateBadge({ state }: { state: EvaluationState }) {
   return <Badge variant={STATE_VARIANT[state]}>{useMessages().app.evaluation.states[state]}</Badge>;
 }
 
-/** Queued, finding evidence, generating, completed: where a running evaluation is. */
-export function EvaluationProgress({ state }: { state: EvaluationState }) {
+/**
+ * Queued, finding evidence, generating, completed: where a running evaluation is. Focusable, so the
+ * page can take the user here after asking; the page's one live region announces how it ends.
+ */
+export function EvaluationProgress({ state, ref }: { state: EvaluationState; ref?: Ref<HTMLElement> }) {
   const t = useMessages().app.evaluation;
   const at = STEPS.indexOf(state as (typeof STEPS)[number]);
   return (
-    <div role="status" aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5">
+    <section ref={ref} tabIndex={-1} aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         {STEPS.map((step, i) => {
           const done = i < at;
@@ -56,31 +59,34 @@ export function EvaluationProgress({ state }: { state: EvaluationState }) {
         })}
       </ol>
       <p className="text-xs text-muted-foreground">{t.progressNote}</p>
-    </div>
+    </section>
   );
 }
 
-/** A terminal evaluation: its result, or why it has none, with `rerun` (the button, when allowed) beside the latter. */
-export function EvaluationResult({ detail, caseDetail, slug, rerun }: { detail: EvaluationDetail; caseDetail: CaseDetail; slug: string; rerun?: ReactNode }) {
+/**
+ * A terminal evaluation: its result, or why it has none with `next` beside it (the «Run again»
+ * button, or what to do instead). These blocks stay on screen: they are not alerts.
+ */
+export function EvaluationResult({ detail, caseDetail, slug, next }: { detail: EvaluationDetail; caseDetail: CaseDetail; slug: string; next?: ReactNode }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
   const { evaluation } = detail;
   if (evaluation.state === 'outcome_unknown') {
     return (
-      <div role="alert" className="grid gap-3 rounded-lg border border-warning-border bg-warning-surface p-5 text-sm text-warning">
+      <div className="grid gap-3 rounded-lg border border-warning-border bg-warning-surface p-5 text-sm text-warning">
         <p className="font-medium">{t.outcomeUnknown}</p>
-        <p>{fill(t.reserved, { amount: formatUsd(locale, detail.cost.reservedMicroUsd) })}</p>
-        {rerun && <div>{rerun}</div>}
+        {detail.cost.reservedMicroUsd > 0 && <p>{fill(t.reserved, { amount: formatUsd(locale, detail.cost.reservedMicroUsd) })}</p>}
+        {next}
       </div>
     );
   }
   if (evaluation.state === 'failed') {
     return (
-      <div role="alert" className="grid gap-3 rounded-lg border border-danger-border bg-danger-surface p-5 text-sm text-danger">
+      <div className="grid gap-3 rounded-lg border border-danger-border bg-danger-surface p-5 text-sm text-danger">
         <p className="font-medium">{t.failed}</p>
         <p>{runErrorText(m, evaluation.currentRun.errorCode)}</p>
-        {rerun && <div>{rerun}</div>}
+        {next}
       </div>
     );
   }
@@ -93,7 +99,7 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
   const locale = useLocale();
   const { evaluation, versions } = detail;
   const counts = evaluation.currentRun.counts;
-  // The linked documents, by version, for the anchors of the passages and the rules' targets.
+  // The linked documents, by version, for the rules' targets.
   const links = caseDetail.head.documents;
   const docs = useLinkedDocuments(slug, links.map((l) => l.documentId));
   const documentName = (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId));
@@ -121,16 +127,19 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
           </div>
         ))}
       </dl>
-      {evaluation.contextTruncated && <FormMessage tone="info">{t.truncated}</FormMessage>}
-      {counts && counts.claims > 0 && counts.downgradedClaims * 2 > counts.claims && <FormMessage tone="info">{t.mostlyDowngraded}</FormMessage>}
+      {evaluation.contextTruncated && (
+        <FormMessage tone="info" live={false}>
+          {t.truncated}
+        </FormMessage>
+      )}
+      {counts && counts.claims > 0 && counts.downgradedClaims * 2 > counts.claims && (
+        <FormMessage tone="info" live={false}>
+          {t.mostlyDowngraded}
+        </FormMessage>
+      )}
       <div className="divide-y rounded-lg border bg-card">
         {FINDING_SECTIONS.map((section) => (
-          <Section
-            key={section}
-            section={section}
-            detail={detail}
-            render={(f) => <Finding key={f.id} finding={f} passages={passages} language={evaluation.language} documentName={documentName} docs={docs} links={links} />}
-          />
+          <Section key={section} section={section} detail={detail} render={(f) => <Finding key={f.id} finding={f} passages={passages} language={evaluation.language} documentName={documentName} />} />
         ))}
       </div>
       {detail.questions.length > 0 && (
@@ -150,10 +159,22 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
   );
 }
 
+/** «AI» and «Insufficient evidence», in one row: what the model could not stand on verified text. */
+function InsufficientChips() {
+  const t = useMessages().app.evaluation;
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      <Badge variant="neutral">{t.aiBadge}</Badge>
+      <Badge variant="neutral">{t.insufficient}</Badge>
+    </span>
+  );
+}
+
 function Section({ section, detail, render }: { section: FindingSection; detail: EvaluationDetail; render: (finding: FindingView) => ReactNode }) {
   const t = useMessages().app.evaluation;
   const view = detail.sections.find((s) => s.section === section);
   const findings = detail.findings.filter((f) => f.section === section);
+  // The model's verdict on the section; a rule's finding below it stands on its own.
   const insufficient = view?.status === 'insufficient_evidence';
   const valued = VALUED[section];
   const id = `evaluation-section-${section}`;
@@ -163,7 +184,7 @@ function Section({ section, detail, render }: { section: FindingSection; detail:
         <h3 id={id} className="text-sm font-semibold">
           {t.sections[section]}
         </h3>
-        {insufficient && <Badge variant="neutral">{t.insufficient}</Badge>}
+        {insufficient && <InsufficientChips />}
       </div>
       {/* A value stands only on verified text: an insufficient section shows none (EVL-D5). */}
       {valued && view?.value && !insufficient && (
@@ -179,88 +200,72 @@ function Section({ section, detail, render }: { section: FindingSection; detail:
   );
 }
 
-function Finding({
-  finding: f,
-  passages,
-  language,
-  documentName,
-  docs,
-  links,
-}: {
-  finding: FindingView;
-  passages: ReadonlyMap<string, CitedPassageView>;
-  language: string;
-  documentName: (versionId: string) => string;
-  docs: Parameters<typeof versionName>[1];
-  links: CaseDetail['head']['documents'];
-}) {
+function Finding({ finding: f, passages, language, documentName }: { finding: FindingView; passages: ReadonlyMap<string, CitedPassageView>; language: string; documentName: (versionId: string) => string }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
   const rule = f.origin === 'rule' && f.ruleRef;
   const downgraded = f.origin === 'model' && f.support === 'insufficient_evidence';
+  if (downgraded) {
+    // Abstention (EVL-D5): the statement is kept, never shown as a conclusion; nor its kind and severity.
+    return (
+      <li className="grid gap-2 text-sm">
+        <InsufficientChips />
+        <p className="text-muted-foreground">{t.insufficientClaim}</p>
+      </li>
+    );
+  }
   return (
     <li className="grid gap-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={f.origin === 'rule' ? 'outline' : 'neutral'}>{f.origin === 'rule' ? t.ruleBadge : t.aiBadge}</Badge>
-        {/* A downgraded claim's kind and severity are the model's conclusion too: not shown. */}
-        {!downgraded && (
-          <>
-            <Badge variant={KIND_VARIANT[f.kind]}>{t.kinds[f.kind]}</Badge>
-            <span className="text-xs text-muted-foreground">{t.severities[f.severity]}</span>
-          </>
-        )}
+        <Badge variant={KIND_VARIANT[f.kind]}>{t.kinds[f.kind]}</Badge>
+        <span className="text-xs text-muted-foreground">{t.severities[f.severity]}</span>
       </div>
-      {rule ? (
-        <p>{ruleText(m, locale, { ruleId: rule.ruleId, outcome: 'failed', params: f.params ?? {}, target: rule.target }, documentName)}</p>
-      ) : downgraded ? (
-        // Abstention (EVL-D5): the statement is kept, never shown as a conclusion.
-        <p className="flex flex-wrap items-center gap-2 text-muted-foreground">
-          <Badge variant="neutral">{t.insufficient}</Badge>
-          {t.insufficientClaim}
-        </p>
-      ) : (
-        <p lang={language}>{f.statement}</p>
-      )}
-      {!downgraded &&
-        f.citations
-          .filter((c) => c.verified)
-          .map((c) => <Citation key={c.id} citation={c} passage={passages.get(c.passageHandle)} language={language} docs={docs} links={links} />)}
+      {rule ? <p>{ruleText(m, locale, { ruleId: rule.ruleId, outcome: 'failed', params: f.params ?? {}, target: rule.target }, documentName)}</p> : <p lang={language}>{f.statement}</p>}
+      {f.citations
+        .filter((c) => c.verified)
+        .map((c) => (
+          <Citation key={c.id} citation={c} passage={passages.get(c.passageHandle)} language={language} />
+        ))}
     </li>
   );
 }
 
-/** Where a passage comes from, in words: the case's field, a linked document's role, name, section and pages, or the corpus text. */
-function anchorOf(m: Messages, p: CitedPassageView, docs: Parameters<typeof versionName>[1], links: CaseDetail['head']['documents']): string {
+/**
+ * Where a passage comes from, in words: the case's field; a linked document's role, or an SOP, with
+ * the library document's name and the version the evaluation froze (and whether it is still the
+ * current one), its section and pages; or the corpus text with its edition and state.
+ */
+export function anchorOf(m: Messages, p: CitedPassageView): string {
   const t = m.app.evaluation;
   if (p.kind === 'case_field') return fill(t.anchorField, { field: p.path ? pathLabel(m.app.cases, p.path) : t.none });
   if (p.kind === 'corpus' && p.corpus) {
     const state = (m.corpus.regulatory as Record<string, string>)[p.corpus.state] ?? t.none;
     return fill(t.anchorCorpus, { code: p.corpus.sourceCode, title: p.corpus.sourceTitle, edition: p.corpus.edition, state });
   }
-  const link = links.find((l) => l.versionId === p.sourceId);
-  const name = link ? versionName(m, docs, link) : t.anchorSop;
-  const role = p.role ? m.app.cases.documents.roles[p.role] : undefined;
+  const d = p.document;
+  const role = p.kind === 'sop' ? t.anchorSop : p.role ? m.app.cases.documents.roles[p.role] : undefined;
+  const version = d ? [d.name, fill(t.anchorVersion, { number: d.number }), ...(d.current ? [] : [t.anchorNotCurrent])] : [t.anchorUnknown];
   const pages = p.pageLabelStart ? fill(t.anchorPages, { pages: p.pageLabelEnd && p.pageLabelEnd !== p.pageLabelStart ? `${p.pageLabelStart}–${p.pageLabelEnd}` : p.pageLabelStart }) : undefined;
-  return [role, name, p.sectionPath.join(' › ') || undefined, pages].filter(Boolean).join(' · ');
+  return [role, ...version, p.sectionPath.join(' › ') || undefined, pages].filter(Boolean).join(' · ');
 }
 
 /** A verified quote with its anchor; unfolded, the whole passage with the quote highlighted where it was found in clear (EVL-D5). */
-function Citation({ citation: c, passage, language, docs, links }: { citation: CitationView; passage: CitedPassageView | undefined; language: string; docs: Parameters<typeof versionName>[1]; links: CaseDetail['head']['documents'] }) {
+function Citation({ citation: c, passage, language }: { citation: CitationView; passage: CitedPassageView | undefined; language: string }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [open, setOpen] = useState(false);
   const id = useId();
   const parts = passage && passageParts(passage.content, c.match);
+  // A corpus text is in its own language, not the case's.
+  const lang = passage?.corpus?.language ?? language;
   return (
     <div className="grid gap-1.5 border-l-2 border-border pl-3">
-      <blockquote lang={language} className="text-sm">
-        “{c.quote}”
+      <blockquote lang={lang} className="text-sm">
+        {fill(t.quoted, { text: c.quote })}
       </blockquote>
-      <p className="text-xs text-muted-foreground">
-        <span className="font-mono">{fill(t.citation, { handle: c.passageHandle })}</span>
-        {passage && <> · {anchorOf(m, passage, docs, links)}</>}
-      </p>
+      {passage && <p className="text-xs text-muted-foreground">{anchorOf(m, passage)}</p>}
       {passage?.corpus && <p className="text-xs text-muted-foreground">{fill(t.attribution, { text: passage.corpus.attribution })}</p>}
       <p className="text-xs text-muted-foreground">{t.citationNote}</p>
       {passage && (
@@ -269,11 +274,11 @@ function Citation({ citation: c, passage, language, docs, links }: { citation: C
             {open ? t.hidePassage : t.showPassage}
           </Button>
           {open && (
-            <div id={id} lang={language} className="rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
+            <div id={id} lang={lang} className="rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
               {parts ? (
                 <>
                   {parts.before}
-                  <mark className="rounded-sm bg-warning-surface px-0.5 text-foreground underline decoration-warning decoration-2 underline-offset-2">{parts.quote}</mark>
+                  <mark className="rounded-sm bg-warning-surface text-foreground underline decoration-warning decoration-2 underline-offset-2">{parts.quote}</mark>
                   {parts.after}
                 </>
               ) : (

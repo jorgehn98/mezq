@@ -1,7 +1,5 @@
 import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
-import type { Messages } from '~/i18n';
-import { api, ApiError, query } from '../../api.ts';
-import { errorText } from '../../errors.ts';
+import { api, query } from '../../api.ts';
 import { caseBase } from './data.ts';
 
 // The reads and orders of /api/orgs/:slug/cases/:caseId/evaluations (T23). Their query keys start
@@ -9,8 +7,10 @@ import { caseBase } from './data.ts';
 
 const base = (slug: string, caseId: string) => `${caseBase(slug, caseId)}/evaluations`;
 
-export const listEvaluations = (slug: string, caseId: string, revisionId: string) => api<{ items: EvaluationView[] }>(`${base(slug, caseId)}${query({ revisionId })}`);
-export const readEvaluation = (slug: string, caseId: string, evaluationId: string) => api<EvaluationDetail>(`${base(slug, caseId)}/${encodeURIComponent(evaluationId)}`);
+// The history and the detail are read again every few seconds while an evaluation runs: polls
+// (POLL_HEADER), so a tab left open on a running evaluation never keeps the session alive (IDN-D4).
+export const listEvaluations = (slug: string, caseId: string, revisionId: string) => api<{ items: EvaluationView[] }>(`${base(slug, caseId)}${query({ revisionId })}`, { poll: true });
+export const readEvaluation = (slug: string, caseId: string, evaluationId: string) => api<EvaluationDetail>(`${base(slug, caseId)}/${encodeURIComponent(evaluationId)}`, { poll: true });
 export const readEstimate = (slug: string, caseId: string) => api<EvaluationEstimateView>(`${base(slug, caseId)}/estimate`);
 export const requestEvaluation = (slug: string, caseId: string, body: { revisionId: string; idempotencyKey: string; reason?: string }) =>
   api<EvaluationRequested>(base(slug, caseId), { method: 'POST', body });
@@ -21,14 +21,24 @@ export const isTerminal = (state: EvaluationState) => TERMINAL_STATES.includes(s
 /** How often a running evaluation is read again: there is no push (no SSE), and a run takes minutes. */
 export const POLL_MS = 3_000;
 
-/** Whether the launch dialog has room for another evaluation this month (AI-D4); the server decides again. */
+/** Whether the month has room for another run (AI-D4); the server decides again. */
 export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;
 
-/** What to tell the user about a refused order or a run's code: the evaluation's own words, else the API's. */
-export function evaluationErrorText(m: Messages, error: unknown): string {
-  const errors = m.app.evaluation.errors as Record<string, string>;
-  return (error instanceof ApiError && errors[error.code]) || errorText(m, error);
+/** The state of each evaluation in a history read, by id: what the next read is compared with. */
+export const statesOf = (items: readonly EvaluationView[]) => new Map(items.map((e) => [e.id, e.state]));
+
+/**
+ * The evaluations of a history read that this page saw running and that have ended since, whichever
+ * one is shown: the case they belong to changed (evaluated, its mark cleared).
+ */
+export function endedSince(previous: ReadonlyMap<string, EvaluationState> | undefined, items: readonly EvaluationView[]): EvaluationView[] {
+  if (!previous) return [];
+  return items.filter((e) => isTerminal(e.state) && previous.has(e.id) && !isTerminal(previous.get(e.id) as EvaluationState));
 }
 
-/** A run's stored code in words; a code this screen does not know is never shown raw. */
-export const runErrorText = (m: Messages, code: string | null) => (code && (m.app.evaluation.errors as Record<string, string>)[code]) || m.app.evaluation.errors.other;
+/**
+ * Whether the case as read says otherwise than the history: it is marked as being evaluated and no
+ * evaluation runs (it ended before this page first read it), or the other way round (another tab
+ * asked for one). Either way the case is read again.
+ */
+export const caseDisagrees = (caseEvaluating: boolean, items: readonly EvaluationView[]) => caseEvaluating !== items.some((e) => !isTerminal(e.state));
