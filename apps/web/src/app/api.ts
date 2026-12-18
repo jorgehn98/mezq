@@ -6,21 +6,26 @@ import { POLL_HEADER } from '@mezq/contracts/auth';
  * (IDN-D9). A poll (POLL_HEADER) is answered as usual but never extends the session.
  */
 
-/** An API refusal: the HTTP status, the contract's error code and, on 429, the seconds to wait. */
+/**
+ * An API refusal: the HTTP status, the contract's error code, on 429 the seconds to wait, and the
+ * refusal's whole body when it says more than its code (which term of a list, by position).
+ */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter: number | undefined;
-  constructor(status: number, code: string, retryAfter?: number) {
+  readonly body: Readonly<Record<string, unknown>> | undefined;
+  constructor(status: number, code: string, retryAfter?: number, body?: Record<string, unknown>) {
     super(`api ${status} ${code}`);
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.body = body;
   }
 }
 
 interface Options {
-  method?: 'GET' | 'POST' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
   body?: unknown;
   /** Polling (the session countdown): answered as usual, but not counted as activity. */
   poll?: boolean;
@@ -39,19 +44,24 @@ async function request(path: string, { method = 'GET', body, poll = false }: Opt
   });
   if (res.ok) return res;
   let code = 'internal';
+  let refusal: Record<string, unknown> | undefined;
   try {
     const parsed = (await res.json()) as { error?: unknown };
-    if (typeof parsed.error === 'string') code = parsed.error;
+    if (typeof parsed.error === 'string') {
+      code = parsed.error;
+      refusal = parsed;
+    }
   } catch {
     // Not JSON (a proxy's page): the generic code stands.
   }
   const retry = Number(res.headers.get('retry-after'));
-  throw new ApiError(res.status, code, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+  throw new ApiError(res.status, code, Number.isFinite(retry) && retry > 0 ? retry : undefined, refusal);
 }
 
 export async function api<T = void>(path: string, options: Options = {}): Promise<T> {
   const res = await request(path, options);
-  if (res.status === 202 || res.status === 204) return undefined as T;
+  // A 202 may carry what was accepted (an evaluation asked for) or nothing (a recovery mail).
+  if (res.status === 204 || (res.status === 202 && !res.headers.get('content-type')?.startsWith('application/json'))) return undefined as T;
   return (await res.json()) as T;
 }
 

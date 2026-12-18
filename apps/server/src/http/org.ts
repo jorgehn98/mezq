@@ -20,14 +20,16 @@ import {
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { AiBudgetView } from '@mezq/contracts/ai';
-import type { OrganizationBudgets } from '../cores/ai/index.ts';
+import type { OrganizationBudgets, OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
+import type { Evaluations } from '../cores/evaluations/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
 import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes } from './cases.ts';
 import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
+import { evaluationRoutes, PSEUDONYM_TERMS_BODY_LIMIT, PSEUDONYM_TERMS_PATH, pseudonymTermRoutes } from './evaluations.ts';
 import { commandAnswer, failOrg, readQuery } from './ops.ts';
 import type { SessionEnv } from './session.ts';
 
@@ -40,6 +42,10 @@ export interface OrgExtras {
   budgets?: OrganizationBudgets;
   /** The deviation cases (CAS-D9). */
   cases?: Cases;
+  /** The cases' evaluations (decision 0016); their routes live under the case's. */
+  evaluations?: Evaluations;
+  /** The organization's terms to pseudonymize, for its administration (AI-D8). */
+  terms?: OrganizationPseudonymTerms;
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -57,11 +63,13 @@ const ADMIN = ORG_ADMINS;
 export function orgRoutes(identity: Identity, organizations: Organizations, extras: OrgExtras = {}): Hono<SessionEnv> {
   const org = new Hono<OrgEnv>();
   // Bodies are small JSON, except an upload's bytes, which the documents core counts itself, and a
-  // case's content, which has its own limit.
+  // case's content and a list of terms, which have their own limits.
   const small = bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) });
   const content = bodyLimit({ maxSize: CASE_BODY_LIMIT, onError: (c) => failOrg(c, 'invalid_request', 413) });
+  const termList = bodyLimit({ maxSize: PSEUDONYM_TERMS_BODY_LIMIT, onError: (c) => failOrg(c, 'invalid_request', 413) });
   org.use((c, next) => {
     if (c.req.method === 'PUT' && DOCUMENT_UPLOAD_PATH.test(c.req.path)) return next();
+    if (c.req.method === 'PUT' && PSEUDONYM_TERMS_PATH.test(c.req.path)) return termList(c, next);
     return c.req.method === 'POST' && CASE_CONTENT_PATH.test(c.req.path) ? content(c, next) : small(c, next);
   });
   org.use(async (c, next) => {
@@ -220,8 +228,12 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
 
   // ----- The organization's AI budget and its use this month (administrators, AI-D4) -----
 
-  const { budgets, documents, cases } = extras;
+  const { budgets, documents, cases, evaluations, terms } = extras;
   if (budgets) org.get('/:slug/ai-budget', allow(ADMIN), async (c) => c.json<AiBudgetView>(await budgets.overview(scope(c).orgId)));
+
+  // ----- The organization's terms to pseudonymize (administrators, AI-D8) -----
+
+  if (terms) org.route('/:slug/ai/pseudonym-terms', pseudonymTermRoutes(terms));
 
   // ----- The library (DOC-D6) -----
 
@@ -229,6 +241,8 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
 
   // ----- Deviation cases (CAS-D9) -----
 
+  // Evaluations first: their paths are under a case's.
+  if (cases && evaluations) org.route('/:slug/cases/:caseId/evaluations', evaluationRoutes(evaluations, cases));
   if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations));
 
   return org as unknown as Hono<SessionEnv>;

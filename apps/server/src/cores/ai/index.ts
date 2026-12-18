@@ -47,4 +47,4 @@ export {
   type Restorer,
   type TermPseudonymizer,
 } from './pseudonymize.ts';
-export { pseudonymTerms, setPseudonymTerms, type PseudonymTermsChange } from './terms.ts';
+export { organizationPseudonymTerms, pseudonymTerms, pseudonymTermsSha256, setPseudonymTerms, type OrganizationPseudonymTerms, type PseudonymTermsChange } from './terms.ts';

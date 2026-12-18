@@ -2,10 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import pg from 'pg';
 import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
-import { organizationBudgets } from '../cores/ai/index.ts';
+import { organizationBudgets, organizationPseudonymTerms } from '../cores/ai/index.ts';
+import { fakeAi } from '../cores/ai/testing/db.ts';
 import { createCases } from '../cores/cases/index.ts';
 import { createCorpus, type Corpus, type CorpusOptions } from '../cores/corpus/index.ts';
 import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
+import { createEvaluations } from '../cores/evaluations/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
 import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
@@ -63,6 +65,13 @@ interface HarnessOptions {
   /** Adds the cases core's routes. */
   cases?: boolean;
   /**
+   * Adds the evaluations' routes (with `cases`): on a fake OpenRouter that nothing calls (no worker
+   * runs here, so an evaluation stays queued), or as a server without the OpenRouter key.
+   */
+  evaluations?: 'fake_ai' | 'without_ai';
+  /** Adds the routes of the organization's terms to pseudonymize. */
+  terms?: boolean;
+  /**
    * Most connections of the app's pool (default 8). The local stack allows 100, and its own services
    * hold about 70, so a file that opens several harnesses at once keeps each one small.
    */
@@ -89,7 +98,9 @@ export function harness(options: HarnessOptions = {}): Harness {
   const corpus = options.corpus && createCorpus({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.corpus });
   const ai = options.aiBudgetMicroUsd === undefined ? undefined : { budgets: organizationBudgets(pool), defaultMicroUsd: options.aiBudgetMicroUsd };
   const cases = options.cases ? createCases({ pool }) : undefined;
-  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus, cases });
+  const evaluations = options.evaluations && createEvaluations({ pool, ai: options.evaluations === 'fake_ai' ? fakeAi(pool).ai : undefined });
+  const terms = options.terms ? organizationPseudonymTerms(pool) : undefined;
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus, cases, evaluations, terms });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,
