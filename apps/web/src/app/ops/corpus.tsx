@@ -40,6 +40,11 @@ import { reasonTone, versionReason } from '../org/version-reason.ts';
 import { regulatoryBadge, releaseBadge, versionBadge } from './corpus-status.ts';
 
 const BASE = '/api/ops/corpus';
+
+type Notice = 'sourceCreated' | 'versionCreated' | 'uploaded' | 'retried' | 'datesChanged' | 'datesUnchanged' | 'releaseCreated' | 'budgetChanged';
+type Pending = { kind: 'addVersion'; source: CorpusSourceView } | { kind: 'changeDates'; source: CorpusSourceView; version: CorpusVersionView } | { kind: 'build' };
+type VersionDraft = { edition: string; language: CorpusLanguage; url: string };
+const NEW_VERSION: VersionDraft = { edition: '', language: 'en', url: '' };
 const empty = (value: string) => (value.trim() === '' ? null : value.trim());
 
 /** Date fields of a version, as typed: a draft has none. */
@@ -48,6 +53,8 @@ interface DatesDraft {
   effectiveFrom: string;
   effectiveTo: string;
 }
+const NO_DATES: DatesDraft = { draft: false, effectiveFrom: '', effectiveTo: '' };
+const draftOf = (v: CorpusVersionView): DatesDraft => ({ draft: v.draft, effectiveFrom: v.effectiveFrom ?? '', effectiveTo: v.effectiveTo ?? '' });
 const datesOf = (d: DatesDraft) => ({ draft: d.draft, effectiveFrom: d.draft ? null : empty(d.effectiveFrom), effectiveTo: d.draft ? null : empty(d.effectiveTo) });
 
 function DateFields({ value, onChange, invalid }: { value: DatesDraft; onChange: (next: DatesDraft) => void; invalid: boolean }) {
@@ -91,9 +98,11 @@ export default function CorpusConsole() {
     refetchInterval: (q) => (q.state.data?.sources.some((s) => s.versions.some((v) => CORPUS_IN_PROGRESS.includes(v.state))) ? 2000 : false),
   });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: key });
-  const [notice, setNotice] = useState<string>();
-  const [command, setCommand] = useState<Command>();
-  const done = (text: string) => () => {
+  // Kept as choices, not texts, so they follow a change of language.
+  const [notice, setNotice] = useState<Notice>();
+  const [pending, setPending] = useState<Pending>();
+  const fields = useRef<{ version: VersionDraft; dates: DatesDraft; picked: Set<string>; asOf: string }>({ version: NEW_VERSION, dates: NO_DATES, picked: new Set(), asOf: '' });
+  const done = (text: Notice) => () => {
     setNotice(text);
     refresh();
   };
@@ -110,7 +119,7 @@ export default function CorpusConsole() {
     mutationFn: (body: unknown) => api<{ id: string }>(`${BASE}/sources`, { method: 'POST', body }),
     onSuccess: () => {
       setForm({ ...form, code: '', title: '', attribution: '' });
-      done(t.sourceCreated)();
+      done('sourceCreated')();
     },
   });
 
@@ -126,48 +135,55 @@ export default function CorpusConsole() {
   const releases = overview.data?.releases ?? [];
   const ready = sources.flatMap((s) => s.versions.filter((v) => v.contentSha256 !== null && v.state !== 'rejected' && v.state !== 'requires_ocr').map((v) => ({ source: s, version: v })));
 
-  function addVersion(source: CorpusSourceView) {
-    let draft = { edition: '', language: 'en' as CorpusLanguage, url: '' };
-    let dates: DatesDraft = { draft: false, effectiveFrom: '', effectiveTo: '' };
-    setCommand({
-      title: fill(t.addVersionTitle, { name: source.title }),
-      text: t.addVersionText,
-      submit: t.addVersion,
-      reason: false,
-      extra: <VersionFields onChange={(v, d) => ((draft = v), (dates = d))} />,
-      run: () => api(`${BASE}/sources/${source.id}/versions`, { method: 'POST', body: { ...draft, url: draft.url.trim(), ...datesOf(dates) } }),
-      onDone: done(t.versionCreated),
-    });
-  }
-
-  function changeDates(source: CorpusSourceView, version: CorpusVersionView) {
-    let dates: DatesDraft = { draft: version.draft, effectiveFrom: version.effectiveFrom ?? '', effectiveTo: version.effectiveTo ?? '' };
-    setCommand({
-      title: fill(t.changeDatesTitle, { name: `${source.title} · ${version.edition}` }),
-      text: t.changeDatesText,
-      submit: t.changeDates,
-      reason: true,
-      extra: <DatesEditor initial={dates} onChange={(d) => (dates = d)} />,
-      run: (reason) => api<CommandResponse>(`${BASE}/versions/${version.id}/dates`, { method: 'POST', body: { ...datesOf(dates), reason } }),
-      onDone: (result) => done((result as CommandResponse).status === 'unchanged' ? t.datesUnchanged : t.datesChanged)(),
-    });
-  }
-
-  function buildRelease() {
-    let picked = new Set<string>();
-    let asOf = '';
-    setCommand({
+  // Built on every render from what is pending, so its texts follow the language; the fields keep
+  // their own state and report it to `fields`.
+  function commandFor(p: Pending): Command {
+    // Read only inside the callbacks, after rendering.
+    const f = () => fields.current;
+    if (p.kind === 'addVersion') {
+      return {
+        title: fill(t.addVersionTitle, { name: p.source.title }),
+        text: t.addVersionText,
+        submit: t.addVersion,
+        reason: false,
+        extra: <VersionFields onChange={(v, d) => ((f().version = v), (f().dates = d))} />,
+        run: () => api(`${BASE}/sources/${p.source.id}/versions`, { method: 'POST', body: { ...f().version, url: f().version.url.trim(), ...datesOf(f().dates) } }),
+        onDone: done('versionCreated'),
+      };
+    }
+    if (p.kind === 'changeDates') {
+      return {
+        title: fill(t.changeDatesTitle, { name: `${p.source.title} · ${p.version.edition}` }),
+        text: t.changeDatesText,
+        submit: t.changeDates,
+        reason: true,
+        extra: <DatesEditor initial={draftOf(p.version)} onChange={(d) => (f().dates = d)} />,
+        run: (reason) => api<CommandResponse>(`${BASE}/versions/${p.version.id}/dates`, { method: 'POST', body: { ...datesOf(f().dates), reason } }),
+        onDone: (result) => done((result as CommandResponse).status === 'unchanged' ? 'datesUnchanged' : 'datesChanged')(),
+      };
+    }
+    return {
       title: t.buildReleaseTitle,
       text: t.buildReleaseText,
       submit: t.buildRelease,
       reason: false,
-      extra: <ReleasePicker ready={ready} onChange={(ids, day) => ((picked = ids), (asOf = day))} />,
-      run: () => api<{ id: string }>(`${BASE}/releases`, { method: 'POST', body: { versionIds: [...picked], ...(empty(asOf) ? { asOf: empty(asOf) } : {}) } }),
-      onDone: done(t.releaseCreated),
-    });
+      extra: <ReleasePicker ready={ready} onChange={(ids, day) => ((f().picked = ids), (f().asOf = day))} />,
+      run: () => api<{ id: string }>(`${BASE}/releases`, { method: 'POST', body: { versionIds: [...f().picked], ...(empty(f().asOf) ? { asOf: empty(f().asOf) } : {}) } }),
+      onDone: done('releaseCreated'),
+    };
   }
 
-  const retry = useMutation({ mutationFn: (id: string) => api(`${BASE}/versions/${id}/retry`, { method: 'POST', body: {} }), onSuccess: done(t.retried) });
+  function open(p: Pending) {
+    fields.current = {
+      version: NEW_VERSION,
+      dates: p.kind === 'changeDates' ? draftOf(p.version) : NO_DATES,
+      picked: new Set(),
+      asOf: '',
+    };
+    setPending(p);
+  }
+
+  const retry = useMutation({ mutationFn: (id: string) => api(`${BASE}/versions/${id}/retry`, { method: 'POST', body: {} }), onSuccess: done('retried') });
 
   return (
     <>
@@ -175,13 +191,13 @@ export default function CorpusConsole() {
         title={t.title}
         description={t.description}
         actions={
-          <Button variant="outline" disabled={ready.length === 0} onClick={buildRelease}>
+          <Button variant="outline" disabled={ready.length === 0} onClick={() => open({ kind: 'build' })}>
             {t.buildRelease}
           </Button>
         }
       />
       <div className="mt-6 grid gap-3">
-        {notice && <FormMessage tone="success">{notice}</FormMessage>}
+        {notice && <FormMessage tone="success">{notice === 'budgetChanged' ? m.ops.budgetChanged : t[notice]}</FormMessage>}
         {retry.error && <FormMessage tone="error">{errorText(m, retry.error)}</FormMessage>}
       </div>
 
@@ -191,7 +207,7 @@ export default function CorpusConsole() {
         <PageError error={overview.error} onRetry={() => void overview.refetch()} />
       ) : (
         <>
-          <PlatformBudget onChanged={setNotice} />
+          <PlatformBudget onChanged={() => setNotice('budgetChanged')} />
 
           <section aria-labelledby="releases" className="mt-8 grid gap-4">
             <h2 id="releases" className="text-base font-semibold">
@@ -247,7 +263,14 @@ export default function CorpusConsole() {
             </h2>
             {sources.length === 0 && <EmptyState icon={Library} title={t.noSourcesTitle} text={t.noSourcesText} />}
             {sources.map((source) => (
-              <SourcePanel key={source.id} source={source} onAddVersion={() => addVersion(source)} onChangeDates={(v) => changeDates(source, v)} onRetry={(v) => retry.mutate(v.id)} onUploaded={done(t.uploaded)} />
+              <SourcePanel
+                key={source.id}
+                source={source}
+                onAddVersion={() => open({ kind: 'addVersion', source })}
+                onChangeDates={(version) => open({ kind: 'changeDates', source, version })}
+                onRetry={(v) => retry.mutate(v.id)}
+                onUploaded={done('uploaded')}
+              />
             ))}
           </section>
 
@@ -302,7 +325,7 @@ export default function CorpusConsole() {
           </section>
         </>
       )}
-      <CommandDialog command={command} onClose={() => setCommand(undefined)} />
+      <CommandDialog command={pending && commandFor(pending)} onClose={() => setPending(undefined)} />
     </>
   );
 }
@@ -363,7 +386,14 @@ function SourcePanel({
                     <td className="px-4 py-3">
                       <span className="font-medium">{v.edition}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {t.languages[v.language]} · <span className="font-mono">{v.draft ? t.regulatory.draft : `${v.effectiveFrom ?? ''} → ${v.effectiveTo ?? t.noEnd}`}</span>
+                        {t.languages[v.language]} ·{' '}
+                        {v.draft ? (
+                          t.regulatory.draft
+                        ) : (
+                          <>
+                            <span className="font-mono">{v.effectiveFrom}</span> → {v.effectiveTo ? <span className="font-mono">{v.effectiveTo}</span> : t.noEnd}
+                          </>
+                        )}
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -448,11 +478,11 @@ function UploadButton({ version, name, onDone }: { version: CorpusVersionView; n
   );
 }
 
-function VersionFields({ onChange }: { onChange: (version: { edition: string; language: CorpusLanguage; url: string }, dates: DatesDraft) => void }) {
+function VersionFields({ onChange }: { onChange: (version: VersionDraft, dates: DatesDraft) => void }) {
   const t = useMessages().corpus;
-  const [version, setVersion] = useState({ edition: '', language: 'en' as CorpusLanguage, url: '' });
-  const [dates, setDates] = useState<DatesDraft>({ draft: false, effectiveFrom: '', effectiveTo: '' });
-  const update = (v: typeof version, d: DatesDraft) => {
+  const [version, setVersion] = useState(NEW_VERSION);
+  const [dates, setDates] = useState(NO_DATES);
+  const update = (v: VersionDraft, d: DatesDraft) => {
     setVersion(v);
     setDates(d);
     onChange(v, d);
@@ -541,7 +571,7 @@ function ReleasePicker({ ready, onChange }: { ready: { source: CorpusSourceView;
   );
 }
 /** The platform's AI budget, which the corpus' indexing and regression spend (AI-D4, CRP-D3), and its audited change. */
-function PlatformBudget({ onChanged }: { onChanged: (text: string) => void }) {
+function PlatformBudget({ onChanged }: { onChanged: () => void }) {
   const m = useMessages();
   const t = m.corpus;
   const o = m.ops;
@@ -573,7 +603,7 @@ function PlatformBudget({ onChanged }: { onChanged: (text: string) => void }) {
         },
         run: (reason) => api<CommandResponse>(`${BASE}/ai-budget`, { method: 'POST', body: { monthlyLimitUsd: typed, reason } }),
         onDone: () => {
-          onChanged(o.budgetChanged);
+          onChanged();
           void queryClient.invalidateQueries({ queryKey: key });
         },
       }

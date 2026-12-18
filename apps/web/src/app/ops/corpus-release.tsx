@@ -32,8 +32,9 @@ export default function CorpusRelease() {
   const base = `/api/ops/corpus/releases/${encodeURIComponent(id)}`;
   const detail = useQuery({ queryKey: [...accountKey, 'ops', 'corpus', 'release', id], queryFn: () => api<ReleaseDetail>(base), staleTime: 0 });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: [...accountKey, 'ops', 'corpus'] });
-  const [notice, setNotice] = useState<string>();
-  const [command, setCommand] = useState<Command>();
+  // Kept as choices, not texts, so they follow a change of language.
+  const [activated, setActivated] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const regression = useMutation({ mutationFn: () => api<RegressionRunView>(`${base}/regression`, { method: 'POST', body: {} }), onSuccess: refresh });
 
   const back = (
@@ -48,19 +49,19 @@ export default function CorpusRelease() {
   const title = fill(t.release, { number: r.number });
   const run = r.lastRegression;
 
-  function activate() {
-    setCommand({
-      title: fill(t.activateTitle, { number: r.number }),
-      text: t.activateText,
-      submit: t.activate,
-      reason: true,
-      run: (reason) => api(`${base}/activate`, { method: 'POST', body: { reason } }),
-      onDone: () => {
-        setNotice(t.activated);
-        refresh();
-      },
-    });
-  }
+  const command: Command | undefined = confirming
+    ? {
+        title: fill(t.activateTitle, { number: r.number }),
+        text: t.activateText,
+        submit: t.activate,
+        reason: true,
+        run: (reason) => api(`${base}/activate`, { method: 'POST', body: { reason } }),
+        onDone: () => {
+          setActivated(true);
+          refresh();
+        },
+      }
+    : undefined;
 
   const meta: [string, string, boolean?][] = [
     [t.asOf, r.asOf, true],
@@ -80,14 +81,14 @@ export default function CorpusRelease() {
         description={t.releaseDescription}
         actions={
           r.status === 'draft' ? (
-            <Button disabled={r.blockers.length > 0} onClick={activate}>
+            <Button disabled={r.blockers.length > 0} onClick={() => setConfirming(true)}>
               {t.activate}
             </Button>
           ) : undefined
         }
       />
       <div className="mt-6 grid gap-3">
-        {notice && <FormMessage tone="success">{notice}</FormMessage>}
+        {activated && <FormMessage tone="success">{t.activated}</FormMessage>}
         {regression.error && <FormMessage tone="error">{errorText(m, regression.error)}</FormMessage>}
       </div>
 
@@ -220,7 +221,7 @@ export default function CorpusRelease() {
           </div>
         )}
       </section>
-      <CommandDialog command={command} onClose={() => setCommand(undefined)} />
+      <CommandDialog command={command} onClose={() => setConfirming(false)} />
     </>
   );
 }
