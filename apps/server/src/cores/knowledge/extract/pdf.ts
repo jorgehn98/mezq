@@ -10,8 +10,8 @@ import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, Te
  * child process refuses code generation from strings anyway. It runs only in runInProcess(), under a
  * memory ceiling, because pdf.js inflates streams outside the JavaScript heap.
  *
- * Text comes page by page in reading order as pdf.js lays it out. Lines repeated in the top or
- * bottom tenth of most pages (running headers and footers, page numbers) are left out of the
+ * Text comes page by page in reading order as pdf.js lays it out, placed on the page as it is shown
+ * (its /Rotate applied). Lines repeated in the top or bottom tenth of most pages (running headers and footers, page numbers) are left out of the
  * canonical text, unless they are headings. Headings are the document's bookmarks when it has them,
  * else lines numbered as the anchor profile says. Each page records its printed label (PageLabels) and its span of the text. A page
  * left with no line once its running header and footer are gone counts as a page without text.
@@ -25,21 +25,30 @@ const LOCAL_FILES = {
   wasmUrl: `${join(pdfjsRoot, 'wasm')}/`,
 };
 
+/** A line as the page is shown: `y` is its baseline from the top of the rotated page, growing downwards. */
 interface Line {
   text: string;
   y: number;
   height: number;
 }
 
-/** pdf.js text items to lines: a new line at an end-of-line mark or where the baseline moves. */
-function linesOf(items: readonly unknown[]): Line[] {
+/** The page as shown (its /Rotate applied): where a point of the page's own space lands. */
+interface Viewport {
+  height: number;
+  convertToViewportPoint(x: number, y: number): number[];
+}
+
+/**
+ * pdf.js text items to lines, in the coordinates of the page as shown: a new line at an end-of-line
+ * mark or where the baseline moves. A page rotated by /Rotate reads like any other.
+ */
+function linesOf(items: readonly unknown[], viewport: Viewport): Line[] {
   const lines: Line[] = [];
   let current: (Line & { right: number }) | undefined;
   for (const item of items) {
     if (typeof item !== 'object' || item === null || !('str' in item)) continue;
     const { str, transform, width, height, hasEOL } = item as { str: string; transform: number[]; width: number; height: number; hasEOL: boolean };
-    const x = transform[4] ?? 0;
-    const y = transform[5] ?? 0;
+    const [x = 0, y = 0] = viewport.convertToViewportPoint(transform[4] ?? 0, transform[5] ?? 0);
     const size = Math.abs(height || transform[3] || 0);
     if (current && Math.abs(y - current.y) > Math.max(2, size / 2)) {
       lines.push(current);
@@ -62,19 +71,15 @@ function linesOf(items: readonly unknown[]): Line[] {
   return lines.filter((line) => line.text.trim() !== '');
 }
 
-/** A page's lines and the vertical extent of its page box, in the coordinates of the text items. */
+/** A page's lines and its height, as shown. */
 interface PageLines {
   lines: Line[];
-  bottom: number;
-  top: number;
+  height: number;
 }
 
 /** The share of the page's height, at the top and at the bottom, where running headers and footers live. */
 const MARGIN = 0.1;
-const inMargin = (line: Line, page: PageLines) => {
-  const band = (page.top - page.bottom) * MARGIN;
-  return line.y >= page.top - band || line.y <= page.bottom + band;
-};
+const inMargin = (line: Line, page: PageLines) => line.y <= page.height * MARGIN || line.y >= page.height * (1 - MARGIN);
 
 /**
  * A line as running headers and footers are compared: its words, with the numbers of pagination
@@ -166,13 +171,13 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     for (let number = 1; number <= doc.numPages; number++) {
       const page = await doc.getPage(number);
       await refuseActivePage(page);
-      const lines = linesOf((await page.getTextContent()).items);
-      const [, y0 = 0, , y1 = 0] = page.view;
+      const viewport = page.getViewport({ scale: 1 });
+      const lines = linesOf((await page.getTextContent()).items, viewport);
       page.cleanup();
       characters += lines.reduce((n, l) => n + l.text.length, 0);
       // The canonical text's cap, checked as pages arrive so a huge document stops early.
       if (characters > MAX_CHARS) throw new ExtractionError('extraction_limits');
-      pageLines.push({ lines, bottom: Math.min(y0, y1), top: Math.max(y0, y1) });
+      pageLines.push({ lines, height: viewport.height });
     }
 
     // A heading is never a running header, even when it repeats in the margins.
@@ -202,7 +207,7 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
           continue;
         }
         // A gap of more than one and a half lines starts another paragraph.
-        if (previous && previous.y - line.y > 1.5 * Math.max(previous.height, line.height, 1)) flush();
+        if (previous && line.y - previous.y > 1.5 * Math.max(previous.height, line.height, 1)) flush();
         paragraph.push(line.text);
         previous = line;
       }

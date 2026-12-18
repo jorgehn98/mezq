@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { embeddedWorkbook, paragraphStyle, textPdf, wordDocx } from '../testing/documents.ts';
+import { embeddedWorkbook, paragraphStyle, rotatedPdf, textPdf, wordDocx } from '../testing/documents.ts';
 import { openZip } from '../../../kernel/files.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, ExtractionError, MAX_CHARS, type AnchorProfile, type Extraction, type SourceFormat } from './index.ts';
 
@@ -82,6 +82,26 @@ describe('PDF', () => {
     // The same line in the body of every page is text, not a header.
     const inBody = await extract(textPdf([['Intro.', 'Nota fija.'], ['Otra.', 'Nota fija.'], ['Más.', 'Nota fija.']].map((lines) => ({ lines }))), 'pdf', 'document');
     expect(inBody.text.match(/Nota fija/g)).toHaveLength(3);
+  });
+
+  it.each([
+    // /Rotate 90: the top of the page as shown is its own space's left edge (small x).
+    [90, (i: number) => [
+      { text: 'Informe trimestral · Uso interno', x: 20, y: 100 },
+      { text: `Lectura ${i} de la cámara.`, x: 100, y: 100 },
+      { text: 'Nota al margen fija', x: 300, y: 20 },
+    ]],
+    // /Rotate 270: the top as shown is the right edge (large x), and the text runs the other way.
+    [270, (i: number) => [
+      { text: 'Informe trimestral · Uso interno', x: 575, y: 760 },
+      { text: `Lectura ${i} de la cámara.`, x: 500, y: 760 },
+      { text: 'Nota al margen fija', x: 300, y: 820 },
+    ]],
+  ] as const)('finds running headers in the margins of a page shown rotated by %i degrees, and keeps text at its sides', async (rotate, page) => {
+    const x = await extract(rotatedPdf(rotate, [1, 2, 3].map((i) => page(i))), 'pdf', 'document');
+    expect(x.text).not.toContain('Informe trimestral');
+    expect(x.text.match(/Nota al margen fija/g)).toHaveLength(3);
+    expect(x.text).toContain('Lectura 2 de la cámara.');
   });
 
   it('reads the corpus’ numbering with its own anchor profile', async () => {

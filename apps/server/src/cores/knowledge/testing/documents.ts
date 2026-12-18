@@ -83,6 +83,32 @@ export function textPdf(
   return pdfOf(objects);
 }
 
+/** A line of rotatedPdf, at (x, y) of the page's own (unrotated) space. */
+export interface PlacedLine {
+  text: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * A PDF of A4 pages shown rotated by `rotate` (/Rotate), each line drawn so it reads upright once
+ * rotated, as a landscape page is usually made. Positions are in the page's own space.
+ */
+export function rotatedPdf(rotate: 90 | 270, pages: PlacedLine[][]): Buffer {
+  const matrix = rotate === 90 ? '0 1 -1 0' : '0 -1 1 0';
+  const objects: PdfObject[] = [
+    { body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { body: `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ')}] /Count ${pages.length} >>` },
+    { body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
+  ];
+  pages.forEach((lines, i) => {
+    const content = Buffer.from(lines.map((l) => `BT /F1 11 Tf ${matrix} ${l.x} ${l.y} Tm (${escape(l.text)}) Tj ET\n`).join(''), 'latin1');
+    objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate ${rotate} /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>` });
+    objects.push({ body: `<< /Length ${content.length} >>`, stream: content });
+  });
+  return pdfOf(objects);
+}
+
 /**
  * A one-page PDF whose content stream inflates to `mebibytes` MiB of spaces before its one line of
  * text: a few MB on disk that a reader must hold whole in memory. Each MiB is the same deflate
