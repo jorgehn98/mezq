@@ -132,6 +132,8 @@ export const caseContentV1 = z.strictObject({
             ownerFunction: optional(line(120)),
             dueOn: optional(isoDate),
             status: optional(z.enum(CAPA_ACTION_STATUSES)),
+            /** When a completed action was done; a completed action needs it instead of its due date. */
+            completedOn: optional(isoDate),
           }),
         )
         .max(100)

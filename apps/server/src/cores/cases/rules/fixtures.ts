@@ -49,7 +49,7 @@ const esMinorComplete: SyntheticCase = {
       investigation: { method: 'five_whys', rootCauseCategory: 'equipment', rootCauseStatement: 'Cabezal de impresión sucio por falta de limpieza en el cambio de formato.', closedOn: '2026-10-09' },
       capa: {
         actions: [
-          { type: 'correction', description: 'Reimpresión de las etiquetas afectadas.', ownerFunction: 'Supervisor de acondicionamiento', dueOn: '2026-10-05', status: 'completed' },
+          { type: 'correction', description: 'Reimpresión de las etiquetas afectadas.', ownerFunction: 'Supervisor de acondicionamiento', dueOn: '2026-10-05', status: 'completed', completedOn: '2026-10-05' },
           { type: 'corrective', description: 'Añadir la limpieza del cabezal a la lista de cambio de formato.', ownerFunction: 'Responsable de producción', dueOn: '2026-11-15', status: 'in_progress' },
         ],
         effectiveness: { criterion: 'Ningún defecto de impresión en los 10 cambios de formato siguientes.', method: 'Revisión de los registros de control en proceso.', plannedOn: '2027-01-15' },
@@ -250,7 +250,7 @@ const legacyValidPackage: SyntheticCase = {
         closedOn: '2026-08-16',
       },
       capa: {
-        actions: [{ type: 'corrective', description: 'CAPA-03: calibration interval from 12 to 6 months.', ownerFunction: 'Engineering', dueOn: '2026-08-16', status: 'completed' }],
+        actions: [{ type: 'corrective', description: 'CAPA-03: calibration interval from 12 to 6 months.', ownerFunction: 'Engineering', dueOn: '2026-08-16', status: 'completed', completedOn: '2026-08-16' }],
         effectiveness: {
           criterion: 'Zero recurring alarms and weekly offset checks within limits.',
           method: 'Weekly checks from 2026-08-17 to 2026-09-15.',

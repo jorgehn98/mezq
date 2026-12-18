@@ -110,8 +110,8 @@ const CHECKS: Record<RuleId, Check> = {
     documents.length === 0 ? null : documents.filter((d) => !READY_STATES.includes(d.state)).map((d) => ({ target: docTarget(d), params: { role: d.role, state: d.state } })),
 
   // Occurrence, detection, record and submission, in that order: each known date against the
-  // previous known one, so a missing date does not hide a disorder around it. Immediate actions and
-  // the investigation's closure answer a detected event: never before the detection (the occurrence
+  // previous known one, so a missing date does not hide a disorder around it. Immediate actions, the
+  // investigation's closure and the completion of CAPA actions answer a detected event: never before the detection (the occurrence
   // when the detection is unknown), never after the submission.
   date_order: ({ content: c }, submittedOn) => {
     const event = c.event;
@@ -123,6 +123,7 @@ const CHECKS: Record<RuleId, Check> = {
     const responses = knownDates([
       ...event.immediateActions.map((action, i): [string, string | null] => [`event.immediateActions[${i}].takenOn`, action.takenOn]),
       ['investigation.closedOn', c.investigation.closedOn],
+      ...c.capa.actions.map((action, i): [string, string | null] => [`capa.actions[${i}].completedOn`, action.completedOn]),
     ]);
     if (chain.length === 0 && responses.length === 0) return null;
     const failures: Failure[] = [];
@@ -143,9 +144,12 @@ const CHECKS: Record<RuleId, Check> = {
   capa_action_complete: ({ content: { capa } }) =>
     capa.actions.length === 0
       ? null
-      : rowFields('capa.actions', capa.actions, ['type', 'description', 'ownerFunction', 'dueOn', 'status'])
-          .filter(([, value]) => value === null)
-          .map(([target]) => ({ target })),
+      : capa.actions.flatMap((action, i) =>
+          // A completed action shows when it was done; an open one, when it is due.
+          (['type', 'description', 'ownerFunction', action.status === 'completed' ? 'completedOn' : 'dueOn', 'status'] as const)
+            .filter((field) => action[field] === null)
+            .map((field) => ({ target: `capa.actions[${i}].${field}` })),
+        ),
 
   // Corrections fix the instance; corrective and preventive actions need their effectiveness shown.
   capa_effectiveness: ({ content: { capa } }) => {

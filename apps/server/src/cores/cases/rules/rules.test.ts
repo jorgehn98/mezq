@@ -104,9 +104,25 @@ describe('blocking rules', () => {
   });
 
   it('capa_action_complete: an action needs its type, description and status too', () => {
-    const inp = input((c) => c.capa.actions.push({ type: null, description: null, ownerFunction: 'QA', dueOn: '2026-09-30', status: null }));
+    const inp = input((c) => c.capa.actions.push({ type: null, description: null, ownerFunction: 'QA', dueOn: '2026-09-30', status: null, completedOn: null }));
     expect(failed(inp, 'capa_action_complete')).toEqual(['capa.actions[1].type', 'capa.actions[1].description', 'capa.actions[1].status']);
     expect(runRules(inp).passed).toBe(false);
+  });
+
+  it.each([
+    ['a completed action with its completion date and no due date', { status: 'completed', completedOn: '2026-08-20', dueOn: null }, []],
+    ['a completed action with a due date but no completion date', { status: 'completed', completedOn: null, dueOn: '2026-08-20' }, ['capa.actions[0].completedOn']],
+    ['an open action with a completion date but no due date', { status: 'in_progress', completedOn: '2026-08-20', dueOn: null }, ['capa.actions[0].dueOn']],
+  ] as const)('capa_action_complete: %s', (_, change, targets) => {
+    expect(failed(input((c) => Object.assign(c.capa.actions[0]!, change)), 'capa_action_complete')).toEqual(targets);
+  });
+
+  it.each([
+    ['on the day of detection', '2026-08-14', []],
+    ['before detection', '2026-08-13', ['capa.actions[0].completedOn']],
+    ['after the submission', '2026-08-22', ['capa.actions[0].completedOn']],
+  ])('date_order: a CAPA action completed %s', (_, completedOn, targets) => {
+    expect(failed(input((c) => Object.assign(c.capa.actions[0]!, { status: 'completed', completedOn })), 'date_order')).toEqual(targets);
   });
 
   it('deviation_report: a case without its deviation report blocks', () => {
@@ -192,8 +208,8 @@ describe('blocking rules', () => {
 
   it('capa_action_complete: each action without its owner function or due date blocks', () => {
     const inp = input((c) => {
-      c.capa.actions.push({ type: 'preventive', description: 'Review the other rooms.', ownerFunction: null, dueOn: null, status: 'planned' });
-      c.capa.actions.push({ type: 'correction', description: 'Reset the sensor.', ownerFunction: 'Maintenance', dueOn: null, status: 'completed' });
+      c.capa.actions.push({ type: 'preventive', description: 'Review the other rooms.', ownerFunction: null, dueOn: null, status: 'planned', completedOn: null });
+      c.capa.actions.push({ type: 'correction', description: 'Reset the sensor.', ownerFunction: 'Maintenance', dueOn: null, status: 'in_progress', completedOn: null });
     });
     expect(failed(inp, 'capa_action_complete')).toEqual(['capa.actions[1].ownerFunction', 'capa.actions[1].dueOn', 'capa.actions[2].dueOn']);
     expect(runRules(inp).passed).toBe(false);
@@ -216,7 +232,7 @@ describe('findings that do not block', () => {
 
   it('capa_effectiveness: corrections alone, or no actions, need no effectiveness check', () => {
     const corrections = input((c) => {
-      c.capa.actions = [{ type: 'correction', description: 'Reset.', ownerFunction: 'Maintenance', dueOn: '2026-08-15', status: 'completed' }];
+      c.capa.actions = [{ type: 'correction', description: 'Reset.', ownerFunction: 'Maintenance', dueOn: '2026-08-15', status: 'completed', completedOn: '2026-08-15' }];
       Object.assign(c.capa.effectiveness, effectiveness);
     });
     expect(outcome(corrections, 'capa_effectiveness')).toEqual(['not_applicable']);
