@@ -89,6 +89,7 @@ async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string,
       corpusReleaseNumber: snapshot?.corpus_release_number ?? null,
       retrievalVersion: snapshot?.retrieval_version ?? RETRIEVAL_VERSION,
       contextTruncated: snapshot?.context_truncated ?? false,
+      frozen: snapshot !== undefined,
       partialDocumentVersionIds: snapshot?.partial_documents ?? [],
       omittedDocumentVersionIds: snapshot?.omitted_documents ?? [],
     };

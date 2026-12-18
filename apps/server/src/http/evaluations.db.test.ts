@@ -10,7 +10,6 @@ import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
 import { MAX_RESERVATION_MICRO_USD } from '../cores/evaluations/index.ts';
 import { SEEDED_CORPUS, seedEvaluation } from '../cores/evaluations/testing.ts';
-import { lockWaiters } from '../cores/identity/testing.ts';
 import { holdOrganization } from '../cores/organizations/testing.ts';
 import { urls } from '../kernel/testing/db.ts';
 import { browser, harness } from './auth-testing.ts';
@@ -30,6 +29,16 @@ const owner = new pg.Pool({ connectionString: urls.admin, max: 1 });
 afterAll(() => Promise.all([h.end(), keyless.end(), owner.end()]));
 const op = operator(h);
 const complete = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content;
+
+/** Waits until some backend waits on a lock that the backend `pid` holds (and no other test's). */
+async function blockedBy(pid: number): Promise<void> {
+  for (let tries = 0; tries < 400; tries++) {
+    const { rows } = await owner.query<{ n: number }>('select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid))', [pid]);
+    if ((rows[0]?.n ?? 0) > 0) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`nothing waits on backend ${pid}`);
+}
 
 /** An organization with its administrator, a reviewer, an approver and an auditor. */
 async function lab() {
@@ -214,18 +223,21 @@ describe('the terms to pseudonymize', () => {
     const second = await inviteMember(h, l.admin, l.slug, ['org_admin'], 'Segunda Admin');
     const { sha256 } = await termsOf(second, url);
     const body = { terms: ['Acme Pharma'], reason: 'Proveedor principal', expectedSha256: sha256 };
+    /** Sends the change while `change` holds the organization, and lets it go once this change waits on that holder. */
+    const whileHeld = async (change: Parameters<typeof holdOrganization>[1]) => {
+      const held = await holdOrganization(l.orgId, change);
+      try {
+        const pending = second.browser.call('PUT', url, body);
+        await blockedBy(held.pid);
+        return pending;
+      } finally {
+        await held.end();
+      }
+    };
     // The membership check of the request passes; the change then waits for the organization, which is demoting it.
-    const demoting = await holdOrganization(l.orgId, { userId: second.id, roles: ['qa_reviewer'] });
-    const pending = second.browser.call('PUT', url, body);
-    await lockWaiters(1);
-    await demoting.end();
-    expect(await pending).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+    expect(await whileHeld({ userId: second.id, roles: ['qa_reviewer'] })).toMatchObject({ status: 403, body: { error: 'forbidden' } });
     await (await holdOrganization(l.orgId, { userId: second.id, roles: ['org_admin'] })).end();
-    const suspending = await holdOrganization(l.orgId, { status: 'suspended' });
-    const waiting = second.browser.call('PUT', url, body);
-    await lockWaiters(1);
-    await suspending.end();
-    expect(await waiting).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
+    expect(await whileHeld({ status: 'suspended' })).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
     await (await holdOrganization(l.orgId, { status: 'active' })).end();
     expect((await termsOf(l.admin, url)).terms).toEqual([]);
   });

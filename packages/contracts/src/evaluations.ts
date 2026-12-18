@@ -254,6 +254,8 @@ export type EvaluationView = {
   corpusReleaseNumber: number | null;
   retrievalVersion: string;
   contextTruncated: boolean;
+  /** Whether its snapshot was frozen: a run that failed before has none, and a rerun freezes it first. */
+  frozen: boolean;
   /** Linked document versions that entered only through search. */
   partialDocumentVersionIds: string[];
   /** Linked document versions that did not fit and none of whose chunks entered. */
@@ -351,6 +353,11 @@ export type EvaluationErrorCode =
    * restored to other terms, so nothing is sent (EVL-D8). A new evaluation freezes with the new list.
    */
   | 'pseudonym_terms_changed'
+  /**
+   * The case was submitted again (another rule run) after the order and before its snapshot was
+   * frozen: the run evaluated nothing (EVL-D8). That submission needs an evaluation of its own.
+   */
+  | 'submission_changed'
   | 'refused'
   | 'unavailable'
   | 'rejected_route'

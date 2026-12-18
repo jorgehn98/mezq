@@ -60,7 +60,7 @@ const SEEDED = {
   },
 } as const;
 
-/** A synthetic passage of ICH Q9(R1), with the attribution its reuse terms ask for (a modified extract). */
+/** A synthetic passage of ICH Q9(R1), with the attribution CRP-D2 gives ICH's sources (an adapted extract). */
 export const SEEDED_CORPUS = {
   content: 'The level of effort, formality and documentation of the quality risk management process should be commensurate with the level of risk.',
   quote: 'should be commensurate with the level of risk',
@@ -71,7 +71,7 @@ export const SEEDED_CORPUS = {
     language: 'en',
     state: 'current',
     licence: 'ich-reuse',
-    attribution: 'ICH Q9(R1) Quality Risk Management, © ICH 2023 (modified)',
+    attribution: '© ICH. Text extracted and adapted by Mezq (modified) from the EU Step 5 edition published by the European Medicines Agency (© EMA)',
   },
 } as const;
 
