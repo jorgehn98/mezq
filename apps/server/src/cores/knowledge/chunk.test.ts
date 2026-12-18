@@ -77,6 +77,53 @@ describe('chunk', () => {
     expect(chunks.length).toBeGreaterThan(2);
   });
 
+  it('keeps every chunk under the limit, a run of headings included, in time linear in the blocks', () => {
+    const x = blocks(...Array.from({ length: 10_000 }, (_, i): [Block['kind'], string, number] => ['heading', `Sección ${i + 1} del anexo de cualificación`, 2]));
+    const started = performance.now();
+    const chunks = chunk(x);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(chunks.length).toBeGreaterThan(100);
+    expect(Math.max(...chunks.map((c) => c.tokens))).toBeLessThanOrEqual(MAX_TOKENS);
+    expect(chunks.map((c) => c.tokens)).toEqual(chunks.map((c) => Math.ceil((c.end - c.start) / 4)));
+  });
+
+  it('keeps a heading with the start of a paragraph longer than a chunk, cut at sentence ends, all under the limit', () => {
+    const long = 'La cámara superó el límite de temperatura durante la noche del lote. '.repeat(29).trim();
+    expect(long.length).toBeGreaterThanOrEqual(1_990);
+    const x = blocks(['heading', 'Objeto', 1], ['paragraph', long]);
+    const chunks = chunk(x);
+    expect(chunks.length).toBe(2);
+    expect(x.text.slice(chunks[0]?.start, chunks[0]?.end).startsWith('Objeto\n\nLa cámara')).toBe(true);
+    for (const c of chunks) {
+      expect(c.tokens).toBeLessThanOrEqual(MAX_TOKENS);
+      expect(x.text.slice(c.start, c.end).endsWith('.')).toBe(true);
+    }
+  });
+
+  it('reads the numbered steps of a procedure as its text, not as sections, and the next section as one', () => {
+    const x = blocks(
+      ['heading', '5 Procedimiento', 1],
+      ['heading', '1 Abrir la válvula de purga', 1],
+      ['heading', '2 Registrar la temperatura en el formulario', 1],
+      ['heading', '3 Cerrar la válvula', 1],
+      ['heading', '6 Registros', 1],
+      ['paragraph', 'Se archivan con el lote.'],
+    );
+    const chunks = chunk(x);
+    expect(chunks.map((c) => [c.sectionPath, x.text.slice(c.start, c.end).split('\n\n')[0]])).toEqual([
+      [['5 Procedimiento'], '5 Procedimiento'],
+      [['6 Registros'], '6 Registros'],
+    ]);
+  });
+
+  it('tells a step that reaches the next section’s number from that section by its length', () => {
+    const steps = ['1 Abrir la válvula de purga', '2 Esperar diez minutos', '3 Leer el manómetro', '4 Anotar la lectura', '5 Cerrar la válvula'].map((s): [Block['kind'], string, number] => ['heading', s, 1]);
+    const section = chunk(blocks(['heading', '5 Procedimiento', 1], ...steps, ['heading', '6 Registros', 1], ['paragraph', 'Se archivan.']));
+    expect(section.map((c) => c.sectionPath)).toEqual([['5 Procedimiento'], ['6 Registros']]);
+    const step = chunk(blocks(['heading', '5 Procedimiento', 1], ...steps, ['heading', '6 Retirar las muestras de la cámara', 1], ['paragraph', 'Se archivan.']));
+    expect(step.map((c) => c.sectionPath)).toEqual([['5 Procedimiento']]);
+  });
+
   it('gives a document without text no chunks', () => {
     expect(chunk({ format: 'pdf', status: 'requires_ocr', text: '', blocks: [], pages: [], pagesWithoutText: [1] })).toEqual([]);
   });

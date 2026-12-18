@@ -34,88 +34,148 @@ export interface Chunk {
   tokens: number;
 }
 
-/** A piece of one block, after cutting a block longer than a chunk. */
-type Piece = Block & { heading: boolean };
+/** Most characters of a chunk: MAX_TOKENS at the estimate's rate. */
+const MAX_CHARS_PER_CHUNK = MAX_TOKENS * CHARS_PER_TOKEN;
 
-/** Cuts a block longer than MAX_TOKENS at sentence ends, else at a space, never inside a word if it can help it. */
-function pieces(text: string, block: Block): Piece[] {
-  const limit = MAX_TOKENS * CHARS_PER_TOKEN;
-  if (block.end - block.start <= limit) return [{ ...block, heading: block.kind === 'heading' }];
-  const out: Piece[] = [];
-  let at = block.start;
-  while (block.end - at > limit) {
-    const window = text.slice(at, at + limit);
-    const floor = Math.floor(limit / 2);
-    let cut = -1;
-    for (const m of window.matchAll(/[.!?;:](?=\s)|\n/g)) if (m.index >= floor) cut = m.index + 1;
-    if (cut < 0) cut = window.lastIndexOf(' ') > floor ? window.lastIndexOf(' ') : limit;
-    out.push({ ...block, start: at, end: at + cut, heading: false });
-    at += cut;
-    while (at < block.end && /\s/.test(text[at] as string)) at++;
-  }
-  if (at < block.end) out.push({ ...block, start: at, end: block.end, heading: false });
-  return out;
+/**
+ * Where to cut `room` characters or fewer of `text` from `at`: after the last sentence end (or line
+ * break) in the second half of the room, else at the last space there, else at the room's end
+ * (moved back off a surrogate pair). Never 0.
+ */
+function cutLength(text: string, at: number, room: number): number {
+  const window = text.slice(at, at + room);
+  const floor = Math.floor(room / 2);
+  let cut = -1;
+  for (const m of window.matchAll(/[.!?;:](?=\s)|\n/g)) if (m.index >= floor) cut = m.index + 1;
+  if (cut < 0) cut = window.lastIndexOf(' ') > floor ? window.lastIndexOf(' ') : room;
+  if (cut < window.length && /[\udc00-\udfff]/.test(window[cut] ?? '')) cut -= 1;
+  return Math.max(1, cut);
 }
 
 /**
- * Splits an extraction into chunks by its structure (KNW-D4): a heading starts a chunk and leads it,
- * blocks follow while the chunk stays under MAX_TOKENS and closes once it reaches TARGET_TOKENS, and
- * a block longer than a chunk is cut at sentence ends. Deterministic: the same extraction gives the
- * same chunks. A document without text gives none.
+ * Tells a numbered step of a procedure («1 Abrir la válvula», which the anchor profile reads as a
+ * heading) from a section heading («6 Registros») by the numbering of top-level sections: a number
+ * that continues the sections (one more than the last) is a section; one that goes back (a list
+ * restarting at 1 under «5 Procedimiento») starts a list of steps, and the next numbers continue it.
+ * When a step's number is also the next section's, the shorter text (four words or fewer) is the
+ * section. Only top-level numbers (`6`, not `6.1`) are judged; a subsection ends any list.
+ */
+function numbering() {
+  let section = 0;
+  let step = 0;
+  return (heading: string): 'section' | 'step' => {
+    const match = /^(\d{1,3})\.?\s+(\S.*)$/su.exec(heading);
+    if (!match) {
+      step = 0;
+      return 'section';
+    }
+    const n = Number(match[1]);
+    const short = (match[2] as string).trim().split(/\s+/).length <= 4;
+    if (step > 0 && n === step + 1 && !(n === section + 1 && short)) {
+      step = n;
+      return 'step';
+    }
+    if (section === 0 || n > section) {
+      section = n;
+      step = 0;
+      return 'section';
+    }
+    step = n;
+    return 'step';
+  };
+}
+
+/**
+ * Splits an extraction into chunks by its structure (KNW-D4): a heading opens a chunk and leads it
+ * (a run of headings shares one, cut by size), body text follows while the chunk stays within
+ * MAX_TOKENS, checked before each piece is added, and the chunk closes once it reaches
+ * TARGET_TOKENS. A block that does not fit is cut at sentence ends, its first piece kept with the
+ * headings before it. Numbered steps are body text (numbering() above). Deterministic and linear in
+ * the blocks: the open chunk is a few counters. A document without text gives none.
  */
 export function chunk(extraction: Extraction): Chunk[] {
   const { text, pages } = extraction;
   const chunks: Chunk[] = [];
-  // Headings in effect, by level: path[level - 1].
+  const kindOf = numbering();
+  // Headings in effect, by level: path[level - 1] ('' where a level was skipped).
   const path: string[] = [];
-  let current: Piece[] = [];
-  let currentPath: string[] = [];
-  const tokensOf = (list: readonly Piece[]) => (list.length === 0 ? 0 : estimateTokens((list.at(-1) as Piece).end - (list[0] as Piece).start));
   const label = (page: number | undefined) => (page === undefined ? null : (pages?.[page - 1]?.label ?? null));
 
+  // The open chunk: its start (-1: none), its first and last block, how many body pieces it has, and
+  // the section path when its first body piece came.
+  let start = -1;
+  let end = -1;
+  let first: Block | undefined;
+  let last: Block | undefined;
+  let body = 0;
+  let bodyPath: string[] = [];
+
   const flush = () => {
-    if (current.length === 0) return;
-    const first = current[0] as Piece;
-    const last = current.at(-1) as Piece;
+    if (start < 0 || !first || !last) return;
     chunks.push({
       ordinal: chunks.length,
-      start: first.start,
-      end: last.end,
-      sectionPath: current.some((p) => !p.heading) ? currentPath : [...path],
+      start,
+      end,
+      sectionPath: body > 0 ? bodyPath : path.filter((h) => h !== ''),
       pageStart: first.page ?? null,
       pageEnd: last.page ?? null,
       pageLabelStart: label(first.page),
       pageLabelEnd: label(last.page),
       paragraphStart: first.paragraph ?? null,
       paragraphEnd: last.paragraph ?? null,
-      tokens: tokensOf(current),
+      tokens: estimateTokens(end - start),
     });
-    current = [];
+    start = -1;
+    body = 0;
+    first = last = undefined;
   };
+  const add = (block: Block, from: number, to: number, isBody: boolean) => {
+    if (start < 0) {
+      start = from;
+      first = block;
+    }
+    end = to;
+    last = block;
+    if (isBody && body++ === 0) bodyPath = path.filter((h) => h !== '');
+  };
+  // Room left in the open chunk for text starting at `from`.
+  const room = (from: number) => (start < 0 ? MAX_CHARS_PER_CHUNK : MAX_CHARS_PER_CHUNK - (from - start));
 
   for (const block of extraction.blocks) {
-    for (const piece of pieces(text, block)) {
-      if (piece.heading) {
-        // Headings lead the chunk they open; a run of them (3, then 3.1) opens one chunk together.
-        if (current.some((p) => !p.heading)) flush();
-        const level = Math.max(1, piece.level ?? 1);
-        path.length = Math.min(path.length, level - 1);
-        path[level - 1] = text.slice(piece.start, piece.end).replace(/\s+/g, ' ');
-        // A heading that skips a level leaves no hole in the path.
-        for (let i = 0; i < path.length; i++) path[i] ??= '';
-        current.push(piece);
+    const heading = block.kind === 'heading' && block.end - block.start <= MAX_CHARS_PER_CHUNK && kindOf(text.slice(block.start, block.end)) === 'section';
+    if (heading) {
+      if (body > 0 || block.end - block.start > room(block.start)) flush();
+      const level = Math.max(1, block.level ?? 1);
+      path.length = Math.min(path.length, level - 1);
+      for (let i = path.length; i < level - 1; i++) path[i] = '';
+      path[level - 1] = text.slice(block.start, block.end).replace(/\s+/g, ' ');
+      add(block, block.start, block.end, false);
+      continue;
+    }
+    let at = block.start;
+    while (at < block.end) {
+      const left = room(at);
+      if (block.end - at <= left) {
+        add(block, at, block.end, true);
+        at = block.end;
+      } else if (body > 0 || left < MAX_CHARS_PER_CHUNK / 4) {
+        // No room worth cutting for here: the next chunk takes it.
+        flush();
+        continue;
+      } else {
+        const cut = cutLength(text, at, left);
+        add(block, at, at + cut, true);
+        at += cut;
+        while (at < block.end && /\s/.test(text[at] as string)) at++;
+        flush();
         continue;
       }
-      if (current.some((p) => !p.heading) && tokensOf([...current, piece]) > MAX_TOKENS) flush();
-      if (!current.some((p) => !p.heading)) currentPath = path.filter((h) => h !== '');
-      current.push(piece);
-      if (tokensOf(current) >= TARGET_TOKENS) flush();
+      if (estimateTokens(end - start) >= TARGET_TOKENS) flush();
     }
   }
   flush();
   return chunks;
 }
-
 /**
  * The chunk's id (KNW-D4): an RFC 9562 version 8 UUID from the SHA-256 of its source, pipeline
  * version and ordinal, so extracting the same source again gives the same ids and a repeated
