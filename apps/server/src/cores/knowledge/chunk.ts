@@ -47,28 +47,55 @@ const ABBREVIATIONS = new Set([
   'apdo', 'cap', 'vol', 'ed', 'aprox', 'máx', 'mín', 'cf', 'vs', 'e.g', 'i.e', 'mr', 'mrs', 'ms', 'st', 'approx', 'max', 'min', 'sec',
 ]);
 
-/** Whether the stop at `index` of `window` ends a sentence: not after an abbreviation or an initial. */
-function endsSentence(window: string, index: number): boolean {
-  if (window[index] !== '.') return true;
-  const word = /(\S+)$/u.exec(window.slice(0, index))?.[1]?.replace(/^[(«"'¿¡]+/u, '').toLowerCase() ?? '';
-  return !(ABBREVIATIONS.has(word) || /^\p{L}$/u.test(word));
+/** The longest abbreviation worth checking: a longer word before a stop is a word, not one of them. */
+const MAX_ABBREVIATION = 8;
+
+/**
+ * Whether the word ending at `end` (excluded) of `text` is an abbreviation with its stop or an
+ * initial (`J.`), read backwards only to the space before it and at most MAX_ABBREVIATION + 1
+ * characters, so judging every candidate costs the same however long the words around it are.
+ */
+function abbreviationBefore(text: string, end: number): boolean {
+  if (text[end - 1] !== '.') return false;
+  let from = end - 1;
+  while (from > 0 && end - 1 - from <= MAX_ABBREVIATION && !/\s/.test(text[from - 1] as string)) from--;
+  if (end - 1 - from > MAX_ABBREVIATION) return false;
+  const word = text.slice(from, end - 1).replace(/^[(«"'¿¡]+/u, '').toLowerCase();
+  return ABBREVIATIONS.has(word) || /^\p{L}$/u.test(word);
 }
 
 /**
  * Where to cut `room` characters or fewer of `text` from `at`: after the last sentence end (or line
- * break) in the second half of the room, else at the last space there, else at the room's end. Never
- * after an abbreviation, never between the two halves of a surrogate pair. Never 0.
+ * break) in the second half of the room, else at the last space there that does not follow an
+ * abbreviation, else at the last space there, else at the room's end. Never after an abbreviation as
+ * a sentence end, never between the two halves of a surrogate pair. Never 0. Linear in the room.
  */
 function cutLength(text: string, at: number, room: number): number {
-  const window = text.slice(at, at + room);
-  const floor = Math.floor(room / 2);
+  const end = Math.min(text.length, at + room);
+  const floor = at + Math.floor(room / 2);
   let cut = -1;
-  for (const m of window.matchAll(/[.!?;:](?=\s)|\n/g)) if (m.index >= floor && endsSentence(window, m.index)) cut = m.index + 1;
-  if (cut < 0) cut = window.lastIndexOf(' ') > floor ? window.lastIndexOf(' ') : room;
-  // The character after the cut, in the text: a low surrogate would leave its pair split.
-  const next = text.charCodeAt(at + cut);
+  // From the end backwards: the first fit found is the last one.
+  for (let i = end - 1; i >= floor && cut < 0; i--) {
+    const c = text[i] as string;
+    if (c === '\n' || (/[!?;:]/.test(c) && /\s/.test(text[i + 1] ?? '')) || (c === '.' && /\s/.test(text[i + 1] ?? '') && !abbreviationBefore(text, i + 1))) cut = i + 1;
+  }
+  if (cut < 0) {
+    let space = -1;
+    for (let i = end - 1; i > floor; i--) {
+      if (text[i] !== ' ') continue;
+      if (space < 0) space = i;
+      if (!abbreviationBefore(text, i)) {
+        cut = i;
+        break;
+      }
+    }
+    if (cut < 0) cut = space;
+  }
+  cut = cut < 0 ? end : cut;
+  // The character after the cut: a low surrogate would leave its pair split.
+  const next = text.charCodeAt(cut);
   if (next >= 0xdc00 && next <= 0xdfff) cut -= 1;
-  return Math.max(1, cut);
+  return Math.max(1, cut - at);
 }
 /**
  * Tells a numbered step of a procedure («1 Abrir la válvula», which the anchor profile reads as a

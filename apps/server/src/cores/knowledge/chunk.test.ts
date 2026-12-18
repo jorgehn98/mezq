@@ -137,6 +137,23 @@ describe('chunk', () => {
     for (const c of chunks.slice(0, -1)) expect(x.text.slice(c.start, c.end).endsWith('J. García.')).toBe(true);
   });
 
+  it('judges abbreviations in time bounded by the text, after a long run without spaces too', () => {
+    // 100 runs of 1 900 characters without a space, each followed by 100 abbreviations: about 220 KB,
+    // 10 000 abbreviations, every window holding a long run and many candidates to judge.
+    const x = blocks(['paragraph', Array.from({ length: 100 }, () => `${'x'.repeat(1_900)} ${'p. '.repeat(100)}`).join('').trim()]);
+    const started = performance.now();
+    const chunks = chunk(x);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(chunks.length).toBeGreaterThan(100);
+  });
+
+  it('falls back to a space that does not follow an abbreviation when a paragraph has no sentence end', () => {
+    const x = blocks(['paragraph', Array.from({ length: 400 }, (_, i) => `medida ${i} vs. control p. ej. lote`).join(' ')]);
+    const chunks = chunk(x);
+    expect(chunks.length).toBeGreaterThan(2);
+    for (const c of chunks.slice(0, -1)) expect(x.text.slice(c.start, c.end)).not.toMatch(/(?:vs|p|ej)\.$/);
+  });
+
   it('never splits a character outside the basic plane when it has to cut without a space', () => {
     // 2 001 characters of two UTF-16 units each, and no space or stop: a hard cut.
     const x = blocks(['paragraph', `a${'😀'.repeat(2_000)}`]);
