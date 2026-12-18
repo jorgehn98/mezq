@@ -18,7 +18,7 @@ import {
   type RuleRunView,
   type SubmitCaseResponse,
 } from '@mezq/contracts/cases';
-import { auditQuery, holdsAny, ROLES, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
+import { auditQuery, holdsAny, ORG_READERS, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Actor, CaseRefusal, Cases } from '../cores/cases/index.ts';
@@ -69,6 +69,9 @@ const refuse = (c: Context, refusal: CaseRefusal) => (refusal === 'invalid_reaso
  * case's creator, its reviewer or an approver. Administration sees none of it. A case of another
  * organization answers the same 404 as one that does not exist.
  */
+/** An event without the actor's email, the IP, the session and the request: who, what, about what, why, the values and the chain. */
+const minimised = (e: AuditEventView): AuditEventView => ({ ...e, actor: { ...e.actor, email: null }, ip: null, sessionRef: null, requestId: null, sourceEventId: null });
+
 export function caseRoutes(cases: Cases, organizations: Organizations): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
   const allow =
@@ -78,11 +81,10 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
       await next();
     };
   const scope = (c: Context<OrgEnv>) => ({ orgId: c.get('membership').organization.id, userId: c.get('session').user.id });
-  // The audit trail records the role the member acts in: the first of theirs that allows the act.
+  // The core records the role that authorized each command, read in its own transaction (CAS-D8).
   const actorOf = (c: Context<OrgEnv>): Actor => {
     const { user } = c.get('session');
-    const role = ROLES.find((r) => CASE_WRITERS.includes(r) && c.get('membership').roles.includes(r)) ?? 'user';
-    return { userId: user.id, name: user.displayName, email: user.email, role };
+    return { userId: user.id, name: user.displayName, email: user.email };
   };
   const ids = (c: Context, ...names: string[]) => {
     const values = names.map((n) => c.req.param(n) ?? '');
@@ -153,7 +155,9 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     return c.json<RevisionView>(revision);
   });
 
-  // The case's audit trail (CAS-D9): the organization's, filtered to the case object and its id.
+  // The case's audit trail (CAS-D9, CAS-D10): the organization's, filtered to the case object and its
+  // id. Whoever reads the organization's trail (ORG_READERS: the auditor here) sees it whole; review
+  // and approval get it without the contact and access data of each event (data minimisation).
   routes.get('/:caseId/audit', allow(CASE_READERS), async (c) => {
     const [caseId] = ids(c, 'caseId') ?? [];
     if (!caseId) return fail(c, 'not_found', 404);
@@ -163,7 +167,8 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     if (!(await cases.caseDetail(orgId, userId, caseId))) return fail(c, 'not_found', 404);
     const page = await organizations.auditPage(orgId, userId, { objectType: 'case', objectId: caseId }, { cursor: query.cursor, limit: query.limit });
     if (page === 'invalid') return fail(c, 'invalid_request', 400);
-    return c.json<Page<AuditEventView>>(page);
+    if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<Page<AuditEventView>>(page);
+    return c.json<Page<AuditEventView>>({ ...page, items: page.items.map(minimised) });
   });
 
   routes.post('/:caseId/revisions', allow(CASE_WRITERS), async (c) => {

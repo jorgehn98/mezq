@@ -117,7 +117,7 @@ describe('the case routes', () => {
       [2, null, []],
       [1, null, []],
     ]);
-    expect(history.items[1]?.documentsAdded).toEqual([{ role: 'deviation_report', evidenceKind: null, versionId: report.versionId }]);
+    expect(history.items[1]?.documentsAdded).toEqual([{ role: 'deviation_report', evidenceKind: null, documentId: report.documentId, versionId: report.versionId }]);
     const first = history.items[2]?.id as string;
     expect((await l.auditor.browser.call('GET', `${l.base}/${caseId}/revisions/${first}`)).body).toMatchObject({ number: 1, documents: [] });
 
@@ -136,6 +136,19 @@ describe('the case routes', () => {
       'cases.case.created',
     ]);
     expect(trail.items.every((e) => e.object.type === 'case' && e.object.id === caseId)).toBe(true);
+    // The auditor reads the organization's trail too: the case's comes whole. Review gets it minimised (CAS-D10).
+    expect(trail.items[0]?.actor).toMatchObject({ name: 'Rita Revisora', role: 'qa_reviewer', email: l.reviewer.email });
+    expect(trail.items[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    const minimised = (await l.reviewer.browser.call('GET', `${l.base}/${caseId}/audit`)).body as Page<AuditEventView>;
+    expect(minimised.items.map((e) => e.action)).toEqual(trail.items.map((e) => e.action));
+    for (const e of minimised.items) {
+      expect(e).toMatchObject({ ip: null, sessionRef: null, requestId: null, sourceEventId: null, actor: { email: null, name: 'Rita Revisora', role: 'qa_reviewer' } });
+      expect(e.hash).toMatch(/^[0-9a-f]{64}$/);
+    }
+    expect(minimised.items[0]?.reason).toBe('Duplicado de DEV-0002');
+    expect(minimised.items.find((e) => e.action === 'cases.case.created')?.newValues).toMatchObject({ reference: 'DEV-0001' });
+    const forApprover = (await l.approver.browser.call('GET', `${l.base}/${caseId}/audit`)).body as Page<AuditEventView>;
+    expect(forApprover.items.every((e) => e.ip === null && e.actor.email === null && e.requestId === null)).toBe(true);
   });
 
   it('a case that is not this organization’s, or a malformed id, is 404', async () => {
@@ -165,6 +178,10 @@ describe('the case routes', () => {
     expect(await l.approver.browser.call('POST', url, { reviewerUserId: l.reviewer.id, approverUserId: l.approver.id, reason: 'Aprobación asignada' })).toMatchObject({ status: 200, body: { status: 'done' } });
     expect(await l.approver.browser.call('POST', url, { reviewerUserId: l.reviewer.id, approverUserId: l.approver.id, reason: 'Igual' })).toMatchObject({ body: { status: 'unchanged' } });
     expect((await l.reviewer.browser.call('GET', `${l.base}/${caseId}`)).body).toMatchObject({ approver: { userId: l.approver.id, displayName: 'Abel Aprobador' } });
+    // Now the approver follows it in «Mi trabajo», and the assignment was recorded as approval (CAS-D8).
+    expect(((await mine(l.approver)).body as Page<CaseSummary>).items.map((c) => c.id)).toEqual([caseId]);
+    const trail = (await l.auditor.browser.call('GET', `${l.base}/${caseId}/audit`)).body as Page<AuditEventView>;
+    expect(trail.items.find((e) => e.action === 'cases.case.assignment.changed')?.actor.role).toBe('qa_approver');
   });
 });
 

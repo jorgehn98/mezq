@@ -37,24 +37,15 @@ describe('changedFields', () => {
 });
 
 describe('linkChanges', () => {
-  it('gives a version whose role changed as removed and added again', () => {
+  it('gives a version whose role changed as removed and added again, each link whole', () => {
     const before = [link('deviation_report', 1), link('evidence', 2)];
     const after = [link('investigation_report', 1), link('evidence', 2), link('sop', 3)];
-    expect(linkChanges(before, after)).toEqual({
-      added: [
-        { role: 'investigation_report', evidenceKind: null, versionId: before[0]?.versionId },
-        { role: 'sop', evidenceKind: null, versionId: after[2]?.versionId },
-      ],
-      removed: [{ role: 'deviation_report', evidenceKind: null, versionId: before[0]?.versionId }],
-    });
+    expect(linkChanges(before, after)).toEqual({ added: [after[0], after[2]], removed: [before[0]] });
   });
 
   it('gives a version whose evidence kind alone changed as removed and added again', () => {
     const before = [link('evidence', 2)];
     const after = [{ ...link('evidence', 2), evidenceKind: 'laboratory_result' as const }];
-    expect(linkChanges(before, after)).toEqual({
-      added: [{ role: 'evidence', evidenceKind: 'laboratory_result', versionId: before[0]?.versionId }],
-      removed: [{ role: 'evidence', evidenceKind: 'batch_record', versionId: before[0]?.versionId }],
-    });
+    expect(linkChanges(before, after)).toEqual({ added: after, removed: before });
   });
 });

@@ -357,7 +357,7 @@ export type RuleResult = z.infer<typeof ruleResult>;
 /** A member as a case shows them: null when nobody is assigned or the assignee is no longer an active member («sin asignar», CAS-D8). */
 export type CaseMember = { userId: string; displayName: string | null };
 
-/** A case in the lists (CAS-D8): «Mi trabajo» is the reviewer's cases in draft or ready for evaluation. */
+/** A case in the lists (CAS-D8): «Mi trabajo» is the cases the user reviews or is to approve, in draft or ready for evaluation. */
 export type CaseSummary = {
   id: string;
   /** Mezq's reference, DEV-0001, numbered per organization; the customer's own lives in the content. */
@@ -446,13 +446,13 @@ export type RevisionSummary = {
   /** Paths of the content fields that differ from the parent (`event.description`, `capa.actions`). */
   changedFields: string[];
   /** A version whose role or evidence kind changed is removed and added again. */
-  documentsAdded: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
-  documentsRemoved: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
+  documentsAdded: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; documentId: string; versionId: string }[];
+  documentsRemoved: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; documentId: string; versionId: string }[];
 };
 
 // ----- /api/orgs/:slug/cases (T19): the bodies and queries the server validates and the web checks before asking -----
 
-/** The cases list: by state, or `mine=1` («Mi trabajo»), with the opaque cursor the previous page returned. */
+/** The cases list: by state, or `mine=1` («Mi trabajo»: reviewer or approver), with the opaque cursor the previous page returned. */
 export const casesQuery = z.strictObject({
   state: z.enum(CASE_STATES).optional(),
   mine: z.literal('1').optional(),

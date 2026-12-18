@@ -37,8 +37,11 @@ export interface CasesOptions {
   pool: pg.Pool;
 }
 
-/** A member acting on a case, as the audit trail records them. */
-export type Actor = AuditActor & { userId: string };
+/**
+ * A member acting on a case. The role the audit trail records is not the caller's: the core sets the
+ * one that authorized the command, read inside its transaction (CAS-D8).
+ */
+export type Actor = Omit<AuditActor, 'role'> & { userId: string };
 
 /** Why a command changed nothing. A case of another organization is `not_found`, as a missing one. */
 export type CaseRefusal =
@@ -96,7 +99,7 @@ export type Cases = ReturnType<typeof createCases>;
 export function createCases(options: CasesOptions) {
   const db: Kysely<CasesDB> = schemaDb<CasesDB>(options.pool, 'cases');
 
-  const audit = (trx: Trx, organizationId: string, ctx: RequestContext, actor: Actor, action: AuditAction, caseId: string, values: { old?: Values; new?: Values }, reason: string | null = null) =>
+  const audit = (trx: Trx, organizationId: string, ctx: RequestContext, actor: AuditActor, action: AuditAction, caseId: string, values: { old?: Values; new?: Values }, reason: string | null = null) =>
     record(trx, {
       organizationId,
       actor,
@@ -140,9 +143,19 @@ export function createCases(options: CasesOptions) {
    * of the rule: the commands and the permissions a read reports both use it.
    */
   const isEditor = (row: CaseRow, userId: string) => (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId;
-  const mayEdit = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) => isEditor(row, userId) && (await isWriter(trx, organizationId, userId));
-  /** Reassigning is for an approver of the organization or the case's own reviewer (CAS-D8). */
-  const reassigns = (row: CaseRow, userId: string, roles: readonly Role[]) => roles.includes('qa_approver') || (row.reviewer_user_id === userId && holdsAny(roles, CASE_WRITERS));
+  /** The writing role a member edits in: review when they hold it, else approval; null for a non-writer. */
+  const editorRole = (roles: readonly Role[]): Role | null => (roles.includes('qa_reviewer') ? 'qa_reviewer' : roles.includes('qa_approver') ? 'qa_approver' : null);
+  /** The role that lets the user edit the case now, for its audit event; null when they may not. */
+  const editsAs = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) =>
+    isEditor(row, userId) ? editorRole((await rolesForWrite(trx, organizationId, userId)) ?? []) : null;
+  /**
+   * The role a reassignment is authorized by (CAS-D8): the case's own reviewer acts in their writing
+   * role; anyone else only as an approver of the organization. Null when neither applies.
+   */
+  const reassignsAs = (row: CaseRow, userId: string, roles: readonly Role[]): Role | null => {
+    const own = row.reviewer_user_id === userId ? editorRole(roles) : null;
+    return own ?? (roles.includes('qa_approver') ? 'qa_approver' : null);
+  };
 
   /** An approver is an active member with the qa_approver role. */
   const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
@@ -239,14 +252,14 @@ export function createCases(options: CasesOptions) {
     const held = await activeMemberRoles(trx, row.organization_id, userId);
     const roles = held !== null && (await accountActive(trx, userId)) ? held : [];
     const open = row.state !== 'withdrawn' && row.evaluation_started_at === null;
-    const edit = open && isEditor(row, userId) && holdsAny(roles, CASE_WRITERS);
+    const edit = open && isEditor(row, userId) && editorRole(roles) !== null;
     return {
       edit,
       saveNeedsReason: edit && (await everSubmitted(trx, row)),
       submit: edit && row.state === 'draft',
       reopen: edit && row.state === 'ready_for_evaluation',
       withdraw: edit,
-      reassign: row.state !== 'withdrawn' && reassigns(row, userId, roles),
+      reassign: row.state !== 'withdrawn' && reassignsAs(row, userId, roles) !== null,
     };
   }
 
@@ -341,7 +354,8 @@ export function createCases(options: CasesOptions) {
       const approver = input.approverUserId ?? null;
       if (approver === actor.userId) return 'same_person';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        if (!(await isWriter(trx, organizationId, actor.userId))) return 'forbidden';
+        const role = editorRole((await rolesForWrite(trx, organizationId, actor.userId)) ?? []);
+        if (!role) return 'forbidden';
         if (approver !== null && !(await isApprover(trx, organizationId, approver))) return 'invalid_approver';
         const links = await resolveLinks(trx, organizationId, input.documents);
         if (typeof links === 'string') return links;
@@ -366,7 +380,7 @@ export function createCases(options: CasesOptions) {
           .returning('reference')
           .executeTakeFirstOrThrow();
         await insertRevision(trx, organizationId, caseId, { id: revisionId, number: 1, parentId: null, content: content.data, links, hash, reason: null, userId: actor.userId });
-        await audit(trx, organizationId, ctx, actor, actions.created, caseId, {
+        await audit(trx, organizationId, ctx, { ...actor, role }, actions.created, caseId, {
           new: { reference: created.reference, revision_id: revisionId, number: 1, content_sha256: hash, reviewer_user_id: actor.userId, approver_user_id: approver, documents: linkKeys(links) },
         });
         return { caseId, reference: created.reference, revisionId, contentSha256: hash };
@@ -394,7 +408,8 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        const role = await editsAs(trx, organizationId, row, actor.userId);
+        if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
@@ -417,7 +432,7 @@ export function createCases(options: CasesOptions) {
           trx,
           organizationId,
           ctx,
-          actor,
+          { ...actor, role },
           actions.revisionSaved,
           caseId,
           {
@@ -454,7 +469,8 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        const role = await editsAs(trx, organizationId, row, actor.userId);
+        if (!role) return 'forbidden';
         // A caller who saw an older head learns that first, whatever happened since.
         if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         if (row.state === 'withdrawn') return 'withdrawn';
@@ -489,7 +505,7 @@ export function createCases(options: CasesOptions) {
             .execute();
         }
         const blocking = [...new Set(run.results.filter((r) => r.blocking && r.outcome === 'failed').map((r) => r.ruleId))];
-        await audit(trx, organizationId, ctx, actor, run.passed ? actions.submitted : actions.submissionBlocked, caseId, {
+        await audit(trx, organizationId, ctx, { ...actor, role }, run.passed ? actions.submitted : actions.submissionBlocked, caseId, {
           old: { state: row.state },
           new: {
             state: run.passed ? 'ready_for_evaluation' : row.state,
@@ -515,12 +531,13 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        const role = await editsAs(trx, organizationId, row, actor.userId);
+        if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.state !== 'ready_for_evaluation') return 'not_submitted';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
-        await audit(trx, organizationId, ctx, actor, actions.reopened, caseId, { old: { state: row.state, revision_id: row.head_revision_id }, new: { state: 'draft' } }, reason);
+        await audit(trx, organizationId, ctx, { ...actor, role }, actions.reopened, caseId, { old: { state: row.state, revision_id: row.head_revision_id }, new: { state: 'draft' } }, reason);
         return 'done';
       });
     },
@@ -533,11 +550,12 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        const role = await editsAs(trx, organizationId, row, actor.userId);
+        if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'withdrawn', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
-        await audit(trx, organizationId, ctx, actor, actions.withdrawn, caseId, { old: { state: row.state }, new: { state: 'withdrawn' } }, reason);
+        await audit(trx, organizationId, ctx, { ...actor, role }, actions.withdrawn, caseId, { old: { state: row.state }, new: { state: 'withdrawn' } }, reason);
         return 'done';
       });
     },
@@ -562,7 +580,8 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        if (!reassigns(row, actor.userId, (await rolesForWrite(trx, organizationId, actor.userId)) ?? [])) return 'forbidden';
+        const role = reassignsAs(row, actor.userId, (await rolesForWrite(trx, organizationId, actor.userId)) ?? []);
+        if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (input.reviewerUserId === input.approverUserId) return 'same_person';
         if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
@@ -579,7 +598,7 @@ export function createCases(options: CasesOptions) {
           trx,
           organizationId,
           ctx,
-          actor,
+          { ...actor, role },
           actions.assignmentChanged,
           caseId,
           {
@@ -607,7 +626,8 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, userId, async (trx) => {
         let matching = trx.selectFrom('cases').where('organization_id', '=', organizationId);
         if (filters.state) matching = matching.where('state', '=', filters.state);
-        if (filters.mine) matching = matching.where('reviewer_user_id', '=', userId).where('state', 'in', [...OPEN_STATES]);
+        // The cases the user reviews or is to approve, while there is something to do or follow.
+        if (filters.mine) matching = matching.where((w) => w.or([w('reviewer_user_id', '=', userId), w('approver_user_id', '=', userId)])).where('state', 'in', [...OPEN_STATES]);
         const { total } = await matching.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
         let rows = matching.selectAll();
         if (after) {
@@ -671,6 +691,7 @@ export function createCases(options: CasesOptions) {
           .map(({ row: r, links }, i): RevisionSummary => {
             const parent = i === 0 ? undefined : revisions[i - 1];
             const changes = linkChanges(parent?.links ?? [], links);
+            const shown = (l: RevisionLink) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId });
             return {
               id: r.id,
               number: r.number,
@@ -679,8 +700,8 @@ export function createCases(options: CasesOptions) {
               createdAt: r.created_at.toISOString(),
               createdBy: members.person(r.created_by),
               changedFields: parent ? changedFields(parent.row.content, r.content) : [],
-              documentsAdded: changes.added,
-              documentsRemoved: changes.removed,
+              documentsAdded: changes.added.map(shown),
+              documentsRemoved: changes.removed.map(shown),
             };
           })
           .reverse();

@@ -43,14 +43,13 @@ export function changedFields(before: unknown, after: unknown, prefix = ''): str
 export type LinkKey = { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string };
 
 /**
- * The links one revision adds and removes from another: a version whose role or evidence kind
- * changes is removed and added again, as the hash covers both.
+ * The links one revision adds and removes from another, whole (a version's document too): a version
+ * whose role or evidence kind changes is removed and added again, as the hash covers both.
  */
-export function linkChanges(before: readonly LinkKey[], after: readonly LinkKey[]): { added: LinkKey[]; removed: LinkKey[] } {
+export function linkChanges<T extends LinkKey>(before: readonly T[], after: readonly T[]): { added: T[]; removed: T[] } {
   const key = (l: LinkKey) => `${l.role}:${l.evidenceKind ?? ''}:${l.versionId}`;
   const had = new Set(before.map(key));
   const has = new Set(after.map(key));
-  const pick = (links: readonly LinkKey[], others: Set<string>) =>
-    sortedLinks(links.filter((l) => !others.has(key(l)))).map(({ role, evidenceKind, versionId }) => ({ role, evidenceKind, versionId }));
+  const pick = (links: readonly T[], others: Set<string>) => sortedLinks(links.filter((l) => !others.has(key(l))));
   return { added: pick(after, had), removed: pick(before, has) };
 }
