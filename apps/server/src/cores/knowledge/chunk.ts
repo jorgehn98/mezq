@@ -6,7 +6,7 @@ import type { Block, Extraction } from './extract/index.ts';
  * chunk boundaries raises it: chunk ids derive from it, so a new version replaces a source's chunks
  * instead of mixing with them.
  */
-export const PIPELINE_VERSION = 1;
+export const PIPELINE_VERSION = 2;
 
 /** A chunk aims at about 450 estimated tokens and never passes 500 (stage E2 design: 400 to 500). */
 export const TARGET_TOKENS = 450;

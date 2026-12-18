@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import pg from 'pg';
 import { organizationBudgets } from '../cores/ai/index.ts';
+import { createCorpus, type Corpus, type CorpusOptions } from '../cores/corpus/index.ts';
 import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
 import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
@@ -27,6 +28,8 @@ interface Harness {
   organizations: Organizations;
   /** With the `documents` option: the core, on the local stack's Storage and this run's clamd. */
   documents: Documents | undefined;
+  /** With the `corpus` option: the core, on the same services. Its jobs run only in its own core's tests. */
+  corpus: Corpus | undefined;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
   /** Runs the identity and organizations job worker until `until` resolves. */
@@ -46,6 +49,8 @@ interface HarnessOptions {
   fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
   /** Adds the documents core (and its jobs to runJobs), with these options over the local services. */
   documents?: Partial<Omit<DocumentsOptions, 'pool'>>;
+  /** Adds the corpus core's routes (not its jobs), with these options over the local services. */
+  corpus?: Partial<Omit<CorpusOptions, 'pool'>>;
   /** Composes the AI budget: organizations are born with this default (micro-USD) and the budget routes exist. */
   aiBudgetMicroUsd?: number;
   /**
@@ -72,14 +77,16 @@ export function harness(options: HarnessOptions = {}): Harness {
   });
   const organizations = createOrganizations({ pool, operatorPool, publicOrigin: ORIGIN });
   const documents = options.documents && createDocuments({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.documents });
+  const corpus = options.corpus && createCorpus({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.corpus });
   const ai = options.aiBudgetMicroUsd === undefined ? undefined : { budgets: organizationBudgets(pool), defaultMicroUsd: options.aiBudgetMicroUsd };
-  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai });
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,
     identity,
     organizations,
     documents,
+    corpus,
     authCalls: () => calls,
     async runJobs(until) {
       const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...documents?.jobKinds() };

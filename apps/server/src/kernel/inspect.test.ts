@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from '../../kernel/files.ts';
+import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
 import { inspectDocx, inspectPdf, inspectText, InspectionError } from './inspect.ts';
-import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels } from './testing/fixtures.ts';
+import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels } from './testing/uploads.ts';
 
 const codeOf = (run: () => void): string | undefined => {
   try {

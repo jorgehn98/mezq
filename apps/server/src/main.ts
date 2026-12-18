@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { createAi, defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
+import { createCorpus } from './cores/corpus/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
@@ -104,6 +105,9 @@ if (!openRouterKey) console.warn('OPENROUTER_API_KEY not set: documents are not 
 const embedder = pool && openRouterKey ? createAi({ pool, apiKey: openRouterKey }) : undefined;
 const documents = pool && documentServices ? createDocuments({ pool, ...documentServices, ai: embedder }) : undefined;
 if (!documents) console.warn('MEZQ_S3_* or MEZQ_CLAMD_* not set: the library and its jobs are off');
+// The regulatory corpus (CRP-D3) shares Storage and clamd with the library; without the OpenRouter key
+// its versions fail indexing visibly and no release can be activated.
+const corpus = pool && documentServices ? createCorpus({ pool, ...documentServices, ai: embedder }) : undefined;
 const ai = pool ? { budgets: organizationBudgets(pool), defaultMicroUsd: defaultBudgetMicroUsd } : undefined;
 
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
@@ -121,9 +125,9 @@ const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, mailer })) : undefined;
+const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, mailer })) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

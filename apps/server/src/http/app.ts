@@ -3,11 +3,14 @@ import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
+import { platformBudget } from '../cores/ai/index.ts';
+import type { Corpus } from '../cores/corpus/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
 import { authRoutes } from './auth.ts';
 import { identityOpsRoutes } from './auth-ops.ts';
+import { CORPUS_UPLOAD_PATH, corpusRoutes } from './corpus-ops.ts';
 import { invitationRoutes } from './invitations.ts';
 import { DOCUMENT_UPLOAD_PATH } from './documents.ts';
 import { operatorRoutes, type OperatorBudgets } from './ops.ts';
@@ -38,9 +41,11 @@ export interface AppOptions {
   documents?: Documents;
   /** The AI budget of each organization, for the operator console and the organization's administration. */
   ai?: OperatorBudgets;
+  /** The regulatory corpus; its console lives under /api/ops/corpus. */
+  corpus?: Corpus;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -55,7 +60,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
   });
 
   app.use('/api/*', requestScope(clientIpHeader));
-  app.use('/api/*', csrfGuard(origins, [DOCUMENT_UPLOAD_PATH]));
+  app.use('/api/*', csrfGuard(origins, [DOCUMENT_UPLOAD_PATH, CORPUS_UPLOAD_PATH]));
   app.route('/api/health', healthRoutes(pool));
   if (identity) {
     app.route('/api/auth', authRoutes(identity));
@@ -64,6 +69,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     if (organizations) app.route('/api/invitations', invitationRoutes(identity, organizations));
     // Every other API route needs an active session (decision 0013); routes added below inherit it.
     app.use('/api/*', requireSession(identity));
+    if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus, pool && platformBudget(pool)));
     if (organizations) {
       app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
       app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets }));

@@ -6,10 +6,12 @@ export {
   defaultBudgetFromEnv,
   monthlyBudget,
   organizationBudgets,
+  platformBudget,
   setMonthlyBudget,
   staleReservations,
   type BudgetChange,
   type OrganizationBudgets,
+  type PlatformBudget,
   type StaleReservation,
 } from './calls.ts';
 export { AiError } from './errors.ts';

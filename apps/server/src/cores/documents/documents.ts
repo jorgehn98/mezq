@@ -14,7 +14,8 @@ import { sql, type Kysely, type Selectable, type Transaction, type UpdateObject 
 import type pg from 'pg';
 import type { DB as DocumentsDB, Versions } from '../../kernel/db/types/documents.ts';
 import { schemaDb } from '../../kernel/db.ts';
-import { IsolateError, runIsolated } from '../../kernel/isolate.ts';
+import { structuralCheck } from '../../kernel/inspect.ts';
+import { IsolateError } from '../../kernel/isolate.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
@@ -52,11 +53,6 @@ export const RECEIVE_TIMEOUT_MS = 30 * 60_000;
 /** Versions an organization may have in the pipeline at once (DOC-D5). */
 export const MAX_IN_PROGRESS = 20;
 
-/** The structural check's isolate: room for a 50 MiB upload and its inflation, bounded in time. */
-const INSPECT_LIMITS = { memoryMb: 256, timeoutMs: 120_000, maxInputBytes: MAX_UPLOAD_BYTES + 1024, maxOutputBytes: 1024 };
-const INSPECT_TASK = new URL('./inspect-task.ts', import.meta.url);
-/** Refusal codes the structural check may throw; any other isolate failure is the job's, retried. */
-const REFUSAL = /^(?:pdf|docx|zip|text)_[a-z0-9_]+$/;
 
 const MAX_PAGE = 200;
 
@@ -327,15 +323,14 @@ export function createDocuments(options: DocumentsOptions) {
     }
     if (!verdict.clean) return settleScan(organizationId, versionId, jobId, { clean: false, code: 'malware', detail: verdict.signature });
 
+    let refusal: string | undefined;
     try {
-      await runIsolated(INSPECT_TASK, { format: version.format, bytes }, INSPECT_LIMITS, signal);
+      refusal = await structuralCheck(version.format as DocumentFormat, bytes, signal);
     } catch (error) {
-      if (!(error instanceof IsolateError)) throw error;
-      if (REFUSAL.test(error.code)) return settleScan(organizationId, versionId, jobId, { clean: false, code: error.code });
-      // A file that exhausts the check's memory or time is refused, never let through.
-      if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout') return settleScan(organizationId, versionId, jobId, { clean: false, code: 'inspection_limits' });
-      throw new JobError(error.code, true);
+      if (error instanceof IsolateError) throw new JobError(error.code, true);
+      throw error;
     }
+    if (refusal) return settleScan(organizationId, versionId, jobId, { clean: false, code: refusal });
 
     // The bytes analysed here are the ones promoted: never a copy of a key that may have changed since.
     await store.put(DOCUMENTS_BUCKET, objectKey(organizationId, versionId), bytes, { size: bytes.length, signal });
@@ -486,7 +481,7 @@ export function createDocuments(options: DocumentsOptions) {
       const next: VersionState = extraction.status === 'requires_ocr' ? 'requires_ocr' : 'indexing';
       const moved = await transition(trx, versionId, 'extracting', { state: next }, { jobId });
       if (!moved) return;
-      const stored = await ingest(trx, { organizationId, source: { kind: SOURCE_KIND, id: versionId }, title: version.file_name, extraction });
+      const stored = await ingest(trx, { scope: { organizationId }, source: { kind: SOURCE_KIND, id: versionId }, title: version.file_name, extraction });
       if (next === 'indexing') await startJob(trx, organizationId, versionId, INDEX_JOB, moved.retries);
       await audit(trx, organizationId, null, SYSTEM, actions.versionExtracted, versionId, {
         old: { state: 'extracting' },
@@ -519,7 +514,7 @@ export function createDocuments(options: DocumentsOptions) {
     if (version?.state !== 'indexing') return;
     const source = { kind: SOURCE_KIND, id: versionId };
     for (;;) {
-      const pending = await withTenant(db, organizationId, null, (trx) => pendingEmbeddings(trx, { source, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
+      const pending = await withTenant(db, organizationId, null, (trx) => pendingEmbeddings(trx, { scope: { organizationId }, source, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
       if (pending.length === 0) break;
       if (!options.ai) throw new JobError('indexing_unavailable', false);
       signal.throwIfAborted();
@@ -531,11 +526,11 @@ export function createDocuments(options: DocumentsOptions) {
         throw error;
       }
       await withTenant(db, organizationId, null, (trx) =>
-        storeEmbeddings(trx, { profile: EMBEDDING_PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: vectors[i] as number[] })) }),
+        storeEmbeddings(trx, { scope: { organizationId }, profile: EMBEDDING_PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: vectors[i] as number[] })) }),
       );
     }
     await withTenant(db, organizationId, null, async (trx) => {
-      const text = await textOf(trx, source);
+      const text = await textOf(trx, { organizationId }, source);
       const next: VersionState = text?.status === 'with_gaps' ? 'extracted_with_gaps' : 'indexed';
       const moved = await transition(trx, versionId, 'indexing', { state: next }, { jobId });
       if (moved) await audit(trx, organizationId, null, SYSTEM, actions.versionIndexed, versionId, { old: { state: 'indexing' }, new: { state: next, profile: EMBEDDING_PROFILE, chunks: text?.chunks ?? 0 } });

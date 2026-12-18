@@ -5,9 +5,11 @@ export { chunk, chunkId, embeddingText, MAX_TOKENS, PIPELINE_VERSION, TARGET_TOK
 export { ANCHOR_PROFILES, ExtractionError, MAX_CHARS, MAX_PAGES, type AnchorProfile, type Block, type Extraction, type Page, type SourceFormat } from './extract/text.ts';
 export { EXTRACTION_LIMITS, extractText } from './extraction.ts';
 export {
+  CorpusTextExists,
   DIMENSIONS,
   ingest,
   MAX_SEARCH_LIMIT,
+  missingEmbeddings,
   pendingEmbeddings,
   remove,
   RRF_K,
@@ -16,6 +18,7 @@ export {
   textOf,
   type Ingested,
   type PendingChunk,
+  type Scope,
   type SearchHit,
   type SearchRequest,
   type SourceRef,

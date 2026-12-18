@@ -8,9 +8,10 @@ import type { Ai } from '../cores/ai/index.ts';
 import { callsOf, fakeAi } from '../cores/ai/testing/db.ts';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { ExtractionError } from '../cores/knowledge/index.ts';
-import { storedChunks, storedVectors } from '../cores/knowledge/testing/db.ts';
+import { storedChunks, storedText, storedVectors } from '../cores/knowledge/testing/db.ts';
+import { textPdf } from '../cores/knowledge/testing/documents.ts';
 import { DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
-import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../cores/documents/testing/fixtures.ts';
+import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../kernel/testing/uploads.ts';
 import { idleSessions, openSessions } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';
@@ -124,6 +125,18 @@ function paused(first: Uint8Array, rest: Uint8Array) {
   });
   return { body, release };
 }
+
+describe('a customer’s PDF', () => {
+  it('keeps a lot number in its margins that is not pagination, and drops a Bates series (KNW-D2)', async () => {
+    const { slug, reviewer } = await lab();
+    const pages = ['Lote 1234', 'Lote 8654', 'Lote 3290'].map((header, n) => ({ header, footer: `MEZQ${String(1001 + n).padStart(7, '0')}`, lines: [`Lectura ${n + 1} de la cámara.`] }));
+    const up = await upload(reviewer, slug, { name: 'Registro de lotes.pdf', bytes: textPdf(pages) });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed' });
+    const text = await storedText(ownerPool, up.versionId);
+    expect(text).toContain('Lote 8654');
+    expect(text).not.toContain('MEZQ0001002');
+  });
+});
 
 describe('an upload', () => {
   it('goes to quarantine, is scanned clean, promoted with its extraction queued, indexed, and downloads verified and audited', async () => {

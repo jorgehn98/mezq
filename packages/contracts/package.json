@@ -7,7 +7,8 @@
     "./auth": "./src/auth.ts",
     "./orgs": "./src/orgs.ts",
     "./documents": "./src/documents.ts",
-    "./ai": "./src/ai.ts"
+    "./ai": "./src/ai.ts",
+    "./corpus": "./src/corpus.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

@@ -7,7 +7,7 @@
   "owners": {
     "kernel": {
       "kind": "platform",
-      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
+      "description": "Level 0: connection, withUser/withTenant, jobs with their failure reconciliation, clock, canonical hash, mail, object storage (S3), antimalware scan (clamd), file sniffing and ZIP reading, the structural check of uploads (DOC-D8, shared by documents and corpus), isolated execution, the vector extension and the generated per-schema types (decision 0014). probe is the test-only tenant table that the database test setup creates.",
       "paths": ["apps/server/src/kernel"],
       "schemas": ["kernel", "probe"],
       "roles": ["mezq_app", "mezq_operator"],
@@ -314,7 +314,7 @@
     "knowledge": {
       "kind": "core",
       "level": 4,
-      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and for the platform's corpus (no organization, HNSW). It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, search, remove and textOf.",
+      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and, in tables of its own that every scope reads, for the platform's corpus (GIN and HNSW), whose texts are sealed with their chunks when ingested: never replaced, changed nor removed. It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, missingEmbeddings, search, remove and textOf.",
       "paths": ["apps/server/src/cores/knowledge"],
       "schemas": ["knowledge"],
       "grants": {
@@ -322,7 +322,11 @@
           "schema knowledge": ["usage"],
           "knowledge.texts": ["select", "insert", "delete"],
           "knowledge.chunks": ["select", "insert"],
-          "knowledge.embeddings": ["select", "insert"]
+          "knowledge.embeddings": ["select", "insert"],
+          "knowledge.corpus_texts": ["select", "insert"],
+          "knowledge.corpus_chunks": ["select", "insert"],
+          "knowledge.corpus_embeddings": ["select", "insert"],
+          "knowledge.corpus_texts.sealed_at": ["update"]
         }
       },
       "policies": {
@@ -333,20 +337,6 @@
             "permissive": true,
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
-          },
-          "texts_platform": {
-            "command": "all",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
-          },
-          "texts_corpus_read": {
-            "command": "select",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "(organization_id IS NULL)",
-            "check": null
           }
         },
         "knowledge.chunks": {
@@ -356,20 +346,6 @@
             "permissive": true,
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
-          },
-          "chunks_platform": {
-            "command": "all",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
-          },
-          "chunks_corpus_read": {
-            "command": "select",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "(organization_id IS NULL)",
-            "check": null
           }
         },
         "knowledge.embeddings": {
@@ -379,20 +355,61 @@
             "permissive": true,
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
-          },
-          "embeddings_platform": {
-            "command": "all",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
-            "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
-          },
-          "embeddings_corpus_read": {
+          }
+        },
+        "knowledge.corpus_texts": {
+          "corpus_texts_read": {
             "command": "select",
             "roles": ["mezq_app"],
             "permissive": true,
-            "using": "(organization_id IS NULL)",
+            "using": "true",
             "check": null
+          },
+          "corpus_texts_write": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "corpus_texts_seal": {
+            "command": "update",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          }
+        },
+        "knowledge.corpus_chunks": {
+          "corpus_chunks_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          },
+          "corpus_chunks_write": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          }
+        },
+        "knowledge.corpus_embeddings": {
+          "corpus_embeddings_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          },
+          "corpus_embeddings_write": {
+            "command": "insert",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": null,
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           }
         }
       }
@@ -441,6 +458,141 @@
             "permissive": true,
             "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
             "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
+    },
+    "corpus": {
+      "kind": "core",
+      "level": 5,
+      "description": "The platform's regulatory corpus (decision 0014, docs/decisions/corpus.md): sources with a licence that allows reuse (PIC/S excluded), versions with their PDF through the pipeline of documents (quarantine and corpus buckets, clamd, the kernel's structural check, extraction by knowledge with the source's anchor profile, vectors through ai on the platform's budget), releases that freeze each version's regulatory state with the RFC 8785 hash of their manifest, the retrieval regression and the operator's audited activation; date changes never touch the active release. Every scope reads it; only the platform's scope writes it. Owns the buckets corpus-quarantine and corpus. Channels: createSource, createVersion, receiveFile, retryVersion, changeDates, buildRelease, runRegression, activateRelease, listSources, listReleases, readyVersions, alerts, releaseDetail, its job kinds, and for every scope activeRelease and searchActiveRelease.",
+      "paths": ["apps/server/src/cores/corpus"],
+      "schemas": ["corpus"],
+      "grants": {
+        "mezq_app": {
+          "schema corpus": ["usage"],
+          "corpus.sources": ["select", "insert"],
+          "corpus.source_versions": ["select", "insert"],
+          "corpus.source_versions.draft": ["update"],
+          "corpus.source_versions.effective_from": ["update"],
+          "corpus.source_versions.effective_to": ["update"],
+          "corpus.source_versions.receive_token": ["update"],
+          "corpus.source_versions.receiving_since": ["update"],
+          "corpus.source_versions.upload_token": ["update"],
+          "corpus.source_versions.file_name": ["update"],
+          "corpus.source_versions.size_bytes": ["update"],
+          "corpus.source_versions.sha256": ["update"],
+          "corpus.source_versions.state": ["update"],
+          "corpus.source_versions.rejection_code": ["update"],
+          "corpus.source_versions.rejection_detail": ["update"],
+          "corpus.source_versions.failure_code": ["update"],
+          "corpus.source_versions.failed_stage": ["update"],
+          "corpus.source_versions.retries": ["update"],
+          "corpus.source_versions.active_job_id": ["update"],
+          "corpus.source_versions.promoted_at": ["update"],
+          "corpus.source_versions.content_sha256": ["update"],
+          "corpus.source_versions.chunks": ["update"],
+          "corpus.source_versions.pages_without_text": ["update"],
+          "corpus.source_versions.updated_at": ["update"],
+          "corpus.releases": ["select", "insert"],
+          "corpus.releases.status": ["update"],
+          "corpus.releases.activated_at": ["update"],
+          "corpus.releases.activated_by": ["update"],
+          "corpus.releases.retired_at": ["update"],
+          "corpus.release_items": ["select", "insert"],
+          "corpus.regression_runs": ["select", "insert"],
+          "corpus.upload_attempts": ["select", "insert", "delete"],
+          "corpus.upload_attempts.stale_at": ["update"]
+        }
+      },
+      "policies": {
+        "corpus.regression_runs": {
+          "regression_runs_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "regression_runs_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.release_items": {
+          "release_items_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "release_items_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.releases": {
+          "releases_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "releases_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.source_versions": {
+          "source_versions_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "source_versions_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.sources": {
+          "sources_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
+          },
+          "sources_read": {
+            "command": "select",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "true",
+            "check": null
+          }
+        },
+        "corpus.upload_attempts": {
+          "upload_attempts_platform": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))",
+            "check": "((NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL) AND ((NULLIF(current_setting('app.user_id'::text, true), ''::text) IS NULL) OR (current_setting('app.platform'::text, true) = 'on'::text)))"
           }
         }
       }

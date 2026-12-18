@@ -1,8 +1,8 @@
-import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from '../../kernel/files.ts';
-import { isolatedTask } from '../../kernel/isolate.ts';
+import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
+import { isolatedTask } from './isolate.ts';
 import { inspectDocx, inspectPdf, inspectText } from './inspect.ts';
 
-// The structural check of the scan job (DOC-D8), run by runIsolated() with its own heap and deadline:
+// The structural check of the scan jobs (DOC-D8), run by structuralCheck() with its own heap and deadline:
 // openZip and the PDF's inflation are synchronous, and the bytes are hostile until this says otherwise.
 // A refusal throws its code (ZipError and InspectionError carry one); success returns true.
 

@@ -29,6 +29,7 @@ pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/gua
 pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
 pnpm ai:stale-calls        # reservas de IA que siguen en vuelo más de una hora (AI-D4)
 pnpm knowledge:benchmark --fake | --live   # recall de embeddings, preguntas en español contra pasajes en inglés (en vivo, con --live y una clave de medición, solo con autorización; KNW-D6)
+pnpm knowledge:measure     # búsqueda combinada organización + corpus con ~300 000 fragmentos sintéticos en el stack local: planes y p95 (manual; KNW-D5)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000

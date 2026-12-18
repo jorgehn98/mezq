@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
+import { guidelinePdf } from '../apps/server/src/cores/corpus/testing.ts';
 import { totpCodes } from '../apps/server/src/cores/identity/testing.ts';
 import { EICAR } from '../apps/server/src/kernel/testing/zip.ts';
 import { capture, expectSessionCookie, grantOperator, mailedLink, watchConsole } from './support.ts';
@@ -26,6 +27,8 @@ const people = {
 const codes = new Map<string, () => Promise<string>>();
 const code = (email: string) => (codes.get(email) as () => Promise<string>)();
 const t = es;
+/** A catalog text with its {placeholders} filled, as the app's fill() does (which needs React to load). */
+const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 const json = (status: number, error: string) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
 
 async function newPage(browser: Browser) {
@@ -191,6 +194,54 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(budget.getByText('75,50 US$')).toBeVisible();
   });
 
+  await test.step('the operator loads a corpus source and builds a release, which waits for its vectors and regression (CRP-D3, CRP-D6)', async () => {
+    const { page } = operator;
+    const c = t.corpus;
+    const title = `ICH Q9(R1) sintética ${run}`;
+    await page.getByRole('link', { name: t.app.nav.corpus }).first().click();
+    await expect(page.getByRole('heading', { level: 1, name: c.title })).toBeVisible();
+    const form = page.locator('section', { has: page.getByRole('heading', { name: c.newSource }) });
+    await form.getByLabel(c.code, { exact: true }).fill(`e2e-q9-${run}`);
+    await form.getByLabel(c.sourceTitle, { exact: true }).fill(title);
+    await form.getByLabel(c.publisher, { exact: true }).selectOption('ich');
+    await form.getByLabel(c.attribution, { exact: true }).fill('© ICH (texto sintético de pruebas)');
+    await form.getByLabel(c.anchorProfile, { exact: true }).selectOption('ich-decimal');
+    await form.getByRole('button', { name: c.createSource }).click();
+    await expect(page.getByText(c.sourceCreated)).toBeVisible();
+
+    await page.getByRole('button', { name: `${c.addVersion}: ${title}` }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(c.edition, { exact: true }).fill('EU Step 5');
+    await dialog.getByLabel(c.url, { exact: true }).fill('https://www.ema.europa.eu/en/ich-q9-quality-risk-management-scientific-guideline');
+    await dialog.getByLabel(c.effectiveFrom, { exact: true }).fill('2023-07-26');
+    await capture(page, 'corpus-version-dialog');
+    await dialog.getByRole('button', { name: c.addVersion }).click();
+    await expect(page.getByText(c.versionCreated)).toBeVisible();
+
+    // The PDF the operator downloaded (here a synthetic one) goes through quarantine, clamd, the
+    // structural check and extraction; without an OpenRouter key its indexing fails visibly.
+    await page.getByLabel(fill(c.uploadPdfOf, { name: `${title} · EU Step 5` })).setInputFiles({ name: 'ICH_Q9_R1_Step5.pdf', mimeType: 'application/pdf', buffer: guidelinePdf() });
+    await expect(page.getByText(c.uploaded)).toBeVisible();
+    // Inside this run's source: the database may hold other sources with an «EU Step 5» version.
+    const row = page.getByRole('region', { name: title, exact: true }).getByRole('row').filter({ hasText: 'EU Step 5' });
+    await expect(row.getByText(t.app.documents.failures.indexing_unavailable)).toBeVisible({ timeout: 90_000 });
+    await expect(row.getByText(fill(c.chunks, { count: 4 }))).toBeVisible();
+    await expect(row.getByText(c.regulatory.current)).toBeVisible();
+    await capture(page, 'corpus');
+
+    await page.getByRole('button', { name: c.buildRelease }).click();
+    await page.getByRole('dialog').getByRole('checkbox', { name: title }).check();
+    await page.getByRole('dialog').getByRole('button', { name: c.buildRelease }).click();
+    await expect(page.getByText(c.releaseCreated)).toBeVisible();
+    await page.locator('section', { has: page.getByRole('heading', { name: c.releasesTitle }) }).getByRole('link').first().click();
+    await expect(page.getByText(c.blockers.regression_missing)).toBeVisible();
+    await expect(page.getByText(c.blockers.embeddings_missing)).toBeVisible();
+    await expect(page.getByRole('button', { name: c.activate })).toBeDisabled();
+    await page.getByRole('button', { name: c.runRegression }).click();
+    // Its vectors are missing: a regression without them would not measure what evaluations search (CRP-D6).
+    await expect(page.getByText(t.apiErrors.embeddings_missing)).toBeVisible();
+    await capture(page, 'corpus-release');
+  });
   await test.step('the reviewer accepts and sees no administration', async () => {
     const { page } = reviewer;
     await acceptAsNewUser(page, people.reviewer.email, people.reviewer.name);

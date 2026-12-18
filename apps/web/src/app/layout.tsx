@@ -1,7 +1,7 @@
 import { LOCALES } from '@mezq/contracts';
 import { DOCUMENT_READERS } from '@mezq/contracts/documents';
 import { holdsAny, ORG_ADMINS, ORG_READERS } from '@mezq/contracts/orgs';
-import { Building2, ChevronsUpDown, FileText, Gauge, Inbox, KeyRound, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
+import { Building2, ChevronsUpDown, FileText, Gauge, Inbox, KeyRound, Library, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
@@ -159,7 +159,7 @@ function NavItems({ horizontal = false }: { horizontal?: boolean }) {
         ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/ai-usage`, label: m.aiUsage, icon: Gauge }] : []),
       ]
     : [];
-  if (operator.data) items.push({ to: '/app/ops', label: m.operator, icon: ServerCog });
+  if (operator.data) items.push({ to: '/app/ops', label: m.operator, icon: ServerCog }, { to: '/app/corpus', label: m.corpus, icon: Library });
   return (
     <ul className={cn('flex gap-1', horizontal ? 'flex-row' : 'flex-col')}>
       {items.map(({ to, label, icon: Icon, end }) => (

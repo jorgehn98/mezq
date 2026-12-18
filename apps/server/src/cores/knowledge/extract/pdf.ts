@@ -81,23 +81,57 @@ interface PageLines {
 const MARGIN = 0.1;
 const inMargin = (line: Line, page: PageLines) => line.y <= page.height * MARGIN || line.y >= page.height * (1 - MARGIN);
 
+/** A Bates number: a short prefix of letters and at least four digits, alone on its line. */
+const BATES = /^(\p{L}{1,12}[-_ ]?)(\d{4,12})$/u;
+
+/**
+ * The Bates series of a document (KNW-D2): in the margins, a prefix and digit count whose number grows
+ * by one a page, on most pages. Only those are pagination; «Lote 1234» on
+ * one page and «Lote 8654», «Lote 3290» on the next are text, kept.
+ */
+function batesSeries(pages: readonly PageLines[]): Set<string> {
+  const seen = new Map<string, { page: number; value: number }[]>();
+  pages.forEach((page, index) => {
+    for (const line of page.lines) {
+      const match = inMargin(line, page) ? BATES.exec(lineKey(line.text)) : null;
+      if (!match) continue;
+      const series = `${match[1] as string}#${(match[2] as string).length}`;
+      seen.set(series, [...(seen.get(series) ?? []), { page: index, value: Number(match[2]) }]);
+    }
+  });
+  const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
+  const series = new Set<string>();
+  for (const [key, marks] of seen) {
+    // One mark a page, growing by exactly as many pages as it moves on (a Bates number is +1 a page).
+    const ordered = marks.every((m, i) => {
+      const before = marks[i - 1];
+      return before === undefined || (m.page > before.page && m.value - before.value === m.page - before.page);
+    });
+    if (marks.length >= threshold && ordered) series.add(key);
+  }
+  return series;
+}
+
 /**
  * A line as running headers and footers are compared: its words, with the numbers of pagination
- * alone ignored (a line that is only a page number, `3/10` or `- 3 -`, and `Página 3 de 10` or
- * `Page 3 of 10` anywhere in it). Every other figure counts: «Temperatura: 4 °C» and «9 °C» differ.
+ * alone ignored (a line that is only a page number, `3/10` or `- 3 -`, a number of the document's
+ * Bates series, and `Página 3 de 10` or `Page 3 of 10` anywhere in it). Every other figure counts:
+ * «Temperatura: 4 °C» and «9 °C» differ, and so do «Lote 1234» and «Lote 8654».
  */
-function runningKey(text: string): string {
+function runningKey(text: string, bates: ReadonlySet<string>): string {
   const key = lineKey(text);
   if (/^(?:[-–—]\s*)?\d{1,4}(?:\s*\/\s*\d{1,4})?(?:\s*[-–—])?$/u.test(key)) return key.replace(/\d+/g, '#');
+  const match = BATES.exec(key);
+  if (match && bates.has(`${match[1] as string}#${(match[2] as string).length}`)) return key.replace(/\d+/g, '#');
   return key.replace(/\b(?:p[áa]gina|p[áa]g\.|page)\s*\d{1,4}(?:\s*(?:de|of|\/)\s*\d{1,4})?/giu, (m) => m.replace(/\d+/g, '#'));
 }
 
 /** Keys of the lines in the margins of most pages (three pages or more, and at least three of them). */
-function runningLines(pages: readonly PageLines[]): Set<string> {
+function runningLines(pages: readonly PageLines[], bates: ReadonlySet<string>): Set<string> {
   if (pages.length < 3) return new Set();
   const counts = new Map<string, number>();
   for (const page of pages) {
-    const keys = new Set(page.lines.filter((l) => inMargin(l, page)).map((l) => runningKey(l.text)));
+    const keys = new Set(page.lines.filter((l) => inMargin(l, page)).map((l) => runningKey(l.text, bates)));
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
@@ -182,14 +216,15 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
 
     // A heading is never a running header, even when it repeats in the margins.
     const headingOf = (line: Line) => (titles.size > 0 ? titles.get(lineKey(line.text)) : headingLevel(clean(line.text), profile));
-    const running = runningLines(pageLines);
+    const bates = batesSeries(pageLines);
+    const running = runningLines(pageLines, bates);
     // Counted on what is left: a page with only its header and footer (a scan between them) has no text.
     const withoutText: number[] = [];
     const builder = new TextBuilder();
     const pages: Page[] = [];
     pageLines.forEach((page, index) => {
       const number = index + 1;
-      const lines = page.lines.filter((line) => !(inMargin(line, page) && running.has(runningKey(line.text)) && headingOf(line) === undefined));
+      const lines = page.lines.filter((line) => !(inMargin(line, page) && running.has(runningKey(line.text, bates)) && headingOf(line) === undefined));
       if (lines.length === 0) withoutText.push(number);
       const start = builder.text === '' ? 0 : builder.text.length + 2;
       let paragraph: string[] = [];

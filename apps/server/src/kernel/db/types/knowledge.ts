@@ -29,7 +29,7 @@ export interface Chunks {
   content: string;
   id: string;
   ordinal: number;
-  organization_id: string | null;
+  organization_id: string;
   page_end: number | null;
   page_label_end: string | null;
   page_label_start: string | null;
@@ -43,11 +43,54 @@ export interface Chunks {
   tokens: number;
 }
 
+export interface CorpusChunks {
+  char_end: number;
+  char_start: number;
+  content: string;
+  id: string;
+  ordinal: number;
+  page_end: number | null;
+  page_label_end: string | null;
+  page_label_start: string | null;
+  page_start: number | null;
+  paragraph_end: number | null;
+  paragraph_start: number | null;
+  search: Generated<string | null>;
+  section_path: Generated<string[]>;
+  source_id: string;
+  source_kind: string;
+  tokens: number;
+}
+
+export interface CorpusEmbeddings {
+  chunk_id: string;
+  created_at: Generated<Timestamp>;
+  embedding: string;
+  profile: string;
+  source_id: string;
+  source_kind: string;
+}
+
+export interface CorpusTexts {
+  content: string;
+  content_sha256: string;
+  created_at: Generated<Timestamp>;
+  format: string;
+  pages: Json | null;
+  pages_without_text: Generated<number[]>;
+  pipeline_version: number;
+  sealed_at: Timestamp | null;
+  source_id: string;
+  source_kind: string;
+  status: string;
+  title: string;
+}
+
 export interface Embeddings {
   chunk_id: string;
   created_at: Generated<Timestamp>;
   embedding: string;
-  organization_id: string | null;
+  organization_id: string;
   profile: string;
   source_id: string;
   source_kind: string;
@@ -58,7 +101,7 @@ export interface Texts {
   content_sha256: string;
   created_at: Generated<Timestamp>;
   format: string;
-  organization_id: string | null;
+  organization_id: string;
   pages: Json | null;
   pages_without_text: Generated<number[]>;
   pipeline_version: number;
@@ -70,6 +113,9 @@ export interface Texts {
 
 export interface DB {
   chunks: Chunks;
+  corpus_chunks: CorpusChunks;
+  corpus_embeddings: CorpusEmbeddings;
+  corpus_texts: CorpusTexts;
   embeddings: Embeddings;
   texts: Texts;
 }

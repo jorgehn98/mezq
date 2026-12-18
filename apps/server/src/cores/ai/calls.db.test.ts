@@ -11,7 +11,7 @@ import { urls } from '../../kernel/testing/db.ts';
 import { assertSeesEveryOrganization, reserve, setMonthlyBudget, staleReservations } from './calls.ts';
 import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
-import { aiPools, budget, fakeAi } from './testing/db.ts';
+import { aiPools, budget, fakeAi, platformBudget } from './testing/db.ts';
 
 // ai.calls and ai.budgets straight on Postgres: row level security, the budget command and the
 // profile registry (AI-D1, AI-D4, AI-D6).
@@ -25,7 +25,8 @@ const actor = { userId: randomUUID(), name: 'Ana Admin', email: 'ana@example.tes
 describe('AI row level security (AI-D6)', () => {
   it("shows an organization only its own calls and budget, and the platform's only outside any organization", async () => {
     const [a, b] = [randomUUID(), randomUUID()];
-    for (const id of [a, b, null]) await budget(pools.owner, id, 10_000_000);
+    for (const id of [a, b]) await budget(pools.owner, id, 10_000_000);
+    await platformBudget(pools.owner);
     const { ai } = fakeAi(pools.app, {}, { embeddingRecords: true });
     const inA = (await ai.embed({ organizationId: a, profile: 'embedding-titan-v2-1024', purpose: 'query', texts: ['a'], consumer: 'test.rls' })).callId;
     const inPlatform = (await ai.embed({ organizationId: null, profile: 'embedding-titan-v2-1024', purpose: 'query', texts: ['p'], consumer: 'test.rls' })).callId;
