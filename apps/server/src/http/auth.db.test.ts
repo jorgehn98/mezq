@@ -147,28 +147,57 @@ describe('signIn, the helper of the tests that sign in again', () => {
   // person would try again, but never hides another refusal.
   const loginRefusals = async (userId: string) =>
     (await platformEventsAbout(userId)).filter((e) => e.action === 'identity.login.failed').map((e) => e.new_values);
-  /** Holds the account's lease, as a running sync_ban would; `released` ends it after `ms`. */
-  const busyFor = async (userId: string, ms: number) => {
-    await takeLease(userId);
-    return { released: new Promise((r) => setTimeout(r, ms)).then(() => expireLease(userId)) };
-  };
+
+  /**
+   * `b` with the account's lease held, as a running sync_ban would, from just before the first
+   * request to `path` until its answer arrives: the lease is released once that conflict is seen.
+   */
+  function busyAt(b: Browser, userId: string, path: string): Browser {
+    let held = false;
+    return {
+      get cookie() {
+        return b.cookie;
+      },
+      set cookie(value) {
+        b.cookie = value;
+      },
+      async call(method, to, body, headers) {
+        const first = to === path && !held;
+        if (first) {
+          held = true;
+          await takeLease(userId);
+        }
+        const answer = await b.call(method, to, body, headers);
+        if (first) await expireLease(userId);
+        return answer;
+      },
+    };
+  }
 
   it('tries the password step again while the account is busy', async () => {
     const user = await enrolledUser(h);
-    const { released } = await busyFor(user.id, 300);
-    await signIn(user, browser(h.app));
-    await released;
-    const refused = await loginRefusals(user.id);
-    expect(refused.length).toBeGreaterThan(0);
-    expect(refused).toEqual(refused.map(() => ({ stage: 'busy' })));
+    await signIn(user, busyAt(browser(h.app), user.id, '/api/auth/login'));
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'busy' }]);
   }, 30_000);
 
   it('tries the TOTP step again while the account is busy', async () => {
     const user = await enrolledUser(h);
+    await signIn(user, busyAt(browser(h.app), user.id, '/api/auth/mfa/verify'));
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'busy' }]);
+  }, 30_000);
+
+  it('fails at once on a wrong password', async () => {
+    const user = await enrolledUser(h);
+    await expect(signIn({ ...user, password: 'not the password!' }, browser(h.app))).rejects.toThrow('unexpected login answer 401');
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'password' }]);
+  }, 30_000);
+
+  it('fails at once on a TOTP conflict that was not recorded as busy', async () => {
+    const user = await enrolledUser(h);
     const b = browser(h.app);
-    let busy: Awaited<ReturnType<typeof busyFor>> | undefined;
-    // The lease is taken between both steps, right before the first code is sent.
-    const holding: Browser = {
+    let conflicts = 0;
+    // A 409 whose request the platform stream never recorded as busy.
+    const conflicting: Browser = {
       get cookie() {
         return b.cookie;
       },
@@ -176,21 +205,13 @@ describe('signIn, the helper of the tests that sign in again', () => {
         b.cookie = value;
       },
       async call(method, path, body, headers) {
-        if (path === '/api/auth/mfa/verify' && !busy) busy = await busyFor(user.id, 300);
-        return b.call(method, path, body, headers);
+        if (path !== '/api/auth/mfa/verify') return b.call(method, path, body, headers);
+        conflicts += 1;
+        return { status: 409, body: { error: 'conflict' }, headers: new Headers({ [REQUEST_ID_HEADER]: crypto.randomUUID() }) };
       },
     };
-    await signIn(user, holding);
-    await busy?.released;
-    const refused = await loginRefusals(user.id);
-    expect(refused.length).toBeGreaterThan(0);
-    expect(refused).toEqual(refused.map(() => ({ stage: 'busy' })));
-  }, 30_000);
-
-  it('fails at once on a wrong password', async () => {
-    const user = await enrolledUser(h);
-    await expect(signIn({ ...user, password: 'not the password!' }, browser(h.app))).rejects.toThrow('unexpected login answer 401');
-    expect(await loginRefusals(user.id)).toEqual([{ stage: 'password' }]);
+    await expect(signIn(user, conflicting)).rejects.toThrow(/^unexpected verify answer 409$/);
+    expect(conflicts).toBe(1);
   }, 30_000);
 });
 
