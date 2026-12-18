@@ -324,7 +324,7 @@
     "knowledge": {
       "kind": "core",
       "level": 4,
-      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and, in tables of its own that every scope reads, for the platform's corpus (GIN and HNSW), whose texts are sealed with their chunks when ingested: never replaced, changed nor removed. It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, missingEmbeddings, search, remove and textOf.",
+      "description": "What derives from a document's bytes (decision 0014, docs/decisions/knowledge.md): extraction in a child process (PDF with pdf.js, DOCX, TXT) with page, label, section and paragraph anchors, deterministic chunks, their vectors and hybrid search (full text in Spanish and English plus vectors, fused with RRF), for organizations (row level security, exact search) and, in tables of its own that every scope reads, for the platform's corpus (GIN and HNSW), whose texts are sealed with their chunks when ingested: never replaced, changed nor removed. It never calls ai: documents and corpus hand it the vectors. Channels: extractText, ingest, pendingEmbeddings, storeEmbeddings, missingEmbeddings, search, remove, textOf and chunksOf.",
       "paths": ["apps/server/src/cores/knowledge"],
       "schemas": ["knowledge"],
       "grants": {

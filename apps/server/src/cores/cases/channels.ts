@@ -1,6 +1,7 @@
 import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, type CaseContentV1, type CaseDocumentRole, type EvidenceKind, type RuleResult } from '@mezq/contracts/cases';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { DB as CasesDB, RevisionDocuments, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
+import type { CaseState } from '@mezq/contracts/cases';
 import type { Role } from '@mezq/contracts/orgs';
 import { editsAs } from './access.ts';
 import type { LinkedVersion } from './rules/rules.ts';
@@ -143,7 +144,8 @@ export interface EvaluationStart extends RevisionSnapshot {
   actorRole: Role;
 }
 
-const SUBMITTED: readonly string[] = ['ready_for_evaluation', 'evaluated'];
+/** Submitted: the submitted revision is the head, and E4 may evaluate it (CAS-D3, CAS-D11). The one list of both. */
+export const SUBMITTED_STATES: readonly CaseState[] = ['ready_for_evaluation', 'evaluated'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -168,7 +170,7 @@ export async function beginEvaluation<DB>(
   if (!row) return 'not_found';
   const actorRole = await editsAs(trx, organizationId, row, actorUserId);
   if (!actorRole) return 'forbidden';
-  if (!SUBMITTED.includes(row.state)) return 'not_ready';
+  if (!SUBMITTED_STATES.includes(row.state as CaseState)) return 'not_ready';
   if (row.submitted_revision_id !== revisionId) return 'stale';
   if (row.evaluation_started_at !== null) return 'in_progress';
   await db.updateTable('cases').set({ evaluation_started_at: sql<Date>`now()`, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();

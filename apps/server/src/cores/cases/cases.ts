@@ -29,7 +29,7 @@ import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
 import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
 import { actions } from './actions.ts';
-import { latestRuleRun, loadRevision, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
@@ -75,9 +75,7 @@ type Values = { [key: string]: CanonicalJson };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PAGE = 200;
-const OPEN_STATES: readonly CaseState[] = ['draft', 'ready_for_evaluation', 'evaluated'];
-/** Submitted: the submitted revision is the head, and E4 may evaluate it (CAS-D3, CAS-D11). */
-const SUBMITTED_STATES: readonly CaseState[] = ['ready_for_evaluation', 'evaluated'];
+const OPEN_STATES: readonly CaseState[] = ['draft', ...SUBMITTED_STATES];
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
 
@@ -589,7 +587,7 @@ export function createCases(options: CasesOptions) {
 
     /**
      * The organization's cases, newest first, with a total and a cursor over (created_at, id). By
-     * state, or `mine`: «Mi trabajo», the user's cases as reviewer in draft or ready for evaluation
+     * state, or `mine`: «Mi trabajo», the user's cases as reviewer or approver in draft, ready for evaluation or evaluated
      * (CAS-D8).
      */
     async listCases(organizationId: string, userId: string, filters: { state?: CaseState; mine?: boolean }, page: { cursor?: string; limit?: number } = {}): Promise<Page<CaseSummary> | 'invalid'> {
