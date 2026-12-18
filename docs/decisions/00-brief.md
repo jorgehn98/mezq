@@ -7,7 +7,7 @@ decision-makers: [Jorge Hernández (producto y técnica)]
 
 ## Propósito
 
-Mezq ayuda a los equipos de QA farmacéutico de la UE a revisar desviaciones, investigaciones y CAPA ya redactadas: detecta huecos, contradicciones y evidencias ausentes con reglas deterministas, recuperación sobre normativa UE y SOP del cliente, y una evaluación asistida por IA con citas verificables. La decisión y la firma son siempre humanas.
+Mezq ayuda a los equipos de QA farmacéutico de la UE a revisar desviaciones, investigaciones y CAPA ya redactadas: detecta omisiones, contradicciones y evidencias ausentes con reglas deterministas, recuperación sobre normativa UE y SOP del cliente, y una evaluación asistida por IA con citas verificables. La decisión y la firma son siempre humanas.
 
 - Tipo: SaaS B2B multi-organización con cuentas (todas las fases aplican).
 - Vida útil: producto de largo recorrido; V1 es la primera versión utilizable con datos reales.

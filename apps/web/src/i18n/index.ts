@@ -83,6 +83,15 @@ export function useLocale(): Locale {
   );
 }
 
+/** A count's text in its two forms: Spanish and English need no others. */
+export type Plural = { one: string; other: string };
+
+/** The form of `forms` the language's plural rules choose for `count`, with {count} filled in. */
+export function plural(locale: Locale, forms: Plural, count: number): string {
+  const tag = locale === 'es' ? 'es-ES' : 'en-GB';
+  return fill(new Intl.PluralRules(tag).select(count) === 'one' ? forms.one : forms.other, { count: new Intl.NumberFormat(tag).format(count) });
+}
+
 /** Replaces each {name} in a catalog text with its value. */
 export function fill(text: string, values: Record<string, string | number>): string {
   return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));

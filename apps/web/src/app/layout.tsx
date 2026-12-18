@@ -1,7 +1,8 @@
 import { LOCALES } from '@mezq/contracts';
+import { CASE_READERS } from '@mezq/contracts/cases';
 import { DOCUMENT_READERS } from '@mezq/contracts/documents';
 import { holdsAny, ORG_ADMINS, ORG_READERS } from '@mezq/contracts/orgs';
-import { Building2, ChevronsUpDown, FileText, Gauge, Inbox, KeyRound, Library, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
+import { Building2, ChevronsUpDown, FileText, FolderOpen, Gauge, Inbox, KeyRound, Library, LogOut, ScrollText, ServerCog, UserRound, UserRoundPlus, Users, type LucideIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
@@ -10,6 +11,7 @@ import { StatusPage } from '~/components/status-page';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { Button, buttonVariants } from '~/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,6 +31,7 @@ import { AccountContext } from './account.ts';
 import { InactivityWarning } from './inactivity.tsx';
 import { useIsOperator, useMyOrganizations } from './queries.ts';
 import { useSaveLocale, useSession, useSessionChanges, useSignOut } from './session.ts';
+import { signOutOrAsk, unsavedChanges, UnsavedChangesContext } from './unsaved.ts';
 
 // The authenticated app shell (SPA): only an active session gets past it.
 export default function AppLayout() {
@@ -41,6 +44,9 @@ export default function AppLayout() {
   const saveLocale = useSaveLocale();
   // Remembers that this shell had an active session, to tell the login why it is back there.
   const [wasActive, setWasActive] = useState(false);
+  // What the page on screen has not saved; signing out with it asks first (unsaved.ts).
+  const [unsaved] = useState(unsavedChanges);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const user = session.data?.state === 'active' ? session.data.user : undefined;
   if (user && !wasActive) setWasActive(true);
 
@@ -71,13 +77,17 @@ export default function AppLayout() {
     setPreferredLocale(locale);
     saveLocale.mutate(locale, { onError: () => setPreferredLocale(saved) });
   }
-  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: () => signOut.mutate() };
+  // Every sign-out the user asks for, asked before the session is revoked when something is unsaved:
+  // once it is, the forced redirect to the login holds nothing back.
+  const requestSignOut = () => signOutOrAsk(unsaved, () => setConfirmSignOut(true), () => signOut.mutate());
+  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: requestSignOut };
 
   return (
     // Keyed by account, once for the whole tree: a sign-in as someone else in another tab remounts
     // every page, so nothing typed for one account (a password, a TOTP code, a reason) is left in a
     // form for the next.
     <AccountContext key={user.id} value={user}>
+      <UnsavedChangesContext value={unsaved}>
       <SkipLink />
       <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card lg:flex">
@@ -121,7 +131,7 @@ export default function AppLayout() {
                 <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
                   <span>{signOut.isError ? m.app.user.signOutFailed : m.app.user.localeFailed}</span>
                   {signOut.isError && (
-                    <Button variant="outline" size="sm" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+                    <Button variant="outline" size="sm" disabled={signOut.isPending} onClick={requestSignOut}>
                       {m.app.retry}
                     </Button>
                   )}
@@ -132,7 +142,28 @@ export default function AppLayout() {
           </main>
         </div>
       </div>
-      <InactivityWarning session={session} signOut={signOut} />
+      <InactivityWarning session={session} signOut={signOut} onSignOut={requestSignOut} />
+      <Dialog open={confirmSignOut} onOpenChange={setConfirmSignOut}>
+        <DialogContent>
+          <DialogTitle>{m.app.user.unsavedTitle}</DialogTitle>
+          <DialogDescription>{m.app.user.unsavedText}</DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmSignOut(false)}>
+              {m.app.user.keepEditing}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirmSignOut(false);
+                signOut.mutate();
+              }}
+            >
+              {m.app.user.signOutAnyway}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      </UnsavedChangesContext>
     </AccountContext>
   );
 }
@@ -152,6 +183,7 @@ function NavItems({ horizontal = false }: { horizontal?: boolean }) {
   const items: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = slug
     ? [
         { to: `/app/o/${slug}`, label: m.myWork, icon: Inbox, end: true },
+        ...(holdsAny(roles, CASE_READERS) ? [{ to: `/app/o/${slug}/cases`, label: m.cases, icon: FolderOpen }] : []),
         ...(holdsAny(roles, DOCUMENT_READERS) ? [{ to: `/app/o/${slug}/documents`, label: m.documents, icon: FileText }] : []),
         ...(holdsAny(roles, ORG_READERS) ? [{ to: `/app/o/${slug}/members`, label: m.members, icon: Users }] : []),
         ...(holdsAny(roles, ORG_ADMINS) ? [{ to: `/app/o/${slug}/invitations`, label: m.invitations, icon: UserRoundPlus }] : []),

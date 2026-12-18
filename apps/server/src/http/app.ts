@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { AuthErrorResponse } from '@mezq/contracts/auth';
 import type pg from 'pg';
 import { platformBudget } from '../cores/ai/index.ts';
+import type { Cases } from '../cores/cases/index.ts';
 import type { Corpus } from '../cores/corpus/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
@@ -43,9 +44,11 @@ export interface AppOptions {
   ai?: OperatorBudgets;
   /** The regulatory corpus; its console lives under /api/ops/corpus. */
   corpus?: Corpus;
+  /** The deviation cases; their routes live under the organization routes. */
+  cases?: Cases;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
@@ -72,7 +75,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
     if (corpus) app.route('/api/ops/corpus', corpusRoutes(identity, corpus, pool && platformBudget(pool)));
     if (organizations) {
       app.route('/api/ops/organizations', operatorRoutes(identity, organizations, ai));
-      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets }));
+      app.route('/api/orgs', orgRoutes(identity, organizations, { documents, budgets: ai?.budgets, cases }));
     }
   }
   // Unknown API paths stay API 404s, never the web app's HTML.

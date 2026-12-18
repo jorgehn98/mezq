@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { reasonText } from './auth.ts';
 import { isoDate } from './corpus.ts';
 import { VERSION_STATES } from './documents.ts';
 import { LOCALES } from './locale.ts';
-import { line, type Role } from './orgs.ts';
+import { line, type OrgErrorCode, type Role } from './orgs.ts';
 
 // Contracts of the cases core (docs/decisions/cases.md): who reads and writes a case, the content of
 // a revision (schema v1), the roles of its documents and the output of the readiness rules. The
@@ -291,7 +292,9 @@ export function isContentPath(path: string): boolean {
   }
   const tail = path.slice(last);
   return !/[[\]]/.test(tail) && CONTENT_PATHS.has(template + tail);
-}const contentPath = z.string().max(120).refine(isContentPath, 'not a path of the content');
+}
+
+const contentPath = z.string().max(120).refine(isContentPath, 'not a path of the content');
 
 const none = z.strictObject({});
 const dateField = z.union([z.literal('submittedOn'), contentPath]);
@@ -350,10 +353,11 @@ export const ruleResult = z
     if (!RULE_PARAMS[r.ruleId].safeParse(r.params).success) ctx.addIssue({ code: 'custom', message: 'parameters of another shape', path: ['params'] });
   });
 export type RuleResult = z.infer<typeof ruleResult>;
+
 /** A member as a case shows them: null when nobody is assigned or the assignee is no longer an active member («sin asignar», CAS-D8). */
 export type CaseMember = { userId: string; displayName: string | null };
 
-/** A case in the lists (CAS-D8): «Mi trabajo» is the reviewer's cases in draft or ready for evaluation. */
+/** A case in the lists (CAS-D8): «Mi trabajo» is the cases the user reviews or is to approve, in draft or ready for evaluation. */
 export type CaseSummary = {
   id: string;
   /** Mezq's reference, DEV-0001, numbered per organization; the customer's own lives in the content. */
@@ -406,12 +410,29 @@ export type RuleRunView = {
   results: RuleResult[];
 };
 
+/**
+ * What the reading user may do on the case now, as the core's commands decide it (CAS-D8): the web
+ * offers only these. Nothing is reserved by it; every command checks again when it runs.
+ */
+export type CasePermissions = {
+  /** Save a new revision: a writing member who created the case or reviews it, never its approver, while it is open. */
+  edit: boolean;
+  /** Whether a save needs a reason: a submission of the case passed once (CAS-D8). */
+  saveNeedsReason: boolean;
+  submit: boolean;
+  reopen: boolean;
+  withdraw: boolean;
+  /** An approver of the organization, or the case's own reviewer, while it is not withdrawn. */
+  reassign: boolean;
+};
+
 export type CaseDetail = CaseSummary & {
   createdBy: CaseMember;
   submittedAt: string | null;
   head: RevisionView;
   /** The latest stored run of the head revision: the last submission of it, passed or blocked. */
   lastRuleRun: RuleRunView | null;
+  permissions: CasePermissions;
 };
 
 /** One revision in the history (CAS-D8): what it changed from its parent, without its content. */
@@ -425,6 +446,63 @@ export type RevisionSummary = {
   /** Paths of the content fields that differ from the parent (`event.description`, `capa.actions`). */
   changedFields: string[];
   /** A version whose role or evidence kind changed is removed and added again. */
-  documentsAdded: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
-  documentsRemoved: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; versionId: string }[];
+  documentsAdded: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; documentId: string; versionId: string }[];
+  documentsRemoved: { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; documentId: string; versionId: string }[];
 };
+
+// ----- /api/orgs/:slug/cases (T19): the bodies and queries the server validates and the web checks before asking -----
+
+/** The cases list: by state, or `mine=1` («Mi trabajo»: reviewer or approver), with the opaque cursor the previous page returned. */
+export const casesQuery = z.strictObject({
+  state: z.enum(CASE_STATES).optional(),
+  mine: z.literal('1').optional(),
+  cursor: z
+    .string()
+    .regex(/^[0-9]{1,15}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+/** A new case: its first revision's content and links, and optionally its approver (CAS-D8). */
+export const createCaseRequest = z.strictObject({ content: caseContentV1, documents: caseDocumentLinks.default([]), approverUserId: uuid.nullable().default(null) });
+export type CreateCaseRequest = z.input<typeof createCaseRequest>;
+
+/** A new revision on top of the head the editor loaded; a reason after a passed submission (CAS-D8). */
+export const saveRevisionRequest = z.strictObject({ expectedHeadRevisionId: uuid, content: caseContentV1, documents: caseDocumentLinks.default([]), reason: reasonText.optional() });
+export type SaveRevisionRequest = z.input<typeof saveRevisionRequest>;
+
+/** Submits the head the user saw (CAS-D3). */
+export const submitCaseRequest = z.strictObject({ expectedHeadRevisionId: uuid });
+
+/** Reviewer and approver of a case, with a reason; the approver may be left unassigned. */
+export const reassignCaseRequest = z.strictObject({ reviewerUserId: uuid, approverUserId: uuid.nullable(), reason: reasonText });
+export type ReassignCaseRequest = z.infer<typeof reassignCaseRequest>;
+
+export type CaseCreatedResponse = { caseId: string; reference: string; revisionId: string };
+export type RevisionSavedResponse = { status: 'done'; revisionId: string; number: number } | { status: 'unchanged' };
+/** A submission's outcome: ready for evaluation, or blocked with the stored run that says why (SC-10). */
+export type SubmitCaseResponse = { outcome: 'submitted' | 'blocked'; ruleRun: RuleRunView };
+
+/** A member a case can be assigned to: a writing role for the reviewer, qa_approver for the approver. */
+export type CaseAssignee = { userId: string; displayName: string; roles: Role[] };
+
+/**
+ * Error bodies of the case routes, besides the organization's: each refusal of the core's commands
+ * (CAS-D3, CAS-D8). A case of another organization is `not_found`, as one that does not exist.
+ */
+export type CaseErrorCode =
+  | OrgErrorCode
+  /** Someone saved a newer revision since the editor loaded the case: reload it. */
+  | 'stale'
+  | 'withdrawn'
+  | 'evaluation_in_progress'
+  | 'reason_required'
+  | 'invalid_content'
+  | 'invalid_documents'
+  | 'document_not_found'
+  | 'document_not_ready'
+  | 'invalid_reviewer'
+  | 'invalid_approver'
+  | 'same_person'
+  | 'already_submitted'
+  | 'not_submitted';

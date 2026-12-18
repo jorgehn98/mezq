@@ -15,6 +15,12 @@
     text-rendering: optimizeLegibility;
   }
 
+  /* The case editor's save bar sticks to the bottom of the window, and the document is what scrolls:
+     a field focused with Tab is scrolled clear of the bar (WCAG 2.4.11). 5rem holds it (about 61 px). */
+  html:has([data-save-bar]) {
+    scroll-padding-bottom: 5rem;
+  }
+
   body {
     @apply bg-background font-sans text-foreground antialiased;
     font-feature-settings: 'kern', 'liga';

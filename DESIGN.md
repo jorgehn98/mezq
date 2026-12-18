@@ -4,7 +4,7 @@ Fuente de verdad del diseño de `apps/web`. Si el código y este documento discr
 
 ## 1. Principios
 
-Mezq es soporte a la decisión para QA farmacéutico: lee desviaciones, investigaciones y CAPA ya redactadas y señala huecos, contradicciones y evidencias ausentes. Quien decide y firma es siempre una persona de QA. La interfaz tiene que transmitirlo sin decirlo a gritos.
+Mezq es soporte a la decisión para QA farmacéutico: lee desviaciones, investigaciones y CAPA ya redactadas y señala omisiones, contradicciones y evidencias ausentes. Quien decide y firma es siempre una persona de QA. La interfaz tiene que transmitirlo sin decirlo a gritos.
 
 - **Rigurosa.** Cada dato tiene su origen visible: identificadores, versiones y citas en monoespaciada, siempre cerca de lo que afirman.
 - **Tranquila.** Superficies cálidas y de bajo contraste entre sí, contraste alto en el texto, pocos colores a la vez. Pensada para sesiones largas de revisión.
@@ -55,7 +55,7 @@ Uso de estados en el dominio:
 | Estado | Ejemplos |
 |---|---|
 | `info` | En revisión, evidencia ausente |
-| `warning` | Hueco, plazo próximo |
+| `warning` | Omisión, plazo próximo |
 | `danger` | Contradicción, bloqueado, error |
 | `success` | Aceptado, completado |
 | `neutral` | Pendiente de decisión, borrador |
@@ -109,7 +109,7 @@ Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/we
 |---|---|---|
 | `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. El borde de `outline` usa `input` sin transparencia (≥3:1 con el lienzo). |
 | `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
-| `Input` / `NativeSelect` | `ui/input.tsx` | Controles nativos de texto y selección: borde `input`, anillo de foco de 2 px, `aria-invalid` pinta el borde en `destructive`. Siempre dentro de un `Field` o con `<label>`. |
+| `Input` / `NativeSelect` / `Textarea` | `ui/input.tsx` | Controles nativos de texto, selección y texto de varias líneas (los del editor de expedientes): borde `input`, anillo de foco de 2 px, `aria-invalid` pinta el borde en `destructive`. Siempre dentro de un `Field` o con `<label>`. |
 | `Dialog` | `ui/dialog.tsx` | Diálogo modal de Base UI: foco atrapado y devuelto, Escape cierra, título y descripción le dan nombre. Confirmaciones con motivo auditado y aviso de inactividad. Lleva `shadow-overlay`. |
 | `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. La opción con foco de teclado lleva un contorno sólido `ring` de 2 px por dentro, además del fondo `accent`, que por sí solo no llega a 3:1. |
 | `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
@@ -155,7 +155,7 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 - Frases cortas, verbos concretos, sin exclamaciones ni superlativos. Se describe lo que hace el producto, no lo que promete.
 - Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".
 - Roles y funciones con sustantivos de función, neutros y con la misma forma en ES y EN: Administración / Administration, Auditoría (solo lectura) / Audit (read-only), Revisión QA / QA review, Aprobación QA / QA approval; la sección se llama «Registro de auditoría» / «Audit trail» para no confundirse con el rol. El operador de plataforma es «Operación de plataforma» / «Platform operations».
-- Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así).
+- Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; omisión / gap (el tipo de hallazgo; nunca «hueco»); contradicción / contradiction; evidencia ausente / missing evidence; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así).
 - La portada actual es provisional (E0): su texto y las afirmaciones sobre datos en la UE están pendientes de revisión del propietario, y las páginas legales llegan en E6.
 
 ## 13. Dónde vive cada cosa

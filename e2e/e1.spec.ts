@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
 import { guidelinePdf } from '../apps/server/src/cores/corpus/testing.ts';
-import { totpCodes } from '../apps/server/src/cores/identity/testing.ts';
 import { EICAR } from '../apps/server/src/kernel/testing/zip.ts';
-import { capture, expectSessionCookie, grantOperator, mailedLink, watchConsole } from './support.ts';
+import { capture, code, enrollTotp, expectSessionCookie, grantOperator, mailedLink, newPage, PASSWORD, signIn, watchConsole } from './support.ts';
 
 // Stage E1 end to end (T09): the operator creates an organization and invites its administrator,
 // who invites a reviewer; five failed sign-ins lock the reviewer, the administrator unlocks them,
@@ -15,7 +14,6 @@ import { capture, expectSessionCookie, grantOperator, mailedLink, watchConsole }
 
 const ORIGIN = 'http://localhost:3000';
 const run = Date.now().toString(36);
-const PASSWORD = 'una frase de paso larga 1';
 const NEW_PASSWORD = 'otra frase de paso larga 2';
 const slug = `e2e-${run}`;
 const orgName = `Laboratorios E2E ${run}`;
@@ -24,43 +22,11 @@ const people = {
   admin: { email: `admin-${run}@e2e.mezq.test`, name: 'Ana Admin' },
   reviewer: { email: `reviewer-${run}@e2e.mezq.test`, name: 'Rita Revisora' },
 };
-const codes = new Map<string, () => Promise<string>>();
-const code = (email: string) => (codes.get(email) as () => Promise<string>)();
 const t = es;
 /** A catalog text with its {placeholders} filled, as the app's fill() does (which needs React to load). */
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 const json = (status: number, error: string) => ({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
 
-async function newPage(browser: Browser) {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  return { context, page, errors: watchConsole(page) };
-}
-
-/** Reads the TOTP secret on the enrollment page, enters a code computed from it and lands signed in. */
-async function enrollTotp(page: Page, email: string) {
-  await expect(page.getByRole('img', { name: t.auth.enroll.qrAlt })).toBeVisible();
-  const secret = (await page.locator('code').innerText()).replace(/\s/g, '');
-  codes.set(email, totpCodes(secret));
-  await page.getByLabel(t.auth.enroll.code, { exact: true }).fill(await code(email));
-  await page.getByRole('button', { name: t.auth.enroll.submit }).click();
-}
-
-/**
- * Signs in with password and TOTP. `retry`: right after an unlock, Auth may still hold the ban
- * until identity.sync_ban lifts it (IDN-D5), and the login answers the generic refusal meanwhile.
- */
-async function signIn(page: Page, email: string, password = PASSWORD, retry = false) {
-  await page.goto('/app/login');
-  await expect(async () => {
-    await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(email);
-    await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(password);
-    await page.getByRole('button', { name: t.auth.signIn.submit }).click();
-    await expect(page.getByRole('heading', { name: t.auth.verify.title })).toBeVisible({ timeout: 4_000 });
-  }).toPass({ timeout: retry ? 60_000 : 15_000, intervals: [1_000, 2_000, 4_000] });
-  await page.getByLabel(t.auth.verify.code, { exact: true }).fill(await code(email));
-  await page.getByRole('button', { name: t.auth.verify.submit }).click();
-}
 
 /** The skip link moves focus to the content without touching the address or the page's state. */
 async function skipToContent(page: Page) {

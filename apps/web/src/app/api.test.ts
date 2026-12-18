@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, filenameFrom, upload } from './api.ts';
+import { ApiError, filenameFrom, isAccessLost, upload } from './api.ts';
 
 describe('filenameFrom', () => {
   it.each([
@@ -40,5 +40,13 @@ describe('upload', () => {
     expect(refused).toBeInstanceOf(ApiError);
     expect((refused as ApiError).code).toBe('upload_cancelled');
     expect(sent).toEqual([]);
+  });
+});
+
+describe('isAccessLost', () => {
+  it('is a refusal that withdraws what a page showed (401, 403, 404); a network failure or a 5xx is not', () => {
+    expect([401, 403, 404].map((status) => isAccessLost(new ApiError(status, 'x')))).toEqual([true, true, true]);
+    expect([0, 409, 500, 503].map((status) => isAccessLost(new ApiError(status, 'x')))).toEqual([false, false, false, false]);
+    expect(isAccessLost(new Error('offline'))).toBe(false);
   });
 });

@@ -26,6 +26,13 @@ export default [
         route('audit', 'app/org/audit.tsx'),
         route('documents', 'app/org/documents.tsx'),
         route('documents/:documentId', 'app/org/document.tsx'),
+        route('cases', 'app/org/cases/cases.tsx'),
+        route('cases/new', 'app/org/cases/case-new.tsx'),
+        route('cases/:caseId', 'app/org/cases/case.tsx', [
+          index('app/org/cases/case-content.tsx'),
+          route('history', 'app/org/cases/case-history.tsx'),
+          route('audit', 'app/org/cases/case-audit.tsx'),
+        ]),
         route('ai-usage', 'app/org/ai-usage.tsx'),
       ]),
     ]),
