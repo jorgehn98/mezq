@@ -3,7 +3,7 @@ import type { EvaluationErrorCode, RunCounts } from '@mezq/contracts/evaluations
 import type { Selectable } from 'kysely';
 import { now } from '../../kernel/clock.ts';
 import type { Evaluations, Runs } from '../../kernel/db/types/evaluations.ts';
-import { canonicalJson, sha256Hex, type CanonicalJson } from '../../kernel/hash.ts';
+import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { enqueue, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler, type JobKind } from '../../kernel/jobs/worker.ts';
 import { withTenant } from '../../kernel/tenant.ts';
@@ -277,7 +277,7 @@ export function evaluationJobs({ db, ai, corpus }: RunOptions): { [RUN_JOB]: Job
         })),
       );
       if (citations.length > 0) await trx.insertInto('citations').values(citations).execute();
-      const outputSha256 = sha256Hex(canonicalJson(output as unknown as CanonicalJson));
+      const outputSha256 = sha256Hex(canonicalJson(output));
       const finishedAt = now();
       await trx
         .updateTable('runs')

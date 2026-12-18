@@ -303,7 +303,8 @@ describe('an evaluation', () => {
     const review = await withTenant(db, w.org, w.reviewer, (trx) => evaluationForReview(trx, w.org, requested.evaluationId));
     expect(review?.evaluation).toMatchObject({ state: 'completed', corpusReleaseNumber: 7, contextTruncated: false, currentRun: { number: 1, state: 'completed', counts: { claims: 4, citations: 4, verifiedCitations: 4, downgradedClaims: 0, ruleFindings: 1 } } });
     const findings = review?.findings ?? [];
-    expect(findings[0]).toMatchObject({ origin: 'rule', section: 'root_cause', messageKey: expect.any(String), ruleRef: { ruleId: 'human_root_cause' }, aiGenerated: false, support: 'supported' });
+    expect(findings[0]).toMatchObject({ origin: 'rule', section: 'root_cause', statement: null, ruleRef: { ruleId: 'human_root_cause' }, aiGenerated: false, support: 'supported' });
+    expect(findings[0]?.messageKey).toBeTypeOf('string');
     expect(findings.slice(1).map((f) => [f.origin, f.section, f.support, f.aiGenerated])).toEqual([
       ['model', 'classification', 'supported', true],
       ['model', 'root_cause', 'supported', true],
@@ -334,7 +335,8 @@ describe('an evaluation', () => {
       ['evaluations.evaluation.requested', 'qa_reviewer'],
       ['evaluations.evaluation.completed', 'system'],
     ]);
-    expect(events[1]?.new_values).toMatchObject({ run_id: requested.runId, claims: 4, verified_citations: 4, downgraded_claims: 0, rule_findings: 1, output_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const { rows: stored } = await owner.query<{ output_sha256: string }>('select output_sha256 from evaluations.runs where id = $1', [requested.runId]);
+    expect(events[1]?.new_values).toMatchObject({ run_id: requested.runId, claims: 4, verified_citations: 4, downgraded_claims: 0, rule_findings: 1, output_sha256: stored[0]?.output_sha256 });
     const audit = JSON.stringify(events);
     for (const text of ['cajas', 'cabezal', 'Etiqueta', 'root cause analysis', 'QA decida']) expect(audit).not.toContain(text);
     expect(chats(fake)).toHaveLength(1);
@@ -346,7 +348,7 @@ describe('an evaluation', () => {
     fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
     const key = randomUUID();
     const [a, b] = await Promise.all([evaluations.request(w.request({ key })), evaluations.request(w.request({ key }))]);
-    if (typeof a === 'string' || typeof b === 'string') throw new Error(`${String(a)} ${String(b)}`);
+    if (typeof a === 'string' || typeof b === 'string') throw new Error(`${JSON.stringify(a)} ${JSON.stringify(b)}`);
     expect(a.evaluationId).toBe(b.evaluationId);
     expect([a.created, b.created].sort()).toEqual([false, true]);
     const { rows: jobs } = await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [a.evaluationId]);
@@ -533,7 +535,11 @@ describe('an evaluation', () => {
     const review = await withTenant(db, w.org, w.reviewer, (trx) => evaluationForReview(trx, w.org, requested.evaluationId));
     expect(review?.findings.find((f) => f.origin === 'model')?.statement).toBe('El producto Producto ficticio PF-210 no salió de la planta.');
     const { rows } = await owner.query<{ pseudonymization: Record<string, unknown> }>('select pseudonymization from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId]);
-    expect(rows[0]?.pseudonymization).toEqual({ enabled: true, termCount: 2, termsSha256: expect.stringMatching(/^[0-9a-f]{64}$/), schemeVersion: 'pseudonym-1' });
+    const { termsSha256, ...rest } = rows[0]?.pseudonymization ?? {};
+    expect(rest).toEqual({ enabled: true, termCount: 2, schemeVersion: 'pseudonym-1' });
+    // The same hash the change of the list recorded in the audit trail (AI-D8).
+    const changed = (await streamEvents(w.org)).find((e) => e.action === 'ai.pseudonym_terms.changed');
+    expect(termsSha256).toBe((changed?.new_values as { sha256: string } | null)?.sha256);
     expect(JSON.stringify(rows[0])).not.toContain('Acondicionamiento');
     // The passage keeps the clear text and what was sent.
     const area = (await passagesOf(requested.evaluationId)).find((p) => p.content.startsWith('Acondicionamiento'));

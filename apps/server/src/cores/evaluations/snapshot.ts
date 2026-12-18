@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Locale } from '@mezq/contracts';
 import type { CaseDocumentRole, RuleResult } from '@mezq/contracts/cases';
 import type { PassageKind } from '@mezq/contracts/evaluations';
-import { canonicalJson, sha256Hex, type CanonicalJson } from '../../kernel/hash.ts';
+import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { PROFILES, type Ai, type EmbeddingProfileId, type TermPseudonymizer } from '../ai/index.ts';
 import type { RevisionSnapshot } from '../cases/index.ts';
 import { activeRelease, searchActiveRelease, type ActiveRelease, type CorpusHit } from '../corpus/index.ts';
@@ -64,7 +64,7 @@ export async function embedQueries(ai: Pick<Ai, 'embed'>, organizationId: string
 function passageHash(p: ContextPassage): string {
   const provenance = p.provenance.map((x) => (x.source === 'search' ? { ...x, score: String(x.score) } : x));
   const { tokens, ...rest } = p;
-  return sha256Hex(canonicalJson({ ...rest, tokens, provenance } as unknown as CanonicalJson));
+  return sha256Hex(canonicalJson({ ...rest, tokens, provenance }));
 }
 
 /** The messages as they would be with every text in clear: the run's input_sha256, the same whatever the terms (EVL-D8). */
@@ -75,7 +75,7 @@ function clearInputSha256(language: Locale, caseFacts: unknown, failedRules: rea
     rulesText: failedRules.length > 0 ? ruleLines(failedRules) : '',
     passages: passages.map((p) => ({ ...p, sent: p.content })),
   });
-  return sha256Hex(canonicalJson(messages as unknown as CanonicalJson));
+  return sha256Hex(canonicalJson(messages));
 }
 
 /**
@@ -110,7 +110,7 @@ export async function freeze(
     const vector = { profile: EMBEDDING_PROFILE, values: vectors.library[i] as number[] };
     if (linkedIds.length > 0) documentHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector, sourceIds: linkedIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
     if (sopIds.length > 0) sopHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector, sourceIds: sopIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
-    const found = await input.corpus.searchActiveRelease(trx, { query: query.text, vector: vectors.corpus[i] as number[], limit: CONTEXT_LIMITS.hitsPerQuery, states: ['current'] });
+    const found = await input.corpus.searchActiveRelease(trx, { query: query.text, vector: vectors.corpus[i], limit: CONTEXT_LIMITS.hitsPerQuery, states: ['current'] });
     // Another release activated since prepare: its vectors may be of another profile.
     if (!found || found.release.id !== release.id) return { ok: false, code: 'corpus_unavailable' };
     corpusHits.push({ queryId: query.id, hits: found.hits });
@@ -151,7 +151,7 @@ export async function freeze(
       omittedDocuments: context.omittedDocuments,
       inputSha256,
       passages: passages.map((p) => ({ handle: p.passage.handle, sha256: p.sha256 })),
-    } as unknown as CanonicalJson),
+    }),
   );
 
   await trx
