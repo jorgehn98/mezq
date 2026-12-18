@@ -102,9 +102,11 @@ const SHOTS = process.env.MEZQ_E2E_SCREENSHOTS;
 
 /**
  * With MEZQ_E2E_SCREENSHOTS=<dir>, saves the page in Spanish and English, light and dark, without
- * reloading it (a reload would repeat steps such as an enrollment). Otherwise does nothing.
+ * reloading it (a reload would repeat steps such as an enrollment). Otherwise does nothing. A dialog is
+ * taken with the window's size (`window`): a modal is fixed to the viewport, and a full-page capture
+ * would draw it over a stretched page.
  */
-export async function capture(page: Page, name: string): Promise<void> {
+export async function capture(page: Page, name: string, options: { window?: boolean } = {}): Promise<void> {
   if (!SHOTS) return;
   const before = await page.evaluate((): [string | null, string | null] => [localStorage.getItem('mezq.locale'), localStorage.getItem('mezq.theme')]);
   for (const locale of ['es', 'en']) {
@@ -125,7 +127,7 @@ export async function capture(page: Page, name: string): Promise<void> {
       await expect(page.locator('html')).toHaveAttribute('lang', fromPath === 'es' || fromPath === 'en' ? fromPath : locale);
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?![\s\S]*\bdark\b)/);
       // Transitions (colours after a theme switch, a dialog fading in) are taken to their end state.
-      await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: true, animations: 'disabled' });
+      await page.screenshot({ path: `${SHOTS}/${name}-${locale}-${theme}.png`, fullPage: !options.window, animations: 'disabled' });
     }
   }
   await page.evaluate(([l, t]) => {

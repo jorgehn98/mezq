@@ -12,6 +12,7 @@ import {
   type QuoteCheckView,
   type ReviewSummary,
   type ReviewTabView,
+  type ReviewView,
   type SignRequest,
 } from '@mezq/contracts/reviews';
 import { api, download, query } from '../../api.ts';
@@ -43,6 +44,7 @@ export const signReview = (slug: string, caseId: string, evaluationId: string, k
   api<{ reviewId: string; signatureId: string }>(commandPath(slug, caseId, kind === 'review' ? 'submission' : 'approval', evaluationId), { method: 'POST', body });
 export const returnReview = (slug: string, caseId: string, evaluationId: string, body: { expectedSubmissionId: string; reason: string }) =>
   api<{ reviewId: string }>(commandPath(slug, caseId, 'returns', evaluationId), { method: 'POST', body });
+export const openReview = (slug: string, caseId: string, evaluationId: string) => api<{ reviewId: string; opened: boolean }>(commandPath(slug, caseId, 'open', evaluationId), { method: 'POST', body: {} });
 export const retryReport = (slug: string, caseId: string, reportId: string) => api<CommandResponse>(`${caseBase(slug, caseId)}/reports/${encodeURIComponent(reportId)}/retries`, { method: 'POST', body: {} });
 export const downloadReport = (slug: string, caseId: string, report: ReportView) =>
   download(`${caseBase(slug, caseId)}/reports/${encodeURIComponent(report.id)}/file`, `report-${report.locale}.pdf`);
@@ -110,21 +112,33 @@ export const reportsAwaited = (reports: readonly ReportView[], approvalId: strin
 export const reportsOf = (reports: readonly ReportView[], signatureId: string | undefined) => (signatureId === undefined ? [] : reports.filter((r) => r.signatureId === signatureId));
 
 /**
- * Whether a TOTP code that a signature just refused is one this page spent on a signature within the
- * last two minutes (IDN-D7: a code never counts twice in that window), so the dialog can say to wait
- * for the next one. Only the code's SHA-256 and when it was spent are kept, never the code.
+ * Whether the reads of the tab disagree about the reports (they are read apart, so a reopening or an
+ * approval can fall between them): the shown approval's reports said historical, or a historical
+ * cycle's reports said current. The page then reads again, once per set of answers.
  */
-const spent: { digest: string; at: number }[] = [];
-const REUSE_WINDOW_MS = 2 * 60_000;
-async function digestOf(code: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code)));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+export function reportsDisagree(reports: readonly ReportView[], shownApprovalId: string | undefined, historicApprovalIds: ReadonlySet<string>): boolean {
+  return reports.some((r) => (r.signatureId === shownApprovalId && r.historical) || (historicApprovalIds.has(r.signatureId) && !r.historical));
 }
-export async function rememberSpentCode(code: string, now = Date.now()): Promise<void> {
-  const digest = await digestOf(code);
-  spent.splice(0, spent.length, ...spent.filter((s) => now - s.at < REUSE_WINDOW_MS), { digest, at: now });
-}
-export async function wasSpent(code: string, now = Date.now()): Promise<boolean> {
-  const digest = await digestOf(code);
-  return spent.some((s) => s.digest === digest && now - s.at < REUSE_WINDOW_MS);
+
+/** Why someone may not approve a QA review (REV-D5), as far as the page can tell; undefined when it cannot. */
+export type SegregationReason = 'creator' | 'author' | 'decided' | 'wrote' | 'signed' | 'requested';
+
+/**
+ * The first condition of REV-D5 that `userId` meets on this review, from what the page holds: the
+ * case's creator and its head revision's author, whoever decided, wrote or retracted something in the
+ * review, whoever sent it signed, and whoever asked for the evaluation it reviews. An author of an
+ * earlier revision is not known here: the server's `same_person` stands, said in general terms.
+ */
+export function segregationReason(
+  userId: string,
+  facts: { creator: string; headAuthor: string; review: Pick<ReviewView, 'decisionHistory' | 'manualFindings' | 'submissions'> | null; requester: string | null },
+): SegregationReason | undefined {
+  const r = facts.review;
+  if (facts.creator === userId) return 'creator';
+  if (facts.headAuthor === userId) return 'author';
+  if (r?.decisionHistory.some((d) => d.decidedBy.userId === userId)) return 'decided';
+  if (r?.manualFindings.some((f) => f.createdBy.userId === userId || f.retracted?.by.userId === userId)) return 'wrote';
+  if (r?.submissions.some((s) => s.submittedBy.userId === userId)) return 'signed';
+  if (facts.requester === userId) return 'requested';
+  return undefined;
 }

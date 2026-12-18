@@ -1,4 +1,5 @@
 import type { SignatureView, SubmissionView } from '@mezq/contracts/reviews';
+import { useId } from 'react';
 import { signatureMeaning } from '@mezq/contracts/signatures';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { utcInstant } from './review-data.ts';
@@ -71,6 +72,37 @@ export function SignaturesBlock({ submission, headingId }: { submission: Submiss
         <SignatureManifest signature={submission.reviewSignature} />
         {submission.approvalSignature ? <SignatureManifest signature={submission.approvalSignature} /> : <p className="px-5 py-4 text-sm text-muted-foreground">{t.pendingApproval}</p>}
       </div>
+    </section>
+  );
+}
+/**
+ * The submissions given back to the reviewer, each with its return and the reviewer's signature as it
+ * was manifested (§11.50): a returned submission's signature stays visible (REV-D3).
+ */
+export function ReturnedSubmissions({ submissions }: { submissions: SubmissionView[] }) {
+  const m = useMessages();
+  const t = m.app.review;
+  const id = useId();
+  const returned = submissions.filter((s) => s.returned);
+  if (returned.length === 0) return null;
+  return (
+    <section aria-labelledby={id} className="grid gap-2">
+      <h3 id={id} className="text-sm font-semibold">
+        {t.returnedSubmissions}
+      </h3>
+      <ol className="divide-y rounded-lg border bg-card text-sm">
+        {returned.map((s) => (
+          <li key={s.id} className="grid gap-1">
+            <p className="px-5 pt-4">{fill(t.submissionLine, { number: s.number, name: s.submittedBy.displayName ?? m.app.evaluation.none, date: utcInstant(s.submittedAt) })}</p>
+            {s.returned && (
+              <p className="px-5 break-words text-muted-foreground">
+                {fill(t.returnedLine, { name: s.returned.returnedBy.displayName ?? m.app.evaluation.none, date: utcInstant(s.returned.returnedAt), reason: s.returned.reason })}
+              </p>
+            )}
+            <SignatureManifest signature={s.reviewSignature} />
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }

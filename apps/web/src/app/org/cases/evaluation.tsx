@@ -49,8 +49,15 @@ export default function CaseEvaluation() {
   const estimate = useQuery({ queryKey: [...key, 'estimate'], queryFn: () => readEstimate(org.slug, detail.id), enabled: canEvaluate, staleTime: 0 });
   // The review tab's read, to warn before a new evaluation supersedes a QA review with decisions.
   const review = useQuery({ queryKey: [...accountKey, 'org', org.slug, 'cases', 'review', detail.id, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id), enabled: canEvaluate });
+  // Not known until the review has been read; if it cannot be read, the dialog warns as if it had decisions.
   const reviewed = review.data?.review;
-  const hasDecisions = reviewed !== undefined && reviewed !== null && reviewed.evaluationId === review.data?.evaluationId && reviewed.state === 'open' && reviewed.decisions.length > 0;
+  const decisions = review.data
+    ? reviewed && reviewed.evaluationId === review.data.evaluationId && reviewed.state === 'open' && reviewed.decisions.length > 0
+      ? 'yes'
+      : 'no'
+    : review.error
+      ? 'unknown'
+      : 'loading';
   const [chosen, setChosen] = useState<string>();
   const items = list.data?.items ?? [];
   const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : items[0]?.id;
@@ -138,7 +145,7 @@ export default function CaseEvaluation() {
           </h2>
           <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
         </div>
-        {canEvaluate && <LaunchEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseDetail={detail} evaluatedBefore={evaluatedBefore} hasDecisions={hasDecisions} onLaunched={(id) => asked(id, t.announce.launched)} />}
+        {canEvaluate && <LaunchEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseDetail={detail} evaluatedBefore={evaluatedBefore} decisions={decisions} onLaunched={(id) => asked(id, t.announce.launched)} />}
       </div>
       {noticeId && (
         <div id={NOTICE_ID} className="grid gap-2">

@@ -8,17 +8,21 @@ import { addVersion } from '../apps/server/src/cores/documents/testing.ts';
 import { openPool, urls } from '../apps/server/src/kernel/testing/db.ts';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
-import { capture, code, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
+import { capture, code, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD, signIn } from './support.ts';
 
-// Stage E5 end to end (T30): the «Revisión» tab of an evaluated case. The reviewer decides every
-// finding and proposal (accept, reject with a comment, correct, a downgraded claim and a proposal),
+// Stage E5 end to end (T30): the «Revisión» tab of an evaluated case. A decision on the first
+// evaluation makes «Evaluate with AI» warn (conservatively when the review cannot be read), and a new
+// evaluation supersedes that QA review, which stays visible. The reviewer decides every finding and
+// proposal (accept, reject with a comment, correct, a downgraded claim and a proposal), a second
+// session deciding a card meanwhile makes the first one's draft a conflict instead of overwriting it,
 // writes a manual finding with a verified quote (an invented one is refused), and signs the
 // submission with password and TOTP; the approver, whose account speaks English, returns it with a
 // reason; the reviewer changes a decision and signs again; the approver signs the approval. The ES
 // and EN reports render on the server's worker and download as PDFs whose text (pdf.js) holds the
 // reference, both signatures and a statement. A wrong password keeps the dialog open with a generic
 // refusal. Reopening with a reason makes revision 2 and leaves the approval and its reports as
-// history, still downloadable. The evaluation is seeded (cores/evaluations/testing.ts, EVL-D9): this
+// history, still downloadable; a returned submission keeps its signature visible. Losing the role while
+// reading drops everything of the review from the page. The evaluation is seeded (cores/evaluations/testing.ts, EVL-D9): this
 // server has no OpenRouter key. Every page is checked for console errors (CSP included).
 
 const ORIGIN = 'http://localhost:3000';
@@ -48,6 +52,8 @@ const SEEDED = {
 const CORRECTED = 'La CAPA no documenta la evaluación del impacto en los lotes anteriores.';
 const MANUAL = 'Falta la verificación de las cajas retenidas en el registro de lote.';
 const SHOTS = process.env.MEZQ_E2E_SCREENSHOTS;
+/** Each language named in itself, as the «Report» panel names it (LOCALE_NAMES). */
+const NAMES = { es: 'Español', en: 'English' } as const;
 const fill = (text: string, values: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
 /** seedEvaluation and the PDF's text, loaded when the test runs: their imports stay out of this program's type check (see e4.spec.ts). */
 type Seed = (appUrl: string, input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' }) => Promise<{ evaluationId: string }>;
@@ -67,6 +73,16 @@ async function acceptInvitation(page: Page, email: string, name: string) {
   await page.getByRole('button', { name: t.auth.invite.create }).click();
   await enrollTotp(page, email);
   await expect(page).toHaveURL(new RegExp(`/app/o/${slug}$`));
+}
+
+/** The only step outside the app for a lost role: another administrator would change it; here the membership's roles are set on the local stack. */
+async function setRoles(userId: string, roles: string[]) {
+  const pool = openPool(urls.admin, 1);
+  try {
+    await pool.query('update organizations.memberships set roles = $3 where organization_id = $1 and user_id = $2', [await organizationId(), userId, roles]);
+  } finally {
+    await pool.end();
+  }
 }
 
 async function organizationId(): Promise<string> {
@@ -115,6 +131,8 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
   const auditor = await newPage(browser);
   let orgId = '';
   let caseId = '';
+  let revisionId = '';
+  let reviewerId = '';
   let tab = '';
 
   await test.step('the operator creates the organization; its administrator invites review, approval and audit', async () => {
@@ -164,8 +182,9 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const created = await post(page, `/api/orgs/${slug}/cases`, { content, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approverId });
     const ids = (await created.json()) as { caseId: string; revisionId: string };
     caseId = ids.caseId;
+    revisionId = ids.revisionId;
     expect(((await (await post(page, `/api/orgs/${slug}/cases/${caseId}/submit`, { expectedHeadRevisionId: ids.revisionId })).json()) as { outcome: string }).outcome).toBe('submitted');
-    const reviewerId = ((await (await page.request.get('/api/auth/session')).json()) as { user: { id: string } }).user.id;
+    reviewerId = ((await (await page.request.get('/api/auth/session')).json()) as { user: { id: string } }).user.id;
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId: ids.revisionId, userId: reviewerId, state: 'completed' });
     tab = `/app/o/${slug}/cases/${caseId}/review`;
     await page.goto(`/app/o/${slug}/cases/${caseId}`);
@@ -179,7 +198,41 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     // Proposals on top; the most severe pending finding first; the downgraded claim folded, its sentence on request.
     await expect(page.getByRole('heading', { name: r.proposals })).toBeVisible();
     await expect(page.getByText(SEEDED.downgraded)).toHaveCount(0);
+    await expect(page.getByRole('note').filter({ hasText: t.app.evaluation.aiBand })).toBeVisible();
     await capture(page, 'review-deciding');
+  });
+
+  await test.step('with a decision, «Evaluate with AI» warns, conservatively when the review cannot be read; a new evaluation supersedes the QA review, which stays visible', async () => {
+    const { page } = reviewer;
+    const v = t.app.evaluation;
+    await decideOn(card(page, v.valueLabels.classification), r.options.accepted, r.decisions.accepted);
+    const estimate = `**/api/orgs/${slug}/cases/*/evaluations/estimate`;
+    await page.route(estimate, async (route) => {
+      const real = await route.fetch();
+      await route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
+    });
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
+    await page.getByRole('button', { name: v.launch }).click();
+    let dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(v.decisionsWarning)).toBeVisible();
+    await capture(page, 'review-reevaluate-warning', { window: true });
+    await dialog.getByRole('button', { name: t.app.cancel }).click();
+    const reviewRead = `**/api/orgs/${slug}/cases/${caseId}/review`;
+    await page.route(reviewRead, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
+    await page.reload();
+    await page.getByRole('button', { name: v.launch }).click();
+    dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(v.decisionsUnknown)).toBeVisible();
+    await dialog.getByRole('button', { name: t.app.cancel }).click();
+    await page.unroute(reviewRead);
+    await page.unroute(estimate);
+    // A new evaluation (seeded) supersedes the QA review and its decision.
+    await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'completed' });
+    await page.goto(tab);
+    await expect(page.getByText(r.supersededNotice)).toBeVisible();
+    await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
+    await expect(page.getByRole('region', { name: r.history }).getByText(r.supersededCycleNote)).toBeVisible();
+    await capture(page, 'review-superseded');
   });
 
   await test.step('deciding: accept, reject with a comment, correct, a downgraded claim and the proposals', async () => {
@@ -194,19 +247,41 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await rule.getByRole('button', { name: r.save }).click();
     await expect(rule.getByText(fill(r.decision, { decision: r.decisions.rejected }))).toBeVisible();
     await expect(rule).toBeFocused();
-    await expect(announced(page, r.saved)).toHaveCount(1);
+    await expect(announced(page, fill(r.saved, { decided: 1, total: 7 }))).toHaveCount(1);
 
     await decideOn(card(page, SEEDED.capa), r.options.corrected, r.decisions.corrected, { statement: CORRECTED, comment: 'Precisa qué lotes faltan' });
     const corrected = page.locator('li', { hasText: CORRECTED });
     await expect(corrected.getByText(r.aiCorrected)).toBeVisible();
     await expect(corrected.getByText(SEEDED.capa)).toBeVisible();
-    await decideOn(card(page, SEEDED.missing), r.options.accepted, r.decisions.accepted);
+    await expect(corrected.getByText(fill(r.correctedTo, { value: CORRECTED }))).toBeVisible();
+
+    // A draft started here; another session of the reviewer decides the same card meanwhile.
+    const missing = card(page, SEEDED.missing);
+    await missing.getByLabel(r.options.rejected, { exact: true }).check();
+    await missing.getByLabel(r.comment, { exact: true }).fill('Borrador que no se guarda');
+    const other = await newPage(browser);
+    await signIn(other.page, people.reviewer.email);
+    await expect(other.page).toHaveURL(new RegExp(`/app/o/${slug}$`));
+    await other.page.goto(tab);
+    await expect(other.page.getByRole('heading', { name: r.title })).toBeVisible();
+    await decideOn(card(other.page, SEEDED.missing), r.options.accepted, r.decisions.accepted);
+    await other.page.close();
+    expect(other.errors).toEqual([]);
+    // Read again (another card saved here): the draft is not sent over the new decision, and says why.
     await decideOn(card(page, SEEDED.supported), r.options.accepted, r.decisions.accepted);
+    await expect(missing.getByText(r.conflict)).toBeVisible();
+    await expect(missing.getByRole('button', { name: r.save })).toBeDisabled();
+    await capture(page, 'review-conflict');
+    await missing.getByRole('button', { name: r.discardDraft }).click();
+    await expect(missing.getByText(fill(r.decision, { decision: r.decisions.accepted }))).toBeVisible();
     await decideOn(card(page, v.valueLabels.classification), r.options.accepted, r.decisions.accepted);
     await decideOn(card(page, v.valueLabels.capa), r.options.corrected, r.decisions.corrected, { value: 'inadequate', comment: 'Sin evaluación de impacto la CAPA no es adecuada' });
-    // The downgraded claim: unfolded, its sentence on request, and only «Noted» or «Discard».
-    await page.getByRole('button', { name: fill(r.downgraded, { count: 1 }) }).click();
+    // «Next pending» takes the focus to the one left, the folded downgraded claim, unfolding it.
+    await page.getByRole('button', { name: r.nextPending }).first().click();
     const weak = page.locator('li', { hasText: r.downgradedClaim });
+    await expect(weak).toBeFocused();
+    await expect(page.getByRole('button', { name: fill(r.downgraded, { count: 1 }) })).toHaveAttribute('aria-expanded', 'true');
+    // Only «Noted» or «Discard», and its sentence on request.
     await expect(weak.getByLabel(r.options.corrected, { exact: true })).toHaveCount(0);
     await weak.getByRole('button', { name: r.showStatement }).click();
     await expect(weak.getByText(SEEDED.downgraded)).toBeVisible();
@@ -225,11 +300,14 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await dialog.getByLabel(m.quote, { exact: true }).fill('Las cajas se destruyeron antes de la inspección final');
     await expect(dialog.getByText(m.reasons.not_found)).toBeVisible();
     await dialog.getByRole('button', { name: m.submit }).click();
-    await expect(dialog.getByRole('alert').filter({ hasText: m.reasons.not_found })).toBeVisible();
-    await capture(page, 'review-manual-refused');
+    // The server refuses it too; it is said once, by the check already on screen.
+    await expect(dialog.getByRole('button', { name: m.submit })).toBeEnabled();
+    await expect(dialog.getByText(m.reasons.not_found)).toHaveCount(1);
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await capture(page, 'review-manual-refused', { window: true });
     await dialog.getByLabel(m.quote, { exact: true }).fill(SEEDED.documentQuote);
     await expect(dialog.getByText(m.verified)).toBeVisible();
-    await capture(page, 'review-manual-dialog');
+    await capture(page, 'review-manual-dialog', { window: true });
     await dialog.getByRole('button', { name: m.submit }).click();
     await expect(dialog).toHaveCount(0);
     const manual = page.locator('li', { hasText: MANUAL });
@@ -246,7 +324,9 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(dialog.getByText(signatureMeaningText('qa_review_reviewed', 1, 'es', { ref: 'DEV-0001', n: 1 }))).toBeVisible();
     await expect(dialog.getByText(signatureDeclaration(1, 'es'))).toBeVisible();
     await expect(dialog.getByText('Revisado por', { exact: true })).toBeVisible();
-    await capture(page, 'review-sign-submit');
+    // What is signed is the dialog's accessible description.
+    await expect(dialog).toHaveAccessibleDescription(/hago mías las decisiones registradas.*equivalente jurídicamente vinculante/);
+    await capture(page, 'review-sign-submit', { window: true });
     await dialog.getByLabel(r.sign.password, { exact: true }).fill('una contraseña equivocada');
     await dialog.getByLabel(r.sign.code, { exact: true }).fill('000000');
     await dialog.getByRole('button', { name: r.sign.submitReview }).click();
@@ -254,7 +334,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     // The secrets are cleared after the answer; the dialog stays open.
     await expect(dialog.getByLabel(r.sign.password, { exact: true })).toHaveValue('');
     await expect(dialog.getByLabel(r.sign.code, { exact: true })).toHaveValue('');
-    await capture(page, 'review-sign-refused');
+    await capture(page, 'review-sign-refused', { window: true });
     await dialog.getByLabel(r.sign.password, { exact: true }).fill(PASSWORD);
     await dialog.getByLabel(r.sign.code, { exact: true }).fill(await code(people.reviewer.email));
     await dialog.getByRole('button', { name: r.sign.submitReview }).click();
@@ -283,7 +363,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.getByRole('button', { name: w.returnAction }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel(en.app.reason, { exact: true }).fill('Justify the CAPA correction against the batch list');
-    await capture(page, 'review-return-dialog');
+    await capture(page, 'review-return-dialog', { window: true });
     await dialog.getByRole('button', { name: w.returnAction }).click();
     await expect(dialog).toHaveCount(0);
     await expect(announced(page, w.returnedDone)).toHaveCount(1);
@@ -305,6 +385,11 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await dialog.getByRole('button', { name: r.sign.submitReview }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText(r.states.submitted, { exact: true }).first()).toBeVisible();
+    // The returned submission keeps its signature, with its meaning, in sight.
+    const returnedOnes = page.getByRole('region', { name: r.returnedSubmissions });
+    await expect(returnedOnes.getByRole('region', { name: `Revisado por ${people.reviewer.name}` })).toBeVisible();
+    await expect(returnedOnes.getByText(signatureMeaningText('qa_review_reviewed', 1, 'es', { ref: 'DEV-0001', n: 1 }))).toBeVisible();
+    await capture(page, 'review-resubmitted');
   });
 
   await test.step('the approval dialog by keyboard traps and returns the focus; signed in English: approved, both signatures', async () => {
@@ -334,7 +419,8 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(dialog).toHaveCount(0);
     await expect(approve).toBeFocused();
     await approve.click();
-    await capture(page, 'review-sign-approval');
+    await expect(dialog).toHaveAccessibleDescription(/I approve the AI-assisted QA review of record DEV-0001/);
+    await capture(page, 'review-sign-approval', { window: true });
     await dialog.getByLabel(w.sign.password, { exact: true }).fill(PASSWORD);
     await dialog.getByLabel(w.sign.code, { exact: true }).fill(await code(people.approver.email));
     await dialog.getByRole('button', { name: w.sign.submitApproval }).click();
@@ -371,7 +457,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.reload();
     await expect(panel.getByText(w.reports.errors.render_failed)).toBeVisible();
     await capture(page, 'review-report-failed');
-    await panel.getByRole('button', { name: fill(w.reports.retryLabel, { language: w.reports.locales.es }) }).click();
+    await panel.getByRole('button', { name: fill(w.reports.retryLabel, { language: NAMES.es }) }).click();
     await expect(announced(page, w.reports.retried)).toHaveCount(1);
     await expect(panel.getByText(w.reports.states.pending)).toBeVisible();
     await page.unrouteAll({ behavior: 'wait' });
@@ -381,7 +467,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const { page } = approver;
     await page.goto(tab);
     const panel = page.getByRole('region', { name: w.reports.title, exact: true });
-    const spanish = await downloadFrom(page, panel.getByRole('button', { name: fill(w.reports.downloadLabel, { language: w.reports.locales.es }) }), 'DEV-0001-r1-revision-qa-es.pdf');
+    const spanish = await downloadFrom(page, panel.getByRole('button', { name: fill(w.reports.downloadLabel, { language: NAMES.es }) }), 'DEV-0001-r1-revision-qa-es.pdf');
     const text = (await pdfText(spanish)).pages.join('\n').replace(/\s+/g, ' ');
     expect(spanish.subarray(0, 5)).toEqual(new TextEncoder().encode('%PDF-'));
     expect(text).toContain('DEV-0001');
@@ -392,7 +478,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const { page: reader } = auditor;
     await reader.goto(tab);
     const readerPanel = reader.getByRole('region', { name: r.reports.title, exact: true });
-    const english = await downloadFrom(reader, readerPanel.getByRole('button', { name: fill(r.reports.downloadLabel, { language: r.reports.locales.en }) }), 'DEV-0001-r1-qa-review-en.pdf');
+    const english = await downloadFrom(reader, readerPanel.getByRole('button', { name: fill(r.reports.downloadLabel, { language: NAMES.en }) }), 'DEV-0001-r1-qa-review-en.pdf');
     expect((await pdfText(english)).pages.join(' ')).toContain('DEV-0001');
     await expect(reader.getByRole('button', { name: r.reports.retry })).toHaveCount(0);
     await expect(reader.getByRole('button', { name: r.approve })).toHaveCount(0);
@@ -406,18 +492,31 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText(t.app.cases.actions.reopenApprovedText)).toBeVisible();
     await dialog.getByLabel(t.app.reason, { exact: true }).fill('La CAPA cambia tras la auditoría del proveedor');
-    await capture(page, 'review-reopen-dialog');
+    await capture(page, 'review-reopen-dialog', { window: true });
     await dialog.getByRole('button', { name: t.app.cases.actions.reopenApproved }).click();
     await expect(page.getByText(t.app.cases.actions.reopenedApproved)).toBeVisible();
     await expect(page.getByText(fill(t.app.cases.headerLine, { reference: 'DEV-0001', number: 2, state: t.app.cases.states.draft }))).toBeVisible();
     await page.getByRole('link', { name: t.app.cases.tabs.review, exact: true }).click();
+    await expect(page.getByRole('heading', { name: r.emptyTitle })).toBeVisible();
     const history = page.getByRole('region', { name: r.history });
     await expect(history.getByText(fill(r.historic, { number: 2 })).first()).toBeVisible();
-    await expect(history.getByRole('region', { name: `Revisado por ${people.reviewer.name}` })).toBeVisible();
+    // The approved submission's two signatures and the returned one's.
+    await expect(history.getByRole('region', { name: `Revisado por ${people.reviewer.name}` })).toHaveCount(2);
     await expect(history.getByRole('region', { name: `Aprobado por ${people.approver.name}` })).toBeVisible();
-    const historic = await downloadFrom(page, history.getByRole('button', { name: fill(r.reports.downloadLabel, { language: r.reports.locales.es }) }), 'DEV-0001-r1-revision-qa-es-historic.pdf');
+    const historic = await downloadFrom(page, history.getByRole('button', { name: fill(r.reports.downloadLabel, { language: NAMES.es }) }), 'DEV-0001-r1-revision-qa-es-historic.pdf');
     expect(historic.length).toBeGreaterThan(1000);
     await capture(page, 'review-history');
+  });
+
+  await test.step('a reviewer who loses the role while reading: the next order is refused and nothing of the review stays on screen', async () => {
+    const { page } = reviewer;
+    const history = page.getByRole('region', { name: r.history });
+    await expect(history.getByRole('region', { name: `Aprobado por ${people.approver.name}` })).toBeVisible();
+    await setRoles(reviewerId, ['org_admin']);
+    await history.getByRole('button', { name: fill(r.reports.downloadLabel, { language: NAMES.es }) }).click();
+    await expect(page.getByRole('heading', { name: t.app.pageError.forbiddenTitle })).toBeVisible();
+    await expect(page.getByText(people.approver.name)).toHaveCount(0);
+    await expect(page.getByText(r.history)).toHaveCount(0);
   });
 
   await test.step('administration reaches nothing of the review or its reports', async () => {

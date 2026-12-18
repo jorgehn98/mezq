@@ -7,12 +7,11 @@ import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import { Input, NativeSelect, Textarea } from '~/components/ui/input';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { isApiError } from '../../api.ts';
-import { formatDateTime } from '../../format.ts';
 import { anchorOf, Citation, KIND_VARIANT } from './evaluation-result.tsx';
-import { addManualFinding, checkQuote, readPassages } from './review-data.ts';
+import { addManualFinding, checkQuote, readPassages, utcInstant } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 /** A manual finding as the review lists it: «Manual», its kind and severity, the person's sentence, its verified quotes, and its retraction if it was retracted. */
@@ -20,7 +19,6 @@ export function ManualFindingItem({ finding: f, language, onRetract }: { finding
   const m = useMessages();
   const t = m.app.review;
   const e = m.app.evaluation;
-  const locale = useLocale();
   return (
     <li className="grid gap-2 rounded-lg border bg-card px-5 py-4 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -40,8 +38,8 @@ export function ManualFindingItem({ finding: f, language, onRetract }: { finding
       {f.citations.map((c) => (
         <Citation key={c.ordinal} citation={c} passage={c.passage} language={language} />
       ))}
-      <p className="text-xs text-muted-foreground">{fill(t.writtenBy, { name: f.createdBy.displayName ?? e.none, date: formatDateTime(locale, f.createdAt) })}</p>
-      {f.retracted && <p className="text-xs font-medium">{fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: formatDateTime(locale, f.retracted.at) })}</p>}
+      <p className="text-xs text-muted-foreground">{fill(t.writtenBy, { name: f.createdBy.displayName ?? e.none, date: utcInstant(f.createdAt) })}</p>
+      {f.retracted && <p className="text-xs font-medium">{fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: utcInstant(f.retracted.at) })}</p>}
     </li>
   );
 }
@@ -61,6 +59,8 @@ interface ManualContext {
   caseId: string;
   evaluationId: string;
   language: string;
+  /** An order sent outside the query cache, with its refusals handled as a read's (access.ts). */
+  guard: <T>(request: Promise<T>) => Promise<T>;
 }
 
 /**
@@ -122,7 +122,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
     setFailure(undefined);
     setPending(true);
     try {
-      await addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data);
+      await ctx.guard(addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data));
       onAdded();
       onClose();
     } catch (refusal) {
@@ -135,7 +135,9 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   const items = passages.data?.pages.flatMap((p) => p.items) ?? [];
   // A refused citation in its own words (its reason), in the language shown now.
   const reason = isApiError(failure, 422) && failure.code === 'invalid_citation' ? (failure.body?.reason as string | undefined) : undefined;
-  const failureText = failure === undefined ? undefined : reason && reason in t.reasons ? t.reasons[reason as keyof typeof t.reasons] : reviewErrorText(m, failure);
+  // A refusal the live check already says (the same reason) is not said twice.
+  const saidAlready = reason !== undefined && verdict?.verified === false && verdict.reason === reason;
+  const failureText = failure === undefined || saidAlready ? undefined : reason && reason in t.reasons ? t.reasons[reason as keyof typeof t.reasons] : reviewErrorText(m, failure);
   return (
     <form noValidate onSubmit={(ev) => void submit(ev)} className="grid gap-4">
       <DialogTitle>{t.title}</DialogTitle>

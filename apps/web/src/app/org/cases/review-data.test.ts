@@ -1,7 +1,8 @@
 import type { FindingView, SectionView } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
 import type { ReportView } from '@mezq/contracts/exports';
-import { orderFindings, rememberSpentCode, reportsAwaited, reviewTargets, utcInstant, wasSpent } from './review-data.ts';
+import type { ReviewView } from '@mezq/contracts/reviews';
+import { orderFindings, reportsAwaited, reportsDisagree, reviewTargets, segregationReason, utcInstant } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -47,15 +48,6 @@ describe('the manifestation of a signature', () => {
   });
 });
 
-describe('a spent TOTP code', () => {
-  it('is known for two minutes after a signature spent it, by its hash, and then forgotten', async () => {
-    const at = 1_000_000;
-    await rememberSpentCode('123456', at);
-    expect(await wasSpent('123456', at + 119_000)).toBe(true);
-    expect(await wasSpent('654321', at + 1_000)).toBe(false);
-    expect(await wasSpent('123456', at + 120_000)).toBe(false);
-  });
-});
 describe('the report panel', () => {
   const report = (signatureId: string, locale: 'es' | 'en', state: ReportView['state']) => ({ signatureId, locale, state }) as ReportView;
   it('waits while a report is pending, and until the approval shown has both of its reports', () => {
@@ -64,5 +56,38 @@ describe('the report panel', () => {
     expect(reportsAwaited([report('approval', 'es', 'ready'), report('approval', 'en', 'failed')], 'approval')).toBe(false);
     expect(reportsAwaited([report('old', 'es', 'ready'), report('old', 'en', 'pending')], undefined)).toBe(true);
     expect(reportsAwaited([report('old', 'es', 'ready'), report('old', 'en', 'ready')], undefined)).toBe(false);
+  });
+});
+
+describe('the reads of the tab', () => {
+  const report = (signatureId: string, historical: boolean) => ({ signatureId, historical }) as ReportView;
+  it('disagree when the shown approval’s reports say historical, or a historical cycle’s say current', () => {
+    expect(reportsDisagree([report('now', false), report('old', true)], 'now', new Set(['old']))).toBe(false);
+    expect(reportsDisagree([report('now', true)], 'now', new Set())).toBe(true);
+    expect(reportsDisagree([report('old', false)], undefined, new Set(['old']))).toBe(true);
+    expect(reportsDisagree([report('other', false)], undefined, new Set())).toBe(false);
+  });
+});
+
+describe('segregation (REV-D5)', () => {
+  const member = (userId: string) => ({ userId, displayName: null });
+  const review = {
+    decisionHistory: [{ decidedBy: member('decider') }],
+    manualFindings: [{ createdBy: member('writer'), retracted: { by: member('retracter'), at: '' } }],
+    submissions: [{ submittedBy: member('signer') }],
+  } as unknown as Pick<ReviewView, 'decisionHistory' | 'manualFindings' | 'submissions'>;
+  const facts = { creator: 'creator', headAuthor: 'author', review, requester: 'requester' };
+  it('names the first condition the person meets, in the order of the rule', () => {
+    expect(['creator', 'author', 'decider', 'writer', 'retracter', 'signer', 'requester', 'nobody'].map((u) => segregationReason(u, facts))).toEqual([
+      'creator',
+      'author',
+      'decided',
+      'wrote',
+      'wrote',
+      'signed',
+      'requested',
+      undefined,
+    ]);
+    expect(segregationReason('creator', { ...facts, creator: 'x', headAuthor: 'x' })).toBeUndefined();
   });
 });

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
-import { fill, plural, useLocale, useMessages, type Messages } from '~/i18n';
+import { fill, LOCALE_NAMES, plural, useLocale, useMessages, type Messages } from '~/i18n';
 import { isApiError } from '../../api.ts';
 import { errorText } from '../../errors.ts';
 import { formatBytes } from '../../format.ts';
@@ -14,40 +14,39 @@ const STATE_VARIANT = { pending: 'info', ready: 'success', failed: 'danger' } as
 
 const reportErrorText = (m: Messages, code: string | null | undefined) => (code && (m.app.review.reports.errors as Record<string, string>)[code]) || m.app.review.reports.errors.unexpected;
 
-/**
- * The «Informe» panel of one approval (stage E5, «Interfaz»; EXP-D5, EXP-D6): its Spanish and English
- * reports with their state (generating, ready, error and «Retry»), the download, and the SHA-256 of
- * the file and of the content. It is the AI-assisted QA review's report: never «a signed PDF», and it
- * claims no PDF/A. A historical one (its revision was reopened) says so in its title, not by colour.
- * `canRetry` follows the core's rule (the case's editors and its assigned approver); the server
- * checks it again. `say` writes the page's one live region.
- */
-export function ReportPanel({
-  slug,
-  caseId,
-  reports,
-  historicNumber,
-  canRetry,
-  onChanged,
-  say,
-}: {
+interface PanelProps {
   slug: string;
   caseId: string;
   reports: ReportView[];
-  historicNumber?: number;
+  /** The revision the approval was of, for a historical panel's title. */
+  revisionNumber: number;
+  /** What the review's read says, until the reports themselves say whether they are historical. */
+  historic: boolean;
   canRetry: boolean;
+  guard: <T>(request: Promise<T>) => Promise<T>;
   onChanged: () => void;
   say: (text: string) => void;
-}) {
+}
+
+/**
+ * The «Informe» panel of one approval (stage E5, «Interfaz»; EXP-D5, EXP-D6): its Spanish and English
+ * reports, each named in its own language, with their state (generating, ready, error and «Retry»),
+ * the download, and the SHA-256 of the file and of the content. It is the AI-assisted QA review's
+ * report: never «a signed PDF», and it claims no PDF/A. A historical one (its revision was reopened,
+ * as the reports themselves say) says so in its title, not by colour. `canRetry` follows the core's
+ * rule (the case's editors and its assigned approver); the server checks it again.
+ */
+export function ReportPanel({ slug, caseId, reports, revisionNumber, historic, canRetry, guard, onChanged, say }: PanelProps) {
   const m = useMessages();
   const t = m.app.review.reports;
-  const id = `report-panel-${reports[0]?.signatureId ?? 'none'}`;
+  const id = `report-panel-${reports[0]?.signatureId ?? revisionNumber}`;
+  const historical = reports.length > 0 ? reports.some((r) => r.historical) : historic;
   return (
     <section aria-labelledby={id} className="grid gap-3">
       <div>
         <h3 id={id} className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-          {historicNumber === undefined ? t.title : fill(t.historicTitle, { number: historicNumber })}
-          {historicNumber !== undefined && <Badge variant="outline">{fill(m.app.review.historic, { number: historicNumber + 1 })}</Badge>}
+          {historical ? fill(t.historicTitle, { number: revisionNumber }) : t.title}
+          {historical && <Badge variant="outline">{fill(m.app.review.historic, { number: revisionNumber + 1 })}</Badge>}
         </h3>
         <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.description}</p>
       </div>
@@ -60,7 +59,7 @@ export function ReportPanel({
       ) : (
         <ul className="divide-y rounded-lg border bg-card">
           {reports.map((r) => (
-            <ReportRow key={r.id} slug={slug} caseId={caseId} report={r} canRetry={canRetry} onChanged={onChanged} say={say} />
+            <ReportRow key={r.id} slug={slug} caseId={caseId} report={r} canRetry={canRetry} guard={guard} onChanged={onChanged} say={say} />
           ))}
         </ul>
       )}
@@ -68,18 +67,18 @@ export function ReportPanel({
   );
 }
 
-function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug: string; caseId: string; report: ReportView; canRetry: boolean; onChanged: () => void; say: (text: string) => void }) {
+function ReportRow({ slug, caseId, report: r, canRetry, guard, onChanged, say }: Omit<PanelProps, 'reports' | 'revisionNumber' | 'historic'> & { report: ReportView }) {
   const m = useMessages();
   const t = m.app.review.reports;
   const locale = useLocale();
-  const language = t.locales[r.locale];
+  const language = LOCALE_NAMES[r.locale];
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const act = async (run: () => Promise<unknown>, done?: string) => {
     setError(undefined);
     setBusy(true);
     try {
-      await run();
+      await guard(run());
       if (done) say(done);
       onChanged();
     } catch (refusal) {
@@ -114,6 +113,7 @@ function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug
         </span>
       </div>
       {r.state === 'failed' && <p className="text-danger">{reportErrorText(m, r.errorCode)}</p>}
+      {r.state === 'failed' && !canRetry && <p className="text-muted-foreground">{t.askRetry}</p>}
       {(r.fileSha256 || r.contentSha256) && (
         <dl className="grid gap-1 text-xs">
           {r.fileSha256 && (

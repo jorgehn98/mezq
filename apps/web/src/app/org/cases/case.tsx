@@ -70,7 +70,19 @@ export default function CasePage() {
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
-  const context: CaseContext = { org, detail: c, refresh, clearNotice };
+  const context: CaseContext = {
+    org,
+    detail: c,
+    refresh,
+    clearNotice,
+    reassign: c.permissions.reassign
+      ? () => {
+          setNotice(undefined);
+          setDiscard({ checked: false, invalid: false });
+          setAction('reassign');
+        }
+      : undefined,
+  };
   // About the head the command acted on and the state it left, not whatever is read next.
   const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
     setNotice({ kind, headId: kind === 'reopenedApproved' ? null : c.head.id, state });

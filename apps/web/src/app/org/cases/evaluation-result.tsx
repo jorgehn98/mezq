@@ -111,11 +111,7 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
   const passages = new Map(detail.passages.map((p) => [p.handle, p]));
   return (
     <div className="grid gap-6">
-      {/* AI Act art. 50 (decision 0006): every result says what it is, always, before anything else. */}
-      <p role="note" className="flex flex-wrap items-center gap-2 rounded-lg border border-info-border bg-info-surface px-4 py-3 text-sm font-medium text-info">
-        <Badge variant="info">{t.aiBadge}</Badge>
-        {t.aiBand}
-      </p>
+      <AiBand />
       <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
         {(
           [
@@ -166,6 +162,17 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
         </section>
       )}
     </div>
+  );
+}
+
+/** AI Act art. 50 (decision 0006): every result of an evaluation, and the review of one, says what it is, always, before anything else (DESIGN.md §9). */
+export function AiBand() {
+  const t = useMessages().app.evaluation;
+  return (
+    <p role="note" className="flex flex-wrap items-center gap-2 rounded-lg border border-info-border bg-info-surface px-4 py-3 text-sm font-medium text-info">
+      <Badge variant="info">{t.aiBadge}</Badge>
+      {t.aiBand}
+    </p>
   );
 }
 

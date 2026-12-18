@@ -6,13 +6,22 @@ import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
-import { fill, useLocale, useMessages } from '~/i18n';
-import { formatDateTime } from '../../format.ts';
+import { fill, useMessages } from '~/i18n';
 import { FindingContent } from './evaluation-result.tsx';
-import { decide, type ReviewTarget } from './review-data.ts';
+import { decide, utcInstant, type ReviewTarget } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 const DECISION_VARIANT: Record<Decision, 'success' | 'neutral' | 'info'> = { accepted: 'success', rejected: 'neutral', corrected: 'info' };
+
+/** The id of a target's card, to take the focus to it. */
+export const cardId = (key: string) => `review-target-${key.replace(':', '-')}`;
+
+/**
+ * What the reviewer is writing on a card and has not saved: kept by the page, so folding a group or
+ * a card leaving the list loses nothing; with the decision it was started on (`base`), the one it
+ * replaces, never whatever the card shows when it is sent.
+ */
+export type Draft = { base: string | null; decision: Decision | undefined; comment: string; statement: string; severity: FindingSeverity | ''; value: string; failure?: unknown };
 
 export interface DecisionContext {
   slug: string;
@@ -23,6 +32,13 @@ export interface DecisionContext {
   passages: ReadonlyMap<string, CitedPassageView>;
   language: string;
   documentName: (versionId: string) => string;
+  /** The drafts of the page's cards, by target key. */
+  drafts: Map<string, Draft>;
+  progress: { decided: number; total: number };
+  /** Takes the focus to the first target still pending; undefined when none is. */
+  goToNextPending: (() => void) | undefined;
+  /** An order sent outside the query cache, with its refusals handled as a read's (access.ts). */
+  guard: <T>(request: Promise<T>) => Promise<T>;
   /** After a decision is saved: read the review again. */
   onSaved: () => void;
   /** The page's one live region. */
@@ -33,16 +49,17 @@ export interface DecisionContext {
  * One target of the QA review (stage E5, «Interfaz»): the finding as E4 shows it, or a section
  * proposal, marked «IA» (or «Regla»), with its QA decision and, for whoever may decide, «Accept»,
  * «Reject» and «Correct» with the comment where it is required, saved on its own with the decision
- * it replaces (`expectedDecisionId`), so the 15-minute inactivity never loses more than one card.
- * A downgraded finding is folded: the model's sentence only on request, and only «Noted: no
- * evidence» or «Discard». After saving, the focus stays on this card wherever the order moves it.
+ * it was started on (`expectedDecisionId`), so the 15-minute inactivity never loses more than one
+ * card. If another session decides meanwhile, the card says so and never sends the draft over the
+ * new decision. A downgraded finding is folded: the model's sentence only on request, and only «Noted:
+ * no evidence» or «Discard». After saving, the focus stays on this card wherever the order moves it.
  */
 export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; current: DecisionView | undefined; ctx: DecisionContext }) {
   const m = useMessages();
   const t = m.app.review;
   const e = m.app.evaluation;
-  const locale = useLocale();
   const [editing, setEditing] = useState(false);
+  const [formKey, setFormKey] = useState(0);
   // After saving, the focus comes back to this card once it shows the saved decision.
   const focusOn = useRef<string>(undefined);
   const card = useRef<HTMLLIElement>(null);
@@ -55,10 +72,16 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
   const downgraded = target.kind === 'finding' && target.finding.downgraded;
   const corrected = current?.decision === 'corrected';
   const decisionLabel = (d: Decision) => (downgraded ? t.downgradedDecisions[d as 'accepted' | 'rejected'] : t.decisions[d]);
-  const showForm = ctx.canDecide && (current === undefined || editing);
+  // A draft keeps its form open, also when another session decided the target meanwhile.
+  const showForm = ctx.canDecide && (current === undefined || editing || ctx.drafts.has(target.key));
+  const close = () => {
+    ctx.drafts.delete(target.key);
+    setEditing(false);
+    setFormKey(formKey + 1);
+  };
 
   return (
-    <li ref={card} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <li ref={card} id={cardId(target.key)} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {target.kind === 'proposal' ? (
         <div className="grid gap-2">
           <p className="flex flex-wrap items-center gap-2">
@@ -74,7 +97,7 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
         <div className="grid gap-2">
           {corrected && (
             <div className="grid gap-1">
-              <p className="font-medium">{current.correctedStatement}</p>
+              <p className="font-medium">{fill(t.correctedTo, { value: current.correctedStatement ?? '' })}</p>
               {current.correctedSeverity && <p className="text-xs text-muted-foreground">{e.severities[current.correctedSeverity]}</p>}
               <p className="mt-1 text-xs text-muted-foreground">{t.original}</p>
             </div>
@@ -91,25 +114,37 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
       <div className="grid gap-1 border-t pt-3">
         <p className="flex flex-wrap items-center gap-2">
           {current ? <Badge variant={DECISION_VARIANT[current.decision]}>{fill(t.decision, { decision: decisionLabel(current.decision) })}</Badge> : <Badge variant="neutral">{t.pending}</Badge>}
-          {current && <span className="text-xs text-muted-foreground">{fill(t.decidedBy, { name: current.decidedBy.displayName ?? e.none, date: formatDateTime(locale, current.decidedAt) })}</span>}
+          {current && <span className="text-xs text-muted-foreground">{fill(t.decidedBy, { name: current.decidedBy.displayName ?? e.none, date: utcInstant(current.decidedAt) })}</span>}
         </p>
         {current?.comment && <p className="break-words text-muted-foreground">{fill(t.commentLine, { comment: current.comment })}</p>}
-        {ctx.canDecide && current && !editing && (
-          <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setEditing(true)}>
-            {t.change}
-          </Button>
+        {current && !showForm && (
+          <span className="flex flex-wrap gap-2">
+            {ctx.canDecide && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
+                {t.change}
+              </Button>
+            )}
+            {ctx.goToNextPending && (
+              <Button type="button" variant="link" size="sm" onClick={ctx.goToNextPending}>
+                {t.nextPending}
+              </Button>
+            )}
+          </span>
         )}
       </div>
       {showForm && (
         <DecisionForm
+          key={formKey}
           target={target}
           current={current}
           ctx={ctx}
-          onCancel={current ? () => setEditing(false) : undefined}
+          onCancel={current ? close : undefined}
           onSaved={(decisionId) => {
+            ctx.drafts.delete(target.key);
             setEditing(false);
+            setFormKey(formKey + 1);
             focusOn.current = decisionId;
-            ctx.say(t.saved);
+            ctx.say(fill(t.saved, { decided: ctx.progress.decided + (current ? 0 : 1), total: ctx.progress.total }));
             ctx.onSaved();
           }}
         />
@@ -155,24 +190,38 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const e = m.app.evaluation;
   const downgraded = target.kind === 'finding' && target.finding.downgraded;
   const options: Decision[] = downgraded ? ['accepted', 'rejected'] : ['accepted', 'rejected', 'corrected'];
-  const [decision, setDecision] = useState<Decision | undefined>(current?.decision);
-  const [comment, setComment] = useState(current?.comment ?? '');
-  const [statement, setStatement] = useState(current?.correctedStatement ?? '');
-  const [severity, setSeverity] = useState<FindingSeverity | ''>(current?.correctedSeverity ?? '');
-  const [value, setValue] = useState(current?.correctedValue ?? '');
+  // The draft this form left, or a new one on the decision the card shows now.
+  const [draft, setDraftState] = useState<Draft>(
+    () =>
+      ctx.drafts.get(target.key) ?? {
+        base: current?.id ?? null,
+        decision: current?.decision,
+        comment: current?.comment ?? '',
+        statement: current?.correctedStatement ?? '',
+        severity: current?.correctedSeverity ?? '',
+        value: current?.correctedValue ?? '',
+      },
+  );
+  const setDraft = (patch: Partial<Draft>) => {
+    const next = { ...draft, ...patch };
+    ctx.drafts.set(target.key, next);
+    setDraftState(next);
+  };
   const [errors, setErrors] = useState<Errors>({});
-  const [failure, setFailure] = useState<unknown>();
   const [pending, setPending] = useState(false);
   const name = useId();
+  // Another session decided this target since the draft began: it is never sent over that decision.
+  const conflict = (current?.id ?? null) !== draft.base;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!decision) return;
+    const { decision, comment, statement, severity, value } = draft;
+    if (!decision || conflict) return;
     const corrected = decision === 'corrected';
     const body = {
       target: target.ref,
-      expectedDecisionId: current?.id ?? null,
+      expectedDecisionId: draft.base,
       decision,
       ...(comment.trim() ? { comment } : {}),
       ...(corrected && target.kind === 'finding' ? { correctedStatement: statement, ...(severity ? { correctedSeverity: severity } : {}) } : {}),
@@ -189,14 +238,14 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
     };
     setErrors(found);
     if (!parsed.success || sameValue) return focusFirstInvalid(form);
-    setFailure(undefined);
+    setDraft({ failure: undefined });
     setPending(true);
     try {
-      const saved = await decide(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data);
+      const saved = await ctx.guard(decide(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data));
       onSaved(saved.decisionId);
     } catch (refusal) {
-      setFailure(refusal);
-      // A decision taken meanwhile elsewhere: the card shows it once read again.
+      setDraft({ failure: refusal });
+      // A decision taken meanwhile elsewhere: the card shows it once read again, with the conflict.
       ctx.onSaved();
     } finally {
       setPending(false);
@@ -206,25 +255,35 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const values = target.kind === 'proposal' ? PROPOSAL_VALUES[target.section].filter((v) => v !== target.aiValue) : [];
   return (
     <form noValidate onSubmit={(ev) => void submit(ev)} className="grid gap-3">
+      {conflict && (
+        <div className="grid gap-2">
+          <FormMessage tone="error">{t.conflict}</FormMessage>
+          {onCancel && (
+            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={onCancel}>
+              {t.discardDraft}
+            </Button>
+          )}
+        </div>
+      )}
       <fieldset className="grid gap-2">
         <legend className="mb-1 text-sm font-medium">{t.decisionLegend}</legend>
         <div className="flex flex-wrap gap-x-5 gap-y-2">
           {options.map((o) => (
             <label key={o} className="flex items-center gap-2">
-              <input type="radio" name={name} value={o} checked={decision === o} onChange={() => setDecision(o)} className="size-4 accent-primary" />
+              <input type="radio" name={name} value={o} checked={draft.decision === o} onChange={() => setDraft({ decision: o })} className="size-4 accent-primary" />
               {downgraded ? t.downgradedOptions[o as 'accepted' | 'rejected'] : t.options[o]}
             </label>
           ))}
         </div>
       </fieldset>
-      {decision === 'corrected' && target.kind === 'finding' && (
+      {draft.decision === 'corrected' && target.kind === 'finding' && (
         <div className="grid gap-3 sm:grid-cols-[1fr_16rem]">
           <Field label={t.correctedStatement} hint={t.correctedStatementHint} error={errors.statement ? t.correctedStatementRequired : undefined}>
-            {(control) => <Input {...control} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
+            {(control) => <Input {...control} maxLength={400} value={draft.statement} onChange={(ev) => setDraft({ statement: ev.target.value })} />}
           </Field>
           <Field label={t.correctedSeverity}>
             {(control) => (
-              <NativeSelect {...control} value={severity} onChange={(ev) => setSeverity(ev.target.value as FindingSeverity | '')}>
+              <NativeSelect {...control} value={draft.severity} onChange={(ev) => setDraft({ severity: ev.target.value as FindingSeverity | '' })}>
                 <option value="">{t.sameSeverity}</option>
                 {FINDING_SEVERITIES.map((s) => (
                   <option key={s} value={s}>
@@ -236,10 +295,10 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
           </Field>
         </div>
       )}
-      {decision === 'corrected' && target.kind === 'proposal' && (
+      {draft.decision === 'corrected' && target.kind === 'proposal' && (
         <Field label={t.correctedValue} error={errors.value ? t.correctedValueRequired : undefined}>
           {(control) => (
-            <NativeSelect {...control} value={value} onChange={(ev) => setValue(ev.target.value)}>
+            <NativeSelect {...control} value={draft.value} onChange={(ev) => setDraft({ value: ev.target.value })}>
               <option value="">{t.choose}</option>
               {values.map((v) => (
                 <option key={v} value={v}>
@@ -250,17 +309,17 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
           )}
         </Field>
       )}
-      {decision && (
+      {draft.decision && (
         <Field label={t.comment} hint={t.commentHint} error={errors.comment ? t.commentRequired : undefined}>
-          {(control) => <Input {...control} maxLength={500} value={comment} onChange={(ev) => setComment(ev.target.value)} />}
+          {(control) => <Input {...control} maxLength={500} value={draft.comment} onChange={(ev) => setDraft({ comment: ev.target.value })} />}
         </Field>
       )}
-      {failure !== undefined && <FormMessage tone="error">{reviewErrorText(m, failure)}</FormMessage>}
+      {draft.failure !== undefined && !conflict && <FormMessage tone="error">{reviewErrorText(m, draft.failure)}</FormMessage>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" disabled={!decision || pending}>
+        <Button type="submit" size="sm" disabled={!draft.decision || pending || conflict}>
           {pending ? t.saving : t.save}
         </Button>
-        {onCancel && (
+        {onCancel && !conflict && (
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
             {t.cancel}
           </Button>

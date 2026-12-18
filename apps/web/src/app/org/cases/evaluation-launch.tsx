@@ -53,13 +53,17 @@ export function LaunchEvaluation({
   noticeId,
   caseDetail,
   evaluatedBefore,
-  hasDecisions = false,
+  decisions = 'no',
   onLaunched,
 }: RunButtonProps & {
   caseDetail: CaseDetail;
   evaluatedBefore: boolean;
-  /** The QA review of the current evaluation has decisions: they stay there, and it is superseded (stage E5). */
-  hasDecisions?: boolean;
+  /**
+   * Whether the QA review of the current evaluation has decisions, which stay there when a new
+   * evaluation supersedes it (stage E5): `loading` keeps the button off until the review is read;
+   * `unknown` (it could not be read) warns as if it had.
+   */
+  decisions?: 'loading' | 'yes' | 'no' | 'unknown';
   onLaunched: (evaluationId: string) => void;
 }) {
   const m = useMessages();
@@ -80,9 +84,9 @@ export function LaunchEvaluation({
             <>
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
-              {hasDecisions && (
+              {(decisions === 'yes' || decisions === 'unknown') && (
                 <FormMessage tone="info" live={false}>
-                  {t.decisionsWarning}
+                  {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
                 </FormMessage>
               )}
             </>
@@ -101,7 +105,7 @@ export function LaunchEvaluation({
       : undefined;
   return (
     <>
-      <Button type="button" disabled={!ready} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" disabled={!ready || decisions === 'loading'} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         {t.launch}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />
