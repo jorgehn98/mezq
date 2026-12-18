@@ -39,7 +39,7 @@ export function ReadinessPanel({ run, error, number, dirty, lastRun, documentNam
   const blocking = failed.filter((r) => r.blocking);
   const findings = failed.filter((r) => !r.blocking);
   const rest = run?.results.filter((r) => r.outcome !== 'failed') ?? [];
-  const text = (r: RuleResult) => ruleText(m, r, documentName);
+  const text = (r: RuleResult) => ruleText(m, locale, r, documentName);
   return (
     <section aria-labelledby="readiness-title" className="grid content-start gap-4 rounded-lg border bg-card p-5">
       <div>
@@ -69,9 +69,8 @@ export function ReadinessPanel({ run, error, number, dirty, lastRun, documentNam
             ) : (
               <ul className="grid gap-2 text-sm" aria-label={t.blocking}>
                 {blocking.map((r, i) => (
-                  <li key={`${r.ruleId}-${r.target ?? i}`} className="grid gap-1">
-                    <Badge variant="danger">{t.blocks}</Badge>
-                    <span>{text(r)}</span>
+                  <li key={`${r.ruleId}-${r.target ?? i}`} className="border-l-2 border-danger-border pl-3">
+                    {text(r)}
                   </li>
                 ))}
               </ul>
