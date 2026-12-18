@@ -42,8 +42,8 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: 'b685ce49406337073844aece0f4c92266f3a87d413927d235dda3f5014cfc4f0', en: 'fe4bb86bb251804b221043fcdaf47348a85f4a81ebec7d188be6ea3dde03ab31' },
-    catalog: '690daf60809017bd8391183347d564bc24fd90ae39c6c37870db51e54b824b6a',
+    files: { es: 'b809765667ea535d185aa1ec72ae62859f85508b14082e8b5bf675c2c5c55bd4', en: '3033b640bed6e7157c7b62fa688c5571d2e48ee0c324d86001b44bcb232ad654' },
+    catalog: '4e98ee4a83b9ac9f498784a755acb8edcf3bcae87e3964c2ae65659eb173bc9a',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -143,6 +143,11 @@ describe('the report PDF', () => {
     expect({ es: RENDERED.es.fileSha256, en: RENDERED.en.fileSha256 }).toEqual(PINNED?.files);
     expect(sha256(canonicalJson(REPORT_CATALOGS))).toBe(PINNED?.catalog);
     expect(Object.fromEntries(Object.keys(PINNED?.assets ?? {}).map((name) => [name, sha256(readFileSync(new URL(`../pdf/fonts/${name}`, import.meta.url)))]))).toEqual(PINNED?.assets);
+  });
+
+  it('says which corpus release a cited source’s state is frozen in: the evaluation’s, not today’s (CRP-D4)', () => {
+    expect(occurrences(body('es'), 'estado en la release 2 del corpus: Vigente')).toBeGreaterThan(0);
+    expect(occurrences(body('en'), 'state in corpus release 2: Current')).toBeGreaterThan(0);
   });
 
   it('prints the same content hash in both languages', () => {

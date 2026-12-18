@@ -1,6 +1,5 @@
 import { CASE_READERS } from '@mezq/contracts/cases';
 import type { Locale } from '@mezq/contracts';
-import type { ReportModelV1 } from '@mezq/contracts/exports';
 import type { Role } from '@mezq/contracts/orgs';
 import type { Selectable } from 'kysely';
 import type pg from 'pg';
@@ -13,9 +12,11 @@ import { withTenant } from '../../kernel/tenant.ts';
 import { verifiedStream } from '../../kernel/verified-stream.ts';
 import { record } from '../audit/index.ts';
 import { reviewAccess } from '../cases/index.ts';
+import { approvalOf } from '../reviews/index.ts';
 import type { RequestContext } from '../identity/index.ts';
 import { actions, EXPORTS_BUCKET, RENDER_ATTEMPTS, RENDER_JOB, UUID, type Actor, type Trx } from './actions.ts';
 import { reportJobKinds } from './jobs.ts';
+import { REPORT_TEMPLATE_VERSION } from './report/render.ts';
 
 export interface ExportsOptions {
   /** The mezq_app pool. */
@@ -29,7 +30,12 @@ type ReportRow = Selectable<Reports>;
 
 /** How the download names a report (EXP-D6): `DEV-0001-r3-revision-qa-es.pdf`, `DEV-0001-r3-qa-review-en.pdf`. */
 const FILE_NAME: Record<Locale, string> = { es: 'revision-qa-es', en: 'qa-review-en' };
-const fileName = (model: Pick<ReportModelV1, 'case' | 'revision'>, locale: Locale) => `${model.case.reference}-r${model.revision.number}-${FILE_NAME[locale]}.pdf`;
+const fileName = (reference: string, revisionNumber: number, locale: Locale) => `${reference}-r${revisionNumber}-${FILE_NAME[locale]}.pdf`;
+/** A driver's or Storage's code, never its message (which can quote values). */
+const codeOf = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Za-z0-9_]+$/.test(code) ? code : 'unknown';
+};
 
 // Identifiers only: a stored copy that does not match never names anything else in the logs.
 const logIntegrity = (organizationId: string, reportId: string) => console.error(`report integrity_mismatch organization=${organizationId} report=${reportId}`);
@@ -77,8 +83,9 @@ export function createExports(options: ExportsOptions) {
         if (row.state !== 'failed') return 'not_retryable';
         const retries = row.retries + 1;
         const job = await enqueue(trx, { kind: RENDER_JOB, idempotencyKey: `${RENDER_JOB}:${reportId}:${retries}`, organizationId, subjectId: reportId, maxAttempts: options.renderAttempts ?? RENDER_ATTEMPTS });
-        await trx.updateTable('reports').set({ state: 'pending', error_code: null, retries, job_id: job.id }).where('id', '=', reportId).execute();
-        await audit(trx, organizationId, actor, role, ctx, actions.retried, row, { old: { state: 'failed', code: row.error_code }, new: { state: 'pending', retries } });
+        // Rendered again with the template the server has now, which the row then names (EXP-D5).
+        await trx.updateTable('reports').set({ state: 'pending', error_code: null, retries, job_id: job.id, template_version: REPORT_TEMPLATE_VERSION }).where('id', '=', reportId).execute();
+        await audit(trx, organizationId, actor, role, ctx, actions.retried, row, { old: { state: 'failed', code: row.error_code, template_version: row.template_version }, new: { state: 'pending', retries, template_version: REPORT_TEMPLATE_VERSION } });
         return 'done';
       });
     },
@@ -86,8 +93,10 @@ export function createExports(options: ExportsOptions) {
     /**
      * A ready report's bytes for its case's readers (EXP-D6, as DOC-D4): audited before a byte leaves
      * (who, which report, its file_sha256, IP), then streamed and verified against its hash and size
-     * (DOC-D1). A stored copy of another size, or missing, is refused before anything is sent; one
-     * whose bytes do not give the hash is cut before its last chunk. Both are audited and logged by id.
+     * (DOC-D1). The reader's roles are checked again in the transaction that records the download. A
+     * stored copy of another size, or missing, is refused before anything is sent; one whose bytes do
+     * not give the hash is cut before its last chunk, once its audit event is written. Both are
+     * audited and logged by id; an audit that fails is logged by ids and code, never dropped.
      */
     async openReport(
       organizationId: string,
@@ -96,23 +105,33 @@ export function createExports(options: ExportsOptions) {
       ctx: RequestContext,
     ): Promise<{ fileName: string; size: number; sha256: string; body: ReadableStream<Uint8Array> } | 'not_found' | 'forbidden' | 'not_available' | 'integrity_mismatch'> {
       if (!UUID.test(reportId)) return 'not_found';
+      /** The reader's role on the report's case now (CAS-D8), or null. */
+      const readerRole = async (trx: Trx, row: ReportRow) => {
+        const access = await reviewAccess(trx, organizationId, row.case_id, actor.userId, { lock: false });
+        return { role: CASE_READERS.find((r) => access?.roles.includes(r)) ?? null, reference: access?.case.reference };
+      };
       const found = await withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await trx.selectFrom('reports').selectAll().where('id', '=', reportId).executeTakeFirst();
         if (!row) return 'not_found' as const;
-        const access = await reviewAccess(trx, organizationId, row.case_id, actor.userId, { lock: false });
-        const role = CASE_READERS.find((r) => access?.roles.includes(r));
-        if (!role) return 'forbidden' as const;
+        const { role, reference } = await readerRole(trx, row);
+        if (!role || !reference) return 'forbidden' as const;
         if (row.state !== 'ready' || row.object_key === null || row.file_sha256 === null || row.size_bytes === null) return 'not_available' as const;
-        const stored = await trx.selectFrom('models').select('model').where('signature_id', '=', row.signature_id).executeTakeFirstOrThrow();
-        return { row, role, model: JSON.parse(stored.model) as ReportModelV1 };
+        const approval = await approvalOf(trx, organizationId, row.review_id);
+        if (!approval) return 'not_available' as const;
+        return { row, role, fileName: fileName(reference, approval.revisionNumber, row.locale as Locale) };
       });
       if (typeof found === 'string') return found;
-      const { row, role } = found;
+      const { row } = found;
       const size = Number(row.size_bytes);
       const sha256 = row.file_sha256 as string;
       const mismatch = async () => {
         logIntegrity(organizationId, reportId);
-        await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
+        try {
+          await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, found.role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
+        } catch (error) {
+          console.error(`report integrity_mismatch audit failed organization=${organizationId} report=${reportId} code=${codeOf(error)}`);
+          throw error;
+        }
       };
       const object = await store.get(EXPORTS_BUCKET, row.object_key as string);
       if (!object || (object.size !== null && object.size !== size)) {
@@ -120,13 +139,23 @@ export function createExports(options: ExportsOptions) {
         await mismatch();
         return 'integrity_mismatch';
       }
+      let allowed: boolean;
       try {
-        await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, actions.downloaded, row, { new: { file_sha256: sha256, locale: row.locale } }));
+        allowed = await withTenant(db, organizationId, actor.userId, async (trx) => {
+          const { role } = await readerRole(trx, row);
+          if (!role) return false;
+          await audit(trx, organizationId, actor, role, ctx, actions.downloaded, row, { new: { file_sha256: sha256, locale: row.locale } });
+          return true;
+        });
       } catch (error) {
         await object.body.cancel().catch(() => undefined);
         throw error;
       }
-      return { fileName: fileName(found.model, row.locale as Locale), size, sha256, body: verifiedStream(object.body, sha256, size, () => void mismatch().catch(() => undefined)) };
+      if (!allowed) {
+        await object.body.cancel().catch(() => undefined);
+        return 'forbidden';
+      }
+      return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, mismatch) };
     },
 
     /** The job kinds of this core, each with its failure handler, so no report is left pending (EXP-D5). */

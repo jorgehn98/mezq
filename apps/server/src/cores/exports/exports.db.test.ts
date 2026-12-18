@@ -5,11 +5,11 @@ import pg from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { DB as ExportsDB } from '../../kernel/db/types/exports.ts';
 import { schemaDb } from '../../kernel/db.ts';
-import { startJobWorker } from '../../kernel/jobs/worker.ts';
+import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
-import { claimJob, completeParkedJob, jobsOf } from '../../kernel/testing/jobs.ts';
+import { claimJob, completeParkedJob, jobsOf, makeDue } from '../../kernel/testing/jobs.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
@@ -42,13 +42,23 @@ const real = createObjectStore(localStorageConfig());
 const faults: Partial<ObjectStore> = {};
 const store: ObjectStore = {
   put: (...args) => (faults.put ?? real.put)(...args),
-  get: (...args) => real.get(...args),
+  get: (...args) => (faults.get ?? real.get)(...args),
   copy: (...args) => real.copy(...args),
   delete: (...args) => real.delete(...args),
 };
 // Two attempts, so a render that keeps failing ends after one backoff (2 s) instead of four.
 const reports = createExports({ pool: app, store, renderAttempts: 2 });
 const kinds = reports.jobKinds();
+/** The database as a second instance of the core sees it: a test may take it down (every new connection refused). */
+const outage = { down: false };
+const flakyPool = new Proxy(app, {
+  get(target, prop) {
+    if (prop === 'connect') return () => (outage.down ? Promise.reject(Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' })) : target.connect());
+    const value: unknown = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+  },
+});
+const flaky = createExports({ pool: flakyPool, store, renderAttempts: 2 });
 const cases = createCases({ pool: app });
 const CONTENT = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content as CaseContentV1;
 const randomIp = () => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`;
@@ -88,23 +98,54 @@ const storedModel = (w: World) =>
     return { contentSha256: row.content_sha256, model: JSON.parse(row.model) as ReportModelV1 };
   });
 
+/** Claims the next job of `kind` of the organization, as a worker would, for `leaseMs`. */
+async function claim(w: World, kind: string, leaseMs = 60_000) {
+  const job = await claimJob(app, kind, leaseMs, w.org);
+  if (!job) throw new Error(`no ${kind} job`);
+  return job;
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The code a job's run ended with, or `done`. */
+const outcome = (run: Promise<void>) => run.then(() => 'done', (error: unknown) => String((error as { code?: unknown }).code));
+const reportRow = (w: World, id: string) => withTenant(db, w.org, null, (trx) => trx.selectFrom('reports').selectAll().where('id', '=', id).executeTakeFirstOrThrow());
+
+/**
+ * Waits, a bounded time (5 s), until `n` backends wait behind the backend `pid` (directly or behind
+ * one that waits for it), to start a race at the point it is about.
+ */
+async function blockedBy(pid: number, n: number): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    const { rows } = await owner.query<{ n: number }>(
+      `with recursive waiting(pid) as (
+         select a.pid from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid))
+         union
+         select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+       ) select count(*)::int as n from waiting`,
+      [pid],
+    );
+    if ((rows[0]?.n ?? 0) >= n) return;
+    await sleep(25);
+  }
+  throw new Error(`fewer than ${n} backends ever waited behind ${pid}`);
+}
+
 /** Runs one job of `kind` by hand, as one claim of the worker would, `times` times (a delivery repeated under the same claim), then completes it. */
 async function runOnce(w: World, kind: string, times = 1) {
-  const job = await claimJob(app, kind, 60_000, w.org);
-  if (!job) throw new Error(`no ${kind} job`);
+  const job = await claim(w, kind);
   for (let i = 0; i < times; i++) await kinds[kind]?.run(job, new AbortController().signal);
   await completeParkedJob(app, job);
   return job;
 }
 
 /** Runs the organization's export jobs on a real worker until `done` holds for its reports (bounded). */
-async function settle(w: World, done: (r: ReportView[]) => boolean = (r) => r.length === 2 && r.every((x) => x.state !== 'pending')): Promise<ReportView[]> {
-  const worker = startJobWorker(app, kinds, { idleMs: 50, organizationId: w.org });
+async function settle(w: World, done: (r: ReportView[]) => boolean | Promise<boolean> = (r) => r.length === 2 && r.every((x) => x.state !== 'pending'), using = kinds, meanwhile?: () => Promise<void>): Promise<ReportView[]> {
+  const worker = startJobWorker(app, using, { idleMs: 50, organizationId: w.org, onError: () => undefined });
   try {
     for (let tries = 0; tries < 600; tries++) {
-      const rows = await list(w);
-      if (done(rows)) return rows;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const rows = outage.down ? [] : await list(w);
+      if (await done(rows)) return rows;
+      await meanwhile?.();
+      await sleep(100);
     }
     throw new Error(`the reports did not settle: ${JSON.stringify(await list(w))}`);
   } finally {
@@ -132,6 +173,37 @@ describe('the approval notice', () => {
       ['en', 'pending', w.reviewId, w.signatureId, 'report-1.0.0', null, false],
     ]);
     for (const r of rows) expect(await queuedJobs(RENDER_JOB, r.id)).toEqual([`${RENDER_JOB}:${r.id}`]);
+  });
+
+  it('creates the reports without verifying them: a record changed before the notice leaves two failed reports, not none', async () => {
+    const w = await world();
+    await tamperDecision(w.reviewId);
+    const rows = await settle(w);
+    for (const r of rows) {
+      expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', contentSha256: null, fileSha256: null });
+      expect(await jobsOf(owner, RENDER_JOB, r.id)).toMatchObject([{ state: 'failed', attempts: 1, lastErrorCode: 'integrity_failed', failureHandled: true }]);
+    }
+    expect((await events(w.org)).map((e) => [e.action, e.new_values])).toEqual([
+      ['exports.report.failed', { state: 'failed', code: 'integrity_failed' }],
+      ['exports.report.failed', { state: 'failed', code: 'integrity_failed' }],
+    ]);
+  });
+
+  it('a notice whose attempts all failed on a database that was down still leaves its reports once it is back', async () => {
+    const w = await world();
+    const [notice] = await jobsOf(owner, REVIEW_APPROVED_JOB, w.reviewId);
+    outage.down = true;
+    try {
+      // Every attempt fails; the waits between them are skipped.
+      await settle(w, async () => (await jobsOf(owner, REVIEW_APPROVED_JOB, w.reviewId))[0]?.state === 'dead', flaky.jobKinds(), () => makeDue(owner, notice?.id as string));
+    } finally {
+      outage.down = false;
+    }
+    expect(await jobsOf(owner, REVIEW_APPROVED_JOB, w.reviewId)).toMatchObject([{ state: 'dead', attempts: 5, lastErrorCode: 'unexpected' }]);
+    // The failure handler creates them (at once, or when the queue hands it the failure again).
+    const rows = await settle(w, (r) => r.length === 2 && r.every((x) => x.state === 'ready'), flaky.jobKinds());
+    expect(rows.map((r) => r.locale)).toEqual(['es', 'en']);
+    expect((await jobsOf(owner, REVIEW_APPROVED_JOB, w.reviewId))[0]?.failureHandled).toBe(true);
   });
 });
 
@@ -189,19 +261,104 @@ describe('rendering', () => {
     expect((await events(w.org)).map((e) => e.action)).toEqual(['exports.report.generated', 'exports.report.generated']);
   });
 
-  it('never draws a report from a record that does not verify: integrity_failed, not tried again', async () => {
+  it('never draws a report from a record that changed after the notice: integrity_failed, not tried again', async () => {
     const w = await world();
     await runOnce(w, REVIEW_APPROVED_JOB);
     await tamperDecision(w.reviewId);
-    const rows = await settle(w);
-    for (const r of rows) {
-      expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', contentSha256: null, fileSha256: null });
-      expect(await jobsOf(owner, RENDER_JOB, r.id)).toMatchObject([{ state: 'failed', attempts: 1, lastErrorCode: 'integrity_failed', failureHandled: true }]);
+    for (const r of await settle(w)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
+  });
+
+  it('builds the model once when both languages render at the same time', async () => {
+    const w = await world();
+    await runOnce(w, REVIEW_APPROVED_JOB);
+    const [a, b] = [await claim(w, RENDER_JOB), await claim(w, RENDER_JOB)];
+    // An uncommitted model of the approval holds both renders at their insert, after both read and built theirs.
+    const holder = await owner.connect();
+    try {
+      await holder.query('begin');
+      await holder.query("insert into exports.models (signature_id, organization_id, review_id, content_sha256, model) values ($1, $2, $3, repeat('0', 64), '{}')", [w.signatureId, w.org, w.reviewId]);
+      const pid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
+      const runs = [a, b].map((job) => outcome((kinds[RENDER_JOB] as JobKind).run(job, new AbortController().signal)));
+      await blockedBy(pid, 2);
+      await holder.query('rollback');
+      expect(await Promise.all(runs)).toEqual(['done', 'done']);
+    } finally {
+      holder.release();
     }
-    expect((await events(w.org)).map((e) => [e.action, e.new_values])).toEqual([
-      ['exports.report.failed', { state: 'failed', code: 'integrity_failed' }],
-      ['exports.report.failed', { state: 'failed', code: 'integrity_failed' }],
-    ]);
+    for (const job of [a, b]) await completeParkedJob(app, job);
+    const rows = await list(w);
+    expect(rows.map((r) => r.state)).toEqual(['ready', 'ready']);
+    expect(rows[0]?.contentSha256).toBe(rows[1]?.contentSha256);
+    expect(rows[0]?.contentSha256).toBe((await storedModel(w)).contentSha256);
+  });
+
+  it('a render whose claim ran out while Storage held its upload publishes nothing; the claim that replaced it does', async () => {
+    const w = await world();
+    await runOnce(w, REVIEW_APPROVED_JOB);
+    let release = () => undefined as void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached = () => undefined as void;
+    const atPut = new Promise<void>((resolve) => (reached = resolve));
+    let first = true;
+    faults.put = async (...args) => {
+      if (first) {
+        first = false;
+        reached();
+        await held;
+      }
+      return real.put(...args);
+    };
+    try {
+      const a = await claim(w, RENDER_JOB, 4_000);
+      const claimedAt = Date.now();
+      // The other language's job out of the way, so the next claim is this one's.
+      await completeParkedJob(app, await claim(w, RENDER_JOB));
+      const running = outcome((kinds[RENDER_JOB] as JobKind).run(a, new AbortController().signal));
+      await atPut;
+      await sleep(Math.max(0, claimedAt + 4_500 - Date.now()));
+      const b = await claim(w, RENDER_JOB);
+      expect(b.id).toBe(a.id);
+      release();
+      expect(await running).toBe('claim_lost');
+      expect(await reportRow(w, a.subjectId as string)).toMatchObject({ state: 'pending', file_sha256: null });
+      expect(await events(w.org)).toEqual([]);
+      expect(await outcome((kinds[RENDER_JOB] as JobKind).run(b, new AbortController().signal))).toBe('done');
+      await completeParkedJob(app, b);
+      expect(await reportRow(w, a.subjectId as string)).toMatchObject({ state: 'ready' });
+      expect((await events(w.org)).map((e) => [e.action, e.object_id])).toEqual([['exports.report.generated', a.subjectId]]);
+    } finally {
+      release();
+      delete faults.put;
+    }
+  });
+
+  it('a stored copy read back altered is never published: the report stays pending until a good copy verifies', async () => {
+    const w = await world();
+    await runOnce(w, REVIEW_APPROVED_JOB);
+    const altered = new Set<string>();
+    faults.get = async (bucket, key, options) => {
+      const object = await real.get(bucket, key, options);
+      if (!object || altered.has(key)) return object;
+      altered.add(key);
+      const bytes = Buffer.from(await new Response(object.body).arrayBuffer());
+      bytes[bytes.length - 10] = (bytes[bytes.length - 10] as number) ^ 0xff;
+      return { body: new Response(bytes).body as ReadableStream<Uint8Array>, size: bytes.length };
+    };
+    try {
+      const a = await claim(w, RENDER_JOB, 2_000);
+      expect(await outcome((kinds[RENDER_JOB] as JobKind).run(a, new AbortController().signal))).toBe('storage_unavailable');
+      expect(await reportRow(w, a.subjectId as string)).toMatchObject({ state: 'pending', file_sha256: null });
+      expect(await events(w.org)).toEqual([]);
+      await sleep(2_100);
+      // Its lease ran out: the worker takes it again (its second attempt) and the other language.
+      const rows = await settle(w, (r) => r.every((x) => x.state === 'ready'));
+      const report = rows.find((r) => r.id === a.subjectId) as ReportView;
+      const stored = await real.get(EXPORTS_BUCKET, `${w.org}/${report.id}/${report.fileSha256}.pdf`);
+      expect(sha256(Buffer.from(await new Response(stored?.body).arrayBuffer()))).toBe(report.fileSha256);
+      expect(await jobsOf(owner, RENDER_JOB, report.id)).toMatchObject([{ state: 'succeeded', attempts: 2 }]);
+    } finally {
+      delete faults.get;
+    }
   });
 
   it('tries Storage again when it was down, and then stores', async () => {
@@ -242,8 +399,12 @@ describe('rendering', () => {
     const elsewhere = await addOrganization();
     expect(await reports.retry(elsewhere, es.id, await person(elsewhere, ['qa_reviewer'], 'Otra'), w.ctx)).toBe('not_found');
 
+    const [first] = await jobsOf(owner, RENDER_JOB, es.id);
     expect(await reports.retry(w.org, es.id, w.reviewer, w.ctx)).toBe('done');
     expect(await reports.retry(w.org, es.id, w.reviewer, w.ctx)).toBe('not_retryable');
+    // The first job's failure handed over again, late: the report is the new job's now, and nothing changes.
+    await (kinds[RENDER_JOB] as JobKind).onFailure({ id: first?.id as string, kind: RENDER_JOB, organizationId: w.org, subjectId: es.id, state: 'dead', code: 'storage_unavailable' });
+    expect(await reportRow(w, es.id)).toMatchObject({ state: 'pending', error_code: null, retries: 1, job_id: (await jobsOf(owner, RENDER_JOB, es.id))[1]?.id });
     expect(await reports.retry(w.org, rows[1]?.id as string, w.approver, w.ctx)).toBe('done');
     expect(await queuedJobs(RENDER_JOB, es.id)).toEqual([`${RENDER_JOB}:${es.id}`, `${RENDER_JOB}:${es.id}:1`]);
     const after = await settle(w, (r) => r.every((x) => x.state === 'ready'));
@@ -251,10 +412,42 @@ describe('rendering', () => {
     expect(await reports.retry(w.org, es.id, w.reviewer, w.ctx)).toBe('not_retryable');
     const trail = await events(w.org);
     expect(trail.filter((e) => e.action === 'exports.report.retried').map((e) => [e.object_id, e.actor_user_id, e.actor_role, e.ip, e.old_values, e.new_values])).toEqual([
-      [es.id, w.reviewer.userId, 'qa_reviewer', w.ctx.ip, { state: 'failed', code: 'storage_unavailable' }, { state: 'pending', retries: 1 }],
-      [rows[1]?.id, w.approver.userId, 'qa_approver', w.ctx.ip, { state: 'failed', code: 'storage_unavailable' }, { state: 'pending', retries: 1 }],
+      [es.id, w.reviewer.userId, 'qa_reviewer', w.ctx.ip, { state: 'failed', code: 'storage_unavailable', template_version: 'report-1.0.0' }, { state: 'pending', retries: 1, template_version: 'report-1.0.0' }],
+      [rows[1]?.id, w.approver.userId, 'qa_approver', w.ctx.ip, { state: 'failed', code: 'storage_unavailable', template_version: 'report-1.0.0' }, { state: 'pending', retries: 1, template_version: 'report-1.0.0' }],
     ]);
     expect(trail.filter((e) => e.action === 'exports.report.failed')).toHaveLength(2);
+  });
+
+  it('«Retry» renders a report failed under an older template with the current one, which the row then names', async () => {
+    const w = await world();
+    faults.put = () => Promise.reject(new StorageError(503));
+    let rows: ReportView[];
+    try {
+      rows = await settle(w);
+    } finally {
+      delete faults.put;
+    }
+    const es = rows[0] as ReportView;
+    // As if it had failed before the server was upgraded: only the tables' owner, past the trigger, can write that.
+    const client = await owner.connect();
+    try {
+      await client.query('begin');
+      await client.query('alter table exports.reports disable trigger reports_guard');
+      await client.query("update exports.reports set template_version = 'report-0.9.0' where id = $1", [es.id]);
+      await client.query('alter table exports.reports enable trigger reports_guard');
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
+    expect(await reports.retry(w.org, es.id, w.reviewer, w.ctx)).toBe('done');
+    const after = await settle(w, (r) => r[0]?.state === 'ready');
+    expect(after[0]).toMatchObject({ state: 'ready', templateVersion: 'report-1.0.0', retries: 1 });
+    expect((await events(w.org, 'exports.report.retried'))[0]?.old_values).toMatchObject({ template_version: 'report-0.9.0' });
+    // Only that move changes the template.
+    await expect(owner.query("update exports.reports set template_version = 'report-0.9.0' where id = $1", [rows[1]?.id])).rejects.toThrow(/does not move|only a retry/);
   });
 });
 
@@ -301,14 +494,38 @@ describe('downloading', () => {
     const opened = await reports.openReport(w.org, es?.id as string, w.reviewer, w.ctx);
     if (typeof opened === 'string') throw new Error(opened);
     expect(await drain(opened.body)).toBe('integrity_mismatch');
+    // Recorded before the download was cut.
+    expect((await events(w.org, 'exports.report.integrity_mismatch')).map((e) => e.object_id)).toEqual([es?.id]);
     // Another size: refused before anything is sent.
     await real.put(EXPORTS_BUCKET, key(en), Buffer.from('not the report'));
     expect(await reports.openReport(w.org, en?.id as string, w.reviewer, w.ctx)).toBe('integrity_mismatch');
-    await vi.waitFor(async () => expect((await events(w.org, 'exports.report.integrity_mismatch')).length).toBe(2));
     expect((await events(w.org, 'exports.report.integrity_mismatch')).map((e) => [e.object_id, e.actor_user_id, e.new_values])).toEqual([
       [es?.id, w.reviewer.userId, { file_sha256: es?.fileSha256 }],
       [en?.id, w.reviewer.userId, { file_sha256: en?.fileSha256 }],
     ]);
+  });
+
+  it('a mismatch whose audit fails is still cut, and the failure is logged by ids and code', async () => {
+    const w = await world();
+    const [es] = await settle(w);
+    const key = `${w.org}/${es?.id}/${es?.fileSha256}.pdf`;
+    const original = Buffer.from(await new Response((await real.get(EXPORTS_BUCKET, key))?.body).arrayBuffer());
+    original[original.length - 10] = (original[original.length - 10] as number) ^ 0xff;
+    await real.put(EXPORTS_BUCKET, key, original);
+    const opened = await flaky.openReport(w.org, es?.id as string, w.reviewer, w.ctx);
+    if (typeof opened === 'string') throw new Error(opened);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    outage.down = true;
+    try {
+      expect(await drain(opened.body)).toBe('integrity_mismatch');
+    } finally {
+      outage.down = false;
+    }
+    const lines = logged.mock.calls.map((c) => String(c[0]));
+    logged.mockRestore();
+    expect(lines).toContain(`report integrity_mismatch audit failed organization=${w.org} report=${es?.id} code=ECONNREFUSED`);
+    for (const line of lines) expect(line).not.toMatch(/connection refused/);
+    expect(await events(w.org, 'exports.report.integrity_mismatch')).toEqual([]);
   });
 
   it('after the case is reopened the report is historical and can still be downloaded', async () => {
@@ -337,7 +554,15 @@ describe('immutability', () => {
     await expect(owner.query('delete from exports.reports where id = $1', [id])).rejects.toThrow(/append-only/);
     await expect(owner.query("update exports.models set model = '{}' where signature_id = $1", [w.signatureId])).rejects.toThrow(/append-only/);
     await expect(owner.query('delete from exports.models where signature_id = $1', [w.signatureId])).rejects.toThrow(/append-only/);
-    // mezq_app holds no delete at all.
+    // mezq_app inserts only what a new report is of, never its closing, and holds no delete at all.
+    await expect(
+      withTenant(db, w.org, null, (trx) =>
+        trx
+          .insertInto('reports')
+          .values({ id: randomUUID(), organization_id: w.org, review_id: w.reviewId, signature_id: randomUUID(), case_id: w.caseId, revision_id: es?.revisionId as string, locale: 'es', template_version: 'report-1.0.0', job_id: randomUUID(), state: 'failed', error_code: 'render_failed' })
+          .execute(),
+      ),
+    ).rejects.toThrow(/permission denied/);
     await expect(withTenant(db, w.org, null, (trx) => trx.deleteFrom('reports').where('id', '=', id).execute())).rejects.toThrow(/permission denied/);
   });
 

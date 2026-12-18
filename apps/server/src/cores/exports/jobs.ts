@@ -12,7 +12,7 @@ import { withTenant } from '../../kernel/tenant.ts';
 import { verifiedStream } from '../../kernel/verified-stream.ts';
 import { record } from '../audit/index.ts';
 import { CaseIntegrityError } from '../cases/index.ts';
-import { REVIEW_APPROVED_JOB, ReviewIntegrityError, reviewForReport, type ReviewReport } from '../reviews/index.ts';
+import { approvalOf, REVIEW_APPROVED_JOB, ReviewIntegrityError, reviewForReport, type ReviewReport } from '../reviews/index.ts';
 import { actions, EXPORTS_BUCKET, RENDER_JOB, SYSTEM, type ExportsDb, type Trx } from './actions.ts';
 import { readReportInput } from './input.ts';
 import { buildReportModel, ReportModelError } from './model.ts';
@@ -65,37 +65,53 @@ function storedModel(stored: Selectable<Models>, review: ReviewReport): ReportMo
 
 export function reportJobKinds({ db, store, attempts }: { db: ExportsDb; store: ObjectStore; attempts: number }): Record<string, JobKind> {
   /**
-   * The approval notice (`reviews.approved:<signatureId>`, subject the QA review, REV-D6): the pending
-   * ES and EN reports of the approval signature, each with its render queued, in one transaction
-   * under the claim. Delivered again, it adds what is missing and nothing else.
+   * The pending ES and EN reports of an approved QA review that are still missing, each with its
+   * render queued, in the caller's transaction. Built from the approval's ids alone (reviews.approvalOf),
+   * never verified here: a record or signature that does not verify must still leave the reports that
+   * show it (`integrity_failed`, with «Retry»), which every render verifies (EXP-D5).
+   */
+  async function createReports(trx: Trx, organizationId: string, reviewId: string): Promise<void> {
+    const approval = await approvalOf(trx, organizationId, reviewId);
+    // Not an approved QA review of this organization: nothing to report.
+    if (!approval) return;
+    const existing = await trx.selectFrom('reports').select('locale').where('signature_id', '=', approval.signatureId).execute();
+    for (const locale of LOCALES) {
+      if (existing.some((r) => r.locale === locale)) continue;
+      const id = randomUUID();
+      const queued = await enqueue(trx, { kind: RENDER_JOB, idempotencyKey: `${RENDER_JOB}:${id}`, organizationId, subjectId: id, maxAttempts: attempts });
+      await trx
+        .insertInto('reports')
+        .values({ id, organization_id: organizationId, review_id: approval.reviewId, signature_id: approval.signatureId, case_id: approval.caseId, revision_id: approval.revisionId, locale, template_version: REPORT_TEMPLATE_VERSION, job_id: queued.id })
+        .onConflict((oc) => oc.columns(['signature_id', 'locale']).doNothing())
+        .execute();
+    }
+  }
+
+  /**
+   * The approval notice (`reviews.approved:<signatureId>`, subject the QA review, REV-D6): its reports,
+   * in one transaction under the claim. Delivered again, it adds what is missing and nothing else. A
+   * failure (a database that is down) propagates, for the queue to try again.
    */
   async function onApproved(job: ClaimedJob): Promise<void> {
     const { organizationId, subjectId: reviewId } = job;
     if (!organizationId || !reviewId) return;
     await withTenant(db, organizationId, null, async (trx) => {
       await owns(trx, job);
-      let report: ReviewReport | undefined;
-      try {
-        report = await reviewForReport(trx, organizationId, reviewId);
-      } catch (error) {
-        if (error instanceof ReviewIntegrityError) throw new JobError('integrity_failed', false);
-        throw error;
-      }
-      // Not an approved QA review of this organization: nothing to report.
-      if (!report) return;
-      const { review } = report;
-      const signatureId = report.signatures.approval.id;
-      const existing = await trx.selectFrom('reports').select('locale').where('signature_id', '=', signatureId).execute();
-      for (const locale of LOCALES) {
-        if (existing.some((r) => r.locale === locale)) continue;
-        const id = randomUUID();
-        const queued = await enqueue(trx, { kind: RENDER_JOB, idempotencyKey: `${RENDER_JOB}:${id}`, organizationId, subjectId: id, maxAttempts: attempts });
-        await trx
-          .insertInto('reports')
-          .values({ id, organization_id: organizationId, review_id: review.id, signature_id: signatureId, case_id: review.caseId, revision_id: review.revisionId, locale, template_version: REPORT_TEMPLATE_VERSION, job_id: queued.id })
-          .execute();
-      }
+      await createReports(trx, organizationId, reviewId);
     });
+  }
+
+  /**
+   * The notice's attempts ran out, or its last lease expired: the reports are created here instead, so
+   * an approval is never left without them. It runs while the queue holds the job's row, so it never
+   * asks for the claim; if it fails as well, the queue hands it the failure again later (queue.ts).
+   */
+  async function onApprovedFailure(job: FailedJob): Promise<void> {
+    const { organizationId, subjectId: reviewId } = job;
+    if (!organizationId || !reviewId) return;
+    // Identifiers and codes only.
+    console.error(`report notice failed organization=${organizationId} review=${reviewId} code=${job.code}: creating its reports`);
+    await withTenant(db, organizationId, null, (trx) => createReports(trx, organizationId, reviewId));
   }
 
   /**
@@ -126,7 +142,8 @@ export function reportJobKinds({ db, store, attempts }: { db: ExportsDb; store: 
         await trx
           .insertInto('models')
           .values({ signature_id: row.signature_id, organization_id: organizationId, review_id: row.review_id, content_sha256: sha256Hex(model), model })
-          .onConflict((oc) => oc.column('signature_id').doNothing())
+          // No target: the key and unique (organization_id, signature_id) both conflict with a concurrent first insert.
+          .onConflict((oc) => oc.doNothing())
           .execute();
         return trx.selectFrom('models').selectAll().where('signature_id', '=', row.signature_id).executeTakeFirstOrThrow();
       });
@@ -244,15 +261,7 @@ export function reportJobKinds({ db, store, attempts }: { db: ExportsDb; store: 
   }
 
   return {
-    [REVIEW_APPROVED_JOB]: {
-      run: (job) => onApproved(job),
-      // The notice itself failed for good: an approval whose record or signatures do not verify has no
-      // report to show it on. Logged by id; the QA review's own reads refuse it as well (REV-D3).
-      onFailure(job) {
-        console.error(`report notice failed organization=${job.organizationId ?? 'none'} review=${job.subjectId ?? 'none'} code=${job.code}`);
-        return Promise.resolve();
-      },
-    },
+    [REVIEW_APPROVED_JOB]: { run: onApproved, onFailure: onApprovedFailure },
     [RENDER_JOB]: { run: runRender, onFailure: onRenderFailure },
   };
 }

@@ -246,8 +246,9 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
     const section = a.sectionPath.join(' › ') || undefined;
     if (a.kind === 'case_field') return fill(f.anchorField, { field: a.path ? fieldLabel(a.path) : none });
     if (a.kind === 'corpus' && a.corpus) {
+      // The state frozen in the corpus release the evaluation used (CRP-D4), never today's: the label names that release.
       const state = (f.regulatoryStates as Record<string, string>)[a.corpus.state] ?? a.corpus.state;
-      return [fill(f.anchorCorpus, { code: a.corpus.sourceCode, title: a.corpus.sourceTitle, edition: a.corpus.edition, state }), section].filter(Boolean).join(' · ');
+      return [fill(f.anchorCorpus, { code: a.corpus.sourceCode, title: a.corpus.sourceTitle, edition: a.corpus.edition, release: model.evaluation.corpusRelease.number, state }), section].filter(Boolean).join(' · ');
     }
     const d = a.document;
     const role = a.kind === 'sop' ? f.anchorSop : a.role ? t.documents.roles[a.role] : undefined;

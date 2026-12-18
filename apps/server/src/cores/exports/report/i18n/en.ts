@@ -376,7 +376,7 @@ export const en: ReportCatalog = {
     anchorNotCurrent: 'no longer the current version',
     anchorUnknown: 'A document no longer in the library',
     anchorPages: 'p. {pages}',
-    anchorCorpus: '{code} · {title} · edition {edition} · {state}',
+    anchorCorpus: '{code} · {title} · edition {edition} · state in corpus release {release}: {state}',
     regulatoryStates: { current: 'Current', draft: 'Draft', adopted_future: 'Adopted, not yet applicable', superseded: 'Superseded' },
     attribution: 'Attribution: {text}',
     adaptedExtract: 'Adapted extract',
