@@ -39,6 +39,9 @@ create table knowledge.corpus_texts (
   pages jsonb check (pages is null or jsonb_typeof(pages) = 'array'),
   pages_without_text integer[] not null default '{}',
   created_at timestamptz(3) not null default now(),
+  -- Set by ingest in the transaction that stores the text and its chunks: from then on neither the
+  -- text nor its chunks change, and nothing is added to them (triggers below).
+  sealed_at timestamptz(3),
   primary key (source_kind, source_id),
   check ((status = 'requires_ocr') = (content = ''))
 );
@@ -88,6 +91,11 @@ create policy corpus_texts_read on knowledge.corpus_texts for select to mezq_app
 create policy corpus_texts_write on knowledge.corpus_texts for insert to mezq_app
   with check (nullif(current_setting('app.org_id', true), '') is null
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
+create policy corpus_texts_seal on knowledge.corpus_texts for update to mezq_app
+  using (nullif(current_setting('app.org_id', true), '') is null
+    and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'))
+  with check (nullif(current_setting('app.org_id', true), '') is null
+    and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
 create policy corpus_chunks_read on knowledge.corpus_chunks for select to mezq_app using (true);
 create policy corpus_chunks_write on knowledge.corpus_chunks for insert to mezq_app
   with check (nullif(current_setting('app.org_id', true), '') is null
@@ -98,5 +106,54 @@ create policy corpus_embeddings_write on knowledge.corpus_embeddings for insert 
     and (nullif(current_setting('app.user_id', true), '') is null or current_setting('app.platform', true) = 'on'));
 
 grant select, insert on knowledge.corpus_texts to mezq_app;
+grant update (sealed_at) on knowledge.corpus_texts to mezq_app;
+
+-- The seal (KNW-D1): once a corpus text is sealed, it and its chunks are never changed or removed and
+-- no chunk is added; its vectors are only ever added (a new embedding profile), never changed or
+-- removed. Also binding on the tables' owner. A row of a source whose text is gone (a cascade from an
+-- unsealed text) passes: only a sealed text protects its rows.
+create function knowledge.keep_corpus_text_sealed() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.sealed_at is not null then
+      raise exception 'a sealed corpus text is never removed' using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  -- Sealing is the only change, once: every other column stays as inserted.
+  if old.sealed_at is not null or new.sealed_at is null
+    or (to_jsonb(new) - 'sealed_at') is distinct from (to_jsonb(old) - 'sealed_at') then
+    raise exception 'a sealed corpus text never changes' using errcode = 'P0001';
+  end if;
+  return new;
+end
+$$;
+revoke all on function knowledge.keep_corpus_text_sealed() from public;
+create trigger corpus_texts_sealed before update or delete on knowledge.corpus_texts
+  for each row execute function knowledge.keep_corpus_text_sealed();
+
+create function knowledge.keep_corpus_rows_sealed() returns trigger
+  language plpgsql
+  set search_path = ''
+as $$
+declare
+  row_kind text := case when tg_op = 'INSERT' then new.source_kind else old.source_kind end;
+  row_id uuid := case when tg_op = 'INSERT' then new.source_id else old.source_id end;
+begin
+  if exists (select from knowledge.corpus_texts t where t.source_kind = row_kind and t.source_id = row_id and t.sealed_at is not null) then
+    raise exception 'the chunks and vectors of a sealed corpus text never change' using errcode = 'P0001';
+  end if;
+  return case when tg_op = 'DELETE' then old else new end;
+end
+$$;
+revoke all on function knowledge.keep_corpus_rows_sealed() from public;
+create trigger corpus_chunks_sealed before insert or update or delete on knowledge.corpus_chunks
+  for each row execute function knowledge.keep_corpus_rows_sealed();
+-- Vectors are added after the seal; only their change or removal is refused.
+create trigger corpus_embeddings_sealed before update or delete on knowledge.corpus_embeddings
+  for each row execute function knowledge.keep_corpus_rows_sealed();
 grant select, insert on knowledge.corpus_chunks to mezq_app;
 grant select, insert on knowledge.corpus_embeddings to mezq_app;

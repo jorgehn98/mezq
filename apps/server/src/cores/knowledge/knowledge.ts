@@ -148,6 +148,10 @@ export async function ingest<DB>(trx: Transaction<DB>, input: { scope: Scope; so
     tokens: c.tokens,
   }));
   for (let i = 0; i < rows.length; i += INSERT_BATCH) await db.insertInto(t.chunks).values(rows.slice(i, i + INSERT_BATCH)).execute();
+  // A corpus text is sealed with its chunks, in this transaction: nothing changes them afterwards.
+  if (scope === 'corpus') {
+    await sql`update knowledge.corpus_texts set sealed_at = now() where source_kind = ${source.kind} and source_id = ${source.id}`.execute(trx);
+  }
   return { status: extraction.status, chunks: rows.length, stored: true };
 }
 

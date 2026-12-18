@@ -43,15 +43,33 @@ export async function storedCorpusTextSha256(owner: pg.Pool, sourceId: string): 
   return rows[0]?.content_sha256;
 }
 
-/** Deletes a corpus source's text as the table's owner: what the application can never do (KNW-D1), to show it is noticed. */
-export async function deleteCorpusText(owner: pg.Pool, sourceId: string): Promise<void> {
-  await owner.query('delete from knowledge.corpus_texts where source_id = $1', [sourceId]);
+/**
+ * Runs `statement` on a sealed corpus text as the tables' owner with its seal's triggers off for that
+ * transaction only: what neither the application nor the owner can do through the triggers (KNW-D1),
+ * as a restore or a hand edit of the database would, to show that what depends on it notices.
+ */
+async function aroundTheSeal(owner: pg.Pool, statement: string, values: unknown[]): Promise<void> {
+  const client = await owner.connect();
+  try {
+    await client.query('begin');
+    for (const table of ['corpus_texts', 'corpus_chunks', 'corpus_embeddings']) await client.query(`alter table knowledge.${table} disable trigger ${table}_sealed`);
+    await client.query(statement, values);
+    for (const table of ['corpus_texts', 'corpus_chunks', 'corpus_embeddings']) await client.query(`alter table knowledge.${table} enable trigger ${table}_sealed`);
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
-/** Marks a corpus source's text as extracted by another pipeline version, as the table's owner (a text of an older deployment). */
-export async function setCorpusTextPipeline(owner: pg.Pool, sourceId: string, pipelineVersion: number): Promise<void> {
-  await owner.query('update knowledge.corpus_texts set pipeline_version = $2 where source_id = $1', [sourceId, pipelineVersion]);
-}
+/** Deletes a corpus source's text around its seal (see aroundTheSeal). */
+export const deleteCorpusText = (owner: pg.Pool, sourceId: string) => aroundTheSeal(owner, 'delete from knowledge.corpus_texts where source_id = $1', [sourceId]);
+
+/** Marks a corpus source's text as extracted by another pipeline version, around its seal (a text of an older deployment). */
+export const setCorpusTextPipeline = (owner: pg.Pool, sourceId: string, pipelineVersion: number) =>
+  aroundTheSeal(owner, 'update knowledge.corpus_texts set pipeline_version = $2 where source_id = $1', [sourceId, pipelineVersion]);
 
 /** The canonical text stored for an organization's source, read as the owner. */
 export async function storedText(owner: pg.Pool, sourceId: string): Promise<string | undefined> {

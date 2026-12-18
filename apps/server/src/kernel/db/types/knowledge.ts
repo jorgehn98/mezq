@@ -79,6 +79,7 @@ export interface CorpusTexts {
   pages: Json | null;
   pages_without_text: Generated<number[]>;
   pipeline_version: number;
+  sealed_at: Timestamp | null;
   source_id: string;
   source_kind: string;
   status: string;

@@ -230,6 +230,32 @@ describe('the corpus', () => {
     expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ chunks: 1 });
   });
 
+  it('seals a text with its chunks when it is ingested: nothing is added, changed or removed afterwards, not even by the table’s owner', async () => {
+    const src = await inCorpus('4.3 Risk Assessment\n\nHazards are identified and risks evaluated.', 902);
+    const [chunk] = (await admin.query<{ id: string }>('select id from knowledge.corpus_chunks where source_id = $1', [src.id])).rows;
+    const chunkId = (chunk as { id: string }).id;
+    expect((await admin.query<{ sealed: boolean }>('select sealed_at is not null as sealed from knowledge.corpus_texts where source_id = $1', [src.id])).rows[0]).toEqual({ sealed: true });
+    const another = (id: string) =>
+      `insert into knowledge.corpus_chunks (id, source_kind, source_id, ordinal, content, char_start, char_end, tokens) values ('${id}', 'corpus_version', '${src.id}', 99, 'Added later.', 0, 5, 2)`;
+    // The platform's scope cannot add a chunk.
+    await expect(inPlatform((trx) => sql.raw(another(randomUUID())).execute(trx))).rejects.toThrow(/sealed/);
+    // Nor can the owner add, change or remove chunks, nor change or remove the text, nor change or remove vectors.
+    for (const statement of [
+      another(randomUUID()),
+      `update knowledge.corpus_chunks set content = 'Changed.' where id = '${chunkId}'`,
+      `delete from knowledge.corpus_chunks where id = '${chunkId}'`,
+      `update knowledge.corpus_texts set title = 'Changed' where source_id = '${src.id}'`,
+      `delete from knowledge.corpus_texts where source_id = '${src.id}'`,
+      `update knowledge.corpus_embeddings set profile = 'other-profile' where chunk_id = '${chunkId}'`,
+      `delete from knowledge.corpus_embeddings where chunk_id = '${chunkId}'`,
+    ]) {
+      await expect(admin.query(statement), statement).rejects.toThrow(/sealed/);
+    }
+    // Vectors are still added: a new embedding profile indexes a sealed text.
+    expect(await inPlatform((trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'another-profile', vectors: [{ chunkId, values: unit(5) }] }))).toBe(1);
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ chunks: 1 });
+  });
+
   it('is searched only within named sources', async () => {
     await expect(inOrg(randomUUID(), (trx) => search(trx, { scope: 'corpus', query: 'qualified person' }))).rejects.toThrow('names its sources');
   });
