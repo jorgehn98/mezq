@@ -128,6 +128,23 @@ export async function hasActiveMemberships<DB>(trx: Transaction<DB>, userId: str
   return (await view.selectFrom('memberships').select('id').where('user_id', '=', userId).where('status', '=', 'active').executeTakeFirst()) !== undefined;
 }
 
+/**
+ * The roles of the user's active membership in the organization, or null when they are not an active
+ * member of it, inside the caller's transaction and tenant scope (seen through this schema). For
+ * cases, which validates the actor, the reviewer and the approver with it (CAS-D8).
+ */
+export async function activeMemberRoles<DB>(trx: Transaction<DB>, organizationId: string, userId: string): Promise<Role[] | null> {
+  const view = (trx as unknown as Kysely<OrganizationsDB>).withoutPlugins().withSchema('organizations');
+  const row = await view
+    .selectFrom('memberships')
+    .select('roles')
+    .where('organization_id', '=', organizationId)
+    .where('user_id', '=', userId)
+    .where('status', '=', 'active')
+    .executeTakeFirst();
+  return row ? asRoles(row.roles) : null;
+}
+
 export type Organizations = ReturnType<typeof createOrganizations>;
 
 /*

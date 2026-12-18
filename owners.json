@@ -136,7 +136,7 @@
     "organizations": {
       "kind": "core",
       "level": 3,
-      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels.",
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases: activeMemberRoles.",
       "paths": ["apps/server/src/cores/organizations"],
       "schemas": ["organizations"],
       "grants": {

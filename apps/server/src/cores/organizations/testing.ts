@@ -16,6 +16,22 @@ async function asOwner<T>(fn: (db: ReturnType<typeof schemaDb<OrganizationsDB>>)
   }
 }
 
+/** An active organization written directly, for the tests of the cores above this one; returns its id. */
+export const addOrganization = () =>
+  asOwner(async (db) => {
+    const id = crypto.randomUUID();
+    await db.insertInto('organizations').values({ id, slug: `t-${id.slice(0, 8)}`, name: 'Test', default_locale: 'es', status: 'active' }).execute();
+    return id;
+  });
+
+/** A membership of `userId` with `roles` (sorted, as stored), active unless said otherwise. */
+export const addMember = (organizationId: string, userId: string, roles: string[], status: 'active' | 'deactivated' = 'active') =>
+  asOwner((db) => db.insertInto('memberships').values({ id: crypto.randomUUID(), organization_id: organizationId, user_id: userId, roles: [...roles].sort(), status }).execute());
+
+/** Deactivates a membership. */
+export const deactivateMember = (organizationId: string, userId: string) =>
+  asOwner((db) => db.updateTable('memberships').set({ status: 'deactivated' }).where('organization_id', '=', organizationId).where('user_id', '=', userId).execute());
+
 /** Moves an invitation's expiry `hours` into the past. */
 export const ageInvitation = (invitationId: string, hours: number) =>
   asOwner((db) => db.updateTable('invitations').set({ expires_at: sql<Date>`expires_at - make_interval(hours => ${hours})` }).where('id', '=', invitationId).execute());
