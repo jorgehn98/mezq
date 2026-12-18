@@ -7,8 +7,9 @@ import type { Extraction } from './extract/index.ts';
 /**
  * The knowledge core's channels on its tables (KNW-D1, KNW-D5). Each runs in the caller's
  * transaction, so a source's text changes together with its owner's state: an organization's
- * sources inside its withTenant scope, the corpus in the platform's scope (no organization). Row level
- * security keeps every other organization's rows out of reach, whatever the arguments say.
+ * sources inside its withTenant scope, in the organization tables; the corpus in the platform's scope
+ * (no organization; withPlatform for an operator), in tables of its own that every scope reads. Row
+ * level security keeps every other organization's rows out of reach, whatever the arguments say.
  */
 
 /** A source of text: `document_version` (documents) or the corpus' own kind, and its id. */
@@ -16,6 +17,9 @@ export interface SourceRef {
   kind: string;
   id: string;
 }
+
+/** Where a source's rows live: one organization's tables, or the platform's corpus (KNW-D1). */
+export type Scope = { organizationId: string } | 'corpus';
 
 /** The dimensions of every stored vector (decision 0014). */
 export const DIMENSIONS = 1024;
@@ -36,6 +40,20 @@ function assertSource(source: SourceRef): void {
   if (!KIND.test(source.kind) || !UUID.test(source.id)) throw new TypeError('a source is a lowercase kind and a UUID');
 }
 
+// The corpus tables have the organization tables' columns but organization_id; the builders below
+// name them through the organization tables' types (the names are passed through as written).
+const TABLES = {
+  organization: { texts: 'texts', chunks: 'chunks', embeddings: 'embeddings' },
+  corpus: { texts: 'corpus_texts', chunks: 'corpus_chunks', embeddings: 'corpus_embeddings' },
+} as const;
+type Tables = { texts: 'texts'; chunks: 'chunks'; embeddings: 'embeddings' };
+
+function tablesOf(scope: Scope): Tables {
+  if (scope === 'corpus') return TABLES.corpus as unknown as Tables;
+  if (!UUID.test(scope.organizationId)) throw new TypeError('an organization id');
+  return TABLES.organization;
+}
+
 function vectorLiteral(values: readonly number[]): string {
   if (values.length !== DIMENSIONS || !values.every((x) => typeof x === 'number' && Number.isFinite(x))) throw new TypeError(`a vector has ${DIMENSIONS} finite numbers`);
   return `[${values.join(',')}]`;
@@ -49,41 +67,43 @@ export interface Ingested {
 }
 
 /**
- * Stores a source's extraction and its chunks (KNW-D4): `organizationId` null is the corpus. Storing
- * the same text again with the same pipeline version changes nothing (chunk ids are deterministic),
- * so a repeated delivery keeps the vectors already paid for; a different text or version replaces
- * the source whole. A text without words (`requires_ocr`) is stored without chunks.
+ * Stores a source's extraction and its chunks (KNW-D4) in `scope`. Storing the same text again with
+ * the same pipeline version changes nothing (chunk ids are deterministic), so a repeated delivery
+ * keeps the vectors already paid for; a different text or version replaces the source whole. A text
+ * without words (`requires_ocr`) is stored without chunks.
  */
-export async function ingest<DB>(trx: Transaction<DB>, input: { organizationId: string | null; source: SourceRef; title: string; extraction: Extraction }): Promise<Ingested> {
-  const { organizationId, source, title, extraction } = input;
+export async function ingest<DB>(trx: Transaction<DB>, input: { scope: Scope; source: SourceRef; title: string; extraction: Extraction }): Promise<Ingested> {
+  const { scope, source, title, extraction } = input;
   assertSource(source);
+  const t = tablesOf(scope);
+  const organization = scope === 'corpus' ? {} : { organization_id: scope.organizationId };
   const db = view(trx);
   const contentSha256 = sha256Hex(extraction.text);
   // Two deliveries of one source store one after the other (rows are never updated, so no row lock).
   await sql`select pg_advisory_xact_lock(hashtextextended(${`knowledge.ingest:${source.kind}:${source.id}`}, 0))`.execute(trx);
   const existing = await db
-    .selectFrom('texts')
+    .selectFrom(t.texts)
     .select(['pipeline_version', 'content_sha256', 'status'])
     .where('source_kind', '=', source.kind)
     .where('source_id', '=', source.id)
     .executeTakeFirst();
   if (existing && existing.pipeline_version === PIPELINE_VERSION && existing.content_sha256 === contentSha256) {
     const { n } = await db
-      .selectFrom('chunks')
+      .selectFrom(t.chunks)
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('source_kind', '=', source.kind)
       .where('source_id', '=', source.id)
       .executeTakeFirstOrThrow();
     return { status: existing.status as Extraction['status'], chunks: Number(n), stored: false };
   }
-  if (existing) await remove(trx, source);
+  if (existing) await remove(trx, scope, source);
 
   await db
-    .insertInto('texts')
+    .insertInto(t.texts)
     .values({
       source_kind: source.kind,
       source_id: source.id,
-      organization_id: organizationId,
+      ...(organization as { organization_id: string }),
       pipeline_version: PIPELINE_VERSION,
       format: extraction.format,
       title,
@@ -100,7 +120,7 @@ export async function ingest<DB>(trx: Transaction<DB>, input: { organizationId: 
     id: chunkId(source.kind, source.id, PIPELINE_VERSION, c.ordinal),
     source_kind: source.kind,
     source_id: source.id,
-    organization_id: organizationId,
+    ...(organization as { organization_id: string }),
     ordinal: c.ordinal,
     content: extraction.text.slice(c.start, c.end),
     section_path: c.sectionPath,
@@ -114,7 +134,7 @@ export async function ingest<DB>(trx: Transaction<DB>, input: { organizationId: 
     paragraph_end: c.paragraphEnd,
     tokens: c.tokens,
   }));
-  for (let i = 0; i < rows.length; i += INSERT_BATCH) await db.insertInto('chunks').values(rows.slice(i, i + INSERT_BATCH)).execute();
+  for (let i = 0; i < rows.length; i += INSERT_BATCH) await db.insertInto(t.chunks).values(rows.slice(i, i + INSERT_BATCH)).execute();
   return { status: extraction.status, chunks: rows.length, stored: true };
 }
 
@@ -125,17 +145,18 @@ export interface PendingChunk {
 }
 
 /** The source's chunks still without a vector under `profile`, in order, at most `limit`. */
-export async function pendingEmbeddings<DB>(trx: Transaction<DB>, input: { source: SourceRef; profile: string; limit: number }): Promise<PendingChunk[]> {
+export async function pendingEmbeddings<DB>(trx: Transaction<DB>, input: { scope: Scope; source: SourceRef; profile: string; limit: number }): Promise<PendingChunk[]> {
   assertSource(input.source);
   if (!PROFILE.test(input.profile)) throw new TypeError('an embedding profile id');
+  const t = tablesOf(input.scope);
   const db = view(trx);
   const rows = await db
-    .selectFrom('chunks as c')
-    .innerJoin('texts as t', (j) => j.onRef('t.source_kind', '=', 'c.source_kind').onRef('t.source_id', '=', 'c.source_id'))
+    .selectFrom(`${t.chunks} as c` as 'chunks as c')
+    .innerJoin(`${t.texts} as t` as 'texts as t', (j) => j.onRef('t.source_kind', '=', 'c.source_kind').onRef('t.source_id', '=', 'c.source_id'))
     .select(['c.id', 'c.content', 'c.section_path', 't.title'])
     .where('c.source_kind', '=', input.source.kind)
     .where('c.source_id', '=', input.source.id)
-    .where((eb) => eb.not(eb.exists(eb.selectFrom('embeddings as e').select('e.chunk_id').whereRef('e.chunk_id', '=', 'c.id').where('e.profile', '=', input.profile))))
+    .where((eb) => eb.not(eb.exists(eb.selectFrom(`${t.embeddings} as e` as 'embeddings as e').select('e.chunk_id').whereRef('e.chunk_id', '=', 'c.id').where('e.profile', '=', input.profile))))
     .orderBy('c.ordinal')
     .limit(input.limit)
     .execute();
@@ -143,23 +164,52 @@ export async function pendingEmbeddings<DB>(trx: Transaction<DB>, input: { sourc
 }
 
 /**
- * Stores vectors computed by `ai` for chunks (KNW-D1: knowledge never calls it). Each vector takes
- * its chunk's source and organization from the chunk itself, so a chunk the scope cannot see stores
- * nothing; a vector already stored is kept. Returns how many were stored now.
+ * How many chunks of `sourceIds` (one kind) still lack a vector under `profile`: zero means search
+ * reaches every chunk of those sources by meaning as well as by words.
  */
-export async function storeEmbeddings<DB>(trx: Transaction<DB>, input: { profile: string; vectors: readonly { chunkId: string; values: readonly number[] }[] }): Promise<number> {
+export async function missingEmbeddings<DB>(trx: Transaction<DB>, input: { scope: Scope; kind: string; sourceIds: readonly string[]; profile: string }): Promise<number> {
+  if (!KIND.test(input.kind) || input.sourceIds.some((id) => !UUID.test(id))) throw new TypeError('a source is a lowercase kind and a UUID');
   if (!PROFILE.test(input.profile)) throw new TypeError('an embedding profile id');
+  if (input.sourceIds.length === 0) return 0;
+  const t = tablesOf(input.scope);
+  const { n } = await view(trx)
+    .selectFrom(`${t.chunks} as c` as 'chunks as c')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('c.source_kind', '=', input.kind)
+    .where('c.source_id', 'in', [...input.sourceIds])
+    .where((eb) => eb.not(eb.exists(eb.selectFrom(`${t.embeddings} as e` as 'embeddings as e').select('e.chunk_id').whereRef('e.chunk_id', '=', 'c.id').where('e.profile', '=', input.profile))))
+    .executeTakeFirstOrThrow();
+  return Number(n);
+}
+
+/**
+ * Stores vectors computed by `ai` for chunks of `scope` (KNW-D1: knowledge never calls it). Each
+ * vector takes its chunk's source (and organization) from the chunk itself, so a chunk the scope
+ * cannot see stores nothing; a vector already stored is kept. Returns how many were stored now.
+ */
+export async function storeEmbeddings<DB>(trx: Transaction<DB>, input: { scope: Scope; profile: string; vectors: readonly { chunkId: string; values: readonly number[] }[] }): Promise<number> {
+  if (!PROFILE.test(input.profile)) throw new TypeError('an embedding profile id');
+  const corpus = input.scope === 'corpus';
+  tablesOf(input.scope);
   if (input.vectors.length === 0) return 0;
   const ids = input.vectors.map((v) => {
     if (!UUID.test(v.chunkId)) throw new TypeError('a chunk id is a UUID');
     return v.chunkId;
   });
   const literals = input.vectors.map((v) => vectorLiteral(v.values));
-  const result = await sql`
+  const result = corpus
+    ? await sql`
+    insert into knowledge.corpus_embeddings (chunk_id, profile, source_kind, source_id, embedding)
+    select c.id, ${input.profile}, c.source_kind, c.source_id, v.embedding::extensions.vector
+    from unnest(${ids}::uuid[], ${literals}::text[]) as v (chunk_id, embedding)
+    join knowledge.corpus_chunks c on c.id = v.chunk_id
+    on conflict (chunk_id, profile) do nothing`.execute(trx)
+    : await sql`
     insert into knowledge.embeddings (chunk_id, profile, source_kind, source_id, organization_id, embedding)
     select c.id, ${input.profile}, c.source_kind, c.source_id, c.organization_id, v.embedding::extensions.vector
     from unnest(${ids}::uuid[], ${literals}::text[]) as v (chunk_id, embedding)
     join knowledge.chunks c on c.id = v.chunk_id
+    where c.organization_id = ${(input.scope as { organizationId: string }).organizationId}::uuid
     on conflict (chunk_id, profile) do nothing`.execute(trx);
   return Number(result.numAffectedRows ?? 0);
 }
@@ -188,7 +238,7 @@ export interface SearchHit {
 
 export interface SearchRequest {
   /** One organization's sources (exact vector search), or the platform's corpus (HNSW). */
-  scope: { organizationId: string } | 'corpus';
+  scope: Scope;
   query: string;
   /** The query's vector under `profile`, from ai.embed with purpose `query`; without it, full text only. */
   vector?: { profile: string; values: readonly number[] };
@@ -202,10 +252,11 @@ export interface SearchRequest {
  * each ranked on its own and fused with reciprocal rank fusion (k = 60) in one query; ties by chunk
  * id, so the order is deterministic (an organization's candidates are cut after that tie-break too).
  * An organization's scope searches only its own rows (and row level security would hide any other);
- * its vectors are compared exactly, all of them. Full text reaches the scope's chunks through the
- * organization index and matches them there: under row level security `@@`, which is not leakproof,
- * cannot drive a GIN index. The corpus orders its vectors through its HNSW index, with an iterative
- * scan so filters do not starve the candidates.
+ * its vectors are compared exactly, all of them, and full text reaches its chunks through the
+ * organization index and matches them there: under its row level security `@@`, which is not
+ * leakproof, cannot drive a GIN index. The corpus' tables, which every scope reads with nothing to
+ * check first, match full text through their GIN index and order vectors through their HNSW index,
+ * with an iterative scan so filters do not starve the candidates.
  */
 export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): Promise<SearchHit[]> {
   const limit = request.limit ?? 10;
@@ -213,14 +264,14 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
   const query = request.query.trim();
   if (query === '' || query.length > 1000) throw new TypeError('a query of 1 to 1000 characters');
   const corpus = request.scope === 'corpus';
-  if (!corpus && !UUID.test((request.scope as { organizationId: string }).organizationId)) throw new TypeError('an organization id');
+  const t = tablesOf(request.scope);
   const sourceIds = request.sourceIds === undefined ? null : [...request.sourceIds];
   if (sourceIds?.some((id) => !UUID.test(id))) throw new TypeError('source ids are UUIDs');
 
-  const scopeOf = (alias: 'c' | 'e') => {
-    const column = sql.ref(`${alias}.organization_id`);
-    return corpus ? sql`${column} is null` : sql`${column} = ${(request.scope as { organizationId: string }).organizationId}::uuid`;
-  };
+  const chunks = sql.table(`knowledge.${t.chunks}`);
+  const embeddings = sql.table(`knowledge.${t.embeddings}`);
+  const scopeOf = (alias: 'c' | 'e') =>
+    corpus ? sql`true` : sql`${sql.ref(`${alias}.organization_id`)} = ${(request.scope as { organizationId: string }).organizationId}::uuid`;
   const sourcesOf = (alias: 'c' | 'e') => (sourceIds === null ? sql`` : sql`and ${sql.ref(`${alias}.source_id`)} = any(${sourceIds}::uuid[])`);
 
   let vectorRanked = sql`select null::uuid as id, null::bigint as rank where false`;
@@ -235,7 +286,7 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
     vectorRanked = sql`
       select chunk_id as id, row_number() over (order by distance, chunk_id) as rank from (
         select e.chunk_id, e.embedding operator(extensions.<=>) ${literal}::extensions.vector as distance
-        from knowledge.embeddings e
+        from ${embeddings} e
         where e.profile = ${request.vector.profile} and ${scopeOf('e')} ${sourcesOf('e')}
         order by e.embedding operator(extensions.<=>) ${literal}::extensions.vector${corpus ? sql`` : sql`, e.chunk_id`}
         limit ${CANDIDATES}
@@ -265,7 +316,7 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
     text_ranked as (
       select id, row_number() over (order by relevance desc, id) as rank from (
         select c.id, ts_rank_cd(c.search, q.tsq) as relevance
-        from knowledge.chunks c, q
+        from ${chunks} c, q
         where c.search @@ q.tsq and ${scopeOf('c')} ${sourcesOf('c')}
         order by relevance desc, c.id
         limit ${CANDIDATES}
@@ -284,7 +335,7 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
     select c.id, c.source_kind, c.source_id, c.ordinal, c.content, c.section_path, c.page_start, c.page_end,
       c.page_label_start, c.page_label_end, c.paragraph_start, c.paragraph_end, c.char_start, c.char_end,
       f.score, f.text_rank, f.vector_rank
-    from fused f join knowledge.chunks c on c.id = f.id
+    from fused f join ${chunks} c on c.id = f.id
     order by f.score desc, c.id
     limit ${limit}`.execute(trx);
   return rows.map((r) => ({
@@ -313,23 +364,24 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
  * transaction: its owner calls it in the one that deletes the source (stage E2 design). Returns
  * whether there was anything to remove.
  */
-export async function remove<DB>(trx: Transaction<DB>, source: SourceRef): Promise<boolean> {
+export async function remove<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<boolean> {
   assertSource(source);
-  const deleted = await view(trx).deleteFrom('texts').where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
+  const deleted = await view(trx).deleteFrom(tablesOf(scope).texts).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
   return Number(deleted.numDeletedRows) > 0;
 }
 
 /** What is stored for a source: its status, the PDF pages without text and how many chunks; undefined if nothing. */
-export async function textOf<DB>(trx: Transaction<DB>, source: SourceRef): Promise<{ status: Extraction['status']; pagesWithoutText: number[]; chunks: number } | undefined> {
+export async function textOf<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<{ status: Extraction['status']; contentSha256: string; pagesWithoutText: number[]; chunks: number } | undefined> {
   assertSource(source);
+  const t = tablesOf(scope);
   const db = view(trx);
-  const text = await db.selectFrom('texts').select(['status', 'pages_without_text']).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
+  const text = await db.selectFrom(t.texts).select(['status', 'content_sha256', 'pages_without_text']).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
   if (!text) return undefined;
   const { n } = await db
-    .selectFrom('chunks')
+    .selectFrom(t.chunks)
     .select((eb) => eb.fn.countAll<string>().as('n'))
     .where('source_kind', '=', source.kind)
     .where('source_id', '=', source.id)
     .executeTakeFirstOrThrow();
-  return { status: text.status as Extraction['status'], pagesWithoutText: text.pages_without_text, chunks: Number(n) };
+  return { status: text.status as Extraction['status'], contentSha256: text.content_sha256, pagesWithoutText: text.pages_without_text, chunks: Number(n) };
 }

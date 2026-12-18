@@ -486,7 +486,7 @@ export function createDocuments(options: DocumentsOptions) {
       const next: VersionState = extraction.status === 'requires_ocr' ? 'requires_ocr' : 'indexing';
       const moved = await transition(trx, versionId, 'extracting', { state: next }, { jobId });
       if (!moved) return;
-      const stored = await ingest(trx, { organizationId, source: { kind: SOURCE_KIND, id: versionId }, title: version.file_name, extraction });
+      const stored = await ingest(trx, { scope: { organizationId }, source: { kind: SOURCE_KIND, id: versionId }, title: version.file_name, extraction });
       if (next === 'indexing') await startJob(trx, organizationId, versionId, INDEX_JOB, moved.retries);
       await audit(trx, organizationId, null, SYSTEM, actions.versionExtracted, versionId, {
         old: { state: 'extracting' },
@@ -519,7 +519,7 @@ export function createDocuments(options: DocumentsOptions) {
     if (version?.state !== 'indexing') return;
     const source = { kind: SOURCE_KIND, id: versionId };
     for (;;) {
-      const pending = await withTenant(db, organizationId, null, (trx) => pendingEmbeddings(trx, { source, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
+      const pending = await withTenant(db, organizationId, null, (trx) => pendingEmbeddings(trx, { scope: { organizationId }, source, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
       if (pending.length === 0) break;
       if (!options.ai) throw new JobError('indexing_unavailable', false);
       signal.throwIfAborted();
@@ -531,11 +531,11 @@ export function createDocuments(options: DocumentsOptions) {
         throw error;
       }
       await withTenant(db, organizationId, null, (trx) =>
-        storeEmbeddings(trx, { profile: EMBEDDING_PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: vectors[i] as number[] })) }),
+        storeEmbeddings(trx, { scope: { organizationId }, profile: EMBEDDING_PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: vectors[i] as number[] })) }),
       );
     }
     await withTenant(db, organizationId, null, async (trx) => {
-      const text = await textOf(trx, source);
+      const text = await textOf(trx, { organizationId }, source);
       const next: VersionState = text?.status === 'with_gaps' ? 'extracted_with_gaps' : 'indexed';
       const moved = await transition(trx, versionId, 'indexing', { state: next }, { jobId });
       if (moved) await audit(trx, organizationId, null, SYSTEM, actions.versionIndexed, versionId, { old: { state: 'indexing' }, new: { state: next, profile: EMBEDDING_PROFILE, chunks: text?.chunks ?? 0 } });

@@ -9,7 +9,7 @@ import { withPlatform, withTenant, withUser } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { openZip } from '../../kernel/files.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
-import { DIMENSIONS, ingest, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
+import { DIMENSIONS, ingest, missingEmbeddings, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
 
 /** As the isolated task runs it, here in the test's own process. */
 const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile) => extractWith(bytes, format, profile, (b) => openZip(b, DOCX_ZIP_LIMITS));
@@ -46,9 +46,9 @@ async function stored(src: SourceRef) {
 /** Ingests `extraction` for `org` and gives every chunk a vector along `axis + ordinal`. */
 async function indexed(org: string, extraction: Extraction, axis = 0, title = 'PNT-QA-014.docx') {
   const src = source();
-  await inOrg(org, (trx) => ingest(trx, { organizationId: org, source: src, title, extraction }));
-  const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 100 }));
-  await inOrg(org, (trx) => storeEmbeddings(trx, { profile: PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: unit(axis + i) })) }));
+  await inOrg(org, (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title, extraction }));
+  const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { scope: { organizationId: org }, source: src, profile: PROFILE, limit: 100 }));
+  await inOrg(org, (trx) => storeEmbeddings(trx, { scope: { organizationId: org }, profile: PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: unit(axis + i) })) }));
   return src;
 }
 
@@ -61,17 +61,17 @@ describe('ingest', () => {
     const before = await ids();
     expect(await stored(src)).toEqual({ texts: 1, chunks: 6, embeddings: 6 });
 
-    const again = await inOrg(org, (trx) => ingest(trx, { organizationId: org, source: src, title: 'PNT-QA-014.docx', extraction }));
+    const again = await inOrg(org, (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title: 'PNT-QA-014.docx', extraction }));
     expect(again).toEqual({ status: 'complete', chunks: 6, stored: false });
     expect(await ids()).toEqual(before);
     expect(await stored(src)).toEqual({ texts: 1, chunks: 6, embeddings: 6 });
-    expect(await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 100 }))).toEqual([]);
+    expect(await inOrg(org, (trx) => pendingEmbeddings(trx, { scope: { organizationId: org }, source: src, profile: PROFILE, limit: 100 }))).toEqual([]);
   });
 
   it('replaces a source whose text changed, vectors included', async () => {
     const org = randomUUID();
     const src = await indexed(org, await txt('Primera versión del procedimiento.'));
-    await inOrg(org, async (trx) => ingest(trx, { organizationId: org, source: src, title: 'a.txt', extraction: await txt('Segunda versión.\n\nCon dos bloques.') }));
+    await inOrg(org, async (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title: 'a.txt', extraction: await txt('Segunda versión.\n\nCon dos bloques.') }));
     expect(await stored(src)).toEqual({ texts: 1, chunks: 1, embeddings: 0 });
   });
 
@@ -79,12 +79,12 @@ describe('ingest', () => {
     const org = randomUUID();
     const src = source();
     const scanned = await extract(fixture('scanned.pdf'), 'pdf', 'document');
-    expect(await inOrg(org, (trx) => ingest(trx, { organizationId: org, source: src, title: 'scan.pdf', extraction: scanned }))).toEqual({ status: 'requires_ocr', chunks: 0, stored: true });
-    expect(await inOrg(org, (trx) => textOf(trx, src))).toEqual({ status: 'requires_ocr', pagesWithoutText: [1, 2, 3, 4], chunks: 0 });
-    expect(await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 10 }))).toEqual([]);
+    expect(await inOrg(org, (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title: 'scan.pdf', extraction: scanned }))).toEqual({ status: 'requires_ocr', chunks: 0, stored: true });
+    expect(await inOrg(org, (trx) => textOf(trx, { organizationId: org }, src))).toMatchObject({ status: 'requires_ocr', pagesWithoutText: [1, 2, 3, 4], chunks: 0 });
+    expect(await inOrg(org, (trx) => pendingEmbeddings(trx, { scope: { organizationId: org }, source: src, profile: PROFILE, limit: 10 }))).toEqual([]);
     // The table itself refuses text stored under a status that says there is none.
     await expect(
-      inOrg(org, (trx) => ingest(trx, { organizationId: org, source: source(), title: 'x.txt', extraction: { ...scanned, text: 'algo' } })),
+      inOrg(org, (trx) => ingest(trx, { scope: { organizationId: org }, source: source(), title: 'x.txt', extraction: { ...scanned, text: 'algo' } })),
     ).rejects.toThrow();
   });
 
@@ -92,7 +92,7 @@ describe('ingest', () => {
     const org = randomUUID();
     const src = source();
     const extraction = await extract(fixture('libreoffice.pdf'), 'pdf', 'document');
-    await inOrg(org, (trx) => ingest(trx, { organizationId: org, source: src, title: 'PNT-QA-014.pdf', extraction }));
+    await inOrg(org, (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title: 'PNT-QA-014.pdf', extraction }));
     const { rows } = await admin.query<{ char_start: number; char_end: number; content: string }>(
       'select ordinal, section_path, page_start, page_label_start, char_start, char_end, content from knowledge.chunks where source_id = $1 and ordinal = 3',
       [src.id],
@@ -100,7 +100,7 @@ describe('ingest', () => {
     const row = rows[0] as { char_start: number; char_end: number; content: string };
     expect(row).toMatchObject({ ordinal: 3, section_path: ['3 Responsabilidades', '3.1 Garantía de calidad'], page_start: 3, page_label_start: '2' });
     expect(extraction.text.slice(row.char_start, row.char_end)).toBe(row.content);
-    const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 10 }));
+    const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { scope: { organizationId: org }, source: src, profile: PROFILE, limit: 10 }));
     expect(pending[3]?.text.startsWith('PNT-QA-014.pdf › 3 Responsabilidades › 3.1 Garantía de calidad\n\n3 Responsabilidades')).toBe(true);
   });
 });
@@ -154,11 +154,11 @@ describe('search', () => {
     expect(fromB.every((h) => h.sourceId !== src.id)).toBe(true);
     // Even naming the other organization: row level security hides its rows.
     expect(await inOrg(b, (trx) => search(trx, { scope: { organizationId: a }, ...query }))).toEqual([]);
-    expect(await inOrg(b, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 10 }))).toEqual([]);
+    expect(await inOrg(b, (trx) => pendingEmbeddings(trx, { scope: { organizationId: b }, source: src, profile: PROFILE, limit: 10 }))).toEqual([]);
     const chunkIds = (await admin.query<{ id: string }>('select id from knowledge.chunks where source_id = $1', [src.id])).rows.map((r) => r.id);
-    expect(await inOrg(b, (trx) => storeEmbeddings(trx, { profile: 'other-profile', vectors: chunkIds.map((chunkId) => ({ chunkId, values: unit(5) })) }))).toBe(0);
-    expect(await inOrg(b, (trx) => textOf(trx, src))).toBeUndefined();
-    expect(await inOrg(b, (trx) => remove(trx, src))).toBe(false);
+    expect(await inOrg(b, (trx) => storeEmbeddings(trx, { scope: { organizationId: b }, profile: 'other-profile', vectors: chunkIds.map((chunkId) => ({ chunkId, values: unit(5) })) }))).toBe(0);
+    expect(await inOrg(b, (trx) => textOf(trx, { organizationId: b }, src))).toBeUndefined();
+    expect(await inOrg(b, (trx) => remove(trx, { organizationId: b }, src))).toBe(false);
     expect(await stored(src)).toEqual({ texts: 1, chunks: 3, embeddings: 3 });
   });
 
@@ -167,10 +167,10 @@ describe('search', () => {
     const src = source();
     // 120 chunks (one per long paragraph), all with the same vector: past the 100 candidates.
     const paragraph = 'Registro de la temperatura de la cámara durante el turno. '.repeat(31).trim();
-    await inOrg(org, async (trx) => ingest(trx, { organizationId: org, source: src, title: 'a.txt', extraction: await txt(Array.from({ length: 120 }, () => paragraph).join('\n\n')) }));
-    const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 200 }));
+    await inOrg(org, async (trx) => ingest(trx, { scope: { organizationId: org }, source: src, title: 'a.txt', extraction: await txt(Array.from({ length: 120 }, () => paragraph).join('\n\n')) }));
+    const pending = await inOrg(org, (trx) => pendingEmbeddings(trx, { scope: { organizationId: org }, source: src, profile: PROFILE, limit: 200 }));
     expect(pending).toHaveLength(120);
-    await inOrg(org, (trx) => storeEmbeddings(trx, { profile: PROFILE, vectors: pending.map((p) => ({ chunkId: p.chunkId, values: unit(7) })) }));
+    await inOrg(org, (trx) => storeEmbeddings(trx, { scope: { organizationId: org }, profile: PROFILE, vectors: pending.map((p) => ({ chunkId: p.chunkId, values: unit(7) })) }));
     const hits = await inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query: 'zzzz', vector: { profile: PROFILE, values: unit(7) }, limit: 50 }));
     expect(hits.map((h) => h.chunkId)).toEqual(pending.map((p) => p.chunkId).sort().slice(0, 50));
   });
@@ -185,41 +185,49 @@ describe('search', () => {
 });
 
 describe('the corpus', () => {
-  it('is written only by the platform, read by every organization, and searched through its HNSW index', async () => {
+  /** Ingests `text` into the corpus as the platform, each chunk with a vector along `axis`. */
+  async function inCorpus(text: string, axis: number): Promise<SourceRef> {
     const src: SourceRef = { kind: 'corpus_version', id: randomUUID() };
-    const extraction = await txt('Article 46\n\nThe holder of a manufacturing authorisation shall comply with good manufacturing practice.');
-    await inPlatform((trx) => ingest(trx, { organizationId: null, source: src, title: 'Directive 2001/83/EC', extraction }));
-    const pending = await inPlatform((trx) => pendingEmbeddings(trx, { source: src, profile: PROFILE, limit: 10 }));
-    expect(await inPlatform((trx) => storeEmbeddings(trx, { profile: PROFILE, vectors: pending.map((p) => ({ chunkId: p.chunkId, values: unit(900) })) }))).toBe(1);
+    await inPlatform(async (trx) => ingest(trx, { scope: 'corpus', source: src, title: 'Directive 2001/83/EC', extraction: await txt(text) }));
+    const pending = await inPlatform((trx) => pendingEmbeddings(trx, { scope: 'corpus', source: src, profile: PROFILE, limit: 10 }));
+    await inPlatform((trx) => storeEmbeddings(trx, { scope: 'corpus', profile: PROFILE, vectors: pending.map((p) => ({ chunkId: p.chunkId, values: unit(axis) })) }));
+    return src;
+  }
+
+  it('lives in tables of its own, written only by the platform and read by every organization', async () => {
+    const src = await inCorpus('Article 46\n\nThe holder of a manufacturing authorisation shall comply with good manufacturing practice.', 900);
+    const { rows } = await admin.query<{ corpus: string; organizations: string }>(
+      'select (select count(*) from knowledge.corpus_chunks where source_id = $1) as corpus, (select count(*) from knowledge.chunks where source_id = $1) as organizations',
+      [src.id],
+    );
+    expect(rows[0]).toEqual({ corpus: '1', organizations: '0' });
 
     const org = randomUUID();
     const hits = await inOrg(org, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice', vector: { profile: PROFILE, values: unit(900) }, sourceIds: [src.id] }));
     expect(hits.map((h) => [h.sourceId, h.textRank, h.vectorRank])).toEqual([[src.id, 1, 1]]);
-    // An organization cannot write the corpus, nor remove it.
-    await expect(inOrg(org, (trx) => ingest(trx, { organizationId: null, source: { kind: 'corpus_version', id: randomUUID() }, title: 'x', extraction }))).rejects.toThrow();
-    expect(await inOrg(org, (trx) => remove(trx, src))).toBe(false);
+    expect(await inOrg(org, (trx) => missingEmbeddings(trx, { scope: 'corpus', kind: 'corpus_version', sourceIds: [src.id], profile: PROFILE }))).toBe(0);
+    // An organization's own search never reaches the corpus, nor the corpus' search an organization's rows.
+    const own = await indexed(org, await txt('Manufacturing practice of this organization.'), 900);
+    expect((await inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query: 'manufacturing practice' }))).map((h) => h.sourceId)).toEqual([own.id]);
+    expect((await inOrg(org, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice', sourceIds: [own.id] })))).toEqual([]);
 
-    const plan = async (scope: string) => {
-      const client = await app.connect();
-      try {
-        await client.query('begin');
-        // Few rows: without these the planner would rather sort them. An index that gives the order is the only way left.
-        await client.query('set local enable_seqscan = off');
-        await client.query('set local enable_sort = off');
-        const filter = scope === 'corpus' ? 'organization_id is null' : `organization_id = '${org}'`;
-        const { rows } = await client.query(`explain select chunk_id from knowledge.embeddings where ${filter} and profile = $1 order by embedding operator(extensions.<=>) $2::extensions.vector limit 10`, [
-          PROFILE,
-          `[${unit(900).join(',')}]`,
-        ]);
-        return rows.map((r: Record<string, string>) => Object.values(r)[0]).join('\n');
-      } finally {
-        await client.query('rollback');
-        client.release();
-      }
-    };
-    expect(await plan('corpus')).toContain('embeddings_corpus_hnsw_idx');
-    // An organization's vectors are compared exactly: the approximate index never serves them.
-    expect(await plan('tenant')).not.toContain('hnsw');
+    // An organization cannot write the corpus, add vectors to it, nor remove it.
+    await expect(inOrg(org, async (trx) => ingest(trx, { scope: 'corpus', source: { kind: 'corpus_version', id: randomUUID() }, title: 'x', extraction: await txt('Article 1') }))).rejects.toThrow();
+    const chunkId = (await admin.query<{ id: string }>('select id from knowledge.corpus_chunks where source_id = $1', [src.id])).rows[0]?.id as string;
+    await expect(inOrg(org, (trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'other-profile', vectors: [{ chunkId, values: unit(1) }] }))).rejects.toThrow();
+    expect(await inOrg(org, (trx) => remove(trx, 'corpus', src))).toBe(false);
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1 });
+  });
+
+  it('counts the chunks still without a vector', async () => {
+    const src: SourceRef = { kind: 'corpus_version', id: randomUUID() };
+    await inPlatform(async (trx) => ingest(trx, { scope: 'corpus', source: src, title: 'Guideline', extraction: await txt('4.3 Risk Assessment\n\nHazards are identified.\n\n4.4 Risk Control\n\n' + 'Risk is reduced. '.repeat(200)) }));
+    const missing = () => inPlatform((trx) => missingEmbeddings(trx, { scope: 'corpus', kind: 'corpus_version', sourceIds: [src.id], profile: PROFILE }));
+    const pending = await inPlatform((trx) => pendingEmbeddings(trx, { scope: 'corpus', source: src, profile: PROFILE, limit: 10 }));
+    expect(pending.length).toBeGreaterThan(1);
+    expect(await missing()).toBe(pending.length);
+    await inPlatform((trx) => storeEmbeddings(trx, { scope: 'corpus', profile: PROFILE, vectors: pending.slice(1).map((p) => ({ chunkId: p.chunkId, values: unit(3) })) }));
+    expect(await missing()).toBe(1);
   });
 });
 
@@ -233,21 +241,31 @@ describe('the plans of search as mezq_app, under row level security (KNW-D5)', (
       return rows.map((r) => Object.values(r)[0]).join('\n');
     });
 
-  it('reaches an organization’s chunks for full text through its organization index, not the GIN one, which RLS cannot use', async () => {
+  it('reaches an organization’s chunks for full text through its organization index: RLS keeps `@@` off any GIN index', async () => {
     const org = randomUUID();
     await indexed(org, await txt('Desviación de temperatura en la cámara.'));
     const plan = await explain(org, sql`select c.id from knowledge.chunks c where c.organization_id = ${org}::uuid and c.search @@ websearch_to_tsquery('spanish'::regconfig, 'temperatura')`);
     expect(plan).toContain('chunks_organization_idx');
-    expect(plan).not.toMatch(/Seq Scan|chunks_search_idx/);
+    expect(plan).not.toMatch(/Seq Scan/);
   });
 
-  it('orders the corpus’ vectors through its HNSW index inside an organization’s scope too', async () => {
+  it('matches the corpus’ full text through its GIN index inside an organization’s scope', async () => {
     const org = randomUUID();
     const plan = await explain(
       org,
-      sql`select chunk_id from knowledge.embeddings e where e.organization_id is null and e.profile = ${PROFILE} order by e.embedding operator(extensions.<=>) ${`[${unit(3).join(',')}]`}::extensions.vector limit 10`,
+      sql`select c.id from knowledge.corpus_chunks c where c.search @@ (websearch_to_tsquery('spanish'::regconfig, 'desviación') || websearch_to_tsquery('english'::regconfig, 'deviation'))`,
     );
-    expect(plan).toContain('embeddings_corpus_hnsw_idx');
+    expect(plan).toContain('Index Cond');
+    expect(plan).toContain('corpus_chunks_search_idx');
+  });
+
+  it('orders the corpus’ vectors through its HNSW index inside an organization’s scope', async () => {
+    const org = randomUUID();
+    const plan = await explain(
+      org,
+      sql`select chunk_id from knowledge.corpus_embeddings e where e.profile = ${PROFILE} order by e.embedding operator(extensions.<=>) ${`[${unit(3).join(',')}]`}::extensions.vector limit 10`,
+    );
+    expect(plan).toContain('corpus_embeddings_hnsw_idx');
   });
 });
 
@@ -255,7 +273,7 @@ describe('the platform’s scope', () => {
   it('writes the corpus outside any organization only without a user, or with one through withPlatform (an operator)', async () => {
     const extraction = await txt('Article 47\n\nThe principles of good manufacturing practice.');
     const write = (scope: <T>(fn: (trx: Trx) => Promise<T>) => Promise<T>) =>
-      scope((trx) => ingest(trx, { organizationId: null, source: { kind: 'corpus_version', id: randomUUID() }, title: 'Directive', extraction })).then(
+      scope((trx) => ingest(trx, { scope: 'corpus', source: { kind: 'corpus_version', id: randomUUID() }, title: 'Directive', extraction })).then(
         () => 'written',
         () => 'refused',
       );
@@ -276,12 +294,12 @@ describe('remove', () => {
     const keep = await indexed(org, await txt('Otro documento.'));
     await expect(
       inOrg(org, async (trx) => {
-        await remove(trx, src);
+        await remove(trx, { organizationId: org }, src);
         throw new Error('the deletion it belongs to failed');
       }),
     ).rejects.toThrow('the deletion it belongs to failed');
     expect(await stored(src)).toEqual({ texts: 1, chunks: 1, embeddings: 1 });
-    expect(await inOrg(org, (trx) => remove(trx, src))).toBe(true);
+    expect(await inOrg(org, (trx) => remove(trx, { organizationId: org }, src))).toBe(true);
     expect(await stored(src)).toEqual({ texts: 0, chunks: 0, embeddings: 0 });
     expect(await stored(keep)).toEqual({ texts: 1, chunks: 1, embeddings: 1 });
   });
