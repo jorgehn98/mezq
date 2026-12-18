@@ -177,3 +177,20 @@ export async function seedEvaluation(
     await pool.end();
   }
 }
+/**
+ * Holds the evaluations' worker lane of the local stack until `release()`: a session advisory lock
+ * that evaluations.db.test.ts and the evals harness (evals/run.ts) take for as long as their workers
+ * run. Each worker completes the run jobs of other organizations without running them (they are
+ * left by earlier runs), so two of them at once would complete each other's jobs.
+ */
+export async function holdRunLane(url: string): Promise<{ release: () => Promise<void> }> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query("select pg_advisory_lock(hashtextextended('mezq.tests.evaluations.run-lane', 0))");
+  } catch (error) {
+    await client.end();
+    throw error;
+  }
+  return { release: () => client.end() };
+}

@@ -23,3 +23,5 @@ tools
 **/*.test.ts
 **/testing
 apps/web/test
+# The evals harness (runner, synthetic dataset, reports) runs on the local stack only (EVL-D9).
+apps/server/src/cores/evaluations/evals

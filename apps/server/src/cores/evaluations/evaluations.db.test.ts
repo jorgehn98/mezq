@@ -30,6 +30,7 @@ import { addMember, addOrganization } from '../organizations/testing.ts';
 import { ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS } from './actions.ts';
 import { queriesFor } from './queries.ts';
 import { createEvaluations, evaluationForReview, evaluationManifest, listEvaluations, RECONCILE_JOB, RUN_JOB, verifyQuote, type CorpusReader, type Evaluations } from './index.ts';
+import { holdRunLane } from './testing.ts';
 
 // The evaluations core on the local stack as mezq_app (stage E4, SC-11, SC-12; EVL-D1, EVL-D8):
 // requests and their idempotency, the snapshot frozen with its passages copied, the dispatch fence
@@ -45,8 +46,13 @@ vi.setConfig({ testTimeout: 90_000 });
 
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
-afterAll(() => Promise.all([app.end(), owner.end()]));
-beforeAll(() => platformBudget(owner));
+// The run jobs' lane is shared with the evals harness (evals.db.test.ts): one of them at a time.
+let runLane: Awaited<ReturnType<typeof holdRunLane>> | undefined;
+beforeAll(async () => {
+  runLane = await holdRunLane(urls.app);
+  await platformBudget(owner);
+}, 600_000);
+afterAll(() => Promise.all([app.end(), owner.end(), runLane?.release()]));
 const db = schemaDb<EvaluationsDB>(app, 'evaluations');
 const cases = createCases({ pool: app });
 const ctx = { ip: '192.0.2.1', requestId: 'req-evaluations' };

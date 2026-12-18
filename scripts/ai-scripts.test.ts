@@ -28,6 +28,23 @@ describe('the manual AI scripts refuse to start without their keys, before any c
   });
 });
 
+describe('pnpm evals refuses a live run before any connection (T25)', () => {
+  it.each([
+    ['without a key', {}, "live runs need --live and OPENROUTER_API_KEY, a measurement key (only with the owner's authorization; T25)"],
+    ['with a key', { OPENROUTER_API_KEY: 'sk-or-x' }, 'live runs are not implemented yet (T25): use --fake or --replay'],
+  ])('pnpm evals --live %s', (_case, env, message) => {
+    const result = run('scripts/evals.mjs', env, ['--live']);
+    expect([result.status, result.stderr]).toEqual([2, `evals: ${message}\n`]);
+  });
+
+  it('pnpm evals without a mode, or with two', () => {
+    for (const args of [[], ['--fake', '--live']]) {
+      const result = run('scripts/evals.mjs', {}, args);
+      expect([result.status, result.stderr]).toEqual([2, 'evals: usage: pnpm evals --fake [--repeat N] | --replay <report.json> [--adjudication <file>] [--out <dir>]\n']);
+    }
+  });
+});
+
 describe('pnpm knowledge:benchmark --fake', () => {
   it('runs every candidate on the fake OpenRouter, each answered by its own provider, and ends with 0', () => {
     const result = run('scripts/knowledge-embeddings-benchmark.mjs', {}, ['--fake']);

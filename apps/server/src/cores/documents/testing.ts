@@ -23,16 +23,17 @@ const PROMOTED: readonly VersionState[] = ['clean', 'extracting', 'requires_ocr'
 
 /**
  * A version in `state` of a new document (or the next version of `documentId`), with a hash of
- * random bytes once its bytes would have arrived. Returns the ids and the hash.
+ * random bytes once its bytes would have arrived, and `versionId` as its id when given (the evals
+ * harness orders its sources by id). Returns the ids and the hash.
  */
-export const addVersion = (organizationId: string, options: { state: VersionState; documentId?: string; kind?: 'sop' | 'other'; name?: string }) =>
+export const addVersion = (organizationId: string, options: { state: VersionState; documentId?: string; kind?: 'sop' | 'other'; name?: string; versionId?: string }) =>
   asOwner(async (db) => {
     const documentId = options.documentId ?? randomUUID();
     if (!options.documentId) {
       await db.insertInto('documents').values({ id: documentId, organization_id: organizationId, name: options.name ?? 'doc.pdf', kind: options.kind ?? 'other', created_by: randomUUID() }).execute();
     }
     const last = await db.selectFrom('versions').select((eb) => eb.fn.max('number').as('n')).where('document_id', '=', documentId).executeTakeFirstOrThrow();
-    const versionId = randomUUID();
+    const versionId = options.versionId ?? randomUUID();
     const sha256 = HASHED.includes(options.state) ? createHash('sha256').update(randomUUID()).digest('hex') : null;
     await db
       .insertInto('versions')
