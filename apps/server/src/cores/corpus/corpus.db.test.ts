@@ -110,8 +110,8 @@ async function sourceOf(c: Corpus, actor: Actor, code: string, profile: 'eudrale
 }
 
 /** A version of `sourceId` with its PDF uploaded and settled. */
-async function versionWith(c: Corpus, actor: Actor, sourceId: string, bytes: Buffer, dates: Dates = CURRENT, edition = 'Test edition') {
-  const version = await c.createVersion(actor, sourceId, { edition, language: 'en', url: 'https://health.ec.europa.eu/test.pdf', ...dates }, ctx);
+async function versionWith(c: Corpus, actor: Actor, sourceId: string, bytes: Buffer, dates: Dates = CURRENT, edition = 'Test edition', newRevision = false) {
+  const version = await c.createVersion(actor, sourceId, { edition, language: 'en', url: 'https://health.ec.europa.eu/test.pdf', newRevision, ...dates }, ctx);
   if (typeof version !== 'object') throw new Error(version);
   expect(await c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx)).toBe('done');
   return { versionId: version.id, version: await settle(c, actor, version.id) };
@@ -344,13 +344,14 @@ describe('releases', () => {
   });
 
   it('refuses versions extracted by different pipelines, and notices a frozen text that is no longer there', async () => {
-    // A second revision of the guideline, its text marked as from an older pipeline.
+    // A second revision of the guideline's edition, its text marked as from an older pipeline.
     const q9Source = (await owner.query<{ source_id: string }>('select source_id from corpus.source_versions where id = $1', [set.q9])).rows[0]?.source_id as string;
-    const older = await versionWith(corpus, actor, q9Source, guidelinePdf(), { draft: true, effectiveFrom: null, effectiveTo: null }, 'Older pipeline');
+    const older = await versionWith(corpus, actor, q9Source, guidelinePdf(), { draft: true, effectiveFrom: null, effectiveTo: null }, 'Test edition', true);
     await setCorpusTextPipeline(owner, older.versionId, 1);
     expect(await corpus.buildRelease(actor, { versionIds: [set.ch1, older.versionId] }, ctx)).toBe('mixed_pipeline');
     const alone = (await corpus.buildRelease(actor, { versionIds: [older.versionId] }, ctx)) as { id: string };
-    expect(await corpus.releaseDetail(actor.userId, alone.id)).toMatchObject({ pipelineVersion: 1 });
+    // The release's detail names the revision of each version it froze.
+    expect(await corpus.releaseDetail(actor.userId, alone.id)).toMatchObject({ pipelineVersion: 1, itemsDetail: [{ versionId: older.versionId, edition: 'Test edition', revision: 2 }] });
 
     // A draft whose frozen text the table's owner removed (the application cannot): it is never activated.
     const run = createCorpus({ ...services, ai, regression: [{ source: CODES.q9, query: 'identification of hazards and evaluation of risks', anchor: '4.3' }] });

@@ -164,6 +164,7 @@ export type ReleaseItemView = {
   sourceTitle: string;
   edition: string;
   language: CorpusLanguage;
+  revision: number;
   state: RegulatoryState;
   /** The state the version's dates give today: different from `state` once a date has passed or changed. */
   stateToday: RegulatoryState;

@@ -148,7 +148,9 @@ export default function CorpusRelease() {
                   </td>
                   <td className="px-4 py-3">
                     {i.edition}
-                    <span className="block text-xs text-muted-foreground">{t.languages[i.language]}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {t.languages[i.language]} · {fill(t.revision, { number: i.revision })}
+                    </span>
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant={regulatoryBadge(i.state)}>{t.regulatory[i.state]}</Badge>
