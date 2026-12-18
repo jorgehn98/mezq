@@ -216,7 +216,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(documents.getByRole('link', { name: new RegExp(REPORT) })).toBeVisible();
     await expect(page.getByText(c.dirty)).toBeVisible();
     await page.getByRole('button', { name: c.save }).click();
-    await expect(page.getByText(fill(c.saved, { number: 2 }))).toBeVisible();
+    await expect(page.getByText(fill(c.saved, { number: 2 }), { exact: true })).toBeVisible();
     await capture(page, 'case-editor');
   });
 
@@ -287,7 +287,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await reason.getByLabel(t.app.reason, { exact: true }).fill('Título aclarado tras reabrir');
     await capture(other, 'case-reason-dialog');
     await reason.getByRole('button', { name: c.save }).click();
-    await expect(other.getByText(fill(c.saved, { number: 3 }))).toBeVisible();
+    await expect(other.getByText(fill(c.saved, { number: 3 }), { exact: true })).toBeVisible();
     await other.close();
 
     await page.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true }).fill('Cabezal de impresión desgastado.');
@@ -301,7 +301,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('alert').getByRole('button', { name: c.reload }).click();
     await expect(page.getByLabel(c.fields['header.title'], { exact: true })).toHaveValue(`${TITLE} (verificado)`);
     await expect(page.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true })).toHaveValue('');
-    await expect(page.getByText(fill(c.clean, { number: 3 }))).toBeVisible();
+    await expect(page.getByText(fill(c.clean, { number: 3 }), { exact: true })).toBeVisible();
   });
 
   await test.step('the history shows each revision with its reason and changes; the trail shows the case’s events', async () => {
@@ -339,7 +339,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     });
     await expect(page.getByRole('heading', { name: en.app.cases.readiness.title })).toBeVisible();
     await expect(page.getByRole('link', { name: en.app.cases.tabs.history })).toBeVisible();
-    await expect(page.getByText(fill(en.app.cases.clean, { number: 3 }))).toBeVisible();
+    await expect(page.getByText(fill(en.app.cases.clean, { number: 3 }), { exact: true })).toBeVisible();
     await page.evaluate(() => {
       localStorage.setItem('mezq.locale', 'es');
       window.dispatchEvent(new StorageEvent('storage'));
