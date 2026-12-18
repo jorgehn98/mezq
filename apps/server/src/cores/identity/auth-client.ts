@@ -130,11 +130,14 @@ export function authGateway(config: AuthConfig) {
         // A challenge spends nothing, so one that failed unexpectedly is asked once more, after a
         // random pause that parts two colliding ones (IDN-D18). The verification spends the code
         // and is never repeated.
-        if (unexpectedFailure(challenge.error)) {
+        const retried = unexpectedFailure(challenge.error);
+        if (retried) {
           await sleep(50 + randomInt(101));
           challenge = await client.mfa.challenge({ factorId });
         }
-        if (challenge.error) return refused(challenge.error) ? false : unavailable(challenge.error);
+        // After an Auth failure, a refusal of the second challenge says nothing about the code: it
+        // stays an incident, never a wrong secret that counts towards the lock.
+        if (challenge.error) return !retried && refused(challenge.error) ? false : unavailable(challenge.error);
         const verified = await client.mfa.verify({ factorId, challengeId: challenge.data.id, code });
         if (verified.error) return refused(verified.error) ? false : unavailable(verified.error);
         const checked = await client.getClaims(verified.data.access_token);
