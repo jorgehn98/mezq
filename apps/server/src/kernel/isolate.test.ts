@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IsolateError, runInProcess, runIsolated, type ProcessLimits } from './isolate.ts';
 
 const tasks = new URL('./testing/isolate-tasks.ts', import.meta.url);
@@ -83,6 +83,31 @@ describe('runInProcess', () => {
     expect(await failure(runInProcess(tasks, { task: 'offheap' }, limits))).toEqual({ code: 'isolate_out_of_memory', message: 'isolate_out_of_memory' });
     // The task allocated past 1 GiB before dying; none of it was this process's.
     expect(process.memoryUsage().rss - before).toBeLessThan(256 * 1024 * 1024);
+  });
+
+  it('cuts off a child that sends back more than the result’s cap, before holding it', async () => {
+    const flood = new URL('./testing/isolate-flood.ts', import.meta.url);
+    const before = process.memoryUsage().rss;
+    expect(await failure(runInProcess(flood, {}, { ...limits, maxOutputBytes: 64 * 1024 }))).toEqual({ code: 'isolate_output_too_large', message: 'isolate_output_too_large' });
+    expect(process.memoryUsage().rss - before).toBeLessThan(64 * 1024 * 1024);
+  });
+
+  it('tells a child that died before taking its input (a start failure, logged) from one out of memory', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      // Too small a ceiling for Node itself to start: V8 cannot reserve its code range.
+      expect(await failure(runInProcess(tasks, { task: 'echo', text: 'x' }, { ...limits, dataMb: 256 }))).toEqual({ code: 'isolate_start_failed', message: 'isolate_start_failed' });
+      expect(logged.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^isolated task did not start: exit=\S+ signal=\S+$/)]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('writes nothing, starts no process and builds no code from strings', async () => {
+    expect(await runInProcess(tasks, { task: 'write' }, limits)).toBe('ERR_ACCESS_DENIED');
+    expect(await runInProcess(tasks, { task: 'spawn' }, limits)).toBe('ERR_ACCESS_DENIED');
+    expect(await runInProcess(tasks, { task: 'eval' }, limits)).toBe('EvalError');
+    expect(await runInProcess(tasks, { task: 'function' }, limits)).toBe('EvalError');
   });
 
   it('cannot read the server’s environment through /proc, as a thread could', async () => {
