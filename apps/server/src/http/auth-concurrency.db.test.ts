@@ -266,9 +266,11 @@ describe('the Auth ban', () => {
     const user = await enrolledUser(h);
     await setFailures(user.email, 4);
     await login(browser(h.app), user.email, 'wrong password!!');
+    // Only this account's jobs: an unscoped worker also runs every other test file's (their bans,
+    // mails and access events), and under the full suite that alone outlasted the 5 s timeout.
     await h.runJobs(async () => {
       while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
-    });
+    }, { subjectId: user.id });
     const operator = await enrolledUser(h);
     await makeOperator(operator.id);
     await operator.browser.call('POST', `/api/ops/identity/users/${user.id}/unlock`, { reason: 'Verificado' });
@@ -286,7 +288,7 @@ describe('the Auth ban', () => {
       await login(browser(h.app), user.email, 'wrong password!!');
       await h.runJobs(async () => {
         while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
-      });
+      }, { subjectId: user.id });
       const slowHandlers = slow.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
       const late = slowHandlers[SYNC_BAN_JOB]?.(
         { id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 5, token: randomUUID() },
@@ -298,12 +300,12 @@ describe('the Auth ban', () => {
       await makeOperator(operator.id);
       expect((await operator.browser.call('POST', `/api/ops/identity/users/${user.id}/unlock`, { reason: 'Verificado' })).body).toEqual({ status: 'unlocked' });
       // The unlock's own job runs and finishes first; then the slow ban of the old state lands.
-      await h.runJobs(() => new Promise((r) => setTimeout(r, 1_500)));
+      await h.runJobs(() => new Promise((r) => setTimeout(r, 1_500)), { subjectId: user.id });
       slow.open();
       await late;
       await h.runJobs(async () => {
         for (let i = 0; i < 50 && (await banned(user.id)); i++) await new Promise((r) => setTimeout(r, 100));
-      });
+      }, { subjectId: user.id });
       expect(await banned(user.id)).toBe(false);
       expect(await userStatus(user.id)).toBe('active');
     } finally {
@@ -326,7 +328,7 @@ describe('the Auth ban', () => {
     expect(['ban_out_of_sync', 'busy']).toContain(stages[1]);
     await h.runJobs(async () => {
       while (await banned(user.id)) await new Promise((r) => setTimeout(r, 100));
-    });
+    }, { subjectId: user.id });
     await elapseDelay(user.email);
     expect((await login(browser(h.app), user.email, user.password)).body?.state).toBe('mfa_verify');
   });

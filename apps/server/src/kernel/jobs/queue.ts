@@ -77,6 +77,8 @@ export async function enqueue<DB>(
 export interface ClaimScope {
   /** Only this organization's jobs, never another's: for tests, which share the queue. */
   organizationId?: string;
+  /** Only the jobs about this subject (an account's platform jobs have no organization): for tests, as above. */
+  subjectId?: string;
 }
 
 // Leases use the wall clock at the moment of the statement, not now(): now() is when the transaction
@@ -91,6 +93,7 @@ const clockPlus = (ms: number) => sql<Date>`clock_timestamp() + ${ms}::int * int
  */
 export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimScope = {}): Promise<ClaimedJob | undefined> {
   const organization = scope.organizationId;
+  const subject = scope.subjectId;
   return db.transaction().execute(async (trx) => {
     // A lease that expired on the last allowed attempt ends the job instead of running it again.
     await trx
@@ -107,6 +110,7 @@ export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimS
       .where('lease_until', '<', clock)
       .whereRef('attempts', '>=', 'max_attempts')
       .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
+      .$if(subject !== undefined, (q) => q.where('subject_id', '=', subject as string))
       .execute();
 
     const row = await trx
@@ -124,6 +128,7 @@ export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimS
           .select('id')
           .where('kind', '=', kind)
           .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
+          .$if(subject !== undefined, (q) => q.where('subject_id', '=', subject as string))
           // The clock moves between the two statements, so a last attempt whose lease ends after the
           // first one would otherwise be claimed again past max_attempts; the next claim ends it.
           .whereRef('attempts', '<', 'max_attempts')
@@ -299,6 +304,7 @@ export async function reconcileFailures(
   scope: ClaimScope = {},
 ): Promise<number> {
   const organization = scope.organizationId;
+  const subject = scope.subjectId;
   let handled = 0;
   for (let tried = 0; tried < limit; tried++) {
     const outcome = await db.transaction().execute(async (trx) => {
@@ -309,6 +315,7 @@ export async function reconcileFailures(
         .where('state', 'in', ['failed', 'dead'])
         .where('failure_handled_at', 'is', null)
         .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
+        .$if(subject !== undefined, (q) => q.where('subject_id', '=', subject as string))
         .where((w) => w.or([w('failure_retry_after', 'is', null), w('failure_retry_after', '<=', clock)]))
         .orderBy('updated_at')
         .orderBy('id')

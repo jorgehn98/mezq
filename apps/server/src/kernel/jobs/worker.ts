@@ -59,6 +59,8 @@ export interface WorkerOptions {
   onError?: (error: unknown) => void;
   /** Only this organization's jobs and failures (queue.ts, ClaimScope): for tests. */
   organizationId?: string;
+  /** Only the jobs and failures about this subject (queue.ts, ClaimScope): for tests. */
+  subjectId?: string;
 }
 
 /**
@@ -116,7 +118,7 @@ export function runWorker(
   const heartbeatMs = options.heartbeatMs ?? Math.floor(leaseMs / 3);
   const idleMs = options.idleMs ?? 1_000;
   const onError = options.onError ?? logError;
-  const scope = { organizationId: options.organizationId };
+  const scope = { organizationId: options.organizationId, subjectId: options.subjectId };
   const stopping = new AbortController();
   // The job execute() is working on, for a stop() that gives up waiting on it.
   let current: Run | undefined;
