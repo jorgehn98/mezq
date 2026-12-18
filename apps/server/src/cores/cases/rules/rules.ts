@@ -1,13 +1,12 @@
 import {
   CASE_CONTENT_SCHEMA_VERSION,
   RULE_IDS,
+  RULE_META,
   type CaseContentV1,
   type CaseDocumentRole,
-  type FindingType,
   type RuleId,
   type RuleOutcome,
   type RuleResult,
-  type RuleSeverity,
 } from '@mezq/contracts/cases';
 import type { VersionState } from '@mezq/contracts/documents';
 import { canonicalJson, sha256Hex } from '../../../kernel/hash.ts';
@@ -23,25 +22,11 @@ export const RULESET_VERSION = '1.0.0';
 /** The ruleset's parameters; the investigation limit is the owner's (2026-12-18), until the pilot confirms its own. */
 export const RULESET_PARAMETERS = { investigationMaxDays: 30 } as const;
 
-const RULES: Record<RuleId, { blocking: boolean; severity: RuleSeverity; findingType: FindingType }> = {
-  required_fields: { blocking: true, severity: 'high', findingType: 'gap' },
-  deviation_report: { blocking: true, severity: 'high', findingType: 'missing_evidence' },
-  documents_ready: { blocking: true, severity: 'high', findingType: 'missing_evidence' },
-  date_order: { blocking: true, severity: 'high', findingType: 'contradiction' },
-  capa_action_complete: { blocking: true, severity: 'high', findingType: 'gap' },
-  capa_effectiveness: { blocking: false, severity: 'medium', findingType: 'gap' },
-  human_root_cause: { blocking: false, severity: 'medium', findingType: 'gap' },
-  minor_with_impact: { blocking: false, severity: 'high', findingType: 'contradiction' },
-  investigation_present: { blocking: false, severity: 'high', findingType: 'missing_evidence' },
-  investigation_duration: { blocking: false, severity: 'low', findingType: 'gap' },
-  latest_versions: { blocking: false, severity: 'medium', findingType: 'gap' },
-};
-
 const canonicalRuleset = canonicalJson({
   version: RULESET_VERSION,
   contentSchemaVersion: CASE_CONTENT_SCHEMA_VERSION,
   parameters: RULESET_PARAMETERS,
-  rules: RULE_IDS.map((id) => ({ id, ...RULES[id] })),
+  rules: RULE_IDS.map((id) => ({ id, ...RULE_META[id] })),
 });
 
 /** The ruleset's RFC 8785 form and its SHA-256: version, parameters and each rule's id, blocking, severity and type. */
@@ -193,7 +178,7 @@ const CHECKS: Record<RuleId, Check> = {
 };
 
 function resultOf(ruleId: RuleId, outcome: RuleOutcome, failure: Failure = { target: null }): RuleResult {
-  return { ruleId, outcome, ...RULES[ruleId], target: failure.target, messageKey: `cases.rules.${ruleId}.${outcome}`, params: failure.params ?? {} };
+  return { ruleId, outcome, ...RULE_META[ruleId], target: failure.target, messageKey: `cases.rules.${ruleId}.${outcome}`, params: failure.params ?? {} };
 }
 
 /**

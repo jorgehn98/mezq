@@ -61,17 +61,54 @@ describe('a rule result', () => {
     findingType: 'contradiction',
     target: 'event.detectedOn',
     messageKey: 'cases.rules.date_order.failed',
-    params: { field: 'event.detectedOn', before: 'event.occurredOn', date: '2026-08-13' },
+    params: { earlier: 'event.occurredOn', earlierDate: '2026-08-14', later: 'event.detectedOn', laterDate: '2026-08-13' },
   };
+  const latest = {
+    ruleId: 'latest_versions',
+    outcome: 'failed',
+    blocking: false,
+    severity: 'medium',
+    findingType: 'gap',
+    target: `document:${version(1)}`,
+    messageKey: 'cases.rules.latest_versions.failed',
+    params: { role: 'sop', latestVersionId: version(2) },
+  };
+  const valid = (r: object) => ruleResult.safeParse(r).success;
 
-  it('carries identifiers, dates and codes as parameters, never text', () => {
-    expect(ruleResult.safeParse(result).success).toBe(true);
-    expect(ruleResult.safeParse({ ...result, params: { value: 'Temperatura fuera de rango' } }).success).toBe(false);
-    expect(ruleResult.safeParse({ ...result, target: 'the title' }).success).toBe(false);
+  it('takes the parameters its rule declares', () => {
+    expect(valid(result)).toBe(true);
+    expect(valid(latest)).toBe(true);
+    expect(valid({ ...result, target: 'event.immediateActions[3].takenOn', params: { ...result.params, later: 'event.immediateActions[3].takenOn' } })).toBe(true);
+    expect(valid({ ...result, target: 'investigation.closedOn', params: { earlier: 'investigation.closedOn', earlierDate: '2026-08-30', later: 'submittedOn', laterDate: '2026-08-21' } })).toBe(true);
+  });
+
+  it.each([
+    ['a name as target', { ...result, target: 'Juan.Perez' }],
+    ['a lot as target', { ...result, target: 'PF330-26-040' }],
+    ['a product code as target', { ...result, target: 'PRD01' }],
+    ['a path the content does not have', { ...result, target: 'event.batchLot' }],
+    ['an index with a leading zero', { ...result, target: 'event.immediateActions[01].takenOn' }],
+    ['a document that is not a UUID', { ...latest, target: 'document:PF330-26-040' }],
+    ['a name as a field parameter', { ...result, params: { ...result.params, earlier: 'Juan.Perez' } }],
+    ['a lot as a date parameter', { ...result, params: { ...result.params, laterDate: 'PF330-26-040' } }],
+    ['a lot as a version parameter', { ...latest, params: { role: 'sop', latestVersionId: 'PF330-26-040' } }],
+    ['a product code as a role', { ...latest, params: { role: 'PRD01', latestVersionId: version(2) } }],
+    ['a parameter its rule does not declare', { ...latest, params: { role: 'sop', latestVersionId: version(2), lot: 'PF330' } }],
+    ['a missing parameter', { ...latest, params: { role: 'sop' } }],
+    ['parameters on a result that passed', { ...latest, outcome: 'passed', messageKey: 'cases.rules.latest_versions.passed', target: null }],
+    ['a target on a result that passed', { ...latest, outcome: 'passed', messageKey: 'cases.rules.latest_versions.passed', params: {} }],
+  ])('refuses %s', (_, r) => {
+    expect(valid(r)).toBe(false);
+  });
+
+  it('carries the blocking, severity and type of its own rule', () => {
+    expect(valid({ ...result, blocking: false })).toBe(false);
+    expect(valid({ ...result, severity: 'low' })).toBe(false);
+    expect(valid({ ...result, findingType: 'gap' })).toBe(false);
   });
 
   it('names the text of its own rule and outcome', () => {
-    expect(ruleResult.safeParse({ ...result, messageKey: 'cases.rules.date_order.passed' }).success).toBe(false);
-    expect(ruleResult.safeParse({ ...result, messageKey: 'cases.rules.required_fields.failed' }).success).toBe(false);
+    expect(valid({ ...result, messageKey: 'cases.rules.date_order.passed' })).toBe(false);
+    expect(valid({ ...result, messageKey: 'cases.rules.required_fields.failed' })).toBe(false);
   });
 });
