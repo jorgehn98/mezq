@@ -2,15 +2,18 @@ import { CASE_DOCUMENT_ROLES, RULE_IDS, type RuleResult } from '@mezq/contracts/
 import type { CitedPassageView, EvaluationManifest, EvaluationReview, EvaluationView } from '@mezq/contracts/evaluations';
 import { REPORT_MODEL_SCHEMA, type ReportAnchor, type ReportDocument, type ReportFinding, type ReportModelV1, type ReportPerson } from '@mezq/contracts/exports';
 import type { Role } from '@mezq/contracts/orgs';
-import type { ReviewRecordV1, SignatureView } from '@mezq/contracts/reviews';
+import { instantText, MEANING_OF_SIGNATURE, type ReviewRecordV1, type SignatureView } from '@mezq/contracts/reviews';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import type { RevisionSnapshot, StoredRuleRun } from '../cases/index.ts';
 
 // The model of a QA review report (EXP-D4, `mezq.report.v1`): everything the PDF prints, as data and
 // in no language. The renderer adds the labels of the PDF's language; the model has none, so the ES
-// and the EN report share its `content_sha256`. A pure function of what the channels give; the
-// decisions and manual findings come from the approved submission's record, the one both
-// signatures signed, so the PDF prints what was signed.
+// and the EN report share its `content_sha256` when both are drawn from the same input. A pure
+// function of what the channels give. The decisions and manual findings come from the approved
+// submission's record, the one both signatures signed, so the PDF prints what was signed; the rest
+// is read when the report is generated, and some of it can change afterwards (the organization's
+// and people's names, a document's name and whether it is still current, a corpus source's state,
+// the evaluations' states): EXP-D4 says how the two languages get the same reading.
 
 type Instant = Date | string;
 
@@ -24,12 +27,21 @@ export type ReportInput = {
   /** The reviewed evaluation (`evaluationForReview`) and its manifest. */
   evaluation: Pick<EvaluationReview, 'evaluation' | 'findings' | 'passages' | 'questions'>;
   manifest: EvaluationManifest;
-  /** Every evaluation of the revision (`listEvaluations`). */
+  /** Every evaluation of the revision (`listEvaluations`), the same the record lists, with their states as read now. */
   evaluations: Pick<EvaluationView, 'id' | 'revisionId' | 'requestedBy' | 'requestedAt' | 'reason' | 'state' | 'currentRun'>[];
   /** The approved submission's record and hash, verified by `reviews` against its rows. */
   record: ReviewRecordV1;
   recordSha256: string;
-  submissions: { number: number; submittedBy: string; submittedRole: Role; submittedAt: Instant; recordSha256: string; returned: { by: string; role: Role; reason: string; at: Instant } | null }[];
+  /** Every submission of the QA review, with the previous record its own record chains. */
+  submissions: {
+    number: number;
+    submittedBy: string;
+    submittedRole: Role;
+    submittedAt: Instant;
+    recordSha256: string;
+    previousRecordSha256: string | null;
+    returned: { by: string; role: Role; reason: string; at: Instant } | null;
+  }[];
   signatures: { review: SignatureView; approval: SignatureView };
   /** The passages the manual citations name (`evaluations.passagesByIds`). */
   manualPassages: (CitedPassageView & { id: string; contentSha256: string })[];
@@ -51,11 +63,8 @@ const fail = (message: string): never => {
   throw new ReportModelError(message);
 };
 
-function iso(value: Instant, what: string): string {
-  const date = typeof value === 'string' ? new Date(value) : value;
-  if (Number.isNaN(date.getTime())) fail(`${what} is not an instant`);
-  return date.toISOString();
-}
+/** A row's Date, or a view's text in the contract's form (INSTANT); anything else throws. */
+const iso = (value: Instant, what: string): string => instantText(value) ?? fail(`${what} is not an instant in UTC with milliseconds`);
 
 /** Code-unit order, never the locale's. */
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -82,7 +91,7 @@ const anchorOf = (p: CitedPassageView): ReportAnchor => ({
 });
 
 const signatureOf = (s: SignatureView, kind: SignatureView['kind']): SignatureView => {
-  if (s.kind !== kind) fail(`signature ${s.id} is not the ${kind} signature`);
+  if (s.kind !== kind || s.meaningCode !== MEANING_OF_SIGNATURE[kind]) fail(`signature ${s.id} is not the ${kind} signature`);
   return {
     id: s.id,
     kind: s.kind,
@@ -110,7 +119,11 @@ const ruleOrder = (r: Pick<RuleResult, 'ruleId' | 'target' | 'params'>) => [RULE
  * ordinal, then the manual ones as the record orders them. A finding's citations keep the order the
  * evaluation stored them in (`evaluationForReview` reads them by ordinal), and only verified ones
  * are printed: the PDF says each is a checked literal quote. Throws ReportModelError when the
- * record, the signatures, the submissions or the evaluation do not belong together.
+ * record, the signatures, the submissions, the evaluations or the findings do not belong together:
+ * the review signature chains nothing and the approval chains it, both sign the last submission's
+ * record; every earlier submission was returned and each record chains the one before; the
+ * evaluations are exactly the record's; each finding is the record's, with its origin and whether
+ * it was downgraded.
  */
 export function buildReportModel(input: ReportInput): ReportModelV1 {
   const { record, revision, manifest, recordSha256 } = input;
@@ -123,20 +136,24 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
 
   const review = signatureOf(input.signatures.review, 'review');
   const approval = signatureOf(input.signatures.approval, 'approval');
-  if (review.recordSha256 !== recordSha256 || approval.recordSha256 !== recordSha256 || approval.previousSignatureSha256 !== review.manifestSha256) fail(`signatures ${review.id} and ${approval.id} do not sign record ${recordSha256}`);
+  if (review.previousSignatureSha256 !== null || review.recordSha256 !== recordSha256 || approval.recordSha256 !== recordSha256 || approval.previousSignatureSha256 !== review.manifestSha256) fail(`signatures ${review.id} and ${approval.id} do not sign record ${recordSha256}`);
 
-  const submissions = [...input.submissions]
-    .sort((a, b) => a.number - b.number)
-    .map((s) => ({
+  const ordered = [...input.submissions].sort((a, b) => a.number - b.number);
+  ordered.forEach((s, i) => {
+    const last = i === ordered.length - 1;
+    const previous = i === 0 ? null : (ordered[i - 1] as (typeof ordered)[number]).recordSha256;
+    if (s.number !== i + 1 || s.previousRecordSha256 !== previous || (s.returned === null) !== last) fail(`submission ${s.number} breaks the chain of submissions`);
+  });
+  const submissions = ordered.map((s) => ({
       number: s.number,
       submittedBy: person(s.submittedBy),
       submittedRole: s.submittedRole,
       submittedAt: iso(s.submittedAt, `submission ${s.number}`),
       recordSha256: s.recordSha256,
-      returned: s.returned && { by: person(s.returned.by), role: s.returned.role, reason: s.returned.reason, at: iso(s.returned.at, `return of submission ${s.number}`) },
-    }));
-  const approved = submissions.at(-1);
-  if (!approved || approved.number !== record.submissionNumber || approved.recordSha256 !== recordSha256 || approved.returned !== null) fail(`the last submission is not the approved one (${record.submissionNumber})`);
+    returned: s.returned && { by: person(s.returned.by), role: s.returned.role, reason: s.returned.reason, at: iso(s.returned.at, `return of submission ${s.number}`) },
+  }));
+  const approved = ordered.at(-1);
+  if (!approved || approved.number !== record.submissionNumber || approved.recordSha256 !== recordSha256 || approved.previousRecordSha256 !== record.previousRecordSha256) fail(`the last submission is not the approved one (${record.submissionNumber})`);
 
   const partial = new Set(evaluation.partialDocumentVersionIds);
   const omitted = new Set(evaluation.omittedDocumentVersionIds);
@@ -164,6 +181,9 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
       return x[0] - y[0] || byText(x[1], y[1]) || byText(x[2], y[2]);
     });
 
+  const signedEvaluations = record.evaluationsOfRevision.map((e) => e.id).sort(byText);
+  const givenEvaluations = input.evaluations.map((e) => e.id).sort(byText);
+  if (canonicalJson(givenEvaluations) !== canonicalJson(signedEvaluations)) fail(`the evaluations given are not the ${signedEvaluations.length} of record ${recordSha256}`);
   const evaluations = input.evaluations
     .map((e) => {
       if (e.revisionId !== revision.revisionId) fail(`evaluation ${e.id} is of another revision`);
@@ -176,12 +196,14 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
   if (run.outputSha256 !== record.evaluation.outputSha256 || snapshot.sha256 !== record.evaluation.snapshotSha256) fail(`manifest of evaluation ${evaluation.id} is not the record's`);
 
   const passages = new Map(input.evaluation.passages.map((p) => [p.handle, p]));
-  const signed = new Map(record.findings.map((f) => [f.findingId, f.decision]));
+  const signed = new Map(record.findings.map((f) => [f.findingId, f]));
   if (signed.size !== input.evaluation.findings.length) fail(`the findings of evaluation ${evaluation.id} are not the record's`);
   const runFindings: ReportFinding[] = [...input.evaluation.findings]
     .sort((a, b) => a.ordinal - b.ordinal)
     .map((f) => {
-      const d = signed.get(f.id) ?? fail(`finding ${f.id} is not in the record`);
+      const entry = signed.get(f.id) ?? fail(`finding ${f.id} is not in the record`);
+      if (entry.origin !== f.origin || entry.downgraded !== f.downgraded) fail(`finding ${f.id} is not the one the record signed`);
+      const d = entry.decision;
       return {
         id: f.id,
         origin: f.origin,

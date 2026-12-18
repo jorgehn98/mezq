@@ -56,6 +56,7 @@ const manifest: EvaluationManifest = {
 
 const decision = (id: number, target: RecordDecision['target'], extra: Partial<RecordDecision> = {}): RecordDecision => ({
   id: u(id),
+  supersedesId: null,
   target,
   decision: 'accepted',
   correctedStatement: null,
@@ -90,13 +91,13 @@ const fixture = (): ReviewRecordInput => ({
   },
   manifest,
   evaluationsOfRevision: [
-    { id: FAILED_EVALUATION, revisionId: REVISION, state: 'failed', requestedBy: { userId: REVIEWER, displayName: 'Ana' }, requestedAt: '2026-12-18T09:00:00.000Z' },
-    { id: EVALUATION, revisionId: REVISION, state: 'completed', requestedBy: { userId: REVIEWER, displayName: 'Ana' }, requestedAt: '2026-12-18T09:30:00.000Z' },
+    { id: FAILED_EVALUATION, revisionId: REVISION, requestedBy: { userId: REVIEWER, displayName: 'Ana' }, requestedAt: '2026-12-18T09:00:00.000Z' },
+    { id: EVALUATION, revisionId: REVISION, requestedBy: { userId: REVIEWER, displayName: 'Ana' }, requestedAt: '2026-12-18T09:30:00.000Z' },
   ],
   review: { id: REVIEW, evaluationId: EVALUATION, runId: RUN, outputSha256: h('4') },
   submissionNumber: 2,
-  previousRecordSha256: null,
-  assignedApproverUserId: APPROVER,
+  previousRecordSha256: h('e'),
+  asOf: '2026-12-18T12:00:00.000Z',
   decisions: [
     decision(31, { kind: 'finding', findingId: RULE_FINDING }),
     decision(32, { kind: 'finding', findingId: MODEL_FINDING }, { decision: 'corrected', correctedStatement: 'The CAPA has no owner.', correctedSeverity: 'medium', comment: 'Severity overstated.' }),
@@ -115,7 +116,7 @@ const fixture = (): ReviewRecordInput => ({
       createdBy: REVIEWER,
       createdRole: 'qa_reviewer',
       createdAt: '2026-12-18T11:05:00.000Z',
-      retracted: false,
+      retractedAt: null,
       citations: [
         { ordinal: 1, evaluationId: EVALUATION, passageId: u(51), handle: 'P003', passageContentSha256: h('6'), quote: 'stored in room 4 with lots 17 and 18', matchStart: 10, matchEnd: 46 },
         { ordinal: 2, evaluationId: EVALUATION, passageId: u(52), handle: 'P007', passageContentSha256: h('7'), quote: 'no assessment of the other batches yet', matchStart: null, matchEnd: null },
@@ -130,7 +131,7 @@ const fixture = (): ReviewRecordInput => ({
       createdBy: REVIEWER,
       createdRole: 'qa_reviewer',
       createdAt: '2026-12-18T11:06:00.000Z',
-      retracted: true,
+      retractedAt: '2026-12-18T11:10:00.000Z',
       citations: [{ ordinal: 1, evaluationId: EVALUATION, passageId: u(53), handle: 'P009', passageContentSha256: h('8'), quote: 'the training record is not attached', matchStart: 0, matchEnd: 35 }],
     },
     {
@@ -142,14 +143,14 @@ const fixture = (): ReviewRecordInput => ({
       createdBy: REVIEWER,
       createdRole: 'qa_reviewer',
       createdAt: '2026-12-18T11:05:00.000Z',
-      retracted: false,
+      retractedAt: null,
       citations: [{ ordinal: 1, evaluationId: EVALUATION, passageId: u(54), handle: 'P002', passageContentSha256: h('9'), quote: 'the operator skipped step 4 of the SOP', matchStart: 0, matchEnd: 38 }],
     },
   ],
 });
 
 /** The fixture's record hash for mezq.review-record.v1. A new value means a new schema version beside v1 (CAS-D2), never an edit here. */
-const FIXTURE_SHA256_V1 = '7de297846b449ca45e13408d7c3400635c05a1d4e7eb1a083f3f22c6fdc142ce';
+const FIXTURE_SHA256_V1 = '148a56dd65b60d85421f62eb7ceb5b9af9820ace608b56c5b08b72a07790891c';
 
 const reversed = (input: ReviewRecordInput): ReviewRecordInput => ({
   ...input,
@@ -194,19 +195,53 @@ describe('the canonical review record', () => {
     ['a citation quote', withCitation({ quote: 'stored in room 4 with lots 17 and 19' })],
     ['where a citation matched', withCitation({ matchStart: 11 })],
     ['the previous submission', (input) => ({ ...input, previousRecordSha256: h('0') })],
-    ['the assigned approver', (input) => ({ ...input, assignedApproverUserId: u(99) })],
   ])('changes its hash with %s', (_, change) => {
     expect(hashOf(change(fixture()))).not.toBe(hashOf(fixture()));
   });
 
   it('writes absent values as explicit nulls and instants in UTC with milliseconds', () => {
     const json = canonicalJson(buildReviewRecord(fixture()));
-    expect(json).toContain('"previousRecordSha256":null');
+    expect(canonicalJson(buildReviewRecord({ ...fixture(), submissionNumber: 1, previousRecordSha256: null }))).toContain('"previousRecordSha256":null');
     expect(json).toContain('"comment":null,"correctedSeverity":null,"correctedStatement":null,"decidedAt"');
     expect(json).toContain('"matchEnd":null,"matchStart":null');
     expect(json).toContain('"decidedAt":"2026-12-18T11:00:00.123Z"');
     // A Date and its ISO text are the same instant.
     expect(hashOf(withDecision(31, { decidedAt: '2026-12-18T11:00:00.123Z' })(fixture()))).toBe(hashOf(fixture()));
+  });
+
+  it('holds only what cannot change after the submission: no approver and no evaluation state', () => {
+    const record = buildReviewRecord(fixture());
+    expect(Object.keys(record)).not.toContain('assignedApproverUserId');
+    for (const e of record.evaluationsOfRevision) expect(Object.keys(e).sort()).toEqual(['id', 'requestedAt', 'requestedBy']);
+  });
+
+  it('is rebuilt with the values of its submission, whatever came after', () => {
+    const after = '2026-12-18T12:00:00.001Z';
+    const later = (input: ReviewRecordInput): ReviewRecordInput => ({
+      ...input,
+      // A decision after the submission supersedes one, another evaluation is asked for, a manual
+      // finding is written and one of the submission's is retracted (after a return).
+      decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: RULE_FINDING }, { supersedesId: u(31), decision: 'rejected', comment: 'Changed my mind.', decidedAt: after })],
+      evaluationsOfRevision: [...input.evaluationsOfRevision, { id: u(97), revisionId: REVISION, requestedBy: { userId: REVIEWER, displayName: 'Ana' }, requestedAt: after }],
+      manualFindings: [
+        ...input.manualFindings.map((m) => (m.id === u(41) ? { ...m, retractedAt: after } : m)),
+        { ...(input.manualFindings[2] as ReviewRecordInput['manualFindings'][number]), id: u(44), createdAt: after },
+      ],
+    });
+    expect(hashOf(later(fixture()))).toBe(hashOf(fixture()));
+    // The same rows read at a later instant are another record.
+    const next = buildReviewRecord({ ...later(fixture()), asOf: after });
+    expect(next.findings[0]?.decision.id).toBe(u(37));
+    expect(next.evaluationsOfRevision.map((e) => e.id)).toContain(u(97));
+    expect(next.manualFindings.map((m) => m.id)).toEqual([u(43), u(44)]);
+  });
+
+  it('takes the head of a decision chain made before the submission', () => {
+    const superseding = (input: ReviewRecordInput): ReviewRecordInput => ({
+      ...input,
+      decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: RULE_FINDING }, { supersedesId: u(31), decision: 'rejected', comment: 'Changed my mind.', decidedAt: '2026-12-18T11:30:00.000Z' })],
+    });
+    expect(buildReviewRecord(superseding(fixture())).findings[0]?.decision).toMatchObject({ id: u(37), decision: 'rejected' });
   });
 
   it('cannot be hashed with a fractional number', () => {
@@ -229,6 +264,15 @@ describe('the canonical review record', () => {
     ['a manual citation of another evaluation', withCitation({ evaluationId: FAILED_EVALUATION })],
     ['a review opened on another run', (input) => ({ ...input, review: { ...input.review, runId: u(98) } })],
     ['evaluations that leave out the reviewed one', (input) => ({ ...input, evaluationsOfRevision: input.evaluationsOfRevision.slice(0, 1) })],
+    ['the reviewed evaluation requested after the submission', (input) => ({ ...input, asOf: '2026-12-18T09:15:00.000Z' })],
+    ['a second submission without the previous record', (input) => ({ ...input, previousRecordSha256: null })],
+    ['a first submission with a previous record', (input) => ({ ...input, submissionNumber: 1 })],
+    ['a rule run of another ruleset than the evaluation’s', (input) => ({ ...input, ruleRun: { ...input.ruleRun, rulesetSha256: h('0') } })],
+    ['a decision superseding one of another target', (input) => ({ ...input, decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: MODEL_FINDING }, { supersedesId: u(31) })] })],
+    ['an instant without milliseconds', withDecision(31, { decidedAt: '2026-12-18T11:00:00Z' })],
+    ['an instant with an offset', withDecision(31, { decidedAt: '2026-12-18T12:00:00.123+01:00' })],
+    ['an impossible day', withDecision(31, { decidedAt: '2026-02-30T11:00:00.000Z' })],
+    ['an invalid date', withDecision(31, { decidedAt: new Date(Number.NaN) })],
   ])('refuses %s', (_, change) => {
     expect(() => buildReviewRecord(change(fixture()))).toThrow(ReviewRecordError);
   });

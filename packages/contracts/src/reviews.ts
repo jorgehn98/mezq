@@ -3,7 +3,6 @@ import { anyPassword, reasonText, totpCode } from './auth.ts';
 import { CLASSIFICATIONS, type CaseMember } from './cases.ts';
 import {
   CAPA_ADEQUACIES,
-  EVALUATION_STATES,
   FINDING_KINDS,
   FINDING_ORIGINS,
   FINDING_SECTIONS,
@@ -112,8 +111,11 @@ export type ReviewError =
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
-/** One line of human text: NFC, trimmed, 1 to `max` code points (as the model's statements count, EVL-D4), no control characters or lone surrogates. */
-const statementText = (max: number) =>
+/**
+ * One line of human text: NFC, trimmed, 1 to `max` code points (as the model's statements count,
+ * EVL-D4), no control characters or lone surrogates. `message` names the refusal it stands for.
+ */
+const statementText = (max: number, message = `1 to ${max} characters of one line`) =>
   z
     .string()
     .normalize('NFC')
@@ -121,7 +123,10 @@ const statementText = (max: number) =>
     .refine((text) => {
       const n = [...text].length;
       return n >= 1 && n <= max && text.isWellFormed() && !/\p{Cc}/u.test(text);
-    }, `1 to ${max} characters of one line`);
+    }, message);
+
+/** A blank text is no text: an empty or white-space-only field is read as absent. */
+const blankAsAbsent = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
 
 /**
  * A quote as the reviewer copies it from the passage: 20 to 240 code points, like the model's
@@ -141,18 +146,22 @@ export type DecisionTargetRef = z.infer<typeof decisionTarget>;
 /**
  * One decision on top of the current one (`expectedDecisionId`, null for the first of a target): a
  * comment to reject or correct; a corrected finding gives its statement and, optionally, its
- * severity; a corrected proposal gives another value of its section. Issues are named by the
- * refusal they stand for (`comment_required`, `invalid_correction`). Whether the value differs from
- * the model's, and whether the finding is downgraded, only the core knows.
+ * severity; a corrected proposal gives another value of its section. A blank comment or statement is
+ * read as absent. Every issue of the comment's presence or of the correction carries, as its
+ * message, the refusal it stands for (REV-D2): a missing or blank comment where one is required is
+ * `comment_required`; a missing, blank, too long or multi-line statement, an unknown severity or a
+ * value outside the section's list is `invalid_correction`. Any other issue (a comment over 500
+ * characters, a malformed target) is an invalid request. Whether the value differs from the model's,
+ * and whether the finding is downgraded, only the core knows.
  */
 export const decisionRequest = z
   .strictObject({
     target: decisionTarget,
     expectedDecisionId: uuid.nullable(),
     decision: z.enum(DECISIONS),
-    comment: reasonText.optional(),
-    correctedStatement: statementText(OUTPUT_LIMITS.statement).optional(),
-    correctedSeverity: z.enum(FINDING_SEVERITIES).optional(),
+    comment: z.preprocess(blankAsAbsent, reasonText.optional()),
+    correctedStatement: z.preprocess(blankAsAbsent, statementText(OUTPUT_LIMITS.statement, 'invalid_correction').optional()),
+    correctedSeverity: z.enum(FINDING_SEVERITIES, { error: 'invalid_correction' }).optional(),
     correctedValue: z.string().optional(),
   })
   .superRefine((r, ctx) => {
@@ -201,8 +210,18 @@ export type ReturnRequest = z.infer<typeof returnRequest>;
 
 export const REVIEW_RECORD_SCHEMA = 'mezq.review-record.v1';
 
-/** An instant as the record writes it: ISO 8601 in UTC with milliseconds. */
-const instant = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+/** An instant as records and views write it: ISO 8601 in UTC with milliseconds. */
+export const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/**
+ * An instant as INSTANT writes it, from a row's Date or a view's text; undefined for anything else:
+ * an invalid Date, text in another form (no milliseconds, an offset) or a day that does not exist.
+ */
+export function instantText(value: Date | string): string | undefined {
+  const date = typeof value === 'string' ? new Date(value) : value;
+  const text = Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  return INSTANT.test(text) && (typeof value !== 'string' || value === text) ? text : undefined;
+}
+const instant = z.string().regex(INSTANT);
 const role = z.enum(ROLES);
 const comment = z.string().min(1);
 
@@ -234,13 +253,15 @@ export const reviewRecordV1 = z.strictObject({
     corpusReleaseId: uuid,
     corpusManifestSha256: sha256,
   }),
-  /** Every evaluation of the revision, by `requestedAt` and id. */
-  evaluationsOfRevision: z.array(z.strictObject({ id: uuid, state: z.enum(EVALUATION_STATES), requestedBy: uuid, requestedAt: instant })).min(1),
+  /**
+   * The evaluations of the revision requested up to the submission, by `requestedAt` and id: only
+   * what never changes (a rerun changes an evaluation's state, run and hashes).
+   */
+  evaluationsOfRevision: z.array(z.strictObject({ id: uuid, requestedBy: uuid, requestedAt: instant })).min(1),
   reviewId: uuid,
   submissionNumber: z.int().min(1),
-  /** The record of the returned submission before this one, or null for the first. */
+  /** The record of the returned submission before this one: null in the first submission, and only there. */
   previousRecordSha256: sha256.nullable(),
-  assignedApproverUserId: uuid,
   /** Every finding of the reviewed run, by ordinal. */
   findings: z.array(
     z.strictObject({
@@ -302,7 +323,7 @@ export const reviewRecordV1 = z.strictObject({
         .max(OUTPUT_LIMITS.citationsPerClaim),
     }),
   ),
-});
+}).refine((r) => (r.submissionNumber === 1) === (r.previousRecordSha256 === null), { message: 'only the first submission has no previous record', path: ['previousRecordSha256'] });
 export type ReviewRecordV1 = z.infer<typeof reviewRecordV1>;
 
 // ----- What the web reads -----

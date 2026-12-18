@@ -77,9 +77,28 @@ describe('review requests', () => {
     expect(manualFindingRequest.safeParse(value).success).toBe(valid);
   });
 
-  it('name the refusal a decision stands for', () => {
-    expect(refusals(decision({ decision: 'rejected' }))).toEqual(['comment_required']);
-    expect(refusals(decision({ decision: 'corrected', comment: 'x', correctedSeverity: 'low' }))).toEqual(['invalid_correction']);
+  // Each refusal with the code REV-D2 gives it, as the issue's message.
+  it.each<[string, unknown, string[]]>([
+    ['a rejection without a comment', decision({ decision: 'rejected' }), ['comment_required']],
+    ['a rejection with an empty comment', decision({ decision: 'rejected', comment: '' }), ['comment_required']],
+    ['a rejection with a blank comment', decision({ decision: 'rejected', comment: ' \t ' }), ['comment_required']],
+    ['a correction with a blank comment', decision({ decision: 'corrected', comment: '  ', correctedStatement: 'y' }), ['comment_required']],
+    ['a severity without a statement', decision({ decision: 'corrected', comment: 'x', correctedSeverity: 'low' }), ['invalid_correction']],
+    ['a blank statement', decision({ decision: 'corrected', comment: 'x', correctedStatement: '   ' }), ['invalid_correction']],
+    ['a statement too long', decision({ decision: 'corrected', comment: 'x', correctedStatement: 's'.repeat(401) }), ['invalid_correction']],
+    ['a statement of two lines', decision({ decision: 'corrected', comment: 'x', correctedStatement: 'one\ntwo' }), ['invalid_correction']],
+    ['an unknown severity', decision({ decision: 'corrected', comment: 'x', correctedStatement: 'y', correctedSeverity: 'urgent' }), ['invalid_correction']],
+    ['a value of another section', { ...decision({ decision: 'corrected', comment: 'x', correctedValue: 'weak' }), target: proposal('classification') }, ['invalid_correction']],
+    ['a correction on an acceptance', decision({ correctedStatement: 'y' }), ['invalid_correction']],
+  ])('name the refusal of %s', (_, value, expected) => {
+    expect(refusals(value)).toEqual(expected);
+  });
+
+  it('read a blank comment on an acceptance as none, and refuse a comment too long as an invalid request', () => {
+    expect(decisionRequest.parse(decision({ comment: '  ' })).comment).toBeUndefined();
+    const long = refusals(decision({ decision: 'rejected', comment: 'c'.repeat(501) }));
+    expect(long).toHaveLength(1);
+    expect(long).not.toContain('comment_required');
   });
 
   it('take a signature with the record hash, the password and a six-digit code', () => {

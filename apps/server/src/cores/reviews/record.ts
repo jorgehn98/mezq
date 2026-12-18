@@ -2,6 +2,7 @@ import type { EvaluationManifest, EvaluationView, FindingKind, FindingSection, F
 import type { Role } from '@mezq/contracts/orgs';
 import {
   COMMENT_REQUIRED,
+  instantText,
   PROPOSAL_SECTIONS,
   PROPOSAL_VALUES,
   REVIEW_RECORD_SCHEMA,
@@ -15,15 +16,18 @@ import type { RevisionSnapshot, StoredRuleRun } from '../cases/index.ts';
 
 // The canonical record of a QA review (REV-D4, `mezq.review-record.v1`): what the reviewer signs
 // when submitting and the approver when approving. A pure function of what the channels of cases
-// and evaluations give and of the rows of reviews, so a submission's record can be rebuilt from
-// its rows on every read and compared with the stored one.
+// and evaluations give, of the rows of reviews and of the submission's instant, so a submission's
+// record can be rebuilt from its rows on every read, after later decisions, evaluations or a
+// reassignment, and compared with the stored one. It holds only what cannot change after the
+// submission: no approver (reassigning one must not break a submitted record) and no evaluation state.
 
 /** An instant as a row (Date) or a view (ISO string) gives it; the record writes it ISO 8601 UTC with milliseconds. */
 type Instant = Date | string;
 
-/** A current decision: the head of its target's chain. */
+/** A decision row: the current one of a target, at an instant, is the head of its chain then. */
 export type RecordDecision = {
   id: string;
+  supersedesId: string | null;
   target: DecisionTargetRef;
   decision: Decision;
   correctedStatement: string | null;
@@ -44,8 +48,8 @@ export type RecordManualFinding = {
   createdBy: string;
   createdRole: Role;
   createdAt: Instant;
-  /** A retracted finding stays a row and leaves the record. */
-  retracted: boolean;
+  /** A finding retracted by the submission's instant stays a row and leaves the record. */
+  retractedAt: Instant | null;
   citations: {
     ordinal: number;
     evaluationId: string;
@@ -71,15 +75,22 @@ export type ReviewRecordInput = {
     findings: Pick<FindingView, 'id' | 'ordinal' | 'origin' | 'downgraded'>[];
   };
   manifest: EvaluationManifest;
-  /** Every evaluation of the revision (`listEvaluations`). */
-  evaluationsOfRevision: Pick<EvaluationView, 'id' | 'revisionId' | 'state' | 'requestedBy' | 'requestedAt'>[];
+  /** Every evaluation of the revision (`listEvaluations`); the record keeps those requested up to `asOf`. */
+  evaluationsOfRevision: Pick<EvaluationView, 'id' | 'revisionId' | 'requestedBy' | 'requestedAt'>[];
   /** The QA review's row: the evaluation and run it was opened on. */
   review: { id: string; evaluationId: string; runId: string; outputSha256: string };
   submissionNumber: number;
-  /** The record of the returned submission before this one; null for the first. */
+  /** The record of the returned submission before this one: null for the first, and only for it. */
   previousRecordSha256: string | null;
-  assignedApproverUserId: string;
+  /**
+   * The submission's instant: now for a submission being made, its `submitted_at` for a stored one.
+   * The record takes the evaluations requested, the decisions made and the manual findings written
+   * (and not retracted) up to it, so a stored submission's record is rebuilt with its own values.
+   */
+  asOf: Instant;
+  /** Every decision row of the QA review, superseded ones included. */
   decisions: RecordDecision[];
+  /** Every manual finding of the QA review, retracted ones included. */
   manualFindings: RecordManualFinding[];
 };
 
@@ -99,11 +110,8 @@ const fail = (message: string): never => {
   throw new ReviewRecordError(message);
 };
 
-function iso(value: Instant, what: string): string {
-  const date = typeof value === 'string' ? new Date(value) : value;
-  if (Number.isNaN(date.getTime())) fail(`${what} is not an instant`);
-  return date.toISOString();
-}
+/** A row's Date, or a view's text in the contract's form (INSTANT); anything else throws. */
+const iso = (value: Instant, what: string): string => instantText(value) ?? fail(`${what} is not an instant in UTC with milliseconds`);
 
 /** Code-unit order, as RFC 8785 sorts keys: never the locale's. */
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -137,9 +145,10 @@ function checkDecision(d: RecordDecision, target: { downgraded: boolean } | { ai
  * The record of one submission. Lists come out in a fixed order whatever the input's: findings by
  * ordinal, proposals in the order of PROPOSAL_SECTIONS, manual findings by `createdAt` and id
  * (retracted ones left out) with their citations by ordinal, evaluations by `requestedAt` and id.
- * Throws ReviewRecordError when the evaluation, the run or the review do not match, a finding or a
- * proposal has no decision (or more than one), a downgraded finding is corrected, a rejection or a
- * correction has no comment, or a manual citation is not of the reviewed evaluation.
+ * Throws ReviewRecordError when the evaluation, the run, the ruleset or the review do not match, a
+ * submission other than the first has no previous record (or the first has one), a finding or a
+ * proposal has no current decision (or more than one), a downgraded finding is corrected, a
+ * rejection or a correction has no comment, or a manual citation is not of the reviewed evaluation.
  */
 export function buildReviewRecord(input: ReviewRecordInput): ReviewRecordV1 {
   const { revision, ruleRun, manifest, review } = input;
@@ -149,17 +158,32 @@ export function buildReviewRecord(input: ReviewRecordInput): ReviewRecordV1 {
   if (evaluation.state !== 'completed' || manifest.evaluationId !== evaluation.id || review.evaluationId !== evaluation.id) fail(`evaluation ${evaluation.id} is not the completed evaluation reviewed`);
   if (evaluation.revisionId !== revision.revisionId || manifest.revisionId !== revision.revisionId || ruleRun.revisionId !== revision.revisionId) fail(`revision ${revision.revisionId} is not the evaluated one`);
   if (!run || run.state !== 'completed' || run.runId !== review.runId || run.outputSha256 !== review.outputSha256 || snapshot === null) fail(`run ${review.runId} is not the evaluation's completed run`);
+  if (manifest.ruleset.sha256 !== ruleRun.rulesetSha256 || manifest.ruleset.version !== ruleRun.rulesetVersion) fail(`rule run ${ruleRun.id} is not the ruleset evaluation ${evaluation.id} ran with`);
+  if ((input.submissionNumber === 1) !== (input.previousRecordSha256 === null)) fail(`submission ${input.submissionNumber} does not chain the previous one`);
   const completed = run as NonNullable<typeof run>;
   const frozen = snapshot as NonNullable<typeof snapshot>;
+  const asOf = iso(input.asOf, 'the submission');
 
-  const evaluations = input.evaluationsOfRevision.map((e) => ({ id: e.id, state: e.state, requestedBy: e.requestedBy.userId, requestedAt: iso(e.requestedAt, `evaluation ${e.id}`) }));
+  const evaluations = input.evaluationsOfRevision
+    .map((e) => ({ id: e.id, requestedBy: e.requestedBy.userId, requestedAt: iso(e.requestedAt, `evaluation ${e.id}`) }))
+    .filter((e) => e.requestedAt <= asOf);
   if (input.evaluationsOfRevision.some((e) => e.revisionId !== revision.revisionId) || !evaluations.some((e) => e.id === evaluation.id) || new Set(evaluations.map((e) => e.id)).size !== evaluations.length) {
     fail(`the evaluations of revision ${revision.revisionId} are not its own`);
   }
   evaluations.sort((a, b) => byText(a.requestedAt, b.requestedAt) || byText(a.id, b.id));
 
+  // The current decision of a target at the submission: the head of its chain among those made by then.
+  const made = input.decisions.filter((d) => iso(d.decidedAt, `decision ${d.id}`) <= asOf);
+  const byId = new Map(made.map((d) => [d.id, d]));
+  const superseded = new Set<string>();
+  for (const d of made) {
+    if (d.supersedesId === null) continue;
+    const previous = byId.get(d.supersedesId);
+    if (!previous || targetKey(previous.target) !== targetKey(d.target)) fail(`decision ${d.id} supersedes no earlier decision of its target`);
+    superseded.add(d.supersedesId);
+  }
   const current = new Map<string, RecordDecision>();
-  for (const d of input.decisions) {
+  for (const d of made.filter((d) => !superseded.has(d.id))) {
     const key = targetKey(d.target);
     if (current.has(key)) fail(`${key} has more than one current decision`);
     current.set(key, d);
@@ -206,7 +230,7 @@ export function buildReviewRecord(input: ReviewRecordInput): ReviewRecordV1 {
   if (stray !== undefined) fail(`${stray} is not a target of this review`);
 
   const manualFindings = input.manualFindings
-    .filter((m) => !m.retracted)
+    .filter((m) => iso(m.createdAt, `manual finding ${m.id}`) <= asOf && (m.retractedAt === null || iso(m.retractedAt, `retraction of ${m.id}`) > asOf))
     .map((m) => {
       if (m.citations.length < 1 || m.citations.length > 2 || new Set(m.citations.map((c) => c.ordinal)).size !== m.citations.length) fail(`manual finding ${m.id} has not one or two citations`);
       if (m.citations.some((c) => c.evaluationId !== evaluation.id)) fail(`manual finding ${m.id} cites another evaluation`);
@@ -259,7 +283,6 @@ export function buildReviewRecord(input: ReviewRecordInput): ReviewRecordV1 {
     reviewId: review.id,
     submissionNumber: input.submissionNumber,
     previousRecordSha256: input.previousRecordSha256,
-    assignedApproverUserId: input.assignedApproverUserId,
     findings,
     proposals,
     manualFindings,

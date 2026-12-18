@@ -15,6 +15,8 @@ const [ORG, CASE, REVISION, RULE_RUN, EVALUATION, FAILED_EVALUATION, RUN, REVIEW
 const [RULE_FINDING, MODEL_FINDING, DOWNGRADED, MANUAL] = [u(21), u(22), u(23), u(41)];
 const [REPORT_DOC, REPORT_VERSION, EVIDENCE_DOC, EVIDENCE_VERSION] = [u(71), u(72), u(73), u(74)];
 const RECORD_SHA256 = h('r');
+/** The attribution every ICH source carries (CRP-D2): the PDF prints it whole, with «extracto adaptado». */
+const ICH_ATTRIBUTION = '© ICH. Text extracted and adapted by Mezq (modified) from the EU Step 5 edition published by the European Medicines Agency (© EMA)';
 
 /** A content with every field blank: the fixture holds no customer text, so any catalog text in the model came from the builder. */
 const content = caseContentV1.parse({ header: { language: 'es' } });
@@ -157,13 +159,12 @@ const record: ReviewRecordV1 = {
     corpusManifestSha256: h('d'),
   },
   evaluationsOfRevision: [
-    { id: FAILED_EVALUATION, state: 'failed', requestedBy: REVIEWER, requestedAt: '2026-12-18T09:00:00.000Z' },
-    { id: EVALUATION, state: 'completed', requestedBy: REVIEWER, requestedAt: '2026-12-18T09:30:00.000Z' },
+    { id: FAILED_EVALUATION, requestedBy: REVIEWER, requestedAt: '2026-12-18T09:00:00.000Z' },
+    { id: EVALUATION, requestedBy: REVIEWER, requestedAt: '2026-12-18T09:30:00.000Z' },
   ],
   reviewId: REVIEW,
   submissionNumber: 2,
   previousRecordSha256: h('p'),
-  assignedApproverUserId: APPROVER,
   findings: [
     { findingId: RULE_FINDING, origin: 'rule', downgraded: false, decision: decision(31) },
     { findingId: MODEL_FINDING, origin: 'model', downgraded: false, decision: decision(32, { decision: 'corrected', correctedStatement: 'corrected-statement-1', correctedSeverity: 'medium', comment: 'comment-1' }) },
@@ -236,14 +237,15 @@ const fixture = (): ReportInput => ({
       finding(MODEL_FINDING, 2, {
         citations: [
           { id: u(111), passageHandle: 'P001', quote: 'model-quote-of-twenty-1', verified: true, match: { start: 0, end: 23 } },
-          { id: u(112), passageHandle: 'P404', quote: 'model-quote-unverified-1', verified: false, match: null },
+          { id: u(112), passageHandle: 'P002', quote: 'model-quote-of-twenty-2', verified: true, match: null },
         ],
       }),
-      finding(DOWNGRADED, 3, { support: 'insufficient_evidence', downgraded: true, citations: [{ id: u(113), passageHandle: 'P002', quote: 'model-quote-unverified-2', verified: false, match: null }] }),
+      // An unverified quote naming no passage of the snapshot (unknown_ref): never printed.
+      finding(DOWNGRADED, 3, { support: 'insufficient_evidence', downgraded: true, citations: [{ id: u(113), passageHandle: 'P404', quote: 'model-quote-unverified-1', verified: false, match: null }] }),
     ],
     passages: [
       passage('P001', { kind: 'case_document', role: 'deviation_report', sourceId: REPORT_VERSION, sectionPath: ['section-1'], pageLabelStart: '3', pageLabelEnd: '4', document: { documentId: REPORT_DOC, versionId: REPORT_VERSION, name: 'document-name-1', number: 2, current: true } }),
-      passage('P002', { kind: 'corpus', sourceId: u(121), corpus: { sourceCode: 'ICH-Q9', sourceTitle: 'source-title-1', edition: 'R1', language: 'en', state: 'current', licence: 'ich', attribution: 'attribution-1' } }),
+      passage('P002', { kind: 'corpus', sourceId: u(121), sectionPath: ['section-2'], corpus: { sourceCode: 'ICH-Q9(R1)', sourceTitle: 'source-title-1', edition: 'EU Step 5', language: 'en', state: 'current', licence: 'ich-reuse', attribution: ICH_ATTRIBUTION } }),
     ],
     questions: ['model-question-1', 'model-question-2'],
   },
@@ -252,8 +254,8 @@ const fixture = (): ReportInput => ({
   record,
   recordSha256: RECORD_SHA256,
   submissions: [
-    { number: 1, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T11:30:00.000Z', recordSha256: h('p'), returned: { by: APPROVER, role: 'qa_approver', reason: 'reason-of-return', at: '2026-12-18T11:45:00.000Z' } },
-    { number: 2, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T12:00:00.000Z', recordSha256: RECORD_SHA256, returned: null },
+    { number: 1, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T11:30:00.000Z', recordSha256: h('p'), previousRecordSha256: null, returned: { by: APPROVER, role: 'qa_approver', reason: 'reason-of-return', at: '2026-12-18T11:45:00.000Z' } },
+    { number: 2, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T12:00:00.000Z', recordSha256: RECORD_SHA256, previousRecordSha256: h('p'), returned: null },
   ],
   signatures: { review: signature('review', {}), approval: signature('approval', { previousSignatureSha256: h('m') }) },
   manualPassages: [{ ...passage('P003', { kind: 'case_field', path: 'event.description' }), id: u(61), contentSha256: h('6') }],
@@ -262,7 +264,7 @@ const fixture = (): ReportInput => ({
 });
 
 /** The fixture's content_sha256 for mezq.report.v1. A new value means a new model version, never an edit here. */
-const FIXTURE_CONTENT_SHA256_V1 = '2202fd40c92897164a6c076f1bf2380a2bc1670564464d267a26f303e2ea510f';
+const FIXTURE_CONTENT_SHA256_V1 = '8f20c210abb8da69148da8576c2aa6f951a4e9aa56304db219532de4fbd9b0b9';
 
 const reordered = (input: ReportInput): ReportInput => ({
   ...input,
@@ -276,8 +278,10 @@ const reordered = (input: ReportInput): ReportInput => ({
 });
 
 /**
- * Every string literal of the web's Spanish catalog that is a value, not a key (`'capa.effectiveness': …`
- * names a field): the labels a report must never carry.
+ * The labels a report must never carry: every single- or double-quoted string literal of the web's
+ * Spanish catalog (`apps/web/src/i18n/es.ts`) that is a value, not a key (`'capa.effectiveness': …`
+ * names a field). Template literals (the catalog's functions) are not read: their fixed parts are
+ * fragments, not labels a model could hold whole.
  */
 function catalogStrings(): Set<string> {
   const source = readFileSync(new URL('../../../../web/src/i18n/es.ts', import.meta.url), 'utf8');
@@ -309,8 +313,14 @@ describe('the report model', () => {
       ['model', DOWNGRADED],
       ['manual', MANUAL],
     ]);
-    expect(model.findings[1]?.citations.map((c) => c.quote)).toEqual(['model-quote-of-twenty-1']);
+    expect(model.findings[1]?.citations.map((c) => c.quote)).toEqual(['model-quote-of-twenty-1', 'model-quote-of-twenty-2']);
     expect(model.findings[1]?.citations[0]?.anchor).toMatchObject({ kind: 'case_document', pageLabelStart: '3' });
+    // A verified quote of an ICH source keeps its licence, full attribution, edition and state.
+    expect(model.findings[1]?.citations[1]?.anchor).toMatchObject({
+      kind: 'corpus',
+      sectionPath: ['section-2'],
+      corpus: { sourceCode: 'ICH-Q9(R1)', edition: 'EU Step 5', state: 'current', licence: 'ich-reuse', attribution: ICH_ATTRIBUTION },
+    });
     expect(model.findings[1]?.decision).toMatchObject({ decision: 'corrected', correctedStatement: 'corrected-statement-1', decidedBy: { userId: REVIEWER, name: 'Person 1' } });
     expect(model.findings[2]?.citations).toEqual([]);
     expect(model.findings[3]?.citations[0]?.anchor).toMatchObject({ kind: 'case_field', path: 'event.description' });
@@ -327,7 +337,7 @@ describe('the report model', () => {
     expect(canonicalJson(model)).not.toContain('passage-content');
   });
 
-  it('carries no label of the web catalog', () => {
+  it('carries no quoted value of the web catalog (es.ts, template literals aside)', () => {
     const catalog = catalogStrings();
     expect(catalog.size).toBeGreaterThan(500);
     const model = buildReportModel(fixture());
@@ -347,6 +357,20 @@ describe('the report model', () => {
     ['someone without a name entry', (input) => ({ ...input, names: { [REVIEWER]: 'Person 1' } })],
     ['a linked version without its library entry', (input) => ({ ...input, library: input.library.slice(1) })],
     ['another evaluation than the record’s', (input) => ({ ...input, record: { ...input.record, evaluation: { ...input.record.evaluation, id: FAILED_EVALUATION } } })],
+    ['no evaluations', (input) => ({ ...input, evaluations: [] })],
+    ['an evaluation of the record left out', (input) => ({ ...input, evaluations: input.evaluations.filter((e) => e.id !== FAILED_EVALUATION) })],
+    ['an evaluation twice', (input) => ({ ...input, evaluations: [...input.evaluations, reviewed] })],
+    ['an evaluation the record does not list', (input) => ({ ...input, evaluations: [...input.evaluations, evaluationView(u(99), 'failed', '2026-12-18T09:45:00.000Z', run(1, 'failed', 'refused'))] })],
+    ['an evaluation of another revision', (input) => ({ ...input, evaluations: input.evaluations.map((e) => (e.id === FAILED_EVALUATION ? { ...e, revisionId: u(98) } : e)) })],
+    ['a first submission that chains a record', (input) => ({ ...input, submissions: input.submissions.map((s) => (s.number === 1 ? { ...s, previousRecordSha256: h('x') } : s)) })],
+    ['a submission that does not chain the one before', (input) => ({ ...input, submissions: input.submissions.map((s) => (s.number === 2 ? { ...s, previousRecordSha256: h('x') } : s)) })],
+    ['a missing earlier submission', (input) => ({ ...input, submissions: input.submissions.filter((s) => s.number === 2) })],
+    ['an earlier submission not returned', (input) => ({ ...input, submissions: input.submissions.map((s) => ({ ...s, returned: null })) })],
+    ['a review signature with the approval’s meaning', (input) => ({ ...input, signatures: { ...input.signatures, review: signature('review', { meaningCode: 'qa_review_approved' }) } })],
+    ['a review signature that chains another', (input) => ({ ...input, signatures: { ...input.signatures, review: signature('review', { previousSignatureSha256: h('x') }) } })],
+    ['a finding of another origin than the signed one', (input) => ({ ...input, evaluation: { ...input.evaluation, findings: input.evaluation.findings.map((f) => (f.id === MODEL_FINDING ? { ...f, origin: 'rule' as const } : f)) } })],
+    ['a finding downgraded unlike the signed one', (input) => ({ ...input, evaluation: { ...input.evaluation, findings: input.evaluation.findings.map((f) => (f.id === MODEL_FINDING ? { ...f, downgraded: true } : f)) } })],
+    ['an instant without milliseconds', (input) => ({ ...input, submissions: input.submissions.map((s) => (s.number === 1 ? { ...s, submittedAt: '2026-12-18T11:30:00Z' } : s)) })],
   ])('refuses %s', (_, change) => {
     expect(() => buildReportModel(change(fixture()))).toThrow(ReportModelError);
   });
