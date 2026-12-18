@@ -18,7 +18,7 @@ describe('the library’s reads', () => {
 });
 
 describe('nextPoll', () => {
-  const v = (id: string, state: 'scanning' | 'clean' | 'rejected' | 'uploading') => ({ id, state });
+  const v = (id: string, state: 'scanning' | 'clean' | 'rejected' | 'uploading' | 'indexing' | 'indexed' | 'requires_ocr') => ({ id, state });
 
   it('waits longer each time nothing changed, up to the ceiling, and starts again after a change', () => {
     const memory: PollMemory = { unchanged: 0 };
@@ -27,9 +27,14 @@ describe('nextPoll', () => {
     expect(nextPoll(memory, [v('a', 'scanning'), v('b', 'uploading')])).toBe(POLL_FIRST_MS);
   });
 
-  it('stops when nothing shown is moving: clean waits for the extraction, which nothing runs yet', () => {
+  it('keeps refreshing while a version waits for its extraction or is being indexed', () => {
+    expect(nextPoll({ unchanged: 0 }, [v('a', 'clean'), v('b', 'rejected')])).toBe(POLL_FIRST_MS);
+    expect(nextPoll({ unchanged: 0 }, [v('a', 'indexing')])).toBe(POLL_FIRST_MS);
+  });
+
+  it('stops when nothing shown is moving: indexed, without text, rejected', () => {
     const memory: PollMemory = { unchanged: 3 };
-    expect(nextPoll(memory, [v('a', 'clean'), v('b', 'rejected')])).toBe(false);
+    expect(nextPoll(memory, [v('a', 'indexed'), v('b', 'rejected'), v('c', 'requires_ocr')])).toBe(false);
     expect(nextPoll(memory, [])).toBe(false);
   });
 });

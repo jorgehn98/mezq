@@ -18,18 +18,25 @@ const VARIANT: Record<VersionState, 'info' | 'danger' | 'warning' | 'success' | 
 
 /**
  * Why a version was rejected or failed, and what to do, from its codes (never shown as such); the
- * antimalware signature is the evidence QA needs, so it stays. Undefined for the other states.
+ * antimalware signature is the evidence QA needs, so it stays. For a version without text, or with
+ * pages without it, what that means. Undefined for the other states.
  */
-export function versionReason(m: Messages, version: Pick<VersionView, 'rejection' | 'failure' | 'retryable'>): string | undefined {
+export function versionReason(m: Messages, version: Pick<VersionView, 'state' | 'rejection' | 'failure' | 'retryable'>): string | undefined {
   const t = m.app.documents;
   if (version.rejection) {
     const { code, detail } = version.rejection;
     return fill((t.rejections as Record<string, string>)[code] ?? t.rejections.other, { detail: detail ?? '' });
   }
   if (version.failure) {
-    if (version.failure.stage === 'upload') return (t.failures as Record<string, string>)[version.failure.code] ?? t.failures.upload;
+    const { stage, code } = version.failure;
+    const byCode = (t.failures as Record<string, string>)[code];
+    if (byCode) return byCode;
+    if (stage === 'upload') return t.failures.upload;
+    if (stage === 'extract') return version.retryable ? t.failures.extractRetry : t.failures.extractFinal;
+    if (stage === 'index') return t.failures.indexRetry;
     return version.retryable ? t.failures.retry : t.failures.final;
   }
+  if (version.state === 'requires_ocr' || version.state === 'extracted_with_gaps') return t.notes[version.state];
   return undefined;
 }
 

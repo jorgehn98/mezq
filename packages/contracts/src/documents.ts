@@ -61,8 +61,10 @@ export const documentsQuery = z.strictObject({
 });
 
 /**
- * Where a version stands (DOC-D3). `clean` is scanned and waiting for its extraction; the states
- * after it belong to the knowledge pipeline. `rejected` and `failed` carry a code.
+ * Where a version stands (DOC-D3, DOC-D9). `clean` is scanned and waiting for its extraction, then
+ * `extracting` and `indexing`; it ends `indexed`, `extracted_with_gaps` (indexed, but some PDF
+ * pages had no text), `requires_ocr` (no text at all: never indexed), `rejected` or `failed`, the
+ * last two with a code.
  */
 export const VERSION_STATES = [
   'uploading',
@@ -81,10 +83,9 @@ export type VersionState = (typeof VERSION_STATES)[number];
 
 /**
  * States the pipeline is moving forward (DOC-D5): they count against the organization's limit and the
- * pages poll while one is shown. `clean` waits for the extraction of T13, which nothing runs yet, so
- * it neither counts nor is polled until then.
+ * pages poll while one is shown. `clean` counts: its extraction is queued.
  */
-export const IN_PROGRESS_STATES: readonly VersionState[] = ['uploading', 'receiving', 'scanning', 'extracting', 'indexing'];
+export const IN_PROGRESS_STATES: readonly VersionState[] = ['uploading', 'receiving', 'scanning', 'clean', 'extracting', 'indexing'];
 
 export type VersionView = {
   id: string;
@@ -104,7 +105,7 @@ export type VersionView = {
   uploadedAt: string | null;
   /** Only a version scanned clean is ever downloaded; quarantine never is. */
   downloadable: boolean;
-  /** Whether «Retry» applies: a failed scan (later stages add theirs). */
+  /** Whether «Retry» applies: a failed scan, extraction or indexing that trying again can fix. */
   retryable: boolean;
 };
 

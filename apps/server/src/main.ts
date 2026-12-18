@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
+import { createAi, defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
 import { createOrganizations } from './cores/organizations/index.ts';
@@ -97,7 +97,12 @@ function documentsFromEnv() {
   };
 }
 const documentServices = documentsFromEnv();
-const documents = pool && documentServices ? createDocuments({ pool, ...documentServices }) : undefined;
+// The OpenRouter key (decision 0006): without it, documents are extracted but their indexing fails
+// visibly as indexing_unavailable, and «Retry» indexes them once the key is set (DOC-D9).
+const openRouterKey = process.env.OPENROUTER_API_KEY || undefined;
+if (!openRouterKey) console.warn('OPENROUTER_API_KEY not set: documents are not indexed (indexing_unavailable)');
+const embedder = pool && openRouterKey ? createAi({ pool, apiKey: openRouterKey }) : undefined;
+const documents = pool && documentServices ? createDocuments({ pool, ...documentServices, ai: embedder }) : undefined;
 if (!documents) console.warn('MEZQ_S3_* or MEZQ_CLAMD_* not set: the library and its jobs are off');
 const ai = pool ? { budgets: organizationBudgets(pool), defaultMicroUsd: defaultBudgetMicroUsd } : undefined;
 

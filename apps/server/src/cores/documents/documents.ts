@@ -20,8 +20,10 @@ import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
 import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
+import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../ai/index.ts';
 import { record, type AuditActor } from '../audit/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
+import { ExtractionError, extractText, ingest, pendingEmbeddings, storeEmbeddings, textOf, type Extraction } from '../knowledge/index.ts';
 import { actions } from './actions.ts';
 import { intakeStream, verifiedStream } from './intake.ts';
 
@@ -34,8 +36,14 @@ export const DOCUMENTS_BUCKET = 'documents';
 export const SCAN_JOB = 'documents.scan';
 /** Fails an upload whose bytes never arrived, or whose receipt stopped, and cleans its quarantine. */
 export const UPLOAD_EXPIRY_JOB = 'documents.upload_expiry';
-/** Text extraction of a clean version: enqueued here, run by the knowledge pipeline (T13). */
+/** Text extraction of a clean version through knowledge (DOC-D9), then its chunks stored. */
 export const EXTRACT_JOB = 'documents.extract';
+/** Vectors of a version's chunks through ai, stored by knowledge (DOC-D9). */
+export const INDEX_JOB = 'documents.index';
+/** The embedding profile the library is indexed with (AI-D1; the benchmark of KNW-D6 may change it). */
+export const EMBEDDING_PROFILE: EmbeddingProfileId = 'embedding-titan-v2-1024';
+/** How a version is named as a source of knowledge (KNW-D1). */
+export const SOURCE_KIND = 'document_version';
 
 /** How long an intent waits for its bytes to start arriving (DOC-D2). */
 export const UPLOAD_TTL_MS = 60 * 60_000;
@@ -57,6 +65,11 @@ export interface DocumentsOptions {
   pool: pg.Pool;
   store: ObjectStore;
   clamd: ClamdConfig;
+  /**
+   * The AI gateway that embeds the chunks (only `embed` is used). Without it (no OpenRouter key yet)
+   * indexing fails visibly as `indexing_unavailable`, and «Retry» indexes once it is there.
+   */
+  ai?: Pick<Ai, 'embed'>;
   /** For tests: shorter waits, a smaller pipeline, fewer scan attempts. */
   uploadTtlMs?: number;
   receiveTimeoutMs?: number;
@@ -76,12 +89,36 @@ const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 // Identifiers only: a file name or content never reaches the logs.
 const logIntegrity = (organizationId: string, versionId: string) => console.error(`document integrity_mismatch organization=${organizationId} version=${versionId}`);
 
-/** The job that redoes a failed stage, by stage; later stages add theirs with their pipeline (T13). */
-const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = { scan: { state: 'scanning', kind: SCAN_JOB } };
-/** Failures a retry cannot fix (DOC-D3): the stored bytes are not the received ones, or clamd's limit. */
-const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded']);
+/** The job that redoes a failed stage, by stage, and the state it starts from (DOC-D3, DOC-D9). */
+const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = {
+  scan: { state: 'scanning', kind: SCAN_JOB },
+  extract: { state: 'clean', kind: EXTRACT_JOB },
+  index: { state: 'indexing', kind: INDEX_JOB },
+};
+/**
+ * Failures a retry cannot fix (DOC-D3, DOC-D9): the stored bytes are not the received ones, clamd's
+ * limit, and a document the extraction refuses (its parser's codes, or past its limits).
+ */
+const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded', 'extraction_limits']);
+const isFinal = (code: string | null) => code !== null && (FINAL_FAILURES.has(code) || /^(?:pdf|docx|txt)_/.test(code));
 const retryable = (v: Pick<VersionRow, 'state' | 'failed_stage' | 'failure_code'>) =>
-  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !FINAL_FAILURES.has(v.failure_code ?? '');
+  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failure_code);
+
+/** A refused AI call as the index job's code and whether the job tries again by itself (DOC-D9). */
+function indexFailure(error: AiError): JobError {
+  switch (error.code) {
+    // Unverified or wrong route (AI-D2): it fails closed, and only «Retry» tries again.
+    case 'rejected_route':
+      return new JobError('indexing_unavailable', false);
+    case 'unavailable':
+    case 'record_failed':
+      return new JobError('indexing_unavailable', true);
+    case 'budget_exhausted':
+      return new JobError('ai_budget_exhausted', false);
+    default:
+      return new JobError('indexing_failed', false);
+  }
+}
 
 function versionView(v: VersionRow, names: ReadonlyMap<string, string>): VersionView {
   const state = v.state as VersionState;
@@ -375,6 +412,130 @@ export function createDocuments(options: DocumentsOptions) {
     await dropQuarantine(organizationId, versionId);
   }
 
+  /**
+   * A promoted version's bytes as stored in the documents bucket, verified against its hash and size
+   * as they stream (DOC-D1). Shared by downloads and the extraction.
+   */
+  async function promoted(organizationId: string, version: VersionRow): Promise<ReadableStream<Uint8Array> | 'not_available' | 'integrity_mismatch'> {
+    // Promoted means clean: a later stage may fail (extraction) without changing that.
+    if (version.promoted_at === null || version.sha256 === null) return 'not_available';
+    const size = Number(version.size_bytes);
+    const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, version.id));
+    if (!object || (object.size !== null && object.size !== size)) {
+      await object?.body.cancel().catch(() => undefined);
+      await integrityFailed(organizationId, version.id);
+      return 'integrity_mismatch';
+    }
+    return verifiedStream(object.body, version.sha256, size, () => void integrityFailed(organizationId, version.id).catch(() => undefined));
+  }
+
+  /** The version this job may work on in `state` (the job still owns it), or undefined. */
+  const owned = (organizationId: string, versionId: string, jobId: string) =>
+    withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('active_job_id', '=', jobId).executeTakeFirst());
+
+  /**
+   * The extraction job (DOC-D9): the version moves to `extracting`, its verified bytes are extracted
+   * by knowledge in a child process, and, in one transaction with the next state, the text and its
+   * chunks are stored and the index job queued; a text without words stops at `requires_ocr`. A
+   * document the extraction refuses fails the stage for good; anything else the job retries.
+   */
+  async function runExtract(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
+    const version = await owned(organizationId, versionId, jobId);
+    if (!version || (version.state !== 'clean' && version.state !== 'extracting')) return;
+    if (version.state === 'clean') {
+      const moved = await withTenant(db, organizationId, null, (trx) => transition(trx, versionId, 'clean', { state: 'extracting' }, { jobId }));
+      if (!moved) return;
+    }
+    const body = await promoted(organizationId, version);
+    if (body === 'not_available') throw new JobError('object_missing', false);
+    if (body === 'integrity_mismatch') throw new JobError('integrity_mismatch', false);
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(await new Response(body).arrayBuffer());
+    } catch {
+      throw new JobError('integrity_mismatch', false);
+    }
+
+    let extraction: Extraction;
+    try {
+      extraction = await extractText(bytes, version.format as DocumentFormat, 'document', signal);
+    } catch (error) {
+      if (error instanceof ExtractionError) {
+        await failVersion(organizationId, versionId, 'extracting', 'extract', error.code, jobId);
+        return;
+      }
+      if (signal.aborted) throw error;
+      throw new JobError('extraction_unavailable', true);
+    }
+    await withTenant(db, organizationId, null, async (trx) => {
+      const next: VersionState = extraction.status === 'requires_ocr' ? 'requires_ocr' : 'indexing';
+      const moved = await transition(trx, versionId, 'extracting', { state: next }, { jobId });
+      if (!moved) return;
+      const stored = await ingest(trx, { organizationId, source: { kind: SOURCE_KIND, id: versionId }, title: version.file_name, extraction });
+      if (next === 'indexing') await startJob(trx, organizationId, versionId, INDEX_JOB, moved.retries);
+      await audit(trx, organizationId, null, SYSTEM, actions.versionExtracted, versionId, {
+        old: { state: 'extracting' },
+        new: { state: next, text: extraction.status, chunks: stored.chunks, pages_without_text: extraction.pagesWithoutText.length },
+      });
+    });
+  }
+
+  const extractKind: JobKind = {
+    async run(job, signal) {
+      if (job.organizationId && job.subjectId) await runExtract(job.organizationId, job.subjectId, job.id, signal);
+    },
+    // Attempts spent or a last lease that expired, before or after the version moved: it shows failed,
+    // and «Retry» extracts again (only for the job that still owns it).
+    async onFailure(job) {
+      if (!job.organizationId || !job.subjectId) return;
+      for (const from of ['clean', 'extracting'] as const) await failVersion(job.organizationId, job.subjectId, from, 'extract', job.code, job.id);
+    },
+  };
+
+  /**
+   * The index job (DOC-D9): the chunks still without a vector are embedded by ai in batches, each
+   * batch stored by knowledge as it arrives, so a retried job goes on where it stopped and never pays
+   * twice for a vector already stored. Once none is left the version is `indexed`, or
+   * `extracted_with_gaps` when some of its pages had no text. Without an AI gateway, or with a route
+   * that cannot be verified (AI-D2), it fails visibly as `indexing_unavailable`.
+   */
+  async function runIndex(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
+    const version = await owned(organizationId, versionId, jobId);
+    if (version?.state !== 'indexing') return;
+    const source = { kind: SOURCE_KIND, id: versionId };
+    for (;;) {
+      const pending = await withTenant(db, organizationId, null, (trx) => pendingEmbeddings(trx, { source, profile: EMBEDDING_PROFILE, limit: MAX_EMBED_BATCH }));
+      if (pending.length === 0) break;
+      if (!options.ai) throw new JobError('indexing_unavailable', false);
+      signal.throwIfAborted();
+      let vectors: number[][];
+      try {
+        ({ vectors } = await options.ai.embed({ organizationId, profile: EMBEDDING_PROFILE, purpose: 'document', texts: pending.map((p) => p.text), consumer: 'documents.index' }));
+      } catch (error) {
+        if (error instanceof AiError) throw indexFailure(error);
+        throw error;
+      }
+      await withTenant(db, organizationId, null, (trx) =>
+        storeEmbeddings(trx, { profile: EMBEDDING_PROFILE, vectors: pending.map((p, i) => ({ chunkId: p.chunkId, values: vectors[i] as number[] })) }),
+      );
+    }
+    await withTenant(db, organizationId, null, async (trx) => {
+      const text = await textOf(trx, source);
+      const next: VersionState = text?.status === 'with_gaps' ? 'extracted_with_gaps' : 'indexed';
+      const moved = await transition(trx, versionId, 'indexing', { state: next }, { jobId });
+      if (moved) await audit(trx, organizationId, null, SYSTEM, actions.versionIndexed, versionId, { old: { state: 'indexing' }, new: { state: next, profile: EMBEDDING_PROFILE, chunks: text?.chunks ?? 0 } });
+    });
+  }
+
+  const indexKind: JobKind = {
+    async run(job, signal) {
+      if (job.organizationId && job.subjectId) await runIndex(job.organizationId, job.subjectId, job.id, signal);
+    },
+    async onFailure(job) {
+      if (job.organizationId && job.subjectId) await failVersion(job.organizationId, job.subjectId, 'indexing', 'index', job.code, job.id);
+    },
+  };
+
   return {
     // ----- Commands -----
 
@@ -551,22 +712,14 @@ export function createDocuments(options: DocumentsOptions) {
         trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst(),
       );
       if (!version) return 'not_found';
-      // Promoted means clean: a later stage may fail (extraction) without changing that.
-      if (version.promoted_at === null || version.sha256 === null) return 'not_available';
-      const size = Number(version.size_bytes);
-      const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, versionId));
-      if (!object || (object.size !== null && object.size !== size)) {
-        await object?.body.cancel().catch(() => undefined);
-        await integrityFailed(organizationId, versionId);
-        return 'integrity_mismatch';
-      }
+      const body = await promoted(organizationId, version);
+      if (typeof body === 'string') return body;
       if (reader) {
         await withTenant(db, organizationId, reader.actor.userId, (trx) =>
           audit(trx, organizationId, reader.ctx, reader.actor, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } }),
         );
       }
-      const body = verifiedStream(object.body, version.sha256, size, () => void integrityFailed(organizationId, versionId).catch(() => undefined));
-      return { fileName: version.file_name, format: version.format as DocumentFormat, size, body };
+      return { fileName: version.file_name, format: version.format as DocumentFormat, size: Number(version.size_bytes), body };
     },
 
     /**
@@ -619,7 +772,7 @@ export function createDocuments(options: DocumentsOptions) {
 
     /** The job kinds of this core, each with its failure handler, so no version is left hanging (DOC-D3). */
     jobKinds(): Record<string, JobKind> {
-      return { [SCAN_JOB]: scanKind, [UPLOAD_EXPIRY_JOB]: expiryKind };
+      return { [SCAN_JOB]: scanKind, [UPLOAD_EXPIRY_JOB]: expiryKind, [EXTRACT_JOB]: extractKind, [INDEX_JOB]: indexKind };
     },
   };
 }
