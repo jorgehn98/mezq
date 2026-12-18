@@ -95,6 +95,8 @@ export const caseContentV1 = z.strictObject({
       areaOrProcess: optional(line(200)),
       description: optional(paragraph(20_000)),
       immediateActions: z.array(z.strictObject({ description: optional(paragraph(4000)), takenOn: optional(isoDate) })).max(50).default([]),
+      /** Why no immediate action applies («no procede»): stands in for the immediate actions at submission. */
+      immediateActionsNotApplicable: optional(paragraph(4000)),
     })
     .prefault({}),
   product: z

@@ -95,7 +95,8 @@ const CHECKS: Record<RuleId, Check> = {
         ['event.detectedOn', c.event.detectedOn],
         ['event.recordedOn', c.event.recordedOn],
         ['classification.proposed', c.classification.proposed],
-        ['event.immediateActions', c.event.immediateActions],
+        // A justified «no procede» stands in for the immediate actions.
+        ...(c.event.immediateActionsNotApplicable === null ? [['event.immediateActions', c.event.immediateActions] as [string, unknown]] : []),
         ...rowFields('event.immediateActions', c.event.immediateActions, ['description', 'takenOn']),
         ...rowFields('product.batches', c.product.batches, ['lot', 'status']),
       ] as [string, unknown][]

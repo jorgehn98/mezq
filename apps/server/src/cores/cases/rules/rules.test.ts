@@ -82,6 +82,13 @@ describe('blocking rules', () => {
     expect(runRules(inp).passed).toBe(false);
   });
 
+  it('required_fields: no immediate action is enough when the case says why none applies', () => {
+    const justified = input((c) => Object.assign(c.event, { immediateActions: [], immediateActionsNotApplicable: 'Found at the batch record review; no material was exposed.' }));
+    expect(failed(justified, 'required_fields')).toEqual([]);
+    expect(runRules(justified).passed).toBe(true);
+    expect(failed(input((c) => Object.assign(c.event, { immediateActions: [], immediateActionsNotApplicable: null })), 'required_fields')).toEqual(['event.immediateActions']);
+  });
+
   it('required_fields: a half-filled immediate action or batch blocks, pointing at each blank field', () => {
     const inp = input((c) => {
       c.event.immediateActions.push({ description: 'Line stopped.', takenOn: null }, { description: null, takenOn: '2026-08-14' });

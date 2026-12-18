@@ -30,6 +30,12 @@ describe('the content of a revision (v1)', () => {
     expect(content.capa.actions[0]).toMatchObject({ type: null, description: null, ownerFunction: 'Calidad', dueOn: null, status: null });
   });
 
+  it('lets a case say why no immediate action applies', () => {
+    const content = caseContentV1.parse({ header: { language: 'es' }, event: { immediateActionsNotApplicable: 'Detectado en la revisión documental.' } });
+    expect(content.event.immediateActionsNotApplicable).toBe('Detectado en la revisión documental.');
+    expect(caseContentV1.parse({ header: { language: 'es' } }).event.immediateActionsNotApplicable).toBeNull();
+  });
+
   it('reads a blank field as left out, so "missing" has one form', () => {
     const content = caseContentV1.parse({ header: { language: 'en', title: '   ' }, event: { description: '', occurredOn: '' } });
     expect(content.header.title).toBeNull();
