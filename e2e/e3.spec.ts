@@ -255,6 +255,23 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await capture(page, 'case-editor');
   });
 
+  await test.step('the tabs never scroll up and down, and a field reached with Tab is not hidden under the save bar', async () => {
+    const { page } = reviewer;
+    const tabs = page.getByRole('navigation', { name: c.tabs.label });
+    expect(await tabs.evaluate((nav) => nav.scrollHeight - nav.clientHeight)).toBe(0);
+    // From the top of the page, Tab moves to a field the window must scroll to: it lands above the bar.
+    const from = page.getByLabel(c.fields['investigation.closedOn'], { exact: true });
+    await from.focus();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      const focused = page.locator(':focus');
+      const [field, bar] = await Promise.all([focused.boundingBox(), page.locator('[data-save-bar]').boundingBox()]);
+      if (!field || !bar) throw new Error('no focused field or save bar');
+      expect(field.y + field.height).toBeLessThanOrEqual(bar.y);
+    }
+  });
+
   await test.step('leaving with unsaved changes asks first, in the app and in the browser', async () => {
     const { page, context } = reviewer;
     const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
@@ -328,8 +345,8 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByText('Durante el control en proceso se detectan etiquetas con el número de lote ilegible.')).toBeVisible();
     // Blanks are not hidden: those QA weighs before approving stay in place, the rest are counted and folded.
     await expect(section(page, c.sections.product).getByText(c.fields['product.marketActionAssessment'], { exact: true })).toBeVisible();
-    await expect(section(page, c.sections.impact).getByText(fill(c.emptyFields, { count: 10 }))).toBeVisible();
-    await section(page, c.sections.investigation).getByText(fill(c.emptyFields, { count: 5 })).click();
+    await expect(section(page, c.sections.impact).getByText(fill(c.emptyFields.other, { count: 10 }))).toBeVisible();
+    await section(page, c.sections.investigation).getByText(fill(c.emptyFields.other, { count: 5 })).click();
     await expect(section(page, c.sections.investigation).getByText(c.fields['investigation.rootCauseStatement'], { exact: true })).toBeVisible();
     await capture(page, 'case-approver');
     await page.getByRole('button', { name: c.actions.menu }).click();

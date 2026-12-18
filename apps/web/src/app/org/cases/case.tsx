@@ -192,8 +192,10 @@ export default function CasePage() {
           <FormMessage tone="success">{t.actions[shownNotice]}</FormMessage>
         </div>
       )}
-      <nav aria-label={t.tabs.label} className="mt-6 overflow-x-auto border-b">
-        <ul className="flex gap-1">
+      {/* The rule is the list's own border, so the active tab's bar (-mb-px) overlaps it inside the
+          list instead of overflowing the nav: it scrolls sideways on narrow screens, never up and down. */}
+      <nav aria-label={t.tabs.label} className="mt-6 overflow-x-auto">
+        <ul className="flex min-w-max gap-1 border-b">
           {tabs.map((tab) => (
             <li key={tab.label}>
               <NavLink

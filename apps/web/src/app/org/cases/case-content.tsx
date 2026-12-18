@@ -300,7 +300,7 @@ export default function CaseContent() {
             }}
           />
         </fieldset>
-        <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t bg-background px-1 py-3">
+        <div data-save-bar className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t bg-background px-1 py-3">
           <span role="status" className="text-sm text-muted-foreground">
             {save.isPending ? t.saving : dirty ? t.dirty : shown?.kind === 'saved' ? fill(t.saved, { number: shown.number ?? base.number }) : shown?.kind === 'unchanged' ? t.unchanged : fill(t.clean, { number: base.number })}
           </span>

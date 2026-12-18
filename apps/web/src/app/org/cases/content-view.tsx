@@ -1,5 +1,5 @@
 import type { Locale } from '@mezq/contracts';
-import { fill, useLocale, useMessages, type Messages } from '~/i18n';
+import { plural, useLocale, useMessages, type Messages } from '~/i18n';
 import { formatDay } from '../../format.ts';
 import { atRow, getAt, groupRows, optionLabel, pathLabel, SECTIONS, specOf, type FieldSpec } from './fields.ts';
 
@@ -106,7 +106,7 @@ export function ReadView({ content }: { content: unknown }) {
             {groups}
             {blanks.length > 0 && (
               <details className="text-sm">
-                <summary className="w-fit cursor-pointer rounded-sm text-link">{blanks.length === 1 ? t.emptyField : fill(t.emptyFields, { count: blanks.length })}</summary>
+                <summary className="w-fit cursor-pointer rounded-sm text-link">{plural(locale, t.emptyFields, blanks.length)}</summary>
                 <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">
                   {blanks.map(({ path }) => (
                     <div key={path} className="contents">

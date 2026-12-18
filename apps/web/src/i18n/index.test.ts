@@ -52,3 +52,12 @@ describe('preferred locale', () => {
     expect(i18n.readPreferredLocale()).toBe('en');
   });
 });
+
+describe('plural', () => {
+  it('chooses the form each language’s rules give a count, and writes the count in that language', async () => {
+    const { plural } = await withStorage({ getItem: () => null, setItem: () => undefined });
+    const forms = { es: { one: '{count} regla cumplida', other: '{count} reglas cumplidas' }, en: { one: '{count} rule met', other: '{count} rules met' } };
+    expect([0, 1, 2, 1000].map((n) => plural('es', forms.es, n))).toEqual(['0 reglas cumplidas', '1 regla cumplida', '2 reglas cumplidas', '1000 reglas cumplidas']);
+    expect([0, 1, 2, 1000].map((n) => plural('en', forms.en, n))).toEqual(['0 rules met', '1 rule met', '2 rules met', '1,000 rules met']);
+  });
+});

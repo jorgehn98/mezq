@@ -4,7 +4,7 @@ import { FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Skeleton } from '~/components/ui/skeleton';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, plural, useLocale, useMessages } from '~/i18n';
 import { errorText } from '../../errors.ts';
 import { formatDateTime } from '../../format.ts';
 import { ruleText } from './rule-text.ts';
@@ -98,7 +98,7 @@ export function ReadinessPanel({ run, error, number, dirty, lastRun, documentNam
           </div>
           <details className="border-t pt-4 text-sm">
             <summary className="w-fit cursor-pointer rounded-sm text-link">
-              {fill(t.passed, { count: rest.filter((r) => r.outcome === 'passed').length })} · {fill(t.notApplicable, { count: rest.filter((r) => r.outcome === 'not_applicable').length })}
+              {plural(locale, t.passed, rest.filter((r) => r.outcome === 'passed').length)} · {plural(locale, t.notApplicable, rest.filter((r) => r.outcome === 'not_applicable').length)}
             </summary>
             <ul className="mt-2 grid gap-1.5 text-muted-foreground" aria-label={t.passedList}>
               {rest.map((r) => (
