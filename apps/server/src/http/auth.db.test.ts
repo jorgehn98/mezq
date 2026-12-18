@@ -19,7 +19,7 @@ import {
 import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
-import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn, type Browser } from './auth-testing.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, signIn, type Browser } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
@@ -200,10 +200,11 @@ describe('client IP', () => {
     // The unknown key is shared by every run against this database: whatever it holds, a guard idle
     // for more than 15 minutes forgets its refusals (IDN-D5), so this refusal is its first.
     await ageIpGuard(null, 20);
-    const listed = browser(h.app, '192.0.2.1, 198.51.100.2');
+    const first = randomIp();
+    const listed = browser(h.app, `${first}, 198.51.100.2`);
     expect((await listed.call('POST', '/api/auth/login', { email: user.email, password: 'wrong password!!' })).status).toBe(401);
     expect(await ipFailures(null)).toBe(1);
-    expect(await ipFailures('192.0.2.1')).toBe(0);
+    expect(await ipFailures(first)).toBe(0);
     const [failed] = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.login.failed');
     expect(failed?.ip).toBeNull();
   });
@@ -396,7 +397,7 @@ describe('password change', () => {
 describe('verifyCredentials (re-authentication for E5 signatures)', () => {
   it('accepts the password with a fresh TOTP code and counts every failure towards the lock', async () => {
     const user = await enrolledUser(h);
-    const ctx = { ip: '192.0.2.44', requestId: null };
+    const ctx = { ip: randomIp(), requestId: null };
     const code = await user.code();
     expect(await h.identity.verifyCredentials(user.id, user.password, code, ctx)).toEqual({ ok: true });
     // The same code again is spent.
@@ -407,7 +408,7 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     expect(await accountFailures(user.email)).toBe(2);
     const failed = (await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.reauth.failed');
     expect(failed.map((e) => e.new_values)).toEqual([{ stage: 'totp' }, { stage: 'password' }]);
-    expect(failed[0]?.ip).toBe('192.0.2.44');
+    expect(failed[0]?.ip).toBe(ctx.ip);
     // Mezq kept its own session only, and every Supabase session the checks opened is closed.
     expect(await openSessions(user.id)).toHaveLength(1);
     expect(await supabaseSessions(user.id)).toBe(0);
