@@ -435,6 +435,8 @@ export type ReviewView = {
   updatedAt: string;
   /** The current decision of each decided target. */
   decisions: DecisionView[];
+  /** Every decision of the QA review, superseded ones included, oldest first: each target's history. */
+  decisionHistory: DecisionView[];
   manualFindings: ManualFindingView[];
   submissions: SubmissionView[];
   /** Targets to decide: every finding of the reviewed run and every proposal that kept a value. */
@@ -445,4 +447,25 @@ export type ReviewView = {
    */
   recordSha256: string | null;
   permissions: ReviewPermissions;
+  /**
+   * Why a permission is denied, as the command would answer now (`forbidden`, `superseded`,
+   * `undecided`, `approver_required`, `same_person`…): one code for each false permission.
+   */
+  refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;
+};
+
+/**
+ * One cycle of a case's QA reviews, as the history lists them (`listReviews`), oldest first. An
+ * approved one whose revision is no longer the case's head (it was reopened) is `historic`.
+ */
+export type ReviewSummary = {
+  id: string;
+  revisionId: string;
+  revisionNumber: number;
+  evaluationId: string;
+  state: ReviewViewState;
+  historic: boolean;
+  openedAt: string;
+  updatedAt: string;
+  submissions: SubmissionView[];
 };

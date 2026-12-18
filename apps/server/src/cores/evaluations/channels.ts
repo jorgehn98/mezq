@@ -261,7 +261,7 @@ export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationI
     caseId: row.case_id,
     revisionId: row.revision_id,
     revisionSha256: row.revision_sha256,
-    ruleset: { version: row.ruleset_version, sha256: row.ruleset_sha256 },
+    ruleset: { runId: row.rule_run_id, version: row.ruleset_version, sha256: row.ruleset_sha256 },
     snapshot: snapshot
       ? {
           sha256: snapshot.snapshot_sha256,

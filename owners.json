@@ -763,8 +763,98 @@
     "reviews": {
       "kind": "core",
       "level": 8,
-      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings, submissions, returns and the two electronic signatures over the canonical record (mezq.review-record.v1). So far the pure record builder (T26); its schema, commands and channels arrive with T28.",
-      "paths": ["apps/server/src/cores/reviews"]
+      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport and REVIEW_APPROVED_JOB.",
+      "paths": ["apps/server/src/cores/reviews"],
+      "schemas": ["reviews"],
+      "grants": {
+        "mezq_app": {
+          "schema reviews": ["usage"],
+          "reviews.reviews": ["select", "insert"],
+          "reviews.reviews.state": ["update"],
+          "reviews.reviews.updated_at": ["update"],
+          "reviews.decisions": ["select", "insert"],
+          "reviews.manual_findings": ["select", "insert"],
+          "reviews.manual_finding_retractions": ["select", "insert"],
+          "reviews.manual_citations": ["select", "insert"],
+          "reviews.submissions": ["select", "insert"],
+          "reviews.returns": ["select", "insert"],
+          "reviews.signatures": ["select", "insert"]
+        }
+      },
+      "policies": {
+        "reviews.reviews": {
+          "reviews_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.decisions": {
+          "decisions_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.manual_findings": {
+          "manual_findings_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.manual_finding_retractions": {
+          "manual_finding_retractions_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.manual_citations": {
+          "manual_citations_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.submissions": {
+          "submissions_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.returns": {
+          "returns_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        },
+        "reviews.signatures": {
+          "signatures_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
+          }
+        }
+      }
     },
     "exports": {
       "kind": "core",

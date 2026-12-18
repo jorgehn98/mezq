@@ -26,7 +26,7 @@ const manifest: EvaluationManifest = {
   caseId: CASE,
   revisionId: REVISION,
   revisionSha256: h('a'),
-  ruleset: { version: '1.0.0', sha256: h('b') },
+  ruleset: { runId: RULE_RUN, version: '1.0.0', sha256: h('b') },
   snapshot: {
     sha256: h('c'),
     frozenAt: '2026-12-18T10:00:00.000Z',
@@ -285,6 +285,7 @@ describe('the canonical review record', () => {
     ['a second submission without the previous record', (input) => ({ ...input, previousRecordSha256: null })],
     ['a first submission with a previous record', (input) => ({ ...input, submissionNumber: 1 })],
     ['a rule run of another ruleset than the evaluation’s', (input) => ({ ...input, ruleRun: { ...input.ruleRun, rulesetSha256: h('0') } })],
+    ['a rule run of the same ruleset other than the one the evaluation names', (input) => ({ ...input, ruleRun: { ...input.ruleRun, id: '00000000-0000-4000-8000-0000000000ff' } })],
     ['a decision superseding one of another target', (input) => ({ ...input, decisions: [...input.decisions, decision(37, { kind: 'finding', findingId: MODEL_FINDING }, { supersedesId: u(31) })] })],
     ['an instant without milliseconds', withDecision(31, { decidedAt: '2026-12-18T11:00:00Z' })],
     ['an instant with an offset', withDecision(31, { decidedAt: '2026-12-18T12:00:00.123+01:00' })],
