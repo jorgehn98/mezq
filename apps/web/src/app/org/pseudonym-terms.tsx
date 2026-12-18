@@ -71,7 +71,9 @@ export default function PseudonymTerms() {
   const allowed = holdsAny(org.roles, ORG_ADMINS);
   const url = `/api/orgs/${org.slug}/ai/pseudonym-terms`;
   const key = [...accountKey, 'org', org.slug, 'ai', 'pseudonym-terms'];
-  const list = useQuery({ queryKey: key, queryFn: () => api<PseudonymTermsView>(url), enabled: allowed, staleTime: 0 });
+  // Never shown from the cache: a visit reads the list again, authorized, before showing anything
+  // (no gcTime, and dropped on leaving below), so a role lost meanwhile never shows the old list.
+  const list = useQuery({ queryKey: key, queryFn: () => api<PseudonymTermsView>(url), enabled: allowed, staleTime: 0, gcTime: 0 });
   const [draft, setDraft] = useState('');
   const [draftError, setDraftError] = useState<string>();
   const [change, setChange] = useState<Change>();
@@ -96,6 +98,7 @@ export default function PseudonymTerms() {
   useEffect(() => {
     if (!allowed) queryClient.removeQueries({ queryKey: ['as', accountId, 'org', slug, 'ai', 'pseudonym-terms'] });
   }, [allowed, queryClient, accountId, slug]);
+  useEffect(() => () => queryClient.removeQueries({ queryKey: ['as', accountId, 'org', slug, 'ai', 'pseudonym-terms'] }), [queryClient, accountId, slug]);
   useEffect(() => {
     if (refused) for (const k of [['as', accountId, 'org', slug], ['as', accountId, 'orgs']]) void queryClient.invalidateQueries({ queryKey: k, exact: true });
   }, [refused, queryClient, accountId, slug]);

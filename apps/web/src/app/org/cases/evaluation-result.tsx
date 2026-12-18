@@ -139,7 +139,12 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
       )}
       <div className="divide-y rounded-lg border bg-card">
         {FINDING_SECTIONS.map((section) => (
-          <Section key={section} section={section} detail={detail} render={(f) => <Finding key={f.id} finding={f} passages={passages} language={evaluation.language} documentName={documentName} />} />
+          <Section
+            key={section}
+            section={section}
+            detail={detail}
+            render={(f, insufficient) => <Finding key={f.id} finding={f} sectionInsufficient={insufficient} passages={passages} language={evaluation.language} documentName={documentName} />}
+          />
         ))}
       </div>
       {detail.questions.length > 0 && (
@@ -170,7 +175,7 @@ function InsufficientChips() {
   );
 }
 
-function Section({ section, detail, render }: { section: FindingSection; detail: EvaluationDetail; render: (finding: FindingView) => ReactNode }) {
+function Section({ section, detail, render }: { section: FindingSection; detail: EvaluationDetail; render: (finding: FindingView, sectionInsufficient: boolean) => ReactNode }) {
   const t = useMessages().app.evaluation;
   const view = detail.sections.find((s) => s.section === section);
   const findings = detail.findings.filter((f) => f.section === section);
@@ -195,12 +200,25 @@ function Section({ section, detail, render }: { section: FindingSection; detail:
         </p>
       )}
       {insufficient && <p className="text-sm text-muted-foreground">{t.insufficientSection}</p>}
-      {findings.length > 0 ? <ul className="grid gap-4">{findings.map(render)}</ul> : !insufficient && <p className="text-sm text-muted-foreground">{t.noFindings}</p>}
+      {findings.length > 0 ? <ul className="grid gap-4">{findings.map((f) => render(f, insufficient))}</ul> : !insufficient && <p className="text-sm text-muted-foreground">{t.noFindings}</p>}
     </section>
   );
 }
 
-function Finding({ finding: f, passages, language, documentName }: { finding: FindingView; passages: ReadonlyMap<string, CitedPassageView>; language: string; documentName: (versionId: string) => string }) {
+function Finding({
+  finding: f,
+  sectionInsufficient,
+  passages,
+  language,
+  documentName,
+}: {
+  finding: FindingView;
+  /** The section already carries «AI» and «Insufficient evidence»: a downgraded claim under it says only its sentence. */
+  sectionInsufficient: boolean;
+  passages: ReadonlyMap<string, CitedPassageView>;
+  language: string;
+  documentName: (versionId: string) => string;
+}) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
@@ -210,7 +228,7 @@ function Finding({ finding: f, passages, language, documentName }: { finding: Fi
     // Abstention (EVL-D5): the statement is kept, never shown as a conclusion; nor its kind and severity.
     return (
       <li className="grid gap-2 text-sm">
-        <InsufficientChips />
+        {!sectionInsufficient && <InsufficientChips />}
         <p className="text-muted-foreground">{t.insufficientClaim}</p>
       </li>
     );
@@ -266,7 +284,13 @@ function Citation({ citation: c, passage, language }: { citation: CitationView; 
         {fill(t.quoted, { text: c.quote })}
       </blockquote>
       {passage && <p className="text-xs text-muted-foreground">{anchorOf(m, passage)}</p>}
-      {passage?.corpus && <p className="text-xs text-muted-foreground">{fill(t.attribution, { text: passage.corpus.attribution })}</p>}
+      {passage?.corpus && (
+        <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {/* ICH asks that a modified text says so (CRP-D2): the extract is marked, with ICH's attribution in full. */}
+          {passage.corpus.licence === 'ich-reuse' && <Badge variant="outline">{t.adaptedExtract}</Badge>}
+          <span>{fill(t.attribution, { text: passage.corpus.attribution })}</span>
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">{t.citationNote}</p>
       {passage && (
         <>

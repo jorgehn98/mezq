@@ -20,6 +20,21 @@ import { runErrorText } from './evaluation-text.ts';
 
 const NOTICE_ID = 'evaluation-launch-notice';
 
+/** Failures a rerun cannot fix (the same snapshot or submission would fail again): their text says what to do instead. */
+const NO_RERUN: readonly (string | null)[] = ['pseudonym_terms_changed', 'case_too_large', 'context_too_large', 'submission_changed'];
+
+/**
+ * Writes `text` into the view's live region, emptied first, so the same words said twice are
+ * announced twice (a region whose text does not change says nothing).
+ */
+function say(region: HTMLElement | null, text: string) {
+  if (!region) return;
+  region.textContent = '';
+  window.setTimeout(() => {
+    region.textContent = text;
+  }, 100);
+}
+
 /**
  * `/app/o/:slug/cases/:caseId/evaluation`: the AI evaluations of the case's current revision (stage
  * E4, «Interfaz»): ask for one, follow it while it runs (read again every few seconds while this tab
@@ -53,30 +68,33 @@ export default function CaseEvaluation() {
   });
   // The view's one live region: what was asked for and how a followed evaluation ended.
   const live = useRef<HTMLParagraphElement>(null);
-  const announce = (text: string) => {
-    if (live.current) live.current.textContent = text;
-  };
+  const announce = (text: string) => say(live.current, text);
 
   // The history tells this page that the case changed: an evaluation it saw running has ended,
   // whichever one is shown, or the case says otherwise than the history (one ended before this page
   // first read it, or another tab asked for one). Then the case, its lists and «My work» are read
-  // again; the evaluations' own reads poll by themselves.
+  // again, once per history read and with one request each: a refresh that fails is retried by the
+  // user from the case's own notice, never by this effect again (a 503 would loop). The evaluations'
+  // own reads poll by themselves. Dependencies are values, not the account's key array, which is new
+  // on every render.
   const seen = useRef<Map<string, EvaluationState>>(undefined);
+  const handled = useRef<readonly EvaluationView[]>(undefined);
   const history = list.data?.items;
   const evaluating = detail.evaluationInProgress;
+  const [, accountId] = accountKey;
+  const slug = org.slug;
+  const said = t.announce;
   useEffect(() => {
-    if (!history) return;
+    if (!history || handled.current === history) return;
+    handled.current = history;
     const ended = endedSince(seen.current, history);
     seen.current = statesOf(history);
     const last = ended[0]?.state;
-    if (last === 'completed' || last === 'failed' || last === 'outcome_unknown') {
-      if (live.current) live.current.textContent = t.announce[last];
-    }
+    if (last === 'completed' || last === 'failed' || last === 'outcome_unknown') say(live.current, said[last]);
     if (ended.length > 0 || caseDisagrees(evaluating, history)) {
-      void refresh();
-      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'], predicate: (q) => !q.queryKey.includes('evaluations') });
+      void queryClient.invalidateQueries({ queryKey: ['as', accountId, 'org', slug, 'cases'], predicate: (q) => !q.queryKey.includes('evaluations') });
     }
-  }, [history, evaluating, refresh, queryClient, accountKey, org.slug, t.announce]);
+  }, [history, evaluating, queryClient, accountId, slug, said]);
 
   // After asking, the focus goes to the progress block once it is there.
   const progress = useRef<HTMLElement>(null);
@@ -106,10 +124,10 @@ export default function CaseEvaluation() {
   const noticeId = notices.length > 0 || estimateFailed ? NOTICE_ID : undefined;
   const submitted = detail.state === 'ready_for_evaluation' || detail.state === 'evaluated';
   const s = shown.data?.evaluation;
-  // A run whose pseudonym terms changed cannot be sent again: its text says to ask for a new one.
+  // Failures a rerun cannot fix are not offered one: their text says to ask for a new evaluation or change the case.
   const next =
-    canEvaluate && s && (s.state === 'failed' || s.state === 'outcome_unknown') && s.currentRun.errorCode !== 'pseudonym_terms_changed' ? (
-      <RerunEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseId={detail.id} evaluationId={s.id} onDone={() => asked(s.id, t.announce.rerun)} />
+    canEvaluate && s && (s.state === 'failed' || s.state === 'outcome_unknown') && !NO_RERUN.includes(s.currentRun.errorCode) ? (
+      <RerunEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseId={detail.id} evaluationId={s.id} frozen={s.frozen} onDone={() => asked(s.id, t.announce.rerun)} />
     ) : undefined;
 
   return (

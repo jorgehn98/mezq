@@ -90,7 +90,7 @@ export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluat
 }
 
 /** «Run again» for a failed or unknown evaluation, always with a reason; one key per opened dialog. Off, like «Evaluate with AI», without AI or budget. */
-export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId, onDone }: RunButtonProps & { caseId: string; evaluationId: string; onDone: () => void }) {
+export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId, frozen, onDone }: RunButtonProps & { caseId: string; evaluationId: string; frozen: boolean; onDone: () => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [key, setKey] = useState<string>();
@@ -99,7 +99,8 @@ export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId
     key && estimate
       ? {
           title: t.rerunTitle,
-          text: t.rerunText,
+          // A run that failed before its snapshot was frozen freezes it now: not «the same snapshot».
+          text: frozen ? t.rerunText : t.rerunTextUnfrozen,
           submit: t.rerun,
           reason: true,
           extra: <Reservation estimate={estimate} />,
