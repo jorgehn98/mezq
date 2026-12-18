@@ -12,6 +12,7 @@ import { useAccount, useAccountKey } from '../../account.ts';
 import { api, isApiError } from '../../api.ts';
 import { CommandDialog } from '../../command-dialog.tsx';
 import { errorText } from '../../errors.ts';
+import { isAuthPath, useReportUnsaved } from '../../unsaved.ts';
 import { ReadView } from './content-view.tsx';
 import { caseBase, readReadiness, useCaseContext } from './data.ts';
 import {
@@ -96,7 +97,9 @@ export default function CaseContent() {
   const shown = notice && notice.headId === detail.head.id && notice.state === detail.state && !dirty ? notice : undefined;
 
   // Leaving with unsaved changes asks first: another tab of the case, the list, the sidebar, a document, or the browser.
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  // A forced redirect to sign in (the session ended) is never held back; signing out asks before it revokes anything.
+  useReportUnsaved(dirty);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname && !isAuthPath(nextLocation.pathname));
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -140,11 +143,10 @@ export default function CaseContent() {
         if (saved.status === 'unchanged') return setNotice({ kind: 'unchanged', headId: base.id, state: detail.state });
         // The form stays locked until the saved head is back: then the draft becomes it. If the case
         // cannot be read now, the draft stays as it is and the page says the read failed.
+        // The notice is about the revision this save created (a save always returns the case to draft).
+        setNotice({ kind: 'saved', number: saved.number, headId: saved.revisionId, state: 'draft' });
         const fresh = await refresh();
-        if (fresh) {
-          reset(fresh.head);
-          setNotice({ kind: 'saved', number: saved.number, headId: fresh.head.id, state: fresh.state });
-        }
+        if (fresh) reset(fresh.head);
         void invalidate();
       } catch (error) {
         if (isApiError(error, 409) && error.code === 'stale') onStale('save');
@@ -158,8 +160,10 @@ export default function CaseContent() {
       setNotice(undefined);
       clearNotice();
       const outcome = await api<SubmitCaseResponse>(`${url}/submit`, { method: 'POST', body: { expectedHeadRevisionId: base.id } });
-      const fresh = await refresh();
-      if (fresh) setNotice({ kind: outcome.outcome === 'submitted' ? 'submitted' : 'blockedNotice', headId: fresh.head.id, state: fresh.state });
+      // About the revision the run was on, and the state the submission left: not whatever is read next.
+      const submitted = outcome.outcome === 'submitted';
+      setNotice({ kind: submitted ? 'submitted' : 'blockedNotice', headId: outcome.ruleRun.revisionId, state: submitted ? 'ready_for_evaluation' : 'draft' });
+      await refresh();
       void invalidate();
     },
     onError: (error) => {
@@ -216,7 +220,13 @@ export default function CaseContent() {
       notice={shown?.kind === 'submitted' || shown?.kind === 'blockedNotice' ? shown.kind : undefined}
       submit={
         detail.permissions.submit
-          ? { onSubmit: () => submit.mutate(), pending: busy, error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined }
+          ? {
+              onSubmit: () => submit.mutate(),
+              pending: busy,
+              // The form is not on the head that would be submitted: reload first.
+              stale: conflict !== undefined || newer,
+              error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined,
+            }
           : undefined
       }
     />

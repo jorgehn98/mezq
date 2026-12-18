@@ -11,6 +11,7 @@ import { StatusPage } from '~/components/status-page';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { Button, buttonVariants } from '~/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,6 +31,7 @@ import { AccountContext } from './account.ts';
 import { InactivityWarning } from './inactivity.tsx';
 import { useIsOperator, useMyOrganizations } from './queries.ts';
 import { useSaveLocale, useSession, useSessionChanges, useSignOut } from './session.ts';
+import { unsavedChanges, UnsavedChangesContext } from './unsaved.ts';
 
 // The authenticated app shell (SPA): only an active session gets past it.
 export default function AppLayout() {
@@ -42,6 +44,9 @@ export default function AppLayout() {
   const saveLocale = useSaveLocale();
   // Remembers that this shell had an active session, to tell the login why it is back there.
   const [wasActive, setWasActive] = useState(false);
+  // What the page on screen has not saved; signing out with it asks first (unsaved.ts).
+  const [unsaved] = useState(unsavedChanges);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const user = session.data?.state === 'active' ? session.data.user : undefined;
   if (user && !wasActive) setWasActive(true);
 
@@ -72,13 +77,15 @@ export default function AppLayout() {
     setPreferredLocale(locale);
     saveLocale.mutate(locale, { onError: () => setPreferredLocale(saved) });
   }
-  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: () => signOut.mutate() };
+  // Asked before the session is revoked: once it is, the forced redirect to the login holds nothing back.
+  const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: () => (unsaved.get() ? setConfirmSignOut(true) : signOut.mutate()) };
 
   return (
     // Keyed by account, once for the whole tree: a sign-in as someone else in another tab remounts
     // every page, so nothing typed for one account (a password, a TOTP code, a reason) is left in a
     // form for the next.
     <AccountContext key={user.id} value={user}>
+      <UnsavedChangesContext value={unsaved}>
       <SkipLink />
       <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card lg:flex">
@@ -134,6 +141,27 @@ export default function AppLayout() {
         </div>
       </div>
       <InactivityWarning session={session} signOut={signOut} />
+      <Dialog open={confirmSignOut} onOpenChange={setConfirmSignOut}>
+        <DialogContent>
+          <DialogTitle>{m.app.user.unsavedTitle}</DialogTitle>
+          <DialogDescription>{m.app.user.unsavedText}</DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmSignOut(false)}>
+              {m.app.user.keepEditing}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirmSignOut(false);
+                signOut.mutate();
+              }}
+            >
+              {m.app.user.signOutAnyway}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      </UnsavedChangesContext>
     </AccountContext>
   );
 }

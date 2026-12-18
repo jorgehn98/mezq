@@ -21,7 +21,7 @@ interface Props {
   lastRun: RuleRunView | null;
   documentName: (versionId: string) => string;
   /** The submit button, when the API says the user may submit. */
-  submit?: { onSubmit: () => void; pending: boolean; error?: unknown };
+  submit?: { onSubmit: () => void; pending: boolean; stale: boolean; error?: unknown };
   /** The outcome of the last submission from this page: it stays after the case leaves draft and the button goes. */
   notice?: 'submitted' | 'blockedNotice';
 }
@@ -117,11 +117,11 @@ export function ReadinessPanel({ run, error, number, dirty, lastRun, documentNam
       {submit && (
         <div className="grid gap-2 border-t pt-4">
           {submit.error !== undefined && <FormMessage tone="error">{errorText(m, submit.error)}</FormMessage>}
-          <Button variant="outline" disabled={dirty || submit.pending} onClick={submit.onSubmit}>
+          <Button variant="outline" disabled={dirty || submit.pending || submit.stale} onClick={submit.onSubmit}>
             <Send aria-hidden data-icon="inline-start" />
             {t.submit}
           </Button>
-          <p className="text-xs text-muted-foreground">{dirty ? t.submitDirty : t.evaluationNote}</p>
+          <p className="text-xs text-muted-foreground">{submit.stale ? t.submitNewer : dirty ? t.submitDirty : t.evaluationNote}</p>
         </div>
       )}
     </section>

@@ -3,10 +3,10 @@ import { useMessages } from '~/i18n';
 import { isApiError } from '../api.ts';
 
 /** A page whose data the API refused or could not give: why, and a retry when it may help. */
-export function PageError({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+export function PageError({ error, onRetry, notFound }: { error: unknown; onRetry?: () => void; notFound?: { title: string; text: string } }) {
   const m = useMessages().app.pageError;
   const [title, text, retry] =
-    isApiError(error, 404) ? [m.notFoundTitle, m.notFoundText, false]
+    isApiError(error, 404) ? [notFound?.title ?? m.notFoundTitle, notFound?.text ?? m.notFoundText, false]
     : isApiError(error, 403) && error.code === 'organization_suspended' ? [m.suspendedTitle, m.suspendedText, false]
     : isApiError(error, 403) ? [m.forbiddenTitle, m.forbiddenText, false]
     : [m.errorTitle, m.errorText, true];

@@ -134,3 +134,10 @@ export function query(params: Record<string, string | number | undefined>): stri
 
 export const isApiError = (error: unknown, status?: number): error is ApiError =>
   error instanceof ApiError && (status === undefined || error.status === status);
+
+/**
+ * Whether a refused read means the user may no longer see it (the session ended, the role or the
+ * membership was withdrawn, it is gone): the page drops what it showed. Anything else (the network,
+ * a 5xx) is transient and the page keeps it.
+ */
+export const isAccessLost = (error: unknown): error is ApiError => error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404);

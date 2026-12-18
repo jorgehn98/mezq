@@ -2,17 +2,20 @@ import { CASE_READERS } from '@mezq/contracts/cases';
 import { holdsAny, type CommandResponse } from '@mezq/contracts/orgs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, MoreHorizontal } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { use, useCallback, useState } from 'react';
 import { Link, NavLink, Outlet, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
+import { endsEditing } from './commands.ts';
+import { DiscardConfirm } from './discard-confirm.tsx';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { fill, useMessages } from '~/i18n';
 import { cn } from '~/lib/utils';
-import { useAccountKey } from '../../account.ts';
-import { api, ApiError } from '../../api.ts';
+import { useAccount, useAccountKey } from '../../account.ts';
+import { api, ApiError, isAccessLost } from '../../api.ts';
+import { UnsavedChangesContext } from '../../unsaved.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { useOrganization } from '../context.ts';
 import { LoadError } from './linked-documents.tsx';
@@ -47,6 +50,10 @@ export default function CasePage() {
   // the revision and state it was about.
   const [notice, setNotice] = useState<{ kind: 'reopened' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'; headId: string; state: string }>();
   const assignment = useAssignment(org.slug, detail.data, action === 'reassign');
+  const me = useAccount();
+  // A command that ends the user's editing asks, in its dialog, to discard what the editor has not saved.
+  const unsaved = use(UnsavedChangesContext);
+  const [discard, setDiscard] = useState({ checked: false, invalid: false });
   const { refetch } = detail;
   const refresh = useCallback(async () => {
     const read = await refetch();
@@ -55,16 +62,24 @@ export default function CasePage() {
   const clearNotice = useCallback(() => setNotice(undefined), []);
 
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
-  // Only the first read replaces the page: a failed refresh keeps the case (and the editor's draft) on screen.
-  if (!detail.data) return detail.error ? <PageError error={detail.error} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
+  // The first read, and a refusal that withdraws access (401, 403, 404), replace the page and what it
+  // showed; a transient failure of a refresh (network, 5xx) keeps the case, and the editor's draft, on screen.
+  if (!detail.data || isAccessLost(detail.error)) return detail.error ? <PageError error={detail.error} notFound={{ title: t.notFoundTitle, text: t.notFoundText }} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
   const context: CaseContext = { org, detail: c, refresh, clearNotice };
-  const notify = async (kind: NonNullable<typeof notice>['kind']) => {
-    const fresh = await refresh();
-    if (fresh) setNotice({ kind, headId: fresh.head.id, state: fresh.state });
+  // About the head the command acted on and the state it left, not whatever is read next.
+  const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
+    setNotice({ kind, headId: c.head.id, state });
     void refreshAll();
+  };
+  // Whether the command would discard unsaved changes (endsEditing).
+  const discards = unsaved.get() && action !== undefined && endsEditing(action, { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver });
+  const discardBox = discards ? <DiscardConfirm text={action === 'withdraw' ? t.actions.discardWithdraw : t.actions.discardReassign} value={discard} onChange={setDiscard} /> : undefined;
+  const discardOk = () => {
+    setDiscard({ ...discard, invalid: discards && !discard.checked });
+    return !discards || discard.checked;
   };
   const shownNotice = notice && notice.headId === c.head.id && notice.state === c.state ? notice.kind : undefined;
 
@@ -76,10 +91,15 @@ export default function CasePage() {
         text: t.actions.reassignText,
         submit: t.actions.reassign,
         reason: true,
-        extra: <AssignmentFields state={assignment} />,
-        valid: assignment.valid,
+        extra: (
+          <>
+            <AssignmentFields state={assignment} />
+            {discardBox}
+          </>
+        ),
+        valid: () => [assignment.valid(), discardOk()].every(Boolean),
         run: (reason) => api<CommandResponse>(`${base}/assignment`, { method: 'POST', body: { ...assignment.body(), reason } }),
-        onDone: (result) => void notify((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned'),
+        onDone: (result) => notify((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned', c.state),
       };
     }
     return {
@@ -89,7 +109,9 @@ export default function CasePage() {
       destructive: a === 'withdraw',
       reason: true,
       run: (reason) => api<CommandResponse>(`${base}/${a}`, { method: 'POST', body: { reason } }),
-      onDone: () => void notify(a === 'reopen' ? 'reopened' : 'withdrawn'),
+      extra: discardBox,
+      valid: discardOk,
+      onDone: () => notify(a === 'reopen' ? 'reopened' : 'withdrawn', a === 'reopen' ? 'draft' : 'withdrawn'),
     };
   }
 
@@ -123,6 +145,7 @@ export default function CasePage() {
                     variant={a === 'withdraw' ? 'destructive' : 'default'}
                     onClick={() => {
                       setNotice(undefined);
+                      setDiscard({ checked: false, invalid: false });
                       setAction(a);
                     }}
                   >
