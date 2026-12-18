@@ -3,6 +3,7 @@ import type { Hono } from 'hono';
 import pg from 'pg';
 import { REQUEST_ID_HEADER } from '@mezq/contracts/auth';
 import { organizationBudgets } from '../cores/ai/index.ts';
+import { createCases } from '../cores/cases/index.ts';
 import { createCorpus, type Corpus, type CorpusOptions } from '../cores/corpus/index.ts';
 import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
@@ -55,6 +56,8 @@ interface HarnessOptions {
   corpus?: Partial<Omit<CorpusOptions, 'pool'>>;
   /** Composes the AI budget: organizations are born with this default (micro-USD) and the budget routes exist. */
   aiBudgetMicroUsd?: number;
+  /** Adds the cases core's routes. */
+  cases?: boolean;
   /**
    * Most connections of the app's pool (default 8). The local stack allows 100, and its own services
    * hold about 70, so a file that opens several harnesses at once keeps each one small.
@@ -81,7 +84,8 @@ export function harness(options: HarnessOptions = {}): Harness {
   const documents = options.documents && createDocuments({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.documents });
   const corpus = options.corpus && createCorpus({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.corpus });
   const ai = options.aiBudgetMicroUsd === undefined ? undefined : { budgets: organizationBudgets(pool), defaultMicroUsd: options.aiBudgetMicroUsd };
-  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus });
+  const cases = options.cases ? createCases({ pool }) : undefined;
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus, cases });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,

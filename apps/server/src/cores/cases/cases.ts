@@ -8,6 +8,7 @@ import {
   type CaseContentV1,
   type CaseDetail,
   type CaseMember,
+  type CasePermissions,
   type CaseState,
   type CaseSummary,
   type LinkedDocumentView,
@@ -135,10 +136,13 @@ export function createCases(options: CasesOptions) {
 
   /**
    * Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1), and
-   * never for its assigned approver, who must not author what they approve (CAS-D8).
+   * never for its assigned approver, who must not author what they approve (CAS-D8). The single home
+   * of the rule: the commands and the permissions a read reports both use it.
    */
-  const mayEdit = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) =>
-    (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId && (await isWriter(trx, organizationId, userId));
+  const isEditor = (row: CaseRow, userId: string) => (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId;
+  const mayEdit = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) => isEditor(row, userId) && (await isWriter(trx, organizationId, userId));
+  /** Reassigning is for an approver of the organization or the case's own reviewer (CAS-D8). */
+  const reassigns = (row: CaseRow, userId: string, roles: readonly Role[]) => roles.includes('qa_approver') || (row.reviewer_user_id === userId && holdsAny(roles, CASE_WRITERS));
 
   /** An approver is an active member with the qa_approver role. */
   const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
@@ -226,6 +230,25 @@ export function createCases(options: CasesOptions) {
     (await sql<{ at: Date }>`select date_trunc('milliseconds', clock_timestamp()) as at`.execute(trx)).rows[0]?.at as Date;
 
   // ----- Read helpers -----
+
+  /**
+   * What the user may do on the case now, as the commands would decide it (CAS-D8), for the web to
+   * offer only that. Read without holding anything: a command checks again under its locks.
+   */
+  async function permissionsOf(trx: Trx, row: CaseRow, userId: string): Promise<CasePermissions> {
+    const held = await activeMemberRoles(trx, row.organization_id, userId);
+    const roles = held !== null && (await accountActive(trx, userId)) ? held : [];
+    const open = row.state !== 'withdrawn' && row.evaluation_started_at === null;
+    const edit = open && isEditor(row, userId) && holdsAny(roles, CASE_WRITERS);
+    return {
+      edit,
+      saveNeedsReason: edit && (await everSubmitted(trx, row)),
+      submit: edit && row.state === 'draft',
+      reopen: edit && row.state === 'ready_for_evaluation',
+      withdraw: edit,
+      reassign: row.state !== 'withdrawn' && reassigns(row, userId, roles),
+    };
+  }
 
   /**
    * Names of the given users and the roles each still holds: an assignee who is no longer an active
@@ -539,9 +562,7 @@ export function createCases(options: CasesOptions) {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
-        const roles = (await rolesForWrite(trx, organizationId, actor.userId)) ?? [];
-        const allowed = roles.includes('qa_approver') || (row.reviewer_user_id === actor.userId && holdsAny(roles, CASE_WRITERS));
-        if (!allowed) return 'forbidden';
+        if (!reassigns(row, actor.userId, (await rolesForWrite(trx, organizationId, actor.userId)) ?? [])) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (input.reviewerUserId === input.approverUserId) return 'same_person';
         if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
@@ -616,6 +637,7 @@ export function createCases(options: CasesOptions) {
           submittedAt: iso(row.submitted_at),
           head: await revisionView(trx, organizationId, head, members),
           lastRuleRun: lastRun && runView(lastRun),
+          permissions: await permissionsOf(trx, row, userId),
         };
       });
     },

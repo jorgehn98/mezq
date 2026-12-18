@@ -1,4 +1,4 @@
-import { DOCUMENT_READERS, DOCUMENT_WRITERS, documentsQuery, MAX_UPLOAD_BYTES, uploadIntentRequest, type DocumentDetail, type DocumentErrorCode, type DocumentSummary, type UploadIntentResponse } from '@mezq/contracts/documents';
+import { DOCUMENT_READERS, DOCUMENT_WRITERS, documentKindRequest, documentsQuery, MAX_UPLOAD_BYTES, uploadIntentRequest, type DocumentDetail, type DocumentErrorCode, type DocumentSummary, type UploadIntentResponse } from '@mezq/contracts/documents';
 import { holdsAny, ROLES, type CommandResponse, type Page } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -112,6 +112,17 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
     const detail = documentId && (await documents.documentDetail(orgId, userId, documentId));
     if (!detail) return fail(c, 'not_found', 404);
     return c.json<DocumentDetail>(detail);
+  });
+
+  // An SOP of the organization or another document (DOC-D10), audited; the same kind again changes nothing.
+  routes.post('/:documentId/kind', allow(DOCUMENT_WRITERS), async (c) => {
+    const body = await readBody(c, documentKindRequest);
+    const [documentId] = ids(c, 'documentId') ?? [];
+    if (!body) return fail(c, 'invalid_request', 400);
+    if (!documentId) return fail(c, 'not_found', 404);
+    const outcome = await documents.setKind(actorOf(c), scope(c).orgId, documentId, body.kind, c.get('ctx'));
+    if (outcome === 'not_found') return fail(c, 'not_found', 404);
+    return c.json<CommandResponse>({ status: outcome });
   });
 
   routes.get('/:documentId/versions/:versionId/download', allow(DOCUMENT_READERS), async (c) => {

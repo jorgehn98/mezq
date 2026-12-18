@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { createAi, defaultBudgetFromEnv, organizationBudgets } from './cores/ai/index.ts';
+import { createCases } from './cores/cases/index.ts';
 import { createCorpus } from './cores/corpus/index.ts';
 import { createDocuments } from './cores/documents/index.ts';
 import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/identity/index.ts';
@@ -109,6 +110,8 @@ if (!documents) console.warn('MEZQ_S3_* or MEZQ_CLAMD_* not set: the library and
 // its versions fail indexing visibly and no release can be activated.
 const corpus = pool && documentServices ? createCorpus({ pool, ...documentServices, ai: embedder }) : undefined;
 const ai = pool ? { budgets: organizationBudgets(pool), defaultMicroUsd: defaultBudgetMicroUsd } : undefined;
+// Deviation cases (decision 0015) link the library's versions; without the library there is nothing to link.
+const cases = pool && documents ? createCases({ pool }) : undefined;
 
 const mailFrom = { email: process.env.MEZQ_MAIL_FROM ?? 'no-reply@mezq.test', name: 'Mezq' };
 function createMailer(): Mailer | undefined {
@@ -127,7 +130,7 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 // Job kinds and their handlers, one set per core. A kind without a handler stays queued.
 const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, mailer })) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

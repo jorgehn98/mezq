@@ -367,6 +367,35 @@ describe('after a submission', () => {
   });
 });
 
+describe('what a reader may do (permissions)', () => {
+  const none = { edit: false, saveNeedsReason: false, submit: false, reopen: false, withdraw: false, reassign: false };
+  const permissions = async (w: Awaited<ReturnType<typeof world>>, caseId: string, userId: string) => (await cases.caseDetail(w.org, userId, caseId))?.permissions;
+
+  it('follows the commands: the reviewer edits, the assigned approver and the auditor only read, any approver reassigns', async () => {
+    const w = await world();
+    const report = await addVersion(w.org, { state: 'indexed' });
+    const created = await cases.create(w.reviewer, w.org, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: w.ids.approver }, ctx);
+    if (typeof created === 'string') throw new Error(created);
+    expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual({ ...none, edit: true, submit: true, withdraw: true, reassign: true });
+    expect(await permissions(w, created.caseId, w.ids.approver)).toEqual({ ...none, reassign: true });
+    expect(await permissions(w, created.caseId, w.ids.other)).toEqual(none);
+    expect(await permissions(w, created.caseId, w.ids.auditor)).toEqual(none);
+
+    const outcome = await cases.submit(w.reviewer, w.org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
+    expect(typeof outcome === 'object' && outcome.outcome).toBe('submitted');
+    expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual({ ...none, edit: true, saveNeedsReason: true, reopen: true, withdraw: true, reassign: true });
+    expect(await cases.withdraw(w.reviewer, w.org, created.caseId, { reason: 'Duplicado' }, ctx)).toBe('done');
+    expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual(none);
+  });
+
+  it('a reviewer whose account is deactivated is offered nothing', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await setAccountStatus(w.ids.reviewer, 'deactivated');
+    expect(await permissions(w, c.caseId, w.ids.reviewer)).toEqual(none);
+  });
+});
+
 describe('assignment', () => {
   it('an approver or the reviewer reassigns, with a reason, to active members of the right roles, never one person in both', async () => {
     const w = await world();

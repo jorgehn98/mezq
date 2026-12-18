@@ -21,10 +21,12 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { AiBudgetView } from '@mezq/contracts/ai';
 import type { OrganizationBudgets } from '../cores/ai/index.ts';
+import type { Cases } from '../cores/cases/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
+import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes } from './cases.ts';
 import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
 import { commandAnswer, failOrg, readQuery } from './ops.ts';
 import type { SessionEnv } from './session.ts';
@@ -36,6 +38,8 @@ export interface OrgExtras {
   documents?: Documents;
   /** The organization's AI budget, read by its administrators (AI-D4). */
   budgets?: OrganizationBudgets;
+  /** The deviation cases (CAS-D9). */
+  cases?: Cases;
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -52,9 +56,14 @@ const ADMIN = ORG_ADMINS;
  */
 export function orgRoutes(identity: Identity, organizations: Organizations, extras: OrgExtras = {}): Hono<SessionEnv> {
   const org = new Hono<OrgEnv>();
-  // Bodies are small JSON, except an upload's bytes, which the documents core counts itself.
+  // Bodies are small JSON, except an upload's bytes, which the documents core counts itself, and a
+  // case's content, which has its own limit.
   const small = bodyLimit({ maxSize: 16 * 1024, onError: (c) => failOrg(c, 'invalid_request', 413) });
-  org.use((c, next) => (c.req.method === 'PUT' && DOCUMENT_UPLOAD_PATH.test(c.req.path) ? next() : small(c, next)));
+  const content = bodyLimit({ maxSize: CASE_BODY_LIMIT, onError: (c) => failOrg(c, 'invalid_request', 413) });
+  org.use((c, next) => {
+    if (c.req.method === 'PUT' && DOCUMENT_UPLOAD_PATH.test(c.req.path)) return next();
+    return c.req.method === 'POST' && CASE_CONTENT_PATH.test(c.req.path) ? content(c, next) : small(c, next);
+  });
   org.use(async (c, next) => {
     await next();
     c.header('Cache-Control', 'no-store');
@@ -211,12 +220,16 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
 
   // ----- The organization's AI budget and its use this month (administrators, AI-D4) -----
 
-  const { budgets, documents } = extras;
+  const { budgets, documents, cases } = extras;
   if (budgets) org.get('/:slug/ai-budget', allow(ADMIN), async (c) => c.json<AiBudgetView>(await budgets.overview(scope(c).orgId)));
 
   // ----- The library (DOC-D6) -----
 
   if (documents) org.route('/:slug/documents', documentRoutes(documents));
+
+  // ----- Deviation cases (CAS-D9) -----
+
+  if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations));
 
   return org as unknown as Hono<SessionEnv>;
 }
