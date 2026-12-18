@@ -28,18 +28,19 @@ export interface StoredJob {
   attempts: number;
   maxAttempts: number;
   runAfter: Date;
+  lastErrorCode: string | null;
 }
 
 /** The jobs of `kind` about `subjectId`, oldest first. */
 export async function jobsOf(pool: pg.Pool, kind: string, subjectId: string): Promise<StoredJob[]> {
   const rows = await schemaDb<KernelDB>(pool, 'kernel')
     .selectFrom('jobs')
-    .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'attempts', 'max_attempts', 'run_after'])
+    .select(['id', 'kind', 'organization_id', 'subject_id', 'state', 'attempts', 'max_attempts', 'run_after', 'last_error_code'])
     .where('kind', '=', kind)
     .where('subject_id', '=', subjectId)
     .orderBy('created_at')
     .execute();
-  return rows.map((r) => ({ id: r.id, kind: r.kind, organizationId: r.organization_id, subjectId: r.subject_id, state: r.state, attempts: r.attempts, maxAttempts: r.max_attempts, runAfter: r.run_after }));
+  return rows.map((r) => ({ id: r.id, kind: r.kind, organizationId: r.organization_id, subjectId: r.subject_id, state: r.state, attempts: r.attempts, maxAttempts: r.max_attempts, runAfter: r.run_after, lastErrorCode: r.last_error_code }));
 }
 
 /** Makes a queued job due now, as time passing would: for a job queued minutes ahead. */

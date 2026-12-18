@@ -454,6 +454,68 @@ describe('an evaluation', () => {
     expect((await evaluationEvents(w.org)).map((e) => e.action)).toEqual(['evaluations.evaluation.requested', 'evaluations.evaluation.outcome_unknown']);
   });
 
+  it('keeps the valid answer of the claim that dispatched, even past its lease, when it arrives before the current claim runs: one call, completed', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const held = heldAnswer();
+    fake.next({}, held.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const { late } = await dispatchedByAStaleClaim(w, evaluations, requested.runId);
+    // The job changes owner, but the new claim's handler has not run yet when the answer arrives.
+    const second = await claimFor(w.org, 60_000);
+    held.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+    await late;
+    const completed = await runRow(requested.runId);
+    expect(completed).toMatchObject({ state: 'completed' });
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
+    await evaluations.jobKinds()[RUN_JOB].run(second, new AbortController().signal);
+    expect(await runRow(requested.runId)).toEqual(completed);
+    expect(chats(fake)).toHaveLength(1);
+    expect(await jobsOf(app, RECONCILE_JOB, requested.runId)).toEqual([]);
+    expect((await evaluationEvents(w.org)).map((e) => e.action)).toEqual(['evaluations.evaluation.requested', 'evaluations.evaluation.completed']);
+  });
+
+  it('leaves no code on the job when a worker’s claim that lost its lease fails with claim_lost', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const embedding = heldAnswer();
+    const chat = heldAnswer();
+    fake.next(embedding.scripted, {}, chat.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    // A worker whose lease runs out while its handler waits for the query vectors (no heartbeat in time).
+    const kinds = evaluations.jobKinds();
+    let settled!: Promise<unknown>;
+    const handlers: Record<string, JobKind> = {
+      [RUN_JOB]: {
+        run: (job, signal) => {
+          if (job.organizationId !== w.org) return Promise.resolve();
+          const running = kinds[RUN_JOB].run(job, signal);
+          settled = running.then(() => 'succeeded', (error: unknown) => error);
+          return running;
+        },
+        onFailure: () => Promise.resolve(),
+      },
+    };
+    const worker = startJobWorker(app, handlers, { leaseMs: SHORT_LEASE_MS, heartbeatMs: 60_000, idleMs: 20 });
+    try {
+      await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
+      await pastShortLease();
+      const b = evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, 60_000), new AbortController().signal);
+      await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
+      embedding.release();
+      expect(await settled).toMatchObject({ code: 'claim_lost', retryable: true });
+      await worker.stop();
+      // The worker's failure needed the old token: the job is still the current claim's, without a code.
+      expect(await jobsOf(app, RUN_JOB, requested.runId)).toMatchObject([{ state: 'running', attempts: 2, lastErrorCode: null }]);
+      chat.release(answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }));
+      await b;
+      expect(await runRow(requested.runId)).toMatchObject({ state: 'completed' });
+    } finally {
+      await worker.stop();
+    }
+  });
   it('queues the reconciliation of an unknown run for when no attempt can be in flight, and it settles the attempts still dispatched (SC-12)', async () => {
     const w = await world();
     const { fake, evaluations } = setup();

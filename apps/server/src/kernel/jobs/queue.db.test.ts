@@ -188,14 +188,27 @@ describe('holdsClaim', () => {
     // While a transaction holds it, the expired lease cannot be claimed again; once it ends, it can.
     let finish!: () => void;
     const held = new Promise<void>((resolve) => (finish = resolve));
+    let locked!: () => void;
+    const taken = new Promise<void>((resolve) => (locked = resolve));
     const holding = kernel.transaction().execute(async (trx) => {
       expect(await holdsClaim(trx, first)).toBe(true);
+      locked();
       await held;
     });
-    await sleep(250);
-    expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
-    finish();
-    await holding;
+    try {
+      await taken;
+      // The lease runs out while the row is held.
+      for (let tries = 0; ; tries++) {
+        const { rows } = await admin.query<{ expired: boolean }>('select lease_until < clock_timestamp() as expired from kernel.jobs where id = $1', [first.id]);
+        if (rows[0]?.expired) break;
+        if (tries > 200) throw new Error('the lease never ran out');
+        await sleep(10);
+      }
+      expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
+    } finally {
+      finish();
+      await holding;
+    }
     const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
     expect(second).toMatchObject({ id: first.id, attempt: 2 });
     // The old claim no longer owns it; the new one does.
