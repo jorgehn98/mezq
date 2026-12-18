@@ -151,6 +151,22 @@ export async function activeMemberRoles<DB>(trx: Transaction<DB>, organizationId
   return row ? asRoles(row.roles) : null;
 }
 
+/**
+ * ORG-D3 for an administration command of another core (the terms to pseudonymize, AI-D8), inside
+ * the caller's withTenant transaction: holds the organization row and the actor's membership (shared)
+ * until the transaction ends, and answers whether the organization is still active and the actor
+ * still an active administrator. A role change or a suspension in flight (they lock the row for
+ * update) is waited for and its result read; one that starts later waits for this transaction.
+ */
+export async function administratorUnderLock<DB>(trx: Transaction<DB>, organizationId: string, userId: string): Promise<'ok' | 'not_found' | 'organization_suspended' | 'forbidden'> {
+  const view = (trx as unknown as Kysely<OrganizationsDB>).withoutPlugins().withSchema('organizations');
+  const org = await view.selectFrom('organizations').select('status').where('id', '=', organizationId).forShare().executeTakeFirst();
+  if (!org) return 'not_found';
+  if (org.status !== 'active') return 'organization_suspended';
+  const roles = await activeMemberRoles(trx, organizationId, userId, { hold: true });
+  return roles?.includes('org_admin') ? 'ok' : 'forbidden';
+}
+
 export type Organizations = ReturnType<typeof createOrganizations>;
 
 /*

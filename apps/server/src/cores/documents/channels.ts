@@ -22,6 +22,8 @@ export interface CaseVersion {
   sha256: string | null;
   state: VersionState;
   kind: DocumentKind;
+  /** The document's name now (a version keeps its number; the document can be renamed). */
+  name: string;
   /** The newest version of the same document with text (indexed or with gaps), or null if none has. */
   latestVersionId: string | null;
 }
@@ -32,7 +34,7 @@ export async function versionsForCase<DB>(trx: Transaction<DB>, organizationId: 
   const rows = await view(trx)
     .selectFrom('versions as v')
     .innerJoin('documents as d', 'd.id', 'v.document_id')
-    .select(['v.id', 'v.document_id', 'v.number', 'v.sha256', 'v.state', 'd.kind'])
+    .select(['v.id', 'v.document_id', 'v.number', 'v.sha256', 'v.state', 'd.kind', 'd.name'])
     .select((eb) =>
       eb
         .selectFrom('versions as l')
@@ -56,6 +58,7 @@ export async function versionsForCase<DB>(trx: Transaction<DB>, organizationId: 
         sha256: r.sha256,
         state: r.state as VersionState,
         kind: r.kind as DocumentKind,
+        name: r.name,
         latestVersionId: r.latest_version_id ?? null,
       },
     ]),

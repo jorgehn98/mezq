@@ -1,4 +1,5 @@
 import type { CaseDetail } from '@mezq/contracts/cases';
+import type { PseudonymTermsView } from '@mezq/contracts/ai';
 import type { EvaluationDetail, EvaluationEstimateView, EvaluationView } from '@mezq/contracts/evaluations';
 import type { AuditEventView, Page } from '@mezq/contracts/orgs';
 import { randomUUID } from 'node:crypto';
@@ -8,6 +9,9 @@ import { budget } from '../cores/ai/testing/db.ts';
 import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
 import { MAX_RESERVATION_MICRO_USD } from '../cores/evaluations/index.ts';
+import { SEEDED_CORPUS, seedEvaluation } from '../cores/evaluations/testing.ts';
+import { lockWaiters } from '../cores/identity/testing.ts';
+import { holdOrganization } from '../cores/organizations/testing.ts';
 import { urls } from '../kernel/testing/db.ts';
 import { browser, harness } from './auth-testing.ts';
 import { inviteMember, operator, organizationWithAdmin } from './org-testing.ts';
@@ -39,8 +43,8 @@ async function lab() {
 }
 
 /** A case the reviewer created with its approver and submitted (ready for evaluation). */
-async function submittedCase(l: Awaited<ReturnType<typeof lab>>) {
-  const report = await addVersion(l.orgId, { state: 'indexed' });
+async function submittedCase(l: Awaited<ReturnType<typeof lab>>, reportName?: string) {
+  const report = await addVersion(l.orgId, { state: 'indexed', name: reportName });
   const created = await l.reviewer.browser.call('POST', l.base, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: l.approver.id });
   const { caseId, revisionId } = created.body as { caseId: string; revisionId: string };
   expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/submit`, { expectedHeadRevisionId: revisionId })).toMatchObject({ status: 200, body: { outcome: 'submitted' } });
@@ -131,35 +135,98 @@ describe('the evaluation routes', () => {
   });
 });
 
+describe('what a citation names', () => {
+  it('a linked document’s and an SOP’s passage carry their document, name and version, and whether that version is still the current one', async () => {
+    const l = await lab();
+    const { caseId, revisionId, url } = await submittedCase(l, 'Registro DEV-77.txt');
+    const sop = await addVersion(l.orgId, { state: 'indexed', kind: 'sop', name: 'SOP-QA-012 Desviaciones.txt' });
+    const { evaluationId } = await seedEvaluation(urls.app, { organizationId: l.orgId, caseId, revisionId, userId: l.reviewer.id, state: 'completed' });
+    const read = async () => ((await l.auditor.browser.call('GET', `${url}/${evaluationId}`)).body as EvaluationDetail).passages;
+    const passages = await read();
+    const byKind = (kind: string) => passages.find((p) => p.kind === kind);
+    expect(byKind('case_document')?.document).toMatchObject({ name: 'Registro DEV-77.txt', number: 1, current: true });
+    expect(byKind('sop')?.document).toEqual({ documentId: sop.documentId, versionId: sop.versionId, name: 'SOP-QA-012 Desviaciones.txt', number: 1, current: true });
+    expect(byKind('corpus')).toMatchObject({ document: null, corpus: { sourceCode: 'ICH-Q9', attribution: SEEDED_CORPUS.corpus.attribution } });
+    expect(byKind('case_field')?.document).toBeNull();
+    // A newer version of the SOP: the evaluation keeps citing the one it froze, and says it is no longer current.
+    await addVersion(l.orgId, { state: 'indexed', documentId: sop.documentId });
+    expect((await read()).find((p) => p.kind === 'sop')?.document).toMatchObject({ versionId: sop.versionId, number: 1, current: false });
+  });
+});
+
 describe('the terms to pseudonymize', () => {
+  const termsOf = async (member: { browser: { call: (m: string, p: string) => Promise<{ body: Record<string, unknown> | null }> } }, url: string) => (await member.browser.call('GET', url)).body as PseudonymTermsView;
+
   it('administration reads and replaces them with a reason; nobody else reaches them, and no term reaches the trail', async () => {
     const l = await lab();
     const url = `/api/orgs/${l.slug}/ai/pseudonym-terms`;
-    expect(await l.admin.browser.call('GET', url)).toMatchObject({ status: 200, body: { terms: [] } });
+    const empty = await termsOf(l.admin, url);
+    expect(empty).toEqual({ terms: [], sha256: expect.stringMatching(/^[0-9a-f]{64}$/) as string });
     for (const member of [l.reviewer, l.approver, l.auditor]) {
       expect((await member.browser.call('GET', url)).status).toBe(403);
-      expect((await member.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Proveedor' })).status).toBe(403);
+      expect((await member.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Proveedor', expectedSha256: empty.sha256 })).status).toBe(403);
     }
 
-    expect(await l.admin.browser.call('PUT', url, { terms: ['Planta Norte', 'Acme Pharma'], reason: 'Nombres del cliente' })).toMatchObject({ status: 200, body: { status: 'done' } });
-    expect((await l.admin.browser.call('GET', url)).body).toEqual({ terms: ['Acme Pharma', 'Planta Norte'] });
-    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma', 'Planta Norte'], reason: 'Igual' })).toMatchObject({ status: 200, body: { status: 'unchanged' } });
-    expect((await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'] })).status).toBe(400);
+    expect(await l.admin.browser.call('PUT', url, { terms: ['Planta Norte', 'Acme Pharma'], reason: 'Nombres del cliente', expectedSha256: empty.sha256 })).toMatchObject({ status: 200, body: { status: 'done' } });
+    const two = await termsOf(l.admin, url);
+    expect(two.terms).toEqual(['Acme Pharma', 'Planta Norte']);
+    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma', 'Planta Norte'], reason: 'Igual', expectedSha256: two.sha256 })).toMatchObject({ status: 200, body: { status: 'unchanged' } });
+    expect((await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], expectedSha256: two.sha256 })).status).toBe(400);
+    expect((await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Sin precondición' })).status).toBe(400);
 
     // A reason naming a term is refused with its position, never the term: in the new list as sent, or in the previous one as read.
-    const named = await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma', 'Laboratorio Sur'], reason: 'Añado el de laboratorio sur' });
+    const named = await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma', 'Laboratorio Sur'], reason: 'Añado el de laboratorio sur', expectedSha256: two.sha256 });
     expect(named).toMatchObject({ status: 422, body: { error: 'reason_contains_term', list: 'new', position: 2 } });
     expect(JSON.stringify(named.body)).not.toMatch(/Laboratorio Sur/i);
-    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Quito planta norte' })).toMatchObject({ status: 422, body: { error: 'reason_contains_term', list: 'previous', position: 2 } });
+    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Quito planta norte', expectedSha256: two.sha256 })).toMatchObject({ status: 422, body: { error: 'reason_contains_term', list: 'previous', position: 2 } });
     // Terms the channel does not take, each by its position.
-    expect(await l.admin.browser.call('PUT', url, { terms: ['ab', 'Acme Pharma', 'acme pharma'], reason: 'Lista nueva' })).toMatchObject({
+    expect(await l.admin.browser.call('PUT', url, { terms: ['ab', 'Acme Pharma', 'acme pharma'], reason: 'Lista nueva', expectedSha256: two.sha256 })).toMatchObject({
       status: 422,
       body: { error: 'invalid_terms', issues: [{ index: 0, code: 'too_short' }, { index: 2, code: 'duplicate' }] },
     });
 
-    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Ya no hace falta uno' })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect(await l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Ya no hace falta uno', expectedSha256: two.sha256 })).toMatchObject({ status: 200, body: { status: 'done' } });
     const trail = (await l.admin.browser.call('GET', `/api/orgs/${l.slug}/audit?action=ai.pseudonym_terms.changed`)).body as Page<AuditEventView>;
     expect(trail.items.map((e) => e.reason)).toEqual(['Ya no hace falta uno', 'Nombres del cliente']);
     expect(JSON.stringify(trail)).not.toMatch(/Acme|Planta/i);
+  });
+
+  it('two changes made on the same list at once: one is written, the other is a 409 and writes nothing', async () => {
+    const l = await lab();
+    const url = `/api/orgs/${l.slug}/ai/pseudonym-terms`;
+    const second = await inviteMember(h, l.admin, l.slug, ['org_admin'], 'Segunda Admin');
+    const { sha256 } = await termsOf(l.admin, url);
+    const [a, b] = await Promise.all([
+      l.admin.browser.call('PUT', url, { terms: ['Acme Pharma'], reason: 'Proveedor principal', expectedSha256: sha256 }),
+      second.browser.call('PUT', url, { terms: ['Planta Norte'], reason: 'Centro de fabricación', expectedSha256: sha256 }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const [won, lost] = a.status === 200 ? [['Acme Pharma'], b] : [['Planta Norte'], a];
+    expect(lost.body).toEqual({ error: 'terms_changed' });
+    expect((await termsOf(l.admin, url)).terms).toEqual(won);
+    const trail = (await l.admin.browser.call('GET', `/api/orgs/${l.slug}/audit?action=ai.pseudonym_terms.changed`)).body as Page<AuditEventView>;
+    expect(trail.items).toHaveLength(1);
+  });
+
+  it('a change checks again, under the organization’s lock, that its administrator still is one and the organization is active (ORG-D3)', async () => {
+    const l = await lab();
+    const url = `/api/orgs/${l.slug}/ai/pseudonym-terms`;
+    const second = await inviteMember(h, l.admin, l.slug, ['org_admin'], 'Segunda Admin');
+    const { sha256 } = await termsOf(second, url);
+    const body = { terms: ['Acme Pharma'], reason: 'Proveedor principal', expectedSha256: sha256 };
+    // The membership check of the request passes; the change then waits for the organization, which is demoting it.
+    const demoting = await holdOrganization(l.orgId, { userId: second.id, roles: ['qa_reviewer'] });
+    const pending = second.browser.call('PUT', url, body);
+    await lockWaiters(1);
+    await demoting.end();
+    expect(await pending).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+    await (await holdOrganization(l.orgId, { userId: second.id, roles: ['org_admin'] })).end();
+    const suspending = await holdOrganization(l.orgId, { status: 'suspended' });
+    const waiting = second.browser.call('PUT', url, body);
+    await lockWaiters(1);
+    await suspending.end();
+    expect(await waiting).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
+    await (await holdOrganization(l.orgId, { status: 'active' })).end();
+    expect((await termsOf(l.admin, url)).terms).toEqual([]);
   });
 });

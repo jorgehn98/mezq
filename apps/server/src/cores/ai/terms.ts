@@ -44,9 +44,17 @@ export interface PseudonymTermsChange {
   terms: readonly string[];
   actor: AuditActor & { userId: string };
   reason: string;
+  /**
+   * The fingerprint (pseudonymTermsSha256) of the list the change was made on. Checked under the
+   * lock: another change that got there first answers `conflict` and nothing is written.
+   */
+  expectedSha256?: string;
   requestId?: string | null;
   ip?: string | null;
 }
+
+/** A list's fingerprint: the SHA-256 a snapshot and the audit event record (canonical form, in marker order). Never the terms. */
+export const pseudonymTermsSha256 = (terms: readonly string[]) => createPseudonymizer(terms).termsSha256;
 
 
 /**
@@ -55,9 +63,10 @@ export interface PseudonymTermsChange {
  * hash a snapshot records, `termsSha256`), never the terms. The reason goes to the audit trail, which
  * auditors read and export, so one that names a term of the list before or after is refused
  * (`reason_contains_term: new <n>` or `previous <n>`, the term's 1-based position, never its text). A list equal to the current one changes and records
- * nothing (`unchanged`). Changes of one organization take turns. Errors carry codes, never a term.
+ * nothing (`unchanged`). Changes of one organization take turns; one made on a list another change
+ * already replaced (`expectedSha256`) is a `conflict`. Errors carry codes, never a term.
  */
-export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: PseudonymTermsChange): Promise<'done' | 'unchanged'> {
+export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: PseudonymTermsChange): Promise<'done' | 'unchanged' | 'conflict'> {
   if (!UUID.test(change.organizationId)) throw new AiError('invalid_request', 'an organization id');
   const reason = reasonText.safeParse(change.reason);
   if (!reason.success) throw new AiError('invalid_request', 'a reason is required');
@@ -70,6 +79,7 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
   await assertInScope(trx, change.organizationId);
   await sql`select pg_advisory_xact_lock(hashtextextended(${`ai.pseudonym_terms:${change.organizationId}`}, 0))`.execute(trx);
   const current = await pseudonymTerms(trx, change.organizationId);
+  if (change.expectedSha256 !== undefined && pseudonymTermsSha256(current) !== change.expectedSha256) return 'conflict';
   // Which term, by its 1-based position in the new list as given or in the previous one as
   // pseudonymTerms orders it, so the administration can find it; never the reason or the term.
   const inNew = firstTermIn(normalized, reason.data);
@@ -96,7 +106,7 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
         throw error;
       });
   }
-  const summary = (terms: readonly string[]) => ({ count: terms.length, sha256: createPseudonymizer(terms).termsSha256 });
+  const summary = (terms: readonly string[]) => ({ count: terms.length, sha256: pseudonymTermsSha256(terms) });
   await record(trx, {
     organizationId: change.organizationId,
     actor: change.actor,
@@ -112,15 +122,24 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
 }
 
 /**
- * The list's read and its replacement for one organization, each in its own transaction of that
- * organization's scope as the member who acts: the organization's administration (T23; the route
- * decides who).
+ * The list's read (with its fingerprint) and its replacement for one organization, each in its own
+ * transaction of that organization's scope as the member who acts. Who may is the route's decision
+ * (the organization's administration, T23): `authorize` runs first in the replacement's transaction
+ * and holds what it checked until the commit (ORG-D3); anything but `ok` changes nothing.
  */
 export function organizationPseudonymTerms(pool: pg.Pool) {
   const db = schemaDb<AiDB>(pool, 'ai');
   return {
-    list: (organizationId: string, userId: string) => withTenant(db, organizationId, userId, (trx) => pseudonymTerms(trx, organizationId)),
-    replace: (change: PseudonymTermsChange) => withTenant(db, change.organizationId, change.actor.userId, (trx) => setPseudonymTerms(trx, change)),
+    list: (organizationId: string, userId: string) =>
+      withTenant(db, organizationId, userId, async (trx) => {
+        const terms = await pseudonymTerms(trx, organizationId);
+        return { terms, sha256: pseudonymTermsSha256(terms) };
+      }),
+    replace: <R extends string>(change: PseudonymTermsChange, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
+      withTenant(db, change.organizationId, change.actor.userId, async (trx) => {
+        const allowed = await authorize(trx);
+        return allowed === 'ok' ? setPseudonymTerms(trx, change) : allowed;
+      }),
   };
 }
 

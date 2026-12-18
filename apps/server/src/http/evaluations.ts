@@ -15,6 +15,7 @@ import {
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { AiError, validatePseudonymTerms, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
+import { administratorUnderLock } from '../cores/organizations/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
 import type { EvaluationRefusal, Evaluations } from '../cores/evaluations/index.ts';
 import { readBody } from './auth.ts';
@@ -136,8 +137,10 @@ const REASON_TERM = /: reason_contains_term: (new|previous) ([0-9]+)$/;
 
 /**
  * /api/orgs/:slug/ai/pseudonym-terms (AI-D8, T23): the organization's terms to pseudonymize before a
- * generation leaves Mezq. Only its administration reads and replaces them. The terms never reach a
- * log, an error or the audit trail; a refusal names a term by its position only.
+ * generation leaves Mezq. Only its administration reads and replaces them; a replacement checks that
+ * again in its own transaction, holding the organization and the membership until the commit
+ * (ORG-D3), and only over the list it was made on (its fingerprint). The terms never reach a log, an
+ * error or the audit trail; a refusal names a term by its position only.
  */
 export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
@@ -145,7 +148,7 @@ export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<Org
 
   routes.get('/', async (c) => {
     const { orgId, userId } = scope(c);
-    return c.json<PseudonymTermsView>({ terms: await terms.list(orgId, userId) });
+    return c.json<PseudonymTermsView>(await terms.list(orgId, userId));
   });
 
   routes.put('/', async (c) => {
@@ -155,15 +158,23 @@ export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<Org
     const issues = validatePseudonymTerms(body.terms.map((t) => (t.isWellFormed() ? t.normalize('NFC') : t)));
     if (issues.length > 0) return c.json<PseudonymTermsError>({ error: 'invalid_terms', issues }, 422);
     const { user } = c.get('session');
+    const { orgId } = scope(c);
     try {
-      const outcome = await terms.replace({
-        organizationId: scope(c).orgId,
-        terms: body.terms,
-        actor: { userId: user.id, name: user.displayName, email: user.email, role: 'org_admin' },
-        reason: body.reason,
-        requestId: c.get('ctx').requestId,
-        ip: c.get('ctx').ip,
-      });
+      const outcome = await terms.replace(
+        {
+          organizationId: orgId,
+          terms: body.terms,
+          actor: { userId: user.id, name: user.displayName, email: user.email, role: 'org_admin' },
+          reason: body.reason,
+          expectedSha256: body.expectedSha256,
+          requestId: c.get('ctx').requestId,
+          ip: c.get('ctx').ip,
+        },
+        (trx) => administratorUnderLock(trx, orgId, user.id),
+      );
+      if (outcome === 'conflict') return c.json<PseudonymTermsError>({ error: 'terms_changed' }, 409);
+      if (outcome === 'organization_suspended') return c.json({ error: outcome }, 403);
+      if (outcome === 'forbidden' || outcome === 'not_found') return fail(c, 'forbidden', 403);
       return c.json<CommandResponse>({ status: outcome });
     } catch (error) {
       if (!(error instanceof AiError) || error.code !== 'invalid_request') throw error;

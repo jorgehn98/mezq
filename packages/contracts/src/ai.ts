@@ -25,11 +25,16 @@ export type AiBudgetView = { month: string; limitMicroUsd: number | null; usedMi
 
 // ----- The organization's terms to pseudonymize (AI-D8): its administration reads and replaces them -----
 
-/** The whole new list, with a reason. The server judges each term (length, control characters, marker, duplicates). */
-export const pseudonymTermsRequest = z.strictObject({ terms: z.array(z.string().max(1000)).max(500), reason: reasonText });
+/**
+ * The whole new list, with a reason and the fingerprint of the list it was made on (`sha256` of the
+ * read): another change in between answers 409 `terms_changed`. The server judges each term (length,
+ * control characters, marker, duplicates).
+ */
+export const pseudonymTermsRequest = z.strictObject({ terms: z.array(z.string().max(1000)).max(500), reason: reasonText, expectedSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 export type PseudonymTermsRequest = z.infer<typeof pseudonymTermsRequest>;
 
-export type PseudonymTermsView = { terms: string[] };
+/** The list and its fingerprint (SHA-256 of its canonical form), which a change sends back as its precondition. */
+export type PseudonymTermsView = { terms: string[]; sha256: string };
 
 /** Why a term of the new list is refused, by its 0-based position in the list as sent. */
 export type PseudonymTermIssueView = { index: number; code: 'too_short' | 'too_long' | 'untrimmed' | 'control' | 'marker' | 'duplicate' | 'too_many' };
@@ -41,4 +46,6 @@ export type PseudonymTermIssueView = { index: number; code: 'too_short' | 'too_l
  */
 export type PseudonymTermsError =
   | { error: 'invalid_terms'; issues: PseudonymTermIssueView[] }
-  | { error: 'reason_contains_term'; list: 'new' | 'previous'; position: number };
+  | { error: 'reason_contains_term'; list: 'new' | 'previous'; position: number }
+  /** 409: the list changed since it was read; nothing was written. */
+  | { error: 'terms_changed' };

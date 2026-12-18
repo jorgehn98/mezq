@@ -273,6 +273,13 @@ export type CitedPassageView = {
   pageLabelStart: string | null;
   pageLabelEnd: string | null;
   content: string;
+  /**
+   * The library version a linked document's or an SOP's passage was copied from: its document, name
+   * (as it is now), number, and whether it is still its document's newest version with text (and,
+   * for an SOP, still an SOP). Null for a case field, the corpus, or a version this organization no
+   * longer holds.
+   */
+  document: { documentId: string; versionId: string; name: string; number: number; current: boolean } | null;
   corpus: { sourceCode: string; sourceTitle: string; edition: string; language: string; state: string; licence: string; attribution: string } | null;
 };
 
