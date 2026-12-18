@@ -3,7 +3,6 @@ import {
   buildReleaseRequest,
   changeDatesRequest,
   CORPUS_ANCHOR_PROFILES,
-  CORPUS_IN_PROGRESS,
   CORPUS_LANGUAGES,
   createSourceRequest,
   createVersionRequest,
@@ -23,7 +22,7 @@ import type { VersionState } from '@mezq/contracts/documents';
 import type { CommandResponse } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Library } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
@@ -42,7 +41,7 @@ import { validate } from '../forms.ts';
 import { LoadMore } from '../load-more.tsx';
 import { PageError } from '../org/page-error.tsx';
 import { reasonTone, versionReason } from '../org/version-reason.ts';
-import { regulatoryBadge, releaseBadge, versionBadge } from './corpus-status.ts';
+import { canUpload, isMoving, regulatoryBadge, releaseBadge, versionBadge } from './corpus-status.ts';
 
 const BASE = '/api/ops/corpus';
 const PAGE = 20;
@@ -104,7 +103,8 @@ export default function CorpusConsole() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     // Read again while a version moves through the pipeline.
-    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((s) => s.versions.some((v) => CORPUS_IN_PROGRESS.includes(v.state)))) ? 2000 : false),
+    // A reservation nobody will finish (an expired `receiving`) is not waited for.
+    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((s) => s.versions.some((v) => isMoving(v, Date.now())))) ? 2000 : false),
   });
   const releases = useInfiniteQuery({
     queryKey: [...key, 'releases'],
@@ -402,6 +402,12 @@ function SourcePanel({
   const t = m.corpus;
   const locale = useLocale();
   const headingId = `source-${source.id}`;
+  // The clock an upload's reservation is compared with, moved on every half minute.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
   return (
     <section aria-labelledby={headingId} className="rounded-lg border bg-card">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
@@ -475,8 +481,13 @@ function SourcePanel({
                             {formatBytes(locale, v.sizeBytes ?? 0)} · {v.sha256?.slice(0, 12)}…
                           </span>
                         </>
-                      ) : v.state === 'awaiting_file' ? (
-                        <UploadButton version={v} name={`${source.title} · ${v.edition}`} onDone={onUploaded} />
+                      ) : canUpload(v, now) ? (
+                        <>
+                          {v.state === 'receiving' && <p className="mb-1 max-w-56 text-xs text-warning">{t.receptionExpired}</p>}
+                          <UploadButton version={v} name={`${source.title} · ${v.edition}`} again={v.state === 'receiving'} onDone={onUploaded} />
+                        </>
+                      ) : v.state === 'receiving' && v.receivingUntil ? (
+                        <p className="max-w-56 text-xs text-muted-foreground">{fill(t.receivingUntil, { time: formatDateTime(locale, v.receivingUntil) })}</p>
                       ) : null}
                     </td>
                     <td className="px-4 py-3">
@@ -503,7 +514,7 @@ function SourcePanel({
 }
 
 /** The PDF of a version waiting for it: chosen on the machine, sent as it is (CRP-D3). */
-function UploadButton({ version, name, onDone }: { version: CorpusVersionView; name: string; onDone: () => void }) {
+function UploadButton({ version, name, again = false, onDone }: { version: CorpusVersionView; name: string; again?: boolean; onDone: () => void }) {
   const m = useMessages();
   const t = m.corpus;
   const input = useRef<HTMLInputElement>(null);
@@ -527,7 +538,7 @@ function UploadButton({ version, name, onDone }: { version: CorpusVersionView; n
     <div className="grid gap-1">
       <input ref={input} type="file" accept="application/pdf,.pdf" className="sr-only" tabIndex={-1} aria-label={fill(t.uploadPdfOf, { name })} onChange={(e) => void send(e.target.files?.[0])} />
       <Button variant="outline" size="sm" className="justify-self-start" disabled={sending !== undefined} onClick={() => input.current?.click()}>
-        {sending ? fill(t.uploading, { name: sending }) : t.uploadPdf}
+        {sending ? fill(t.uploading, { name: sending }) : again ? t.uploadAgain : t.uploadPdf}
       </Button>
       {error !== undefined && <p className="text-xs text-danger">{isApiError(error) && error.code === 'uploads_busy' ? t.uploadBusy : errorText(m, error)}</p>}
     </div>

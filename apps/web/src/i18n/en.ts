@@ -519,6 +519,9 @@ export const en: Messages = {
     budgetChanged: 'Budget changed.',
   },
   corpus: {
+    receivingUntil: 'Upload in progress. If it does not finish, its reservation expires: {time}.',
+    receptionExpired: 'The previous upload did not finish and its reservation expired.',
+    uploadAgain: 'Upload again',
     newRevision: 'New revision of an edition already loaded (another extraction)',
     newRevisionHint: 'A version’s text is never replaced: a new extraction is another revision.',
     revision: 'Revision {number}',

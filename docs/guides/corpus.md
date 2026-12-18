@@ -28,7 +28,7 @@ Procedimiento de la operación de plataforma para cargar las fuentes de V1 (y cu
 5. Repite con las versiones de la misma fuente que hagan falta (por ejemplo, el borrador de 2025 de un capítulo junto a su revisión vigente).
 6. El texto de una versión no se sustituye nunca. Para volver a extraer la misma edición (por ejemplo, tras un cambio del pipeline de extracción), añade una versión con «Nueva revisión» y sube de nuevo el PDF.
 
-La consola recibe un PDF a la vez: si otra subida está en curso, espera a que termine.
+La consola recibe un PDF a la vez: si otra subida está en curso, espera a que termine. **Una subida que se cae (se cierra el navegador, se corta la red) deja su versión reservada y bloquea las subidas del corpus durante 15 minutos**: la consola muestra «Subida en curso» con la hora a la que caduca la reserva y, pasada esa hora, «Volver a subir» en esa versión.
 
 ## Preguntas de regresión
 

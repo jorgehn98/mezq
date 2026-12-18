@@ -518,6 +518,9 @@ export const es = {
     budgetChanged: 'Presupuesto cambiado.',
   },
   corpus: {
+    receivingUntil: 'Subida en curso. Si no termina, la reserva caduca: {time}.',
+    receptionExpired: 'La subida anterior no terminó y su reserva caducó.',
+    uploadAgain: 'Volver a subir',
     newRevision: 'Nueva revisión de una edición ya cargada (otra extracción)',
     newRevisionHint: 'El texto de una versión no se sustituye nunca: una extracción nueva es otra revisión.',
     revision: 'Revisión {number}',

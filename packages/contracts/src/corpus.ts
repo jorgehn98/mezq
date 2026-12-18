@@ -135,6 +135,8 @@ export type CorpusVersionView = {
   sizeBytes: number | null;
   sha256: string | null;
   state: CorpusVersionState;
+  /** While `receiving`: when its reservation expires, after which another upload may take it (CRP-D3). */
+  receivingUntil: string | null;
   rejection: { code: string; detail: string | null } | null;
   failure: { stage: string; code: string } | null;
   retryable: boolean;

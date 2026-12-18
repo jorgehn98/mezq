@@ -161,6 +161,7 @@ function versionView(v: VersionRow, today: string): CorpusVersionView {
     sizeBytes: v.size_bytes === null ? null : Number(v.size_bytes),
     sha256: v.sha256,
     state: v.state as CorpusVersionState,
+    receivingUntil: v.state === 'receiving' && v.receiving_since ? new Date(v.receiving_since.getTime() + RECEIVE_STALE_MS).toISOString() : null,
     rejection: v.rejection_code === null ? null : { code: v.rejection_code, detail: v.rejection_detail },
     failure: v.failure_code === null || v.failed_stage === null ? null : { stage: v.failed_stage, code: v.failure_code },
     retryable: retryable(v),

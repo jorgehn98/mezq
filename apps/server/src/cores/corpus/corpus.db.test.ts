@@ -15,7 +15,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
-import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, SCAN_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
+import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
 import { chapterPdf, directivePdf, guidelinePdf } from './testing.ts';
 
@@ -210,6 +210,10 @@ describe('a source version', () => {
     });
     const uploading = corpus.receiveFile(actor, first.id, 'a.pdf', slow, ctx);
     await expect.poll(async () => (await versionOf(corpus, actor, first.id))?.state, { timeout: 10_000 }).toBe('receiving');
+    // The console shows until when the reservation holds: RECEIVE_STALE_MS after it was taken.
+    const until = Date.parse((await versionOf(corpus, actor, first.id))?.receivingUntil ?? '');
+    expect(until - Date.now()).toBeGreaterThan(RECEIVE_STALE_MS - 60_000);
+    expect(until - Date.now()).toBeLessThanOrEqual(RECEIVE_STALE_MS);
     expect(await corpus.receiveFile(actor, second.id, 'b.pdf', stream(bytes), ctx)).toBe('uploads_busy');
     // The version is not locked meanwhile: its dates can be corrected at once.
     expect(await corpus.changeDates(actor, first.id, { draft: false, effectiveFrom: '2021-01-01', effectiveTo: null }, 'Fecha de aplicación', ctx)).toBe('done');
