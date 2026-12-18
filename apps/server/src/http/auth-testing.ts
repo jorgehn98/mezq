@@ -6,7 +6,8 @@ import { createCorpus, type Corpus, type CorpusOptions } from '../cores/corpus/i
 import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
 import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
-import { totpCodes } from '../cores/identity/testing.ts';
+import { platformEventsAbout } from '../cores/audit/testing.ts';
+import { elapseDelay, totpCodes } from '../cores/identity/testing.ts';
 import { startJobWorker } from '../kernel/jobs/worker.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { createObjectStore } from '../kernel/storage.ts';
@@ -178,12 +179,38 @@ export async function enrolledUser(h: Pick<Harness, 'identity'> & { app: Hono<Se
   return { ...user, code, browser: b };
 }
 
-/** Signs an enrolled user in again in `b`, through mfa_verify. */
+/** Tries of a sign-in step refused because the account is busy, and the pause between them. */
+const BUSY_TRIES = 10;
+const BUSY_PAUSE_MS = 200;
+
+const busyRefusals = async (userId: string) =>
+  (await platformEventsAbout(userId)).filter((e) => e.action === 'identity.login.failed' && (e.new_values as { stage?: unknown } | null)?.stage === 'busy').length;
+
+/**
+ * Signs an enrolled user in again in `b`, through mfa_verify. The job queue is shared by every test
+ * file, so a worker of another file may be running this account's identity.sync_ban (queued by a
+ * lock or an unlock), which holds the account's lease while it calls Auth (IDN-D12). Meanwhile the
+ * password step answers the generic refusal, recorded with stage `busy`, and the TOTP step 409:
+ * only those are tried again, a bounded number of times. Any other refusal fails at once.
+ */
 export async function signIn(user: Awaited<ReturnType<typeof enrolledUser>>, b: Browser): Promise<void> {
-  const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
-  if (login.body?.state !== 'mfa_verify') throw new Error(`unexpected login answer ${login.status}`);
-  const verify = await b.call('POST', '/api/auth/mfa/verify', { code: await user.code() });
-  if (verify.body?.state !== 'active') throw new Error(`unexpected verify answer ${verify.status}`);
+  for (let attempt = 1; ; attempt++) {
+    const busyBefore = await busyRefusals(user.id);
+    const login = await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    if (login.body?.state === 'mfa_verify') break;
+    if (login.status !== 401 || attempt === BUSY_TRIES || (await busyRefusals(user.id)) === busyBefore) throw new Error(`unexpected login answer ${login.status}`);
+    // The busy refusal counted on the email's throttle (IDN-D5); its delay must not refuse the next try.
+    await elapseDelay(user.email);
+    await new Promise((r) => setTimeout(r, BUSY_PAUSE_MS));
+  }
+  // A busy answer comes before the code is checked, so the same code is still unspent.
+  const code = await user.code();
+  for (let attempt = 1; ; attempt++) {
+    const verify = await b.call('POST', '/api/auth/mfa/verify', { code });
+    if (verify.body?.state === 'active') return;
+    if (verify.status !== 409 || attempt === BUSY_TRIES) throw new Error(`unexpected verify answer ${verify.status}`);
+    await new Promise((r) => setTimeout(r, BUSY_PAUSE_MS));
+  }
 }
 
 interface MailpitMessage {

@@ -7,17 +7,19 @@ import {
   ageSessions,
   elapseDelay,
   endReasons,
+  expireLease,
   idleSessions,
   ageIpGuard,
   ipFailures,
   openSessions,
   supabaseSessions,
+  takeLease,
   totpCodes,
 } from '../cores/identity/testing.ts';
 import { ENROLL_MAIL_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl, queuedJobs } from '../kernel/testing/db.ts';
-import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn } from './auth-testing.ts';
+import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, signIn, type Browser } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
 const h = harness();
@@ -137,6 +139,59 @@ describe('login with mandatory TOTP', () => {
     expect(await openSessions(user.id)).toEqual([]);
     expect((await actionsOf(user.id)).at(-1)).toBe('identity.session.logged_out');
   });
+});
+
+describe('signIn, the helper of the tests that sign in again', () => {
+  // The job queue is shared by every test file, so another file's worker may be running
+  // identity.sync_ban on an account, which holds its lease (IDN-D12). signIn waits that out, as a
+  // person would try again, but never hides another refusal.
+  const loginRefusals = async (userId: string) =>
+    (await platformEventsAbout(userId)).filter((e) => e.action === 'identity.login.failed').map((e) => e.new_values);
+  /** Holds the account's lease, as a running sync_ban would; `released` ends it after `ms`. */
+  const busyFor = async (userId: string, ms: number) => {
+    await takeLease(userId);
+    return { released: new Promise((r) => setTimeout(r, ms)).then(() => expireLease(userId)) };
+  };
+
+  it('tries the password step again while the account is busy', async () => {
+    const user = await enrolledUser(h);
+    const { released } = await busyFor(user.id, 300);
+    await signIn(user, browser(h.app));
+    await released;
+    const refused = await loginRefusals(user.id);
+    expect(refused.length).toBeGreaterThan(0);
+    expect(refused).toEqual(refused.map(() => ({ stage: 'busy' })));
+  }, 30_000);
+
+  it('tries the TOTP step again while the account is busy', async () => {
+    const user = await enrolledUser(h);
+    const b = browser(h.app);
+    let busy: Awaited<ReturnType<typeof busyFor>> | undefined;
+    // The lease is taken between both steps, right before the first code is sent.
+    const holding: Browser = {
+      get cookie() {
+        return b.cookie;
+      },
+      set cookie(value) {
+        b.cookie = value;
+      },
+      async call(method, path, body, headers) {
+        if (path === '/api/auth/mfa/verify' && !busy) busy = await busyFor(user.id, 300);
+        return b.call(method, path, body, headers);
+      },
+    };
+    await signIn(user, holding);
+    await busy?.released;
+    const refused = await loginRefusals(user.id);
+    expect(refused.length).toBeGreaterThan(0);
+    expect(refused).toEqual(refused.map(() => ({ stage: 'busy' })));
+  }, 30_000);
+
+  it('fails at once on a wrong password', async () => {
+    const user = await enrolledUser(h);
+    await expect(signIn({ ...user, password: 'not the password!' }, browser(h.app))).rejects.toThrow('unexpected login answer 401');
+    expect(await loginRefusals(user.id)).toEqual([{ stage: 'password' }]);
+  }, 30_000);
 });
 
 describe('client IP', () => {
