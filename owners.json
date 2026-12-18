@@ -769,7 +769,7 @@
     "exports": {
       "kind": "core",
       "level": 9,
-      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), the hand-written PDF writer, its fonts and ICC profile, the jobs and the download. So far the pure report model (T26); the rest arrives with T29.",
+      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), the hand-written PDF writer, its fonts and ICC profile, the jobs and the download. So far the pure report model (T26) and the hand-written PDF writer with the ES/EN layout (first part of T29); the table, the bucket, the jobs and the download arrive with its second part.",
       "paths": ["apps/server/src/cores/exports"]
     },
     "contracts": {

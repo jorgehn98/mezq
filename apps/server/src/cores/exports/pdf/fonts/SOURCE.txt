@@ -1,0 +1,35 @@
+Assets of the report's PDF writer (docs/decisions/exports.md, EXP-D2 and EXP-D3). They are data:
+nothing here is run. Changing a byte of any of them changes every report's bytes and needs a new
+REPORT_TEMPLATE_VERSION (cores/exports/report/render.ts).
+
+IBM Plex (TrueType)
+Source: https://github.com/IBM/plex
+Commit: bf260093582f04622aacc1e9f9ca604d7ccd0c42 (the same as the web's, apps/web/src/styles/fonts/SOURCE.txt)
+License: SIL Open Font License 1.1 (OFL.txt, packages/plex-sans/LICENSE.txt of that commit). It allows
+embedding the fonts in a document and redistributing them with it.
+Files (path in the repository at that commit, SHA-256):
+  IBMPlexSans-Regular.ttf   packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf
+                            975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5
+  IBMPlexSans-SemiBold.ttf  packages/plex-sans/fonts/complete/ttf/IBMPlexSans-SemiBold.ttf
+                            a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1
+  IBMPlexMono-Regular.ttf   packages/plex-mono/fonts/complete/ttf/IBMPlexMono-Regular.ttf
+                            7c6fbddca4b700be918f5f6183d9bd4464fa427fe435f0b480d77fe2bb8c5a43
+  OFL.txt                   packages/plex-sans/LICENSE.txt, its CRLF line ends turned into LF (the repository's eol)
+                            37784b44044a4ffd9256702b7c0982c37e5c8887ba90c6dca0479aea93dc898d
+                            (7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da as published)
+Each file's git blob hash matched the commit's tree when it was downloaded (2026-12-18).
+
+sRGB2014.icc (the OutputIntent's profile)
+Source: International Color Consortium, https://registry.color.org/rgb-registry/srgbprofiles
+  (https://registry.color.org/rgb-registry/profiles/sRGB2014.icc, downloaded 2026-12-18)
+SHA-256: 384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a
+Profile: ICC v2, RGB display class, "sRGB2014", copyright tag "Copyright International Color Consortium, 2015"
+License: the ICC profile library's terms for profiles whose copyright owner is the ICC
+  (https://registry.color.org/profile-library/#license), quoted in full:
+
+  "This profile is made available by the International Color Consortium, and may be copied,
+  distributed, embedded, made, used, and sold without restriction. Altered versions of this profile
+  shall have the original identification and copyright information removed and shall not be
+  misrepresented as the original profile."
+
+  Mezq embeds it unaltered in every report.
