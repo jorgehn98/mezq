@@ -20,7 +20,13 @@ import { canonicalJson, sha256Hex } from '../../../kernel/hash.ts';
 export const RULESET_VERSION = '1.0.0';
 
 /** The ruleset's parameters; the investigation limit is the owner's (2026-12-18), until the pilot confirms its own. */
-export const RULESET_PARAMETERS = { investigationMaxDays: 30 } as const;
+export const RULESET_PARAMETERS = {
+  investigationMaxDays: 30,
+  /** The day an open investigation counts to (CAS-D7): the submission's day where EU texts apply. */
+  investigationDayTimeZone: 'Europe/Brussels',
+  /** The day date_order compares with (CAS-D7): the latest calendar day on Earth, so no true date blocks. */
+  dateOrderUtcOffsetHours: 14,
+} as const;
 
 const canonicalRuleset = canonicalJson({
   version: RULESET_VERSION,
@@ -78,11 +84,15 @@ const rowFields = <Row, K extends keyof Row & string>(list: string, rows: readon
   rows.flatMap((row, i) => fields.map((field): [string, unknown] => [`${list}[${i}].${field}`, row[field]]));
 
 /**
- * The submission's calendar day for comparing dates (CAS-D7): the latest day anywhere on Earth at
- * that instant (UTC+14). A date the user wrote as today, wherever they are, is never after it, so
- * the date rule blocks no true date; the price is at most a day of tolerance for a wrong one.
+ * The submission's calendar day that date_order compares with (CAS-D7): the latest day anywhere on
+ * Earth at that instant (UTC+14). A date the user wrote as today, wherever they are, is never after
+ * it, so the blocking rule refuses no true date; the price is at most a day of tolerance for a wrong
+ * one. Only date_order and the coherence check of investigation_duration use it.
  */
-const submissionDay = (at: Date) => new Date(at.getTime() + 14 * 3_600_000).toISOString().slice(0, 10);
+const submissionDay = (at: Date) => new Date(at.getTime() + RULESET_PARAMETERS.dateOrderUtcOffsetHours * 3_600_000).toISOString().slice(0, 10);
+
+/** The submission's calendar day in Brussels (CET/CEST), where an open investigation's duration ends (CAS-D7). */
+const BRUSSELS_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: RULESET_PARAMETERS.investigationDayTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
 
 const CHECKS: Record<RuleId, Check> = {
   // The case's minimum, then every row a draft left half filled.
@@ -207,9 +217,9 @@ const CHECKS: Record<RuleId, Check> = {
 
   // From detection to the investigation's closure or, while it is open, to the submission. Dates
   // date_order refuses (a closure before detection, anything after the submission) give no duration.
-  investigation_duration: ({ content: c }, submittedOn) => {
+  investigation_duration: ({ content: c, submittedAt }, submittedOn) => {
     const from = c.event.detectedOn;
-    const to = c.investigation.closedOn ?? submittedOn;
+    const to = c.investigation.closedOn ?? BRUSSELS_DAY.format(submittedAt);
     if (from === null || to < from || from > submittedOn || to > submittedOn) return null;
     const days = daysBetween(from, to);
     const maxDays = RULESET_PARAMETERS.investigationMaxDays;

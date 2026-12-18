@@ -62,7 +62,9 @@ Log del core `cases` (nivel 6, decisión 0012). Desarrolla la decisión [0015](0
 ## CAS-D7. Fechas y reloj de las reglas
 
 - «Ahora» es `submitted_at`, nunca la hora del sistema.
-- **El día del envío** con el que se comparan las fechas es el último día de calendario de la Tierra en ese instante (UTC+14). Una fecha que el usuario escribió como «hoy», esté donde esté, nunca queda después, así que `date_order` no bloquea una fecha verdadera. El precio es tolerar hasta un día de más en una fecha futura equivocada, y que `investigation_duration` pueda contar un día de más en una investigación abierta cerca de medianoche (es un aviso).
+- **Dos días del envío, cada uno para lo suyo** (parámetros del ruleset, cubiertos por su hash):
+  - `date_order`, que bloquea, compara con el último día de calendario de la Tierra en ese instante (UTC+14, `dateOrderUtcOffsetHours`). Una fecha que el usuario escribió como «hoy», esté donde esté, nunca queda después, así que no bloquea una fecha verdadera. El precio es tolerar hasta un día de más en una fecha futura equivocada. `investigation_duration` usa ese mismo día solo para decidir si sus fechas son coherentes.
+  - `investigation_duration`, un aviso, cuenta una investigación abierta hasta el día del envío en Bruselas (`Europe/Brussels`, CET/CEST, `investigationDayTimeZone`), como los días del corpus (CRP-D5): enviar a las 23:59:59 de Bruselas del día 30 no avisa y un segundo después sí. Con UTC+14 contaría un día de más durante buena parte del día.
 - Las duraciones son diferencias de días de calendario: del 14 de agosto al 13 de septiembre van 30 días.
 
 ## CAS-D8. Asignación, «Mi trabajo» y auditoría

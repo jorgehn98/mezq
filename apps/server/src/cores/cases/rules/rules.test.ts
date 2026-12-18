@@ -350,6 +350,28 @@ describe('findings that do not block', () => {
     expect(outcome(inp, 'investigation_duration')).toEqual(['not_applicable']);
   });
 
+  it.each([
+    ['summer, the last second of day 30 in Brussels (CEST)', '2026-08-14', '2026-09-13T21:59:59Z', 'passed'],
+    ['summer, the first second of day 31 in Brussels', '2026-08-14', '2026-09-13T22:00:00Z', 'failed'],
+    ['winter, the last second of day 30 in Brussels (CET)', '2026-11-01', '2026-12-01T22:59:59Z', 'passed'],
+    ['winter, the first second of day 31 in Brussels', '2026-11-01', '2026-12-01T23:00:00Z', 'failed'],
+  ] as const)('investigation_duration: an open investigation counts to the submission day in Brussels, %s', (_, detectedOn, submittedAt, expected) => {
+    const inp = input((c) => {
+      Object.assign(c.event, { occurredOn: detectedOn, detectedOn, recordedOn: detectedOn, immediateActions: [] });
+      c.investigation.closedOn = null;
+    }, [report], submittedAt);
+    expect(outcome(inp, 'investigation_duration')).toEqual([expected]);
+  });
+
+  it('date_order keeps its UTC+14 day where the duration takes Brussels', () => {
+    // At 21:00 UTC on 13 September Brussels is still on the 13th, UTC+14 already on the 14th: a record dated the 14th is not in the future.
+    const inp = input((c) => {
+      Object.assign(c.event, { occurredOn: '2026-09-14', detectedOn: '2026-09-14', recordedOn: '2026-09-14', immediateActions: [] });
+      c.investigation.closedOn = null;
+    }, [report], '2026-09-13T21:00:00Z');
+    expect(failed(inp, 'date_order')).toEqual([]);
+  });
+
   it('investigation_duration: reports its days and the ruleset limit', () => {
     const run = runRules(input((c) => (c.investigation.closedOn = '2026-09-14'), [report], '2026-09-20T08:00:00Z'));
     expect(run.results.find((r) => r.ruleId === 'investigation_duration')?.params).toEqual({ from: '2026-08-14', to: '2026-09-14', days: 31, maxDays: 30 });
@@ -407,7 +429,11 @@ describe('a run', () => {
 
   it('hashes the RFC 8785 form of the ruleset: its version, parameters and rules', () => {
     expect(RULESET.sha256).toBe(createHash('sha256').update(RULESET.canonical, 'utf8').digest('hex'));
-    expect(RULESET.canonical.startsWith(`{"contentSchemaVersion":1,"parameters":{"investigationMaxDays":30},"rules":[{"blocking":true,"findingType":"gap","id":"required_fields","severity":"high"}`)).toBe(true);
+    expect(
+      RULESET.canonical.startsWith(
+        `{"contentSchemaVersion":1,"parameters":{"dateOrderUtcOffsetHours":14,"investigationDayTimeZone":"Europe/Brussels","investigationMaxDays":30},"rules":[{"blocking":true,"findingType":"gap","id":"required_fields","severity":"high"}`,
+      ),
+    ).toBe(true);
     expect(RULESET.canonical.endsWith(`"version":"${RULESET_VERSION}"}`)).toBe(true);
   });
 
