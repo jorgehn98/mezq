@@ -130,7 +130,31 @@ describe('blocking rules', () => {
     ['record after the submission', { occurredOn: '2026-08-14', detectedOn: '2026-08-14', recordedOn: '2026-08-23' }, ['event.recordedOn']],
     ['occurrence after the submission, the others unknown', { occurredOn: '2026-08-23', detectedOn: null, recordedOn: null }, ['event.occurredOn']],
   ])('date_order: %s', (_, dates, targets) => {
-    expect(failed(input((c) => Object.assign(c.event, dates)), 'date_order')).toEqual(targets);
+    // Only the event's dates: no immediate action or closure to compare with them.
+    const eventOnly = (c: Content) => (Object.assign(c.event, dates, { immediateActions: [] }), (c.investigation.closedOn = null));
+    expect(failed(input(eventOnly), 'date_order')).toEqual(targets);
+  });
+
+  it.each([
+    ['closed on the day of detection', { closedOn: '2026-08-14' }, {}, []],
+    ['closed before detection', { closedOn: '2026-08-13' }, {}, [['investigation.closedOn', 'event.detectedOn', '2026-08-14', 'investigation.closedOn', '2026-08-13']]],
+    ['closed before occurrence, detection unknown', { closedOn: '2026-08-13' }, { detectedOn: null }, [['investigation.closedOn', 'event.occurredOn', '2026-08-14', 'investigation.closedOn', '2026-08-13']]],
+    ['closed after the submission', { closedOn: '2026-08-22' }, {}, [['investigation.closedOn', 'investigation.closedOn', '2026-08-22', 'submittedOn', '2026-08-21']]],
+  ])('date_order: an investigation %s', (_, investigation, event, expected) => {
+    const run = runRules(input((c) => (Object.assign(c.investigation, investigation), Object.assign(c.event, event))));
+    const found = run.results.filter((r) => r.ruleId === 'date_order' && r.outcome === 'failed').map((r) => [r.target, r.params.earlier, r.params.earlierDate, r.params.later, r.params.laterDate]);
+    expect(found).toEqual(expected);
+  });
+
+  it.each([
+    ['on the day of detection', '2026-08-14', {}, []],
+    ['before detection, even after the occurrence', '2026-08-13', { occurredOn: '2026-08-12' }, [['event.immediateActions[0].takenOn', 'event.detectedOn']]],
+    ['before occurrence, detection unknown', '2026-08-13', { detectedOn: null }, [['event.immediateActions[0].takenOn', 'event.occurredOn']]],
+    ['after the submission', '2026-08-22', {}, [['event.immediateActions[0].takenOn', 'event.immediateActions[0].takenOn']]],
+  ])('date_order: an immediate action taken %s', (_, takenOn, event, expected) => {
+    const run = runRules(input((c) => (Object.assign(c.event, event), (c.event.immediateActions[0]!.takenOn = takenOn))));
+    expect(run.results.filter((r) => r.ruleId === 'date_order' && r.outcome === 'failed').map((r) => [r.target, r.params.earlier])).toEqual(expected);
+    expect(run.passed).toBe(expected.length === 0);
   });
 
   it('date_order: names the dates it compares, never the text around them', () => {
@@ -151,8 +175,9 @@ describe('blocking rules', () => {
     expect(failed(recorded('2026-09-02'), 'date_order')).toEqual(['event.recordedOn']);
   });
 
-  it('date_order: does not apply without event dates', () => {
-    expect(outcome(input((c) => Object.assign(c.event, { occurredOn: null, detectedOn: null, recordedOn: null })), 'date_order')).toEqual(['not_applicable']);
+  it('date_order: does not apply without any date', () => {
+    const noDates = (c: Content) => (Object.assign(c.event, { occurredOn: null, detectedOn: null, recordedOn: null, immediateActions: [] }), (c.investigation.closedOn = null));
+    expect(outcome(input(noDates), 'date_order')).toEqual(['not_applicable']);
   });
 
   it('capa_action_complete: each action without its owner function or due date blocks', () => {
@@ -242,6 +267,15 @@ describe('findings that do not block', () => {
     const inp = input((c) => (c.investigation.closedOn = closedOn), [report], submittedAt);
     expect(outcome(inp, 'investigation_duration')).toEqual([expected]);
     expect(runRules(inp).passed).toBe(true);
+  });
+
+  it.each([
+    ['closed before detection', { closedOn: '2026-08-13' }, '2026-09-20T08:00:00Z'],
+    ['closed after the submission', { closedOn: '2026-09-30' }, '2026-09-20T08:00:00Z'],
+    ['detected after the submission', { closedOn: null }, '2026-08-10T08:00:00Z'],
+  ])('investigation_duration: does not apply to incoherent dates, %s', (_, investigation, submittedAt) => {
+    const inp = input((c) => Object.assign(c.investigation, investigation), [report], submittedAt);
+    expect(outcome(inp, 'investigation_duration')).toEqual(['not_applicable']);
   });
 
   it('investigation_duration: reports its days and the ruleset limit', () => {

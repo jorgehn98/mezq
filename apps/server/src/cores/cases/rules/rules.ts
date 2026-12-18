@@ -70,6 +70,8 @@ type Check = (input: RuleInput, submittedOn: string) => Failure[] | null;
 
 const isBlank = (value: unknown) => value === null || (Array.isArray(value) && value.length === 0);
 const daysBetween = (from: string, to: string) => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
+/** The dates given, as `[path, date]`, without the blank ones. */
+const knownDates = (dates: [string, string | null][]) => dates.flatMap(([field, date]): [string, string][] => (date === null ? [] : [[field, date]]));
 const docTarget = (d: LinkedVersion) => `document:${d.versionId}`;
 /** Each row's fields, as `[path, value]`: `capa.actions[1].dueOn`. */
 const rowFields = <Row, K extends keyof Row & string>(list: string, rows: readonly Row[], fields: readonly K[]): [string, unknown][] =>
@@ -107,21 +109,32 @@ const CHECKS: Record<RuleId, Check> = {
     documents.length === 0 ? null : documents.filter((d) => !READY_STATES.includes(d.state)).map((d) => ({ target: docTarget(d), params: { role: d.role, state: d.state } })),
 
   // Occurrence, detection, record and submission, in that order: each known date against the
-  // previous known one, so a missing date does not hide a disorder around it.
-  date_order: ({ content: { event } }, submittedOn) => {
-    const dates: [string, string | null][] = [
+  // previous known one, so a missing date does not hide a disorder around it. Immediate actions and
+  // the investigation's closure answer a detected event: never before the detection (the occurrence
+  // when the detection is unknown), never after the submission.
+  date_order: ({ content: c }, submittedOn) => {
+    const event = c.event;
+    const chain = knownDates([
       ['event.occurredOn', event.occurredOn],
       ['event.detectedOn', event.detectedOn],
       ['event.recordedOn', event.recordedOn],
-    ];
-    const known = dates.flatMap(([field, date]): [string, string][] => (date === null ? [] : [[field, date]]));
-    if (known.length === 0) return null;
-    const slots: [string, string][] = [...known, ['submittedOn', submittedOn]];
+    ]);
+    const responses = knownDates([
+      ...event.immediateActions.map((action, i): [string, string | null] => [`event.immediateActions[${i}].takenOn`, action.takenOn]),
+      ['investigation.closedOn', c.investigation.closedOn],
+    ]);
+    if (chain.length === 0 && responses.length === 0) return null;
     const failures: Failure[] = [];
+    const slots: [string, string][] = [...chain, ['submittedOn', submittedOn]];
     for (let i = 1; i < slots.length; i++) {
       const [earlier, earlierDate] = slots[i - 1]!;
       const [later, laterDate] = slots[i]!;
       if (laterDate < earlierDate) failures.push({ target: later === 'submittedOn' ? earlier : later, params: { earlier, earlierDate, later, laterDate } });
+    }
+    const anchor = chain.find(([field]) => field === 'event.detectedOn') ?? chain.find(([field]) => field === 'event.occurredOn');
+    for (const [field, date] of responses) {
+      if (anchor && date < anchor[1]) failures.push({ target: field, params: { earlier: anchor[0], earlierDate: anchor[1], later: field, laterDate: date } });
+      else if (date > submittedOn) failures.push({ target: field, params: { earlier: field, earlierDate: date, later: 'submittedOn', laterDate: submittedOn } });
     }
     return failures;
   },
@@ -166,11 +179,12 @@ const CHECKS: Record<RuleId, Check> = {
     return investigated ? [] : [{ target: 'investigation', params: { classification: proposed } }];
   },
 
-  // From detection to the investigation's closure or, while it is open, to the submission.
+  // From detection to the investigation's closure or, while it is open, to the submission. Dates
+  // date_order refuses (a closure before detection, anything after the submission) give no duration.
   investigation_duration: ({ content: c }, submittedOn) => {
     const from = c.event.detectedOn;
-    if (from === null) return null;
     const to = c.investigation.closedOn ?? submittedOn;
+    if (from === null || to < from || from > submittedOn || to > submittedOn) return null;
     const days = daysBetween(from, to);
     const maxDays = RULESET_PARAMETERS.investigationMaxDays;
     return days > maxDays ? [{ target: 'investigation', params: { from, to, days, maxDays } }] : [];
