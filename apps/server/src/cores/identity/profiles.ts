@@ -57,6 +57,19 @@ export async function lockOperatorRole<DB>(trx: Transaction<DB>, userId: string)
   return (await db.selectFrom('platform_operators').select('user_id').where('user_id', '=', userId).executeTakeFirst()) !== undefined;
 }
 
+/**
+ * Whether the credentials verifyCredentials checked still stand (IDN-D19), inside the signature's
+ * transaction: the account is active and its credential generation is still `credentialGeneration`,
+ * the one verifyCredentials returned. A lock, a password change, a recovery, an MFA reset or an
+ * unlock raise the generation (IDN-D12). Read without a row lock, so the lock order of IDN-D13 does
+ * not change; a deactivation committing at the same instant is the race of any command a session
+ * authorizes.
+ */
+export async function signerStillValid<DB>(trx: Transaction<DB>, userId: string, credentialGeneration: number): Promise<boolean> {
+  const row = await view(trx).selectFrom('users').select(['status', 'credential_generation']).where('id', '=', userId).executeTakeFirst();
+  return row?.status === 'active' && row.credential_generation === credentialGeneration;
+}
+
 /** The id of the account with this email (compared as Auth stores it: trimmed, lowercase), if any. */
 export async function userIdByEmail<DB>(trx: Transaction<DB> | Kysely<DB>, email: string): Promise<string | undefined> {
   const row = await view(trx).selectFrom('users').select('id').where('email', '=', email.trim().toLowerCase()).executeTakeFirst();

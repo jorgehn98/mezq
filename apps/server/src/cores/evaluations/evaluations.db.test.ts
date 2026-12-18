@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CaseContentV1, RuleId } from '@mezq/contracts/cases';
 import type { OutputSection } from '@mezq/contracts/evaluations';
+import type { Transaction } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
@@ -19,6 +20,7 @@ import { ageDispatched, budget, callsOf, fakeAi, platformBudget } from '../ai/te
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
+import { holdCase } from '../cases/testing.ts';
 import type { ActiveRelease, CorpusHit } from '../corpus/index.ts';
 import { createDocuments, SCAN_JOB } from '../documents/index.ts';
 import { addVersion } from '../documents/testing.ts';
@@ -29,7 +31,20 @@ import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { addMember, addOrganization } from '../organizations/testing.ts';
 import { ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS } from './actions.ts';
 import { queriesFor } from './queries.ts';
-import { createEvaluations, evaluationForReview, evaluationManifest, listEvaluations, RECONCILE_JOB, RUN_JOB, verifyQuote, type CorpusReader, type Evaluations } from './index.ts';
+import {
+  createEvaluations,
+  evaluationForReview,
+  evaluationManifest,
+  listEvaluations,
+  PASSAGE_PAGE_MAX,
+  passagesByIds,
+  RECONCILE_JOB,
+  RUN_JOB,
+  snapshotPassages,
+  verifyQuote,
+  type CorpusReader,
+  type Evaluations,
+} from './index.ts';
 
 // The evaluations core on the local stack as mezq_app (stage E4, SC-11, SC-12; EVL-D1, EVL-D8):
 // requests and their idempotency, the snapshot frozen with its passages copied, the dispatch fence
@@ -1125,5 +1140,116 @@ describe('the evaluations lane', () => {
     } finally {
       await Promise.all([evaluationWorker.stop(), general.stop()]);
     }
+  });
+});
+
+describe('the passages of a snapshot for E5 (EVL-D11)', () => {
+  /** A completed evaluation whose report quotes a term between ASCII quotes. */
+  async function completed() {
+    const w = await world({ report: { text: `${REPORT}\n\nEl operario anotó "Lote ilegible" en el registro de la línea 2.`, vector: AXIS } });
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+    return { w, evaluationId: requested.evaluationId };
+  }
+  const read = <T>(w: World, fn: (trx: Transaction<EvaluationsDB>) => Promise<T>) => withTenant(db, w.org, w.reviewer, fn);
+
+  it('pages them in handle order with their anchor, id, evaluation and hash, filters by kind and by text as verification compares it, and gives a corpus text’s attribution', async () => {
+    const { w, evaluationId } = await completed();
+    const stored = await owner.query<{ id: string; handle: string; content: string; content_sha256: string; kind: string }>(
+      'select p.id, p.handle, p.content, p.content_sha256, p.kind from evaluations.passages p join evaluations.snapshots s on s.id = p.snapshot_id where s.evaluation_id = $1 order by p.handle',
+      [evaluationId],
+    );
+    expect(stored.rows.length).toBeGreaterThan(4);
+    const all = await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId));
+    expect(all?.nextCursor).toBeNull();
+    expect(all?.items.map((p) => [p.id, p.handle, p.kind, p.content, p.contentSha256, p.evaluationId])).toEqual(stored.rows.map((r) => [r.id, r.handle, r.kind, r.content, r.content_sha256, evaluationId]));
+    expect(all?.items.find((p) => p.handle === 'P004')).toMatchObject({ kind: 'case_field', path: 'event.description', corpus: null });
+    expect(all?.items.find((p) => p.kind === 'case_document')).toMatchObject({ role: 'deviation_report', sourceId: w.report.versionId, document: { versionId: w.report.versionId, current: true } });
+
+    // Two at a time, each page after the last handle of the one before.
+    const pages = [];
+    let cursor: string | undefined;
+    do {
+      const page = await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { limit: 2, cursor }));
+      pages.push(page?.items.map((p) => p.handle) ?? []);
+      cursor = page?.nextCursor ?? undefined;
+    } while (cursor);
+    expect(pages.every((p) => p.length <= 2)).toBe(true);
+    expect(pages.flat()).toEqual(stored.rows.map((r) => r.handle));
+
+    // Case and typographic quotes do not matter: «“LOTE ILEGIBLE”» finds the report's "Lote ilegible".
+    const found = await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { query: '  “LOTE   ILEGIBLE”' }));
+    expect(found?.items.map((p) => p.kind)).toEqual(['case_document']);
+    expect(found?.items[0]?.content).toContain('"Lote ilegible"');
+    expect((await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { query: 'ninguna frase así' })))?.items).toEqual([]);
+
+    const corpus = await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { kinds: ['corpus'] }));
+    expect(corpus?.items.map((p) => [p.content, p.corpus])).toEqual([
+      [CORPUS_TEXT, { sourceCode: 'test-ch1', sourceTitle: 'Synthetic GMP guide', edition: 'Test edition', language: 'en', state: 'current', licence: 'cc-by-4.0', attribution: '© Synthetic for tests' }],
+    ]);
+
+    // By id, the same views, for the passages a manual citation names.
+    const picked = [all?.items[3], all?.items[0]].map((p) => p?.id as string);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, evaluationId, [...picked, randomUUID(), 'no-es-un-id']))).toEqual([all?.items[0], all?.items[3]]);
+    await expect(read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { limit: PASSAGE_PAGE_MAX + 1 }))).rejects.toThrow(RangeError);
+  });
+
+  it('gives nothing of another organization or of an evaluation without a snapshot', async () => {
+    const { w, evaluationId } = await completed();
+    const ids = (await read(w, (trx) => snapshotPassages(trx, w.org, evaluationId)))?.items.map((p) => p.id) ?? [];
+    const other = await world();
+    expect(await read(other, (trx) => snapshotPassages(trx, w.org, evaluationId))).toBeUndefined();
+    expect(await read(other, (trx) => snapshotPassages(trx, other.org, evaluationId))).toBeUndefined();
+    expect(await read(other, (trx) => passagesByIds(trx, other.org, evaluationId, ids))).toEqual([]);
+    expect(await read(other, (trx) => passagesByIds(trx, w.org, evaluationId, ids))).toEqual([]);
+    // Queued, not frozen yet: no snapshot.
+    const { evaluations } = setup();
+    const queued = await evaluations.request(other.request());
+    if (typeof queued === 'string') throw new Error(queued);
+    expect(await read(other, (trx) => snapshotPassages(trx, other.org, queued.evaluationId))).toBeUndefined();
+  });
+
+  it('by id, gives only the passages of the evaluation asked for, never those of another snapshot of the same organization', async () => {
+    const { w, evaluationId: first } = await completed();
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const again = await evaluations.request(w.request({ reason: 'Nueva versión del corpus' }));
+    if (typeof again === 'string') throw new Error(again);
+    expect(await settle(evaluations, w.org, again.evaluationId)).toMatchObject({ state: 'completed' });
+    const ofFirst = (await read(w, (trx) => snapshotPassages(trx, w.org, first)))?.items ?? [];
+    const ofSecond = (await read(w, (trx) => snapshotPassages(trx, w.org, again.evaluationId)))?.items ?? [];
+    // Two snapshots of one tenant, each with passages of its own.
+    expect(ofSecond.length).toBeGreaterThan(2);
+    expect(ofSecond.some((p) => ofFirst.some((q) => q.id === p.id))).toBe(false);
+    const mixed = [ofFirst[0]?.id, ofSecond[1]?.id, ofFirst[2]?.id] as string[];
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, again.evaluationId, mixed))).toEqual([ofSecond[1]]);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, first, mixed))).toEqual([ofFirst[0], ofFirst[2]]);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, 'no-es-un-id', mixed))).toEqual([]);
+  });
+});
+
+describe('requested_at (REV-D4)', () => {
+  it('is the database clock after the case’s lock, not the start of the request’s transaction', async () => {
+    const w = await world();
+    const { evaluations } = setup();
+    const held = await holdCase(w.caseId);
+    let request: ReturnType<typeof evaluations.request> | undefined;
+    let released: Date | undefined;
+    try {
+      request = evaluations.request(w.request());
+      await blockedBy(held.pid, 1);
+      await sleep(300);
+      released = (await owner.query<{ at: Date }>('select clock_timestamp() as at')).rows[0]?.at;
+    } finally {
+      await held.end();
+    }
+    const requested = await request;
+    if (requested === undefined || typeof requested === 'string') throw new Error(String(requested));
+    const { rows } = await owner.query<{ requested_at: Date }>('select requested_at from evaluations.evaluations where id = $1', [requested.evaluationId]);
+    // Truncated to milliseconds, never before the lock was released.
+    expect(rows[0]?.requested_at.getTime()).toBeGreaterThanOrEqual(Math.floor((released as Date).getTime()));
   });
 });

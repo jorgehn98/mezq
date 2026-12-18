@@ -19,10 +19,12 @@ export const CASE_WRITERS: readonly Role[] = ['qa_reviewer', 'qa_approver'];
 
 /**
  * Where a case stands (CAS-D3). `evaluated` (CAS-D11): an evaluation of its submitted revision
- * completed; it is still submitted and may be evaluated again. E5 adds its states through the core's
- * channels.
+ * completed; it is still submitted and may be evaluated again. E5's states, which only the reviews
+ * core reaches through the core's channels (CAS-D12): `in_approval` (the reviewer signed and sent the
+ * QA review; it waits for the approver) and `review_approved` (the QA review was approved and signed;
+ * only reopening it, into a new revision, leaves it).
  */
-export const CASE_STATES = ['draft', 'ready_for_evaluation', 'evaluated', 'withdrawn'] as const;
+export const CASE_STATES = ['draft', 'ready_for_evaluation', 'evaluated', 'in_approval', 'review_approved', 'withdrawn'] as const;
 export type CaseState = (typeof CASE_STATES)[number];
 
 /** The version of `caseContentV1`, stored with every revision as `content_schema_version`. */
@@ -424,7 +426,10 @@ export type CasePermissions = {
   /** Whether a save needs a reason: a submission of the case passed once (CAS-D8). */
   saveNeedsReason: boolean;
   submit: boolean;
+  /** Back to draft, the same head revision: an editor, on a submitted case (ready for evaluation or evaluated). */
   reopen: boolean;
+  /** Reopen an approved QA review (CAS-D12): an editor, on `review_approved`; it makes a new revision and needs a reason. */
+  reopenApproved: boolean;
   withdraw: boolean;
   /** Ask E4 for an evaluation (CAS-D11): an editor, on a submitted case not being evaluated. */
   evaluate: boolean;
@@ -511,4 +516,10 @@ export type CaseErrorCode =
   | 'invalid_approver'
   | 'same_person'
   | 'already_submitted'
-  | 'not_submitted';
+  | 'not_submitted'
+  /** The case waits for its approver (CAS-D12): nothing but returning, approving or reassigning changes it. */
+  | 'in_approval'
+  /** Its QA review was approved (CAS-D12): only reopening it, with a reason, or reassigning changes it. */
+  | 'review_approved'
+  /** A reassignment while the case is in approval must keep an approver (CAS-D12). */
+  | 'approver_required';

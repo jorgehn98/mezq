@@ -6,6 +6,7 @@ import { SYNC_BAN_JOB } from '../cores/identity/index.ts';
 import {
   accountFailures,
   bumpGeneration,
+  credentialGeneration,
   expireLease,
   elapseDelay,
   holdSessionEnd,
@@ -150,7 +151,7 @@ describe('the account lease', () => {
       await slow.reached;
       await expireLease(user.id);
       slow.open();
-      expect(await check).toEqual({ ok: true });
+      expect(await check).toEqual({ ok: true, credentialGeneration: await credentialGeneration(user.id) });
     } finally {
       await slow.end();
     }

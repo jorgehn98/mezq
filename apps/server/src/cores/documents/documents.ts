@@ -22,12 +22,13 @@ import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
 import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
+import { verifiedStream } from '../../kernel/verified-stream.ts';
 import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../ai/index.ts';
 import { record, type AuditActor } from '../audit/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { ExtractionError, extractText, ingest, pendingEmbeddings, storeEmbeddings, textOf, type Extraction } from '../knowledge/index.ts';
 import { actions } from './actions.ts';
-import { intakeStream, verifiedStream } from './intake.ts';
+import { intakeStream } from './intake.ts';
 
 /** Uploads wait here until scanned clean (DOC-D4); nothing ever reads or downloads from it. */
 export const QUARANTINE_BUCKET = 'quarantine';

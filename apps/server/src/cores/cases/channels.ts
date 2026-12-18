@@ -1,9 +1,9 @@
 import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, type CaseContentV1, type CaseDocumentRole, type EvidenceKind, type RuleResult } from '@mezq/contracts/cases';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
-import type { DB as CasesDB, RevisionDocuments, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
+import type { Cases as CasesTable, DB as CasesDB, RevisionDocuments, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
 import type { CaseState } from '@mezq/contracts/cases';
 import type { Role } from '@mezq/contracts/orgs';
-import { editsAs } from './access.ts';
+import { editorRole, editsAs, isEditor, rolesForWrite } from './access.ts';
 import type { LinkedVersion } from './rules/rules.ts';
 import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
 
@@ -13,6 +13,8 @@ import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
  * scope). Every query also names the organization.
  */
 export const casesView = <DB>(trx: Transaction<DB>) => (trx as unknown as Kysely<CasesDB>).withoutPlugins().withSchema('cases');
+
+type CaseRow = Selectable<CasesTable>;
 
 /** A stored revision whose content or links no longer give its hash: never served (CAS-D4). */
 export class CaseIntegrityError extends Error {
@@ -146,6 +148,8 @@ export interface EvaluationStart extends RevisionSnapshot {
 
 /** Submitted: the submitted revision is the head, and E4 may evaluate it (CAS-D3, CAS-D11). The one list of both. */
 export const SUBMITTED_STATES: readonly CaseState[] = ['ready_for_evaluation', 'evaluated'];
+/** The states whose evaluation_id is the completed evaluation of the submitted revision (CAS-D11, CAS-D12). */
+const EVALUATED_STATES: readonly CaseState[] = ['evaluated', 'in_approval', 'review_approved'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -188,7 +192,8 @@ export type EvaluationOutcome = { kind: 'completed'; evaluationId: string } | { 
  * moves the case to `evaluated` with the evaluation's id, `not_completed` leaves its state
  * (ready for evaluation, or evaluated from an earlier one); both clear the mark. Idempotent: without
  * the mark nothing changes, `unchanged` when the outcome is the one already recorded (a repeated
- * end), `not_in_progress` otherwise. `stale` when `revisionId` is not the case's submission.
+ * end, also once the case is in approval or approved with that evaluation, which it leaves alone),
+ * `not_in_progress` otherwise. `stale` when `revisionId` is not the case's submission.
  */
 export async function endEvaluation<DB>(
   trx: Transaction<DB>,
@@ -210,7 +215,8 @@ export async function endEvaluation<DB>(
   if (!row) return 'not_found';
   if (row.submitted_revision_id !== revisionId) return 'stale';
   if (row.evaluation_started_at === null) {
-    const recorded = outcome.kind === 'not_completed' || (row.state === 'evaluated' && row.evaluation_id === outcome.evaluationId);
+    // A completed end repeated after the case went on to approval (CAS-D12) still names its evaluation: it is recorded, and the approval is left alone.
+    const recorded = outcome.kind === 'not_completed' || (EVALUATED_STATES.includes(row.state as CaseState) && row.evaluation_id === outcome.evaluationId);
     return recorded ? 'unchanged' : 'not_in_progress';
   }
   await db
@@ -222,5 +228,161 @@ export async function endEvaluation<DB>(
     )
     .where('id', '=', caseId)
     .execute();
+  return 'done';
+}
+
+/** A run of the organization by its id (CAS-D6): the one an evaluation names (`rule_run_id`), for E5 to rebuild a submission's record (REV-D4). Undefined when there is none. */
+export async function ruleRun<DB>(trx: Transaction<DB>, organizationId: string, ruleRunId: string): Promise<StoredRuleRun | undefined> {
+  if (!UUID.test(ruleRunId)) return undefined;
+  const row = await casesView(trx).selectFrom('rule_runs').selectAll().where('organization_id', '=', organizationId).where('id', '=', ruleRunId).executeTakeFirst();
+  return row ? ruleRunOf(row) : undefined;
+}
+
+/** What E5 shows and checks of a case (CAS-D12): its reference, title, state, revisions, evaluation and assignment, as stored now. */
+export interface CaseHeader {
+  caseId: string;
+  /** DEV-0001. */
+  reference: string;
+  /** The head revision's title, as the lists show it. */
+  title: string | null;
+  state: CaseState;
+  headRevisionId: string;
+  /** The submitted revision, always the head; null outside the submitted states. */
+  submittedRevisionId: string | null;
+  submittedAt: Date | null;
+  /** The last completed evaluation of the head (CAS-D11); always set in evaluated, in_approval and review_approved. */
+  evaluationId: string | null;
+  evaluationInProgress: boolean;
+  createdBy: string;
+  reviewerUserId: string;
+  approverUserId: string | null;
+}
+
+const headerOf = (row: CaseRow): CaseHeader => ({
+  caseId: row.id,
+  reference: row.reference,
+  title: row.title,
+  state: row.state as CaseState,
+  headRevisionId: row.head_revision_id,
+  submittedRevisionId: row.submitted_revision_id,
+  submittedAt: row.submitted_at,
+  evaluationId: row.evaluation_id,
+  evaluationInProgress: row.evaluation_started_at !== null,
+  createdBy: row.created_by,
+  reviewerUserId: row.reviewer_user_id,
+  approverUserId: row.approver_user_id,
+});
+
+/** The case row of the organization, locked until the caller's transaction ends with `lock`; undefined when it has no such case. */
+async function caseRow<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, lock: boolean): Promise<CaseRow | undefined> {
+  if (!UUID.test(caseId)) return undefined;
+  const query = casesView(trx).selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId);
+  return lock ? query.forUpdate().executeTakeFirst() : query.executeTakeFirst();
+}
+
+/** The case's header (CaseHeader), read without a lock; undefined when the organization has no such case. */
+export async function caseHeader<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<CaseHeader | undefined> {
+  const row = await caseRow(trx, organizationId, caseId, false);
+  return row && headerOf(row);
+}
+
+/**
+ * Who created the case and who saved any of its revisions (CAS-D8): none of them ever approves it.
+ * E5 adds who decided and who signed, which this core does not see (REV-D5). Ids in no given order;
+ * empty when the organization has no such case.
+ */
+export async function caseAuthors<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<string[]> {
+  if (!UUID.test(caseId)) return [];
+  const db = casesView(trx);
+  const row = await db.selectFrom('cases').select('created_by').where('organization_id', '=', organizationId).where('id', '=', caseId).executeTakeFirst();
+  if (!row) return [];
+  const revisions = await db.selectFrom('revisions').select('created_by').distinct().where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute();
+  return [...new Set([row.created_by, ...revisions.map((r) => r.created_by)])];
+}
+
+/**
+ * How a user stands towards a case for E5 (CAS-D8, CAS-D12), the one way reviews applies the case's
+ * writing rule without copying it: the case (locked until the caller's transaction ends with
+ * `lock`), whether the user is in an editor's place (its creator or assigned reviewer, and not its
+ * assigned approver: `isEditor`), the role they would write in now (`editsAs`: that place, an
+ * active membership with a writing role and an account not deactivated; null otherwise), whether
+ * they are its assigned approver, and the roles of their active membership, held share-locked until
+ * the caller's transaction ends (`hold`; empty when they are not an active member or their account
+ * is deactivated).
+ */
+export interface ReviewAccess {
+  case: CaseHeader;
+  isEditor: boolean;
+  editsAs: Role | null;
+  isAssignedApprover: boolean;
+  roles: Role[];
+}
+
+/** The user's ReviewAccess to the case; undefined when the organization has no such case. */
+export async function reviewAccess<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string, options: { lock: boolean }): Promise<ReviewAccess | undefined> {
+  const row = await caseRow(trx, organizationId, caseId, options.lock);
+  if (!row) return undefined;
+  const roles = (await rolesForWrite(trx, organizationId, userId)) ?? [];
+  return {
+    case: headerOf(row),
+    isEditor: isEditor(row, userId),
+    editsAs: isEditor(row, userId) ? editorRole(roles) : null,
+    isAssignedApprover: row.approver_user_id === userId,
+    roles,
+  };
+}
+
+/**
+ * The reviewer sent the QA review to approval (CAS-D12), inside the reviews core's transaction: the
+ * case is locked; `actorUserId` must be allowed to write it (CAS-D8, membership held; `forbidden`
+ * otherwise); it must be evaluated with no evaluation in progress (`not_ready`), `revisionId` its
+ * submitted revision and head and `evaluationId` its evaluation (`stale`), and it needs an assigned
+ * approver (`approver_required`). It moves to `in_approval`, where only endApproval and a
+ * reassignment change it. No event of its own: reviews records the submission in the same transaction.
+ */
+export async function beginApproval<DB>(
+  trx: Transaction<DB>,
+  organizationId: string,
+  caseId: string,
+  input: { revisionId: string; evaluationId: string; actorUserId: string },
+): Promise<'done' | 'not_found' | 'forbidden' | 'not_ready' | 'stale' | 'approver_required'> {
+  const row = await caseRow(trx, organizationId, caseId, true);
+  if (!row) return 'not_found';
+  if (!(await editsAs(trx, organizationId, row, input.actorUserId))) return 'forbidden';
+  if (row.state !== 'evaluated' || row.evaluation_started_at !== null) return 'not_ready';
+  if (row.submitted_revision_id !== input.revisionId || row.head_revision_id !== input.revisionId || row.evaluation_id !== input.evaluationId) return 'stale';
+  if (row.approver_user_id === null) return 'approver_required';
+  await casesView(trx).updateTable('cases').set({ state: 'in_approval', updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
+  return 'done';
+}
+
+/** How an approval ended: the approver returned the QA review to its reviewer, or approved it. */
+export type ApprovalOutcome = 'returned' | 'approved';
+
+/**
+ * The approval of a case ends (CAS-D12), inside the reviews core's transaction, which has checked
+ * who acts: from `in_approval`, `returned` moves it back to `evaluated` and `approved` to
+ * `review_approved`. Idempotent: the same outcome again is `unchanged`; `stale` when `revisionId`
+ * is not the case's submitted revision (reopened since an approval: nothing left to end), and
+ * `not_in_approval` otherwise. No event of its own: reviews records it in the same transaction.
+ *
+ * `unchanged` only says the case is already in the outcome's state: it does not tell one approval
+ * cycle from another, nor `evaluated` after a return from `evaluated` that never was in approval.
+ * The caller checks the state of its own submission (submitted, returned, approved) under the
+ * case's lock before calling, and treats `unchanged` as a repetition only when its own rows say so.
+ */
+export async function endApproval<DB>(
+  trx: Transaction<DB>,
+  organizationId: string,
+  caseId: string,
+  revisionId: string,
+  outcome: ApprovalOutcome,
+): Promise<'done' | 'unchanged' | 'not_found' | 'stale' | 'not_in_approval'> {
+  const row = await caseRow(trx, organizationId, caseId, true);
+  if (!row) return 'not_found';
+  if (row.submitted_revision_id !== revisionId) return 'stale';
+  const next: CaseState = outcome === 'returned' ? 'evaluated' : 'review_approved';
+  if (row.state !== 'in_approval') return row.state === next ? 'unchanged' : 'not_in_approval';
+  await casesView(trx).updateTable('cases').set({ state: next, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
   return 'done';
 }
