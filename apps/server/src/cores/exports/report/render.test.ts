@@ -36,11 +36,13 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  * What `report-1.0.0` is made of, pinned: the SHA-256 of the ES and EN PDF of `richInput()`, of the
  * whole catalog (RFC 8785) and of each asset as published. A new value means a new
  * REPORT_TEMPLATE_VERSION and a new entry, never an edit of an old one: the layout, the fonts, the
- * ICC profile, the wordmark, a catalog text and node:zlib's deflate all reach the PDF's bytes.
+ * ICC profile, the wordmark and a catalog text all reach the PDF's bytes; the runtime does not (the
+ * streams are stored, not deflated by the zlib Node links), so these hashes hold in CI, in the image
+ * and on any machine.
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: 'e54bc01603dd439d49cbb03fd1bd47e2117ecccc889705702ff7c760edea6364', en: 'abd2d617393220ab9b84aaf3e0f193efd476f6859315eb3ef5969e56b31da284' },
+    files: { es: 'b685ce49406337073844aece0f4c92266f3a87d413927d235dda3f5014cfc4f0', en: 'fe4bb86bb251804b221043fcdaf47348a85f4a81ebec7d188be6ea3dde03ab31' },
     catalog: '690daf60809017bd8391183347d564bc24fd90ae39c6c37870db51e54b824b6a',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',

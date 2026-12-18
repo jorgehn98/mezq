@@ -20,9 +20,9 @@ import { es, type ReportCatalog } from './i18n/es.ts';
 // customer's, the model's and people's text goes as it is, in its own language; identifiers,
 // versions and hashes go in IBM Plex Mono. Dates are printed in ISO 8601 and instants as
 // «2026-12-18 14:03:07 UTC» in both languages, never through the runtime's locale data, so the bytes
-// depend only on the model, the language, this template, the fonts and the ICC profile (and the
-// deflate of node:zlib). Changing any of them is a new REPORT_TEMPLATE_VERSION, with its pinned
-// hashes in render.test.ts.
+// depend only on the model, the language, this template, the fonts and the ICC profile: not on the
+// runtime, its locale data or the zlib Node links (the streams are written by hand, flate.ts).
+// Changing any of them is a new REPORT_TEMPLATE_VERSION, with its pinned hashes in render.test.ts.
 
 export const REPORT_TEMPLATE_VERSION = 'report-1.0.0';
 

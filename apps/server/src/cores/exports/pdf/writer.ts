@@ -1,18 +1,17 @@
 import { createHash } from 'node:crypto';
-import { deflateSync } from 'node:zlib';
+import { storedFlate } from './flate.ts';
 import { subsetTrueType } from './subset.ts';
 import type { FontUse } from './text.ts';
 import { xmpPacket, type XmpFields } from './xmp.ts';
 
 // The PDF file (EXP-D1, EXP-D3): PDF 1.7, objects numbered in a fixed order, a classic xref table,
-// streams compressed with node:zlib at a fixed level (the XMP aside, which stays readable), and /ID
-// from the report's content hash. Built to meet PDF/A-2u (embedded subset fonts with ToUnicode, XMP
+// FlateDecode streams of stored blocks written by hand (flate.ts; the XMP aside, which stays
+// readable), and /ID from the report's content hash. Built to meet PDF/A-2u (embedded subset fonts with ToUnicode, XMP
 // in sync with /Info, an sRGB OutputIntent, DeviceRGB only, no encryption, JavaScript, attachments,
 // transparency or actions) but it does not declare it: PDFA_DECLARED (xmp.ts) is false until
 // veraPDF validates it in E7, and declaring it changes the bytes and the template version.
 
 export const A4: { width: number; height: number } = { width: 595.28, height: 841.89 };
-const DEFLATE_LEVEL = 9;
 
 export type PdfDocument = {
   /** Each page's content stream, drawn with `fonts`. */
@@ -52,7 +51,7 @@ export function writePdf(doc: PdfDocument): Uint8Array {
     return objects.length;
   };
   const stream = (dict: string, data: Uint8Array, compress = true) => {
-    const body = compress ? deflateSync(data, { level: DEFLATE_LEVEL }) : Buffer.from(data);
+    const body = compress ? Buffer.from(storedFlate(data)) : Buffer.from(data);
     return Buffer.concat([Buffer.from(`<< ${dict}${compress ? ' /Filter /FlateDecode' : ''} /Length ${body.length} >>\nstream\n`, 'latin1'), body, Buffer.from('\nendstream', 'latin1')]);
   };
 
