@@ -10,6 +10,7 @@ import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { formatDateTime } from '../../format.ts';
+import { say } from '../../live.ts';
 import { LoadError } from '../../load-error.tsx';
 import { PageError } from '../page-error.tsx';
 import { useCaseContext } from './data.ts';
@@ -17,23 +18,12 @@ import { budgetCovers, caseDisagrees, endedSince, isTerminal, listEvaluations, o
 import { LaunchEvaluation, RerunEvaluation } from './evaluation-launch.tsx';
 import { EvaluationProgress, EvaluationResult, EvaluationStateBadge } from './evaluation-result.tsx';
 import { runErrorText } from './evaluation-text.ts';
+import { readReviewTab } from './review-data.ts';
 
 const NOTICE_ID = 'evaluation-launch-notice';
 
 /** Failures a rerun cannot fix (the same snapshot or submission would fail again): their text says what to do instead. */
 const NO_RERUN: readonly (string | null)[] = ['pseudonym_terms_changed', 'case_too_large', 'context_too_large', 'submission_changed'];
-
-/**
- * Writes `text` into the view's live region, emptied first, so the same words said twice are
- * announced twice (a region whose text does not change says nothing).
- */
-function say(region: HTMLElement | null, text: string) {
-  if (!region) return;
-  region.textContent = '';
-  window.setTimeout(() => {
-    region.textContent = text;
-  }, 100);
-}
 
 /**
  * `/app/o/:slug/cases/:caseId/evaluation`: the AI evaluations of the case's current revision (stage
@@ -57,6 +47,10 @@ export default function CaseEvaluation() {
   });
   const canEvaluate = detail.permissions.evaluate;
   const estimate = useQuery({ queryKey: [...key, 'estimate'], queryFn: () => readEstimate(org.slug, detail.id), enabled: canEvaluate, staleTime: 0 });
+  // The review tab's read, to warn before a new evaluation supersedes a QA review with decisions.
+  const review = useQuery({ queryKey: [...accountKey, 'org', org.slug, 'cases', 'review', detail.id, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id), enabled: canEvaluate });
+  const reviewed = review.data?.review;
+  const hasDecisions = reviewed !== undefined && reviewed !== null && reviewed.evaluationId === review.data?.evaluationId && reviewed.state === 'open' && reviewed.decisions.length > 0;
   const [chosen, setChosen] = useState<string>();
   const items = list.data?.items ?? [];
   const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : items[0]?.id;
@@ -144,7 +138,7 @@ export default function CaseEvaluation() {
           </h2>
           <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
         </div>
-        {canEvaluate && <LaunchEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseDetail={detail} evaluatedBefore={evaluatedBefore} onLaunched={(id) => asked(id, t.announce.launched)} />}
+        {canEvaluate && <LaunchEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseDetail={detail} evaluatedBefore={evaluatedBefore} hasDecisions={hasDecisions} onLaunched={(id) => asked(id, t.announce.launched)} />}
       </div>
       {noticeId && (
         <div id={NOTICE_ID} className="grid gap-2">

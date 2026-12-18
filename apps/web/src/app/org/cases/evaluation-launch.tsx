@@ -2,6 +2,7 @@ import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationEstimateView, EvaluationRequested } from '@mezq/contracts/evaluations';
 import { RotateCcw } from 'lucide-react';
 import { useState } from 'react';
+import { FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { isApiError } from '../../api.ts';
@@ -46,7 +47,21 @@ interface RunButtonProps {
  * send from it, so a repeated click never makes a second evaluation. Without AI on the server, or
  * without budget, the button is off and the page says why.
  */
-export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluatedBefore, onLaunched }: RunButtonProps & { caseDetail: CaseDetail; evaluatedBefore: boolean; onLaunched: (evaluationId: string) => void }) {
+export function LaunchEvaluation({
+  slug,
+  estimate,
+  noticeId,
+  caseDetail,
+  evaluatedBefore,
+  hasDecisions = false,
+  onLaunched,
+}: RunButtonProps & {
+  caseDetail: CaseDetail;
+  evaluatedBefore: boolean;
+  /** The QA review of the current evaluation has decisions: they stay there, and it is superseded (stage E5). */
+  hasDecisions?: boolean;
+  onLaunched: (evaluationId: string) => void;
+}) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [key, setKey] = useState<string>();
@@ -65,6 +80,11 @@ export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluat
             <>
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
+              {hasDecisions && (
+                <FormMessage tone="info" live={false}>
+                  {t.decisionsWarning}
+                </FormMessage>
+              )}
             </>
           ),
           run: async (reason) => {

@@ -26,7 +26,7 @@ const STATE_VARIANT: Record<EvaluationState, 'info' | 'success' | 'danger' | 'wa
   outcome_unknown: 'warning',
 };
 // DESIGN.md §3: omission is a warning, a contradiction danger, missing evidence info.
-const KIND_VARIANT: Record<FindingKind, 'warning' | 'danger' | 'info' | 'neutral'> = { gap: 'warning', contradiction: 'danger', missing_evidence: 'info', observation: 'neutral', risk: 'warning' };
+export const KIND_VARIANT: Record<FindingKind, 'warning' | 'danger' | 'info' | 'neutral'> = { gap: 'warning', contradiction: 'danger', missing_evidence: 'info', observation: 'neutral', risk: 'warning' };
 const STEPS = ['queued', 'retrieving', 'dispatched', 'completed'] as const;
 /** The sections that carry a value of their own (`proposed`, `strength`, `adequacy`, `proposal`). */
 const VALUED: Partial<Record<FindingSection, keyof Messages['app']['evaluation']['valueLabels']>> = { classification: 'classification', root_cause: 'root_cause', capa: 'capa', recommendation: 'recommendation' };
@@ -93,16 +93,21 @@ export function EvaluationResult({ detail, caseDetail, slug, next }: { detail: E
   return <Completed detail={detail} caseDetail={caseDetail} slug={slug} />;
 }
 
+/** The name of a linked document's version, for the rules' targets: the library's name and its version number. */
+export function useDocumentName(slug: string, caseDetail: CaseDetail): (versionId: string) => string {
+  const m = useMessages();
+  const links = caseDetail.head.documents;
+  const docs = useLinkedDocuments(slug, links.map((l) => l.documentId));
+  return (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId));
+}
+
 function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; caseDetail: CaseDetail; slug: string }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
   const { evaluation, versions } = detail;
   const counts = evaluation.currentRun.counts;
-  // The linked documents, by version, for the rules' targets.
-  const links = caseDetail.head.documents;
-  const docs = useLinkedDocuments(slug, links.map((l) => l.documentId));
-  const documentName = (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId));
+  const documentName = useDocumentName(slug, caseDetail);
   const passages = new Map(detail.passages.map((p) => [p.handle, p]));
   return (
     <div className="grid gap-6">
@@ -219,10 +224,7 @@ function Finding({
   language: string;
   documentName: (versionId: string) => string;
 }) {
-  const m = useMessages();
-  const t = m.app.evaluation;
-  const locale = useLocale();
-  const rule = f.origin === 'rule' && f.ruleRef;
+  const t = useMessages().app.evaluation;
   const downgraded = f.origin === 'model' && f.support === 'insufficient_evidence';
   if (downgraded) {
     // Abstention (EVL-D5): the statement is kept, never shown as a conclusion; nor its kind and severity.
@@ -235,8 +237,38 @@ function Finding({
   }
   return (
     <li className="grid gap-2 text-sm">
+      <FindingContent finding={f} passages={passages} language={language} documentName={documentName} />
+    </li>
+  );
+}
+
+/**
+ * A finding that stands on verified text (not downgraded), as E4 shows it and E5's review reuses it:
+ * «Regla» or «IA» with its kind and severity, the rule's text from the catalog or the model's
+ * statement, and its verified citations. `marks` replaces the origin chip (the review's «IA,
+ * corrected by a person»).
+ */
+export function FindingContent({
+  finding: f,
+  passages,
+  language,
+  documentName,
+  marks,
+}: {
+  finding: FindingView;
+  passages: ReadonlyMap<string, CitedPassageView>;
+  language: string;
+  documentName: (versionId: string) => string;
+  marks?: ReactNode;
+}) {
+  const m = useMessages();
+  const t = m.app.evaluation;
+  const locale = useLocale();
+  const rule = f.origin === 'rule' && f.ruleRef;
+  return (
+    <>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={f.origin === 'rule' ? 'outline' : 'neutral'}>{f.origin === 'rule' ? t.ruleBadge : t.aiBadge}</Badge>
+        {marks ?? <Badge variant={f.origin === 'rule' ? 'outline' : 'neutral'}>{f.origin === 'rule' ? t.ruleBadge : t.aiBadge}</Badge>}
         <Badge variant={KIND_VARIANT[f.kind]}>{t.kinds[f.kind]}</Badge>
         <span className="text-xs text-muted-foreground">{t.severities[f.severity]}</span>
       </div>
@@ -246,7 +278,7 @@ function Finding({
         .map((c) => (
           <Citation key={c.id} citation={c} passage={passages.get(c.passageHandle)} language={language} />
         ))}
-    </li>
+    </>
   );
 }
 
@@ -270,7 +302,7 @@ export function anchorOf(m: Messages, p: CitedPassageView): string {
 }
 
 /** A verified quote with its anchor; unfolded, the whole passage with the quote highlighted where it was found in clear (EVL-D5). */
-function Citation({ citation: c, passage, language }: { citation: CitationView; passage: CitedPassageView | undefined; language: string }) {
+export function Citation({ citation: c, passage, language }: { citation: Pick<CitationView, 'quote' | 'match'>; passage: CitedPassageView | undefined; language: string }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [open, setOpen] = useState(false);

@@ -15,7 +15,11 @@ import { listCases } from './org/cases/data.ts';
 import { useOrganization } from './org/context.ts';
 import { PageError } from './org/page-error.tsx';
 
-/** `/app/o/:slug`: the cases the user reviews or is to approve in this organization, draft or ready for evaluation, with their part in each (CAS-D8). */
+/**
+ * `/app/o/:slug`: the cases the user reviews or is to approve in this organization, from draft to
+ * waiting in approval (`in_approval`, for its approver), with their part in each (CAS-D8). The API
+ * decides which states count; an approved review leaves the list.
+ */
 export default function MyWork() {
   const m = useMessages().app;
   const locale = useLocale();

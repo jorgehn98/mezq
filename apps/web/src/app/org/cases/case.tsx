@@ -24,11 +24,11 @@ import { AssignmentFields, useAssignment } from './assignment.tsx';
 import { caseBase, readCase, type CaseContext } from './data.ts';
 import { CaseStateBadge } from './state-badge.tsx';
 
-type Action = 'reopen' | 'withdraw' | 'reassign';
+type Action = 'reopen' | 'reopenApproved' | 'withdraw' | 'reassign';
 
 /**
  * `/app/o/:slug/cases/:caseId`: one case, its header and the commands the API says the user may run
- * (reopen, withdraw, reassign, each with a reason), over its content, AI evaluation, history and audit trail.
+ * (reopen, withdraw, reassign, each with a reason), over its content, AI evaluation, QA review, history and audit trail.
  */
 export default function CasePage() {
   const m = useMessages();
@@ -48,7 +48,8 @@ export default function CasePage() {
   const [action, setAction] = useState<Action>();
   // Kept as a choice of text, so it follows a change of language; shown only while the case is at
   // the revision and state it was about.
-  const [notice, setNotice] = useState<{ kind: 'reopened' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'; headId: string; state: string }>();
+  // Reopening an approved review makes a new head: its notice is about the state it left, whatever the head.
+  const [notice, setNotice] = useState<{ kind: 'reopened' | 'reopenedApproved' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'; headId: string | null; state: string }>();
   const assignment = useAssignment(org.slug, detail.data, action === 'reassign');
   const me = useAccount();
   // A command that ends the user's editing asks, in its dialog, to discard what the editor has not saved.
@@ -72,17 +73,17 @@ export default function CasePage() {
   const context: CaseContext = { org, detail: c, refresh, clearNotice };
   // About the head the command acted on and the state it left, not whatever is read next.
   const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
-    setNotice({ kind, headId: c.head.id, state });
+    setNotice({ kind, headId: kind === 'reopenedApproved' ? null : c.head.id, state });
     void refreshAll();
   };
-  // Whether the command would discard unsaved changes (endsEditing).
-  const discards = unsaved.get() && action !== undefined && endsEditing(action, { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver });
+  // Whether the command would discard unsaved changes (endsEditing). Nobody edits an approved review's case.
+  const discards = unsaved.get() && action !== undefined && action !== 'reopenApproved' && endsEditing(action, { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver });
   const discardBox = discards ? <DiscardConfirm text={action === 'withdraw' ? t.actions.discardWithdraw : t.actions.discardReassign} value={discard} onChange={setDiscard} /> : undefined;
   const discardOk = () => {
     setDiscard({ ...discard, invalid: discards && !discard.checked });
     return !discards || discard.checked;
   };
-  const shownNotice = notice && notice.headId === c.head.id && notice.state === c.state ? notice.kind : undefined;
+  const shownNotice = notice && (notice.headId === null || notice.headId === c.head.id) && notice.state === c.state ? notice.kind : undefined;
 
   function command(a: Action): Command {
     const reference = c.reference;
@@ -103,6 +104,17 @@ export default function CasePage() {
         onDone: (result) => notify((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned', c.state),
       };
     }
+    if (a === 'reopenApproved') {
+      // The same command as «Reopen» (CAS-D12): from an approved QA review it makes revision n + 1.
+      return {
+        title: fill(t.actions.reopenApprovedTitle, { reference }),
+        text: t.actions.reopenApprovedText,
+        submit: t.actions.reopenApproved,
+        reason: true,
+        run: (reason) => api<CommandResponse>(`${base}/reopen`, { method: 'POST', body: { reason } }),
+        onDone: () => notify('reopenedApproved', 'draft'),
+      };
+    }
     return {
       title: fill(a === 'reopen' ? t.actions.reopenTitle : t.actions.withdrawTitle, { reference }),
       text: a === 'reopen' ? t.actions.reopenText : t.actions.withdrawText,
@@ -117,10 +129,11 @@ export default function CasePage() {
   }
 
   const p = c.permissions;
-  const actions: Action[] = [...(p.reopen ? (['reopen'] as const) : []), ...(p.reassign ? (['reassign'] as const) : []), ...(p.withdraw ? (['withdraw'] as const) : [])];
+  const actions: Action[] = [...(p.reopen ? (['reopen'] as const) : []), ...(p.reopenApproved ? (['reopenApproved'] as const) : []), ...(p.reassign ? (['reassign'] as const) : []), ...(p.withdraw ? (['withdraw'] as const) : [])];
   const tabs = [
     { to: '', label: t.tabs.content, end: true },
     { to: 'evaluation', label: t.tabs.evaluation },
+    { to: 'review', label: t.tabs.review },
     { to: 'history', label: t.tabs.history },
     { to: 'audit', label: t.tabs.audit },
   ];

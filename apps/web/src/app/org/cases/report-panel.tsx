@@ -1,0 +1,117 @@
+import type { ReportView } from '@mezq/contracts/exports';
+import { Download, RotateCcw } from 'lucide-react';
+import { useState } from 'react';
+import { FormMessage } from '~/components/field';
+import { Badge } from '~/components/ui/badge';
+import { Button } from '~/components/ui/button';
+import { fill, plural, useLocale, useMessages, type Messages } from '~/i18n';
+import { isApiError } from '../../api.ts';
+import { errorText } from '../../errors.ts';
+import { formatBytes } from '../../format.ts';
+import { downloadReport, retryReport } from './review-data.ts';
+
+const STATE_VARIANT = { pending: 'info', ready: 'success', failed: 'danger' } as const;
+
+const reportErrorText = (m: Messages, code: string | null | undefined) => (code && (m.app.review.reports.errors as Record<string, string>)[code]) || m.app.review.reports.errors.unexpected;
+
+/**
+ * The «Informe» panel of one approval (stage E5, «Interfaz»; EXP-D5, EXP-D6): its Spanish and English
+ * reports with their state (generating, ready, error and «Retry»), the download, and the SHA-256 of
+ * the file and of the content. It is the AI-assisted QA review's report: never «a signed PDF», and it
+ * claims no PDF/A. A historical one (its revision was reopened) says so in its title, not by colour.
+ * `canRetry` follows the core's rule (the case's editors and its assigned approver); the server
+ * checks it again. `say` writes the page's one live region.
+ */
+export function ReportPanel({ slug, caseId, reports, historicNumber, canRetry, onChanged, say }: { slug: string; caseId: string; reports: ReportView[]; historicNumber?: number; canRetry: boolean; onChanged: () => void; say: (text: string) => void }) {
+  const m = useMessages();
+  const t = m.app.review.reports;
+  const id = `report-panel-${reports[0]?.signatureId ?? 'none'}`;
+  return (
+    <section aria-labelledby={id} className="grid gap-3">
+      <div>
+        <h3 id={id} className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+          {historicNumber === undefined ? t.title : fill(t.historicTitle, { number: historicNumber })}
+          {historicNumber !== undefined && <Badge variant="outline">{fill(m.app.review.historic, { number: historicNumber + 1 })}</Badge>}
+        </h3>
+        <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.description}</p>
+      </div>
+      {reports.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t.empty}</p>
+      ) : (
+        <ul className="divide-y rounded-lg border bg-card">
+          {reports.map((r) => (
+            <ReportRow key={r.id} slug={slug} caseId={caseId} report={r} canRetry={canRetry} onChanged={onChanged} say={say} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function ReportRow({ slug, caseId, report: r, canRetry, onChanged, say }: { slug: string; caseId: string; report: ReportView; canRetry: boolean; onChanged: () => void; say: (text: string) => void }) {
+  const m = useMessages();
+  const t = m.app.review.reports;
+  const locale = useLocale();
+  const language = t.locales[r.locale];
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const act = async (run: () => Promise<unknown>, done?: string) => {
+    setError(undefined);
+    setBusy(true);
+    try {
+      await run();
+      if (done) say(done);
+      onChanged();
+    } catch (refusal) {
+      setError(isApiError(refusal) && refusal.code in t.errors ? reportErrorText(m, refusal.code) : errorText(m, refusal));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className="grid gap-2 px-5 py-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="flex flex-wrap items-center gap-2">
+          <span lang={r.locale} className="font-medium">
+            {language}
+          </span>
+          <Badge variant={STATE_VARIANT[r.state]}>{t.states[r.state]}</Badge>
+          {r.sizeBytes !== null && <span className="text-xs text-muted-foreground">{formatBytes(locale, r.sizeBytes)}</span>}
+        </span>
+        <span className="flex flex-wrap gap-2">
+          {r.state === 'ready' && (
+            <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={fill(t.downloadLabel, { language })} onClick={() => void act(() => downloadReport(slug, caseId, r))}>
+              <Download aria-hidden data-icon="inline-start" />
+              {t.download}
+            </Button>
+          )}
+          {r.state === 'failed' && canRetry && (
+            <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={fill(t.retryLabel, { language })} onClick={() => void act(() => retryReport(slug, caseId, r.id), t.retried)}>
+              <RotateCcw aria-hidden data-icon="inline-start" />
+              {t.retry}
+            </Button>
+          )}
+        </span>
+      </div>
+      {r.state === 'failed' && <p className="text-danger">{reportErrorText(m, r.errorCode)}</p>}
+      {(r.fileSha256 || r.contentSha256) && (
+        <dl className="grid gap-1 text-xs">
+          {r.fileSha256 && (
+            <div className="grid gap-0.5">
+              <dt className="text-muted-foreground">{t.fileHash}</dt>
+              <dd className="font-mono break-all">{r.fileSha256}</dd>
+            </div>
+          )}
+          {r.contentSha256 && (
+            <div className="grid gap-0.5">
+              <dt className="text-muted-foreground">{t.contentHash}</dt>
+              <dd className="font-mono break-all">{r.contentSha256}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {r.missingGlyphs !== null && r.missingGlyphs > 0 && <p className="text-xs text-muted-foreground">{plural(locale, t.missingGlyphs, r.missingGlyphs)}</p>}
+      {error && <FormMessage tone="error">{error}</FormMessage>}
+    </li>
+  );
+}
