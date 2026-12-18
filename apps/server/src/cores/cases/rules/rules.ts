@@ -170,11 +170,14 @@ const CHECKS: Record<RuleId, Check> = {
     return days > maxDays ? [{ target: 'investigation', params: { from, to, days, maxDays } }] : [];
   },
 
-  latest_versions: ({ documents }) =>
-    documents.length === 0
+  // Only readable versions: one still being read (or refused) is documents_ready's, which blocks.
+  latest_versions: ({ documents }) => {
+    const readable = documents.filter((d) => READY_STATES.includes(d.state));
+    return readable.length === 0
       ? null
-      : documents
-          .flatMap((d) => (d.latestVersionId !== null && d.latestVersionId !== d.versionId ? [{ target: docTarget(d), params: { role: d.role, latestVersionId: d.latestVersionId } }] : [])),
+      : readable
+          .flatMap((d) => (d.latestVersionId !== null && d.latestVersionId !== d.versionId ? [{ target: docTarget(d), params: { role: d.role, latestVersionId: d.latestVersionId } }] : []));
+  },
 };
 
 function resultOf(ruleId: RuleId, outcome: RuleOutcome, failure: Failure = { target: null }): RuleResult {

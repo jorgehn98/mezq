@@ -243,6 +243,26 @@ describe('findings that do not block', () => {
   });
 });
 
+describe('latest_versions with a version still being read', () => {
+  // A document with v1 indexed and v2 extracting: its newest version with text is v1.
+  const v1: LinkedVersion = { role: 'sop', documentId: id(103), versionId: id(3), state: 'indexed', latestVersionId: id(3) };
+  const v2: LinkedVersion = { role: 'sop', documentId: id(103), versionId: id(4), state: 'extracting', latestVersionId: id(3) };
+
+  it('passes v1, the newest with text', () => {
+    expect(outcome(input(undefined, [report, v1]), 'latest_versions')).toEqual(['passed']);
+  });
+
+  it('leaves v2 to documents_ready: an unreadable version is not compared', () => {
+    const inp = input(undefined, [report, v2]);
+    expect(failed(inp, 'latest_versions')).toEqual([]);
+    expect(failed(inp, 'documents_ready')).toEqual([`document:${id(4)}`]);
+  });
+
+  it('does not apply when no linked version is readable', () => {
+    expect(outcome(input(undefined, [{ ...report, state: 'extracting', latestVersionId: null }]), 'latest_versions')).toEqual(['not_applicable']);
+  });
+});
+
 describe('a run', () => {
   it('is the same, hash included, whatever the order of the documents', () => {
     const a: LinkedVersion = { role: 'evidence', documentId: id(104), versionId: id(5), state: 'clean', latestVersionId: id(5) };

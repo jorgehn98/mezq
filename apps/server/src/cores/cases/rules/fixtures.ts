@@ -167,7 +167,7 @@ const esMinorDistributed: SyntheticCase = {
   },
 };
 
-/** English: its deviation report is still being extracted and its SOP has a newer version. Blocked. */
+/** English: its deviation report is still being extracted (no version of it has text yet) and its SOP has a newer version. Blocked. */
 const enDocumentsPending: SyntheticCase = {
   id: 'en-documents-pending',
   input: {
@@ -190,7 +190,7 @@ const enDocumentsPending: SyntheticCase = {
         effectiveness: { criterion: 'No excursion in the corridor for 3 months.', method: 'Trend review.', plannedOn: '2027-04-30' },
       },
     }),
-    documents: [doc('deviation_report', 9, { state: 'extracting' }), doc('sop', 10, { latestVersionId: id(11) })],
+    documents: [doc('deviation_report', 9, { state: 'extracting', latestVersionId: null }), doc('sop', 10, { latestVersionId: id(11) })],
     submittedAt: new Date('2026-12-10T09:00:00Z'),
   },
 };
