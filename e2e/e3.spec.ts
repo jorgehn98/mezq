@@ -55,7 +55,11 @@ async function acceptInvitation(page: Page, email: string, name: string) {
 async function markIndexed(versionId: string) {
   const pool = openPool(urls.admin, 1);
   try {
-    const updated = await pool.query("update documents.versions set state = 'indexed', failure_code = null, failed_stage = null where id = $1 and state = 'failed'", [versionId]);
+    // Only the failure this server gives for want of a key: anything else is a real failure to look at.
+    const updated = await pool.query(
+      "update documents.versions set state = 'indexed', failure_code = null, failed_stage = null where id = $1 and state = 'failed' and failed_stage = 'index' and failure_code = 'indexing_unavailable'",
+      [versionId],
+    );
     expect(updated.rowCount).toBe(1);
   } finally {
     await pool.end();
@@ -73,6 +77,9 @@ async function latestVersion(page: Page, name: string) {
 const section = (page: Page, name: string) => page.locator('section', { has: page.getByRole('heading', { name, exact: true }) });
 const readiness = (page: Page) => section(page, c.readiness.title);
 const pickDate = (page: Page, label: string, value: string) => page.getByLabel(label, { exact: true }).fill(value);
+
+// An action that cannot happen fails here, not at the run's ten-minute limit.
+test.use({ actionTimeout: 30_000 });
 
 test('E3: a deviation case from creation to submission, reopening, conflict and history', async ({ browser }) => {
   const operator = await newPage(browser);
@@ -206,24 +213,82 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('button', { name: c.documents.link }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByLabel(c.documents.role, { exact: true })).toHaveValue('deviation_report');
+    // Evidence needs its kind, said as such.
+    await dialog.getByLabel(c.documents.role, { exact: true }).selectOption({ label: c.documents.roles.evidence });
+    await dialog.getByRole('button', { name: c.documents.add, exact: true }).click();
+    await expect(dialog.getByText(c.documents.kindRequired)).toBeVisible();
+    await dialog.getByLabel(c.documents.role, { exact: true }).selectOption({ label: c.documents.roles.deviation_report });
+    // A new search drops the document chosen before: what is linked is always what is seen.
+    await dialog.getByLabel(c.documents.document, { exact: true }).selectOption({ label: `${SOP} · SOP` });
     await dialog.getByLabel(c.documents.search, { exact: true }).fill(`DEV-CLI-${run}`);
+    await expect(dialog.getByLabel(c.documents.document, { exact: true })).toHaveValue('');
+    await dialog.getByRole('button', { name: c.documents.add, exact: true }).click();
+    await expect(dialog.getByText(c.documents.documentRequired)).toBeVisible();
     await dialog.getByLabel(c.documents.document, { exact: true }).selectOption({ label: REPORT });
     await expect(dialog.getByLabel(c.documents.version, { exact: true })).toHaveValue(reportVersion);
+    // Its version has no text yet: the dialog says it will block the submission.
+    await expect(dialog.getByText(fill(c.documents.notReadyVersion, { state: t.app.documents.states.failed }))).toBeVisible();
     await capture(page, 'case-link-dialog');
     await dialog.getByRole('button', { name: c.documents.add, exact: true }).click();
     const documents = section(page, c.sections.documents);
     await expect(documents.getByText(c.documents.roles.deviation_report, { exact: true })).toBeVisible();
     await expect(documents.getByRole('link', { name: new RegExp(REPORT) })).toBeVisible();
     await expect(page.getByText(c.dirty)).toBeVisible();
+    // The answer to the save is held back: meanwhile the form is locked, so nothing typed can be lost.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const revisions = `**/api/orgs/${slug}/cases/*/revisions`;
+    await page.route(revisions, async (route) => {
+      await held;
+      await route.continue();
+    });
     await page.getByRole('button', { name: c.save }).click();
+    await expect(page.getByRole('button', { name: c.saving })).toBeDisabled();
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: c.addRow['capa.actions'] })).toBeDisabled();
+    await capture(page, 'case-saving');
+    release();
     await expect(page.getByText(fill(c.saved, { number: 2 }), { exact: true })).toBeVisible();
+    await page.unroute(revisions);
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toBeEnabled();
     await capture(page, 'case-editor');
+  });
+
+  await test.step('leaving with unsaved changes asks first, in the app and in the browser', async () => {
+    const { page, context } = reviewer;
+    const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
+    await area.fill('Acondicionamiento, línea 3 (turno de noche)');
+    // The bar says the change is unsaved, over the notice of the last save.
+    await expect(page.getByText(c.dirty)).toBeVisible();
+    await expect(page.getByText(fill(c.saved, { number: 2 }), { exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: c.tabs.history }).click();
+    const leave = page.getByRole('dialog');
+    await expect(leave.getByText(c.leaveTitle)).toBeVisible();
+    await capture(page, 'case-leave-dialog');
+    await leave.getByRole('button', { name: c.stay }).click();
+    await expect(page).toHaveURL(new RegExp(`${caseUrl}$`));
+    await expect(area).toHaveValue('Acondicionamiento, línea 3 (turno de noche)');
+    await page.locator('#main').getByRole('link', { name: c.back }).click();
+    await page.getByRole('dialog').getByRole('button', { name: c.leave }).click();
+    await expect(page.getByRole('heading', { level: 1, name: c.title })).toBeVisible();
+
+    // Closing a tab with unsaved changes: the browser asks (beforeunload).
+    const other = await context.newPage();
+    await other.goto(caseUrl);
+    await other.getByLabel(c.fields['event.areaOrProcess'], { exact: true }).fill('Otro cambio');
+    const asked = other.waitForEvent('dialog');
+    await other.close({ runBeforeUnload: true });
+    const dialog = await asked;
+    expect(dialog.type()).toBe('beforeunload');
+    await dialog.accept();
+    await page.goto(caseUrl);
+    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3');
   });
 
   await test.step('a linked report that is not indexed blocks the submission (SC-10)', async () => {
     const { page } = reviewer;
     const blocking = readiness(page).getByRole('list', { name: c.readiness.blocking });
-    const notReady = fill(c.rules.documents_ready.failed, { target: `${REPORT} · versión 1`, role: c.documents.roles.deviation_report, state: t.app.documents.states.failed.toLocaleLowerCase() });
+    const notReady = fill(c.rules.documents_ready.failed, { target: `${REPORT} · versión 1`, role: c.documents.roles.deviation_report, state: t.app.documents.states.failed });
     await expect(blocking.getByText(notReady)).toBeVisible();
     await expect(blocking.getByRole('listitem')).toHaveCount(1);
     await readiness(page).getByRole('button', { name: c.readiness.submit }).click();
@@ -249,8 +314,12 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await capture(page, 'cases');
   });
 
-  await test.step('the assigned approver reads the case only, and may reassign it', async () => {
+  await test.step('the assigned approver follows the case in «Mi trabajo», reads it only, and may reassign it', async () => {
     const { page } = approver;
+    await page.goto(`/app/o/${slug}`);
+    const row = page.getByRole('row').filter({ hasText: TITLE });
+    await expect(row.getByRole('cell', { name: c.approver, exact: true })).toBeVisible();
+    await capture(page, 'my-work-approver');
     await page.goto(caseUrl);
     await expect(page.getByText(c.readOnlyApprover)).toBeVisible();
     await expect(page.getByRole('button', { name: c.save })).toHaveCount(0);
@@ -315,7 +384,8 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(third.getByText(c.fields['header.title'], { exact: true })).toBeVisible();
     await third.getByRole('button', { name: c.history.compare }).click();
     await expect(third.getByRole('row').filter({ hasText: `${TITLE} (verificado)` })).toBeVisible();
-    await expect(revisions.nth(1).getByText(c.documents.roles.deviation_report)).toBeVisible();
+    // The linked report is named without opening the comparison.
+    await expect(revisions.nth(1).getByText(fill(c.history.link, { role: c.documents.roles.deviation_report, name: `${REPORT} · versión 1` }))).toBeVisible();
     await capture(page, 'case-history');
 
     await page.getByRole('link', { name: c.tabs.audit }).click();
@@ -326,6 +396,31 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(trail.getByText('Falta la verificación del reetiquetado')).toBeVisible();
     await expect(trail.getByText(`${t.app.audit.objectTypes.case} · DEV-0001`).first()).toBeVisible();
     await capture(page, 'case-audit');
+  });
+
+  await test.step('a submission over a head someone else replaced is refused; «Reload» waits for that head', async () => {
+    const { page, context } = reviewer;
+    await page.goto(caseUrl);
+    await expect(page.getByText(fill(c.clean, { number: 3 }), { exact: true })).toBeVisible();
+    const other = await context.newPage();
+    await other.goto(caseUrl);
+    await other.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true }).fill('Cabezal de impresión desgastado.');
+    await other.getByRole('button', { name: c.save }).click();
+    await other.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Causa raíz añadida');
+    await other.getByRole('dialog').getByRole('button', { name: c.save }).click();
+    await expect(other.getByText(fill(c.saved, { number: 4 }), { exact: true })).toBeVisible();
+    await other.close();
+
+    await readiness(page).getByRole('button', { name: c.readiness.submit }).click();
+    const alert = page.getByRole('alert').filter({ hasText: c.staleSubmitTitle });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole('button', { name: c.reload })).toBeEnabled();
+    await capture(page, 'case-submit-conflict');
+    await alert.getByRole('button', { name: c.reload }).click();
+    await expect(page.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true })).toHaveValue('Cabezal de impresión desgastado.');
+    await readiness(page).getByRole('button', { name: c.readiness.submit }).click();
+    await expect(page.getByText(c.readiness.submitted)).toBeVisible();
+    await expect(page.getByText(fill(c.headerLine, { reference: 'DEV-0001', number: 4, state: c.states.ready_for_evaluation }))).toBeVisible();
   });
 
   await test.step('the case speaks the interface language', async () => {
@@ -339,7 +434,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     });
     await expect(page.getByRole('heading', { name: en.app.cases.readiness.title })).toBeVisible();
     await expect(page.getByRole('link', { name: en.app.cases.tabs.history })).toBeVisible();
-    await expect(page.getByText(fill(en.app.cases.clean, { number: 3 }), { exact: true })).toBeVisible();
+    await expect(page.getByText(fill(en.app.cases.clean, { number: 4 }), { exact: true })).toBeVisible();
     await page.evaluate(() => {
       localStorage.setItem('mezq.locale', 'es');
       window.dispatchEvent(new StorageEvent('storage'));

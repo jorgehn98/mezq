@@ -1,5 +1,5 @@
-import { CASE_DOCUMENT_ROLES, caseDocumentLink, caseDocumentLinks, EVIDENCE_KINDS, SINGLE_DOCUMENT_ROLES, type CaseDocumentLink, type CaseDocumentRole, type EvidenceKind } from '@mezq/contracts/cases';
-import { documentsQuery, type DocumentDetail, type VersionState } from '@mezq/contracts/documents';
+import { CASE_DOCUMENT_ROLES, EVIDENCE_KINDS, type CaseDocumentLink, type CaseDocumentRole, type EvidenceKind } from '@mezq/contracts/cases';
+import { documentsQuery, type DocumentDetail } from '@mezq/contracts/documents';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link2, X } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
@@ -13,11 +13,10 @@ import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { listDocuments, readDocument } from '../library.ts';
 import { VersionBadge } from '../version-status.tsx';
+import { pickLink, shownVersion, TEXT_STATES, type LinkProblem } from './link-pick.ts';
 
 /** A link as the editor holds it: the contract's link and the document it belongs to. */
 export type LinkRow = CaseDocumentLink & { documentId: string };
-
-const TEXT_STATES: readonly VersionState[] = ['indexed', 'extracted_with_gaps'];
 
 /** The library's detail of each linked document, by id: its name, kind and versions. */
 export function useLinkedDocuments(slug: string, documentIds: readonly string[]) {
@@ -32,7 +31,7 @@ export function useLinkedDocuments(slug: string, documentIds: readonly string[])
 }
 
 /** «Nombre · versión N» of a linked version, or the generic label until its document is read. */
-export function versionName(m: ReturnType<typeof useMessages>, docs: ReadonlyMap<string, DocumentDetail>, link: LinkRow | undefined): string {
+export function versionName(m: ReturnType<typeof useMessages>, docs: ReadonlyMap<string, DocumentDetail>, link: { documentId: string; versionId: string } | undefined): string {
   const doc = link && docs.get(link.documentId);
   const version = doc?.versions.find((v) => v.id === link?.versionId);
   return doc && version ? `${doc.name} · ${fill(m.app.documents.version, { number: version.number }).toLocaleLowerCase()}` : m.app.cases.documents.unknown;
@@ -123,7 +122,7 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
   const [q, setQ] = useState('');
   const [documentId, setDocumentId] = useState('');
   const [versionId, setVersionId] = useState('');
-  const [problem, setProblem] = useState<'kind' | 'document' | 'twice' | 'singleTaken'>();
+  const [problem, setProblem] = useState<LinkProblem>();
   const term = useDeferredValue(q.trim());
   const searchValid = documentsQuery.safeParse(term ? { q: term } : {}).success;
   const found = useQuery({
@@ -134,22 +133,22 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
   const detail = useQuery({ queryKey: [...accountKey, 'org', slug, 'documents', 'detail', documentId], queryFn: () => readDocument(slug, documentId), enabled: documentId !== '' });
   // Only a version whose bytes arrived has a hash to pin (CAS-D9); the newest comes first.
   const versions = detail.data?.versions.filter((v) => v.sha256 !== null) ?? [];
-  const chosenVersion = versionId || versions[0]?.id || '';
+  const shownDocuments = found.data?.items ?? [];
+  // A document the current search no longer lists is no longer chosen: what is linked is always what is seen.
+  const chosenDocument = shownDocuments.some((d) => d.id === documentId) ? documentId : '';
+  const chosenVersion = shownVersion(versions, versionId);
+  const chosenState = versions.find((v) => v.id === chosenVersion)?.state;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // The dialog is portalled out of the editor's form, but React still bubbles its submit there.
     event.stopPropagation();
-    const candidate = { role, evidenceKind: role === 'evidence' ? kind || null : null, versionId: chosenVersion };
-    const next =
-      role === 'evidence' && !kind ? 'kind'
-      : !documentId || !caseDocumentLink.safeParse(candidate).success ? 'document'
-      : links.some((l) => l.versionId === chosenVersion) ? 'twice'
-      : !caseDocumentLinks.safeParse([...links, candidate]).success && SINGLE_DOCUMENT_ROLES.includes(role) ? 'singleTaken'
-      : undefined;
-    setProblem(next);
-    if (next) return focusFirstInvalid(event.currentTarget);
-    onAdd({ role, evidenceKind: candidate.evidenceKind, versionId: chosenVersion, documentId });
+    const picked = pickLink({ role, kind, documentId: chosenDocument, shownDocumentIds: shownDocuments.map((d) => d.id), versions, versionId, links });
+    if ('problem' in picked) {
+      setProblem(picked.problem);
+      return focusFirstInvalid(event.currentTarget);
+    }
+    onAdd({ ...picked.link, documentId: chosenDocument });
     onClose();
   }
 
@@ -170,7 +169,7 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
           )}
         </Field>
         {role === 'evidence' && (
-          <Field label={t.evidenceKind} error={problem === 'kind' ? m.app.cases.invalidField : undefined}>
+          <Field label={t.evidenceKind} error={problem === 'kind' ? t.kindRequired : undefined}>
             {(c) => (
               <NativeSelect {...c} value={kind} onChange={(e) => setKind(e.target.value as EvidenceKind | '')}>
                 <option value="" disabled>
@@ -187,20 +186,33 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
         )}
       </div>
       <Field label={t.search} error={searchValid ? undefined : m.auth.fields.search}>
-        {(c) => <Input {...c} type="search" value={q} onChange={(e) => setQ(e.target.value)} />}
+        {(c) => (
+          <Input
+            {...c}
+            type="search"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              // A new search starts a new choice.
+              setDocumentId('');
+              setVersionId('');
+            }}
+          />
+        )}
       </Field>
+      {found.error && <LoadError text={t.searchFailed} onRetry={() => void found.refetch()} />}
       <Field label={t.document} error={problem === 'document' ? t.documentRequired : problem === 'twice' ? t.twice : undefined}>
         {(c) => (
           <NativeSelect
             {...c}
-            value={documentId}
+            value={chosenDocument}
             onChange={(e) => {
               setDocumentId(e.target.value);
               setVersionId('');
             }}
           >
-            <option value="">{found.data && found.data.items.length === 0 ? t.noDocuments : t.chooseDocument}</option>
-            {found.data?.items.map((d) => (
+            <option value="">{found.data && shownDocuments.length === 0 ? t.noDocuments : t.chooseDocument}</option>
+            {shownDocuments.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.kind === 'sop' ? `${d.name} · SOP` : d.name}
               </option>
@@ -208,8 +220,12 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
           </NativeSelect>
         )}
       </Field>
-      {documentId && (
-        <Field label={t.version} hint={detail.data && versions.length === 0 ? t.noVersions : undefined}>
+      {chosenDocument && detail.error && <LoadError text={t.versionsFailed} onRetry={() => void detail.refetch()} />}
+      {chosenDocument && !detail.error && (
+        <Field
+          label={t.version}
+          hint={detail.data && versions.length === 0 ? t.noVersions : chosenState && !TEXT_STATES.includes(chosenState) ? fill(t.notReadyVersion, { state: m.app.documents.states[chosenState] }) : undefined}
+        >
           {(c) => (
             <NativeSelect {...c} value={chosenVersion} onChange={(e) => setVersionId(e.target.value)}>
               {versions.map((v) => (
@@ -226,5 +242,18 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
         <Button type="submit">{t.add}</Button>
       </DialogFooter>
     </form>
+  );
+}
+
+/** A read that failed, said in place, with a retry (DESIGN.md §9). */
+export function LoadError({ text, onRetry }: { text: string; onRetry: () => void }) {
+  const m = useMessages();
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
+      <span>{text}</span>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+        {m.app.retry}
+      </Button>
+    </div>
   );
 }

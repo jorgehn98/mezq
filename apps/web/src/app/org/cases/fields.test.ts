@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { es } from '../../../i18n/es.ts';
-import { BLANK_ROWS, canonical, checkDraft, getAt, pathLabel, pathOf, sameLinks, SECTIONS, segments, setAt, specOf } from './fields.ts';
+import { BLANK_ROWS, canonical, checkDraft, getAt, pathLabel, pathOf, sameLinks, SECTIONS, segments, setAt, specOf, withoutRow } from './fields.ts';
 
 const t = es.app.cases;
 const draft = { header: { title: 'Etiqueta ilegible', language: 'es' } };
@@ -34,6 +34,26 @@ describe('paths of the content', () => {
     const paths = SECTIONS.flatMap((s) => s.rows.flatMap((r) => ('list' in r ? [r.list, ...r.fields.map((f) => f.path)] : [r.path])));
     for (const list of Object.keys(BLANK_ROWS) as (keyof typeof BLANK_ROWS)[]) for (const field of Object.keys(BLANK_ROWS[list])) paths.push(`${list}[].${field}`);
     expect(paths.filter((p) => !(p in t.fields))).toEqual([]);
+  });
+});
+
+describe('withoutRow', () => {
+  it('drops the removed row’s errors and moves those after it up one row', () => {
+    const errors = new Map([
+      ['capa.actions[0].status', 'statusRequired'],
+      ['capa.actions[1].dueOn', 'invalid'],
+      ['capa.actions[2].status', 'statusRequired'],
+      ['capa.actions[12].dueOn', 'invalid'],
+      ['event.immediateActions[2].takenOn', 'invalid'],
+      ['capa.actions', 'invalid'],
+    ]);
+    expect([...withoutRow(errors, 'capa.actions', 1)]).toEqual([
+      ['capa.actions[0].status', 'statusRequired'],
+      ['capa.actions[1].status', 'statusRequired'],
+      ['capa.actions[11].dueOn', 'invalid'],
+      ['event.immediateActions[2].takenOn', 'invalid'],
+      ['capa.actions', 'invalid'],
+    ]);
   });
 });
 

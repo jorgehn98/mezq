@@ -1,9 +1,11 @@
-import { caseContentV1, type RevisionSavedResponse, type RevisionView, type SubmitCaseResponse } from '@mezq/contracts/cases';
+import { caseContentV1, type CaseState, type RevisionSavedResponse, type RevisionView, type SubmitCaseResponse } from '@mezq/contracts/cases';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RotateCcw, X } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useBlocker } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import { Input, NativeSelect, Textarea } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
 import { useAccount, useAccountKey } from '../../account.ts';
@@ -12,23 +14,51 @@ import { CommandDialog } from '../../command-dialog.tsx';
 import { errorText } from '../../errors.ts';
 import { ReadView } from './content-view.tsx';
 import { caseBase, readReadiness, useCaseContext } from './data.ts';
-import { atRow, BLANK_ROWS, canonical, checkDraft, getAt, groupRows, optionLabel, pathLabel, sameLinks, SECTIONS, setAt, type FieldSpec, type ListSpec } from './fields.ts';
+import {
+  atRow,
+  BLANK_ROWS,
+  canonical,
+  checkDraft,
+  getAt,
+  groupRows,
+  optionLabel,
+  pathLabel,
+  sameLinks,
+  SECTIONS,
+  setAt,
+  withoutRow,
+  type FieldSpec,
+  type ListPath,
+  type ListSpec,
+} from './fields.ts';
 import { LinkedDocuments, useLinkedDocuments, versionName, type LinkRow } from './linked-documents.tsx';
 import { ReadinessPanel } from './readiness.tsx';
 
 type Errors = ReadonlyMap<string, 'invalid' | 'statusRequired'>;
 type Change = (path: string, value: unknown) => void;
+type RowKeys = Record<ListPath, number[]>;
+/**
+ * What the page last told the user, and about which revision and state: it is shown only while the
+ * case is still there and nothing was edited since.
+ */
+type Notice = { kind: 'saved' | 'unchanged' | 'submitted' | 'blockedNotice'; number?: number; headId: string; state: CaseState };
 
+const LISTS = Object.keys(BLANK_ROWS) as ListPath[];
 const rowsOf = (head: RevisionView): LinkRow[] => head.documents.map((d) => ({ role: d.role, evidenceKind: d.evidenceKind, versionId: d.versionId, documentId: d.documentId }));
+// Keys of the rows of the lists: a row keeps its key, and so its controls and focus, when another one goes.
+let lastRowKey = 0;
+const keysFor = (content: unknown): RowKeys =>
+  Object.fromEntries(LISTS.map((list) => [list, ((getAt(content, list) ?? []) as unknown[]).map(() => ++lastRowKey)])) as RowKeys;
 
 /**
  * `/app/o/:slug/cases/:caseId`: the case's content by sections, its documents and its readiness.
  * Whoever may edit (the API says so) edits a draft of the head they loaded; saving sends that head
  * as `expectedHeadRevisionId`, so a save over someone else's is refused (409) and shown as a
- * conflict, never merged. After a passed submission every save asks for its reason (CAS-D8).
+ * conflict, never merged. While a save or a submission runs the form is locked, and leaving with
+ * unsaved changes asks first. After a passed submission every save asks for its reason (CAS-D8).
  */
 export default function CaseContent() {
-  const { org, detail, refresh } = useCaseContext();
+  const { org, detail, refresh, clearNotice } = useCaseContext();
   const m = useMessages();
   const t = m.app.cases;
   const me = useAccount();
@@ -40,98 +70,155 @@ export default function CaseContent() {
 
   const [base, setBase] = useState(detail.head);
   const [draft, setDraft] = useState<unknown>(detail.head.content);
+  const [rowKeys, setRowKeys] = useState(() => keysFor(detail.head.content));
   const [links, setLinks] = useState<LinkRow[]>(rowsOf(detail.head));
   const [errors, setErrors] = useState<Errors>(new Map());
-  const [notice, setNotice] = useState<{ saved: number } | 'unchanged' | 'invalid'>();
+  const [invalid, setInvalid] = useState(false);
+  const [notice, setNotice] = useState<Notice>();
   const [failure, setFailure] = useState<unknown>();
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState<'save' | 'submit'>();
   const [askReason, setAskReason] = useState(false);
-  const [submitNotice, setSubmitNotice] = useState<'submitted' | 'blockedNotice'>();
   const reset = (head: RevisionView) => {
     setBase(head);
     setDraft(head.content);
+    setRowKeys(keysFor(head.content));
     setLinks(rowsOf(head));
     setErrors(new Map());
-    setConflict(false);
+    setInvalid(false);
+    setConflict(undefined);
   };
 
   const normalized = caseContentV1.safeParse(draft);
-  const dirty = !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents);
-  // Someone saved a newer head: without local changes the editor simply follows it.
-  if (detail.head.id !== base.id && !dirty) reset(detail.head);
+  const dirty = editable && (!normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents));
   const newer = detail.head.id !== base.id;
+  // Someone saved a newer head: without local changes, and outside a conflict the user must see, the editor follows it.
+  if (newer && !dirty && !conflict) reset(detail.head);
+  const shown = notice && notice.headId === detail.head.id && notice.state === detail.state && !dirty ? notice : undefined;
 
-  const docs = useLinkedDocuments(org.slug, links.map((l) => l.documentId));
+  // Leaving with unsaved changes asks first: another tab of the case, the list, the sidebar, a document, or the browser.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  const docs = useLinkedDocuments(org.slug, [...links, ...rowsOf(detail.head)].map((l) => l.documentId));
   const documentName = (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId) ?? rowsOf(detail.head).find((l) => l.versionId === versionId));
   const readiness = useQuery({
     queryKey: [...accountKey, 'org', org.slug, 'cases', 'readiness', detail.id, detail.head.id],
     queryFn: () => readReadiness(org.slug, detail.id),
   });
+  // The rules ran on a newer head than the page holds (someone saved meanwhile): read the case again
+  // first, once per such run, and show the results only for the head the page shows.
+  const run = readiness.data;
+  const runOfHead = run?.revisionId === detail.head.id ? run : undefined;
+  const askedFor = useRef<string>(undefined);
+  useEffect(() => {
+    if (!run || run.revisionId === detail.head.id || askedFor.current === run.revisionId) return;
+    askedFor.current = run.revisionId;
+    void refresh();
+  }, [run, detail.head.id, refresh]);
   const invalidate = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
+  const onStale = (kind: 'save' | 'submit') => {
+    setConflict(kind);
+    // «Reload» waits for the head that won (detail.head moves past base).
+    void refresh();
+  };
 
   const save = useMutation({
     mutationFn: async (reason: string | undefined) => {
       setFailure(undefined);
       setNotice(undefined);
+      clearNotice();
       const checked = checkDraft(draft);
       if (!checked.ok) return;
       try {
         const documents = links.map(({ role, evidenceKind, versionId }) => ({ role, evidenceKind, versionId }));
         const saved = await api<RevisionSavedResponse>(`${url}/revisions`, { method: 'POST', body: { expectedHeadRevisionId: base.id, content: checked.content, documents, ...(reason ? { reason } : {}) } });
-        if (saved.status === 'unchanged') return setNotice('unchanged');
+        if (saved.status === 'unchanged') return setNotice({ kind: 'unchanged', headId: base.id, state: detail.state });
+        // The form stays locked until the saved head is back: then the draft becomes it. If the case
+        // cannot be read now, the draft stays as it is and the page says the read failed.
         const fresh = await refresh();
-        if (fresh) reset(fresh.head);
-        setNotice({ saved: saved.number });
+        if (fresh) {
+          reset(fresh.head);
+          setNotice({ kind: 'saved', number: saved.number, headId: fresh.head.id, state: fresh.state });
+        }
         void invalidate();
       } catch (error) {
-        if (isApiError(error, 409) && error.code === 'stale') {
-          setConflict(true);
-          void refresh();
-        } else if (isApiError(error, 422) && error.code === 'reason_required') setAskReason(true);
+        if (isApiError(error, 409) && error.code === 'stale') onStale('save');
+        else if (isApiError(error, 422) && error.code === 'reason_required') setAskReason(true);
         else setFailure(error);
       }
     },
   });
   const submit = useMutation({
-    mutationFn: () => api<SubmitCaseResponse>(`${url}/submit`, { method: 'POST', body: { expectedHeadRevisionId: base.id } }),
-    onMutate: () => setSubmitNotice(undefined),
-    onSuccess: (outcome) => {
-      setSubmitNotice(outcome.outcome === 'submitted' ? 'submitted' : 'blockedNotice');
+    mutationFn: async () => {
+      setNotice(undefined);
+      clearNotice();
+      const outcome = await api<SubmitCaseResponse>(`${url}/submit`, { method: 'POST', body: { expectedHeadRevisionId: base.id } });
+      const fresh = await refresh();
+      if (fresh) setNotice({ kind: outcome.outcome === 'submitted' ? 'submitted' : 'blockedNotice', headId: fresh.head.id, state: fresh.state });
       void invalidate();
     },
     onError: (error) => {
-      if (isApiError(error, 409) && error.code === 'stale') setConflict(true);
+      if (isApiError(error, 409) && error.code === 'stale') onStale('submit');
     },
   });
+  const busy = save.isPending || submit.isPending;
 
   function onSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = checkDraft(draft);
     setErrors(checked.ok ? new Map() : checked.errors);
-    if (!checked.ok) {
-      setNotice('invalid');
-      return focusFirstInvalid(form.current);
-    }
+    setInvalid(!checked.ok);
+    if (!checked.ok) return focusFirstInvalid(form.current);
     if (detail.permissions.saveNeedsReason) setAskReason(true);
     else save.mutate(undefined);
   }
+
+  const edited = () => {
+    setNotice(undefined);
+    clearNotice();
+  };
+  const change: Change = (path, value) => {
+    setDraft((current: unknown) => setAt(current, path, value));
+    edited();
+  };
+  const addRow = (list: ListPath) => {
+    const key = ++lastRowKey;
+    setDraft((current: unknown) => setAt(current, list, [...((getAt(current, list) ?? []) as unknown[]), { ...BLANK_ROWS[list] }]));
+    setRowKeys((keys) => ({ ...keys, [list]: [...keys[list], key] }));
+    edited();
+    return key;
+  };
+  const removeRow = (list: ListPath, index: number) => {
+    setDraft((current: unknown) => setAt(current, list, ((getAt(current, list) ?? []) as unknown[]).filter((_, i) => i !== index)));
+    setRowKeys((keys) => ({ ...keys, [list]: keys[list].filter((_, i) => i !== index) }));
+    setErrors((current) => withoutRow(current, list, index));
+    edited();
+  };
 
   const readOnlyText =
     detail.state === 'withdrawn' ? t.readOnlyClosed
     : detail.evaluationInProgress ? t.readOnlyEvaluating
     : detail.approver?.userId === me.id ? t.readOnlyApprover
     : t.readOnly;
-  const change: Change = (path, value) => setDraft((current: unknown) => setAt(current, path, value));
   const panel = (
     <ReadinessPanel
-      run={readiness.data}
+      run={runOfHead}
       error={readiness.error ?? undefined}
       number={detail.head.number}
-      dirty={editable && dirty}
+      dirty={dirty}
       lastRun={detail.lastRuleRun}
       documentName={documentName}
-      notice={submitNotice}
-      submit={detail.permissions.submit ? { onSubmit: () => submit.mutate(), pending: submit.isPending, error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined } : undefined}
+      notice={shown?.kind === 'submitted' || shown?.kind === 'blockedNotice' ? shown.kind : undefined}
+      submit={
+        detail.permissions.submit
+          ? { onSubmit: () => submit.mutate(), pending: busy, error: submit.error && !(isApiError(submit.error, 409) && submit.error.code === 'stale') ? submit.error : undefined }
+          : undefined
+      }
     />
   );
 
@@ -153,67 +240,92 @@ export default function CaseContent() {
       <form ref={form} noValidate onSubmit={onSave} className="grid content-start gap-4" aria-label={t.tabs.content}>
         {conflict && (
           <div role="alert" className="grid gap-3 rounded-md border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
-            <p className="font-medium">{t.staleTitle}</p>
-            <p>{t.staleText}</p>
-            <ReloadButton onClick={() => reset(detail.head)} />
+            <p className="font-medium">{conflict === 'save' ? t.staleTitle : t.staleSubmitTitle}</p>
+            <p>{conflict === 'save' ? t.staleText : t.staleSubmitText}</p>
+            <span className="flex flex-wrap items-center gap-3">
+              <ReloadButton disabled={!newer} onClick={() => reset(detail.head)} />
+              {!newer && <span className="text-xs">{t.reloading}</span>}
+            </span>
           </div>
         )}
-        {!conflict && newer && (
+        {!conflict && !busy && newer && (
           <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-4 py-3 text-sm text-info">
             <span>{fill(t.newerHead, { number: detail.head.number })}</span>
             <ReloadButton onClick={() => reset(detail.head)} />
           </div>
         )}
-        {notice === 'invalid' && errors.size > 0 && <FormMessage tone="error">{t.invalidForm}</FormMessage>}
+        {invalid && errors.size > 0 && <FormMessage tone="error">{t.invalidForm}</FormMessage>}
         {failure !== undefined && <FormMessage tone="error">{errorText(m, failure)}</FormMessage>}
-        {SECTIONS.map((section) => (
-          <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
-            <div>
-              <h2 id={`section-${section.id}`} className="text-base font-semibold">
-                {t.sections[section.id]}
-              </h2>
-              <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.sectionHints[section.id]}</p>
-            </div>
-            {groupRows(section.rows).map((group, g) =>
-              'list' in group ? (
-                <ListEditor key={group.list} spec={group} draft={draft} errors={errors} onChange={change} />
-              ) : (
-                <div key={g} className="grid gap-4 sm:grid-cols-2">
-                  {group.fields.map((spec) => (
-                    <FieldControl key={spec.path} spec={spec} path={spec.path} draft={draft} errors={errors} onChange={change} />
-                  ))}
-                </div>
-              ),
-            )}
-          </section>
-        ))}
-        <LinkedDocuments slug={org.slug} links={links} docs={docs} editable onChange={setLinks} />
+        {/* Locked while a save or a submission runs: nothing typed meanwhile is lost when the saved head comes back. */}
+        <fieldset disabled={busy} className="contents">
+          {SECTIONS.map((section) => (
+            <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
+              <div>
+                <h2 id={`section-${section.id}`} className="text-base font-semibold">
+                  {t.sections[section.id]}
+                </h2>
+                <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.sectionHints[section.id]}</p>
+              </div>
+              {groupRows(section.rows).map((group, g) =>
+                'list' in group ? (
+                  <ListEditor key={group.list} spec={group} keys={rowKeys[group.list]} draft={draft} errors={errors} onChange={change} onAdd={addRow} onRemove={removeRow} />
+                ) : (
+                  <div key={g} className="grid gap-4 sm:grid-cols-2">
+                    {group.fields.map((spec) => (
+                      <FieldControl key={spec.path} spec={spec} path={spec.path} draft={draft} errors={errors} onChange={change} />
+                    ))}
+                  </div>
+                ),
+              )}
+            </section>
+          ))}
+          <LinkedDocuments
+            slug={org.slug}
+            links={links}
+            docs={docs}
+            editable
+            onChange={(next) => {
+              setLinks(next);
+              edited();
+            }}
+          />
+        </fieldset>
         <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t bg-background px-1 py-3">
           <span role="status" className="text-sm text-muted-foreground">
-            {notice && typeof notice === 'object' ? fill(t.saved, { number: notice.saved }) : notice === 'unchanged' ? t.unchanged : dirty ? t.dirty : fill(t.clean, { number: base.number })}
+            {save.isPending ? t.saving : dirty ? t.dirty : shown?.kind === 'saved' ? fill(t.saved, { number: shown.number ?? base.number }) : shown?.kind === 'unchanged' ? t.unchanged : fill(t.clean, { number: base.number })}
           </span>
-          <Button type="submit" disabled={save.isPending}>
+          <Button type="submit" disabled={busy}>
             {save.isPending ? t.saving : t.save}
           </Button>
         </div>
       </form>
       <div>{panel}</div>
       <CommandDialog
-        command={
-          askReason
-            ? { title: t.reasonTitle, text: t.reasonText, submit: t.save, reason: true, run: (reason) => save.mutateAsync(reason), onDone: () => undefined }
-            : undefined
-        }
+        command={askReason ? { title: t.reasonTitle, text: t.reasonText, submit: t.save, reason: true, run: (reason) => save.mutateAsync(reason), onDone: () => undefined } : undefined}
         onClose={() => setAskReason(false)}
       />
+      <Dialog open={blocker.state === 'blocked'} onOpenChange={(open) => !open && blocker.reset?.()}>
+        <DialogContent>
+          <DialogTitle>{t.leaveTitle}</DialogTitle>
+          <DialogDescription>{t.leaveText}</DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => blocker.reset?.()}>
+              {t.stay}
+            </Button>
+            <Button variant="destructive" onClick={() => blocker.proceed?.()}>
+              {t.leave}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
-function ReloadButton({ onClick }: { onClick: () => void }) {
+function ReloadButton({ onClick, disabled = false }: { onClick: () => void; disabled?: boolean }) {
   const t = useMessages().app.cases;
   return (
-    <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={onClick}>
+    <Button type="button" variant="outline" size="sm" className="justify-self-start" disabled={disabled} onClick={onClick}>
       <RotateCcw aria-hidden data-icon="inline-start" />
       {t.reload}
     </Button>
@@ -254,19 +366,56 @@ function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec
   );
 }
 
-/** A list of the content (immediate actions, batches, CAPA actions): rows added blank and removed by hand. */
-function ListEditor({ spec, draft, errors, onChange }: { spec: ListSpec; draft: unknown; errors: Errors; onChange: Change }) {
+const CONTROLS = 'input, select, textarea';
+
+/**
+ * A list of the content (immediate actions, batches, CAPA actions). Rows keep their key, so their
+ * controls, focus and errors stay with them when another row goes. A new row takes the focus; after
+ * removing one, the next row does, or «Add…» when it was the last.
+ */
+function ListEditor({
+  spec,
+  keys,
+  draft,
+  errors,
+  onChange,
+  onAdd,
+  onRemove,
+}: {
+  spec: ListSpec;
+  keys: number[];
+  draft: unknown;
+  errors: Errors;
+  onChange: Change;
+  onAdd: (list: ListPath) => number;
+  onRemove: (list: ListPath, index: number) => void;
+}) {
   const t = useMessages().app.cases;
+  const id = useId();
+  const container = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   const rows = (getAt(draft, spec.list) ?? []) as unknown[];
   const error = errors.get(spec.list);
+  // React has committed a click's updates when the next frame runs (as focusFirstInvalid relies on).
+  const focusLater = (find: () => HTMLElement | null | undefined) => requestAnimationFrame(() => find()?.focus());
   return (
-    <div className="grid gap-3">
-      <h3 className="text-sm font-medium">{t.fields[spec.list]}</h3>
+    <div
+      ref={container}
+      role="group"
+      aria-labelledby={`${id}-title`}
+      aria-describedby={error ? `${id}-error` : undefined}
+      data-invalid={error ? 'true' : undefined}
+      tabIndex={-1}
+      className="grid gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <h3 id={`${id}-title`} className="text-sm font-medium">
+        {t.fields[spec.list]}
+      </h3>
       {rows.length === 0 && <p className="text-sm text-muted-foreground">{t.noRows[spec.list]}</p>}
       {rows.map((_, i) => {
         const rowLabel = pathLabel(t, `${spec.list}[${i}]`);
         return (
-          <fieldset key={i} className="grid gap-3 rounded-md border p-4">
+          <fieldset key={keys[i] ?? `row-${i}`} data-row={keys[i]} className="grid gap-3 rounded-md border p-4">
             <legend className="px-1 text-xs font-medium">{rowLabel}</legend>
             <div className="grid gap-4 sm:grid-cols-2">
               {spec.fields.map((f) => (
@@ -279,7 +428,10 @@ function ListEditor({ spec, draft, errors, onChange }: { spec: ListSpec; draft: 
               size="sm"
               className="justify-self-start"
               aria-label={fill(t.removeRow, { row: rowLabel })}
-              onClick={() => onChange(spec.list, rows.filter((__, j) => j !== i))}
+              onClick={() => {
+                onRemove(spec.list, i);
+                focusLater(() => container.current?.querySelectorAll('[data-row]')[i]?.querySelector<HTMLElement>(CONTROLS) ?? addButton.current);
+              }}
             >
               <X aria-hidden data-icon="inline-start" />
               {t.remove}
@@ -287,8 +439,22 @@ function ListEditor({ spec, draft, errors, onChange }: { spec: ListSpec; draft: 
           </fieldset>
         );
       })}
-      {error && <p className="text-xs text-danger">{t.invalidField}</p>}
-      <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => onChange(spec.list, [...rows, { ...BLANK_ROWS[spec.list] }])}>
+      {error && (
+        <p id={`${id}-error`} className="text-xs text-danger">
+          {t.invalidField}
+        </p>
+      )}
+      <Button
+        ref={addButton}
+        type="button"
+        variant="outline"
+        size="sm"
+        className="justify-self-start"
+        onClick={() => {
+          const key = onAdd(spec.list);
+          focusLater(() => container.current?.querySelector(`[data-row="${key}"]`)?.querySelector<HTMLElement>(CONTROLS));
+        }}
+      >
         <Plus aria-hidden data-icon="inline-start" />
         {t.addRow[spec.list]}
       </Button>

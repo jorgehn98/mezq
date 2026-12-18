@@ -9,9 +9,10 @@ import { useAccountKey } from '../../account.ts';
 import { formatDateTime } from '../../format.ts';
 import { PageError } from '../page-error.tsx';
 import { formatField } from './content-view.tsx';
+import type { DocumentDetail } from '@mezq/contracts/documents';
 import { listRevisions, readRevision, useCaseContext } from './data.ts';
 import { getAt, pathLabel } from './fields.ts';
-import { useLinkedDocuments, versionName } from './linked-documents.tsx';
+import { LoadError, useLinkedDocuments, versionName } from './linked-documents.tsx';
 
 /**
  * `/app/o/:slug/cases/:caseId/history`: every revision, newest first, with its reason, the fields it
@@ -27,6 +28,8 @@ export default function CaseHistory() {
     queryKey: [...accountKey, 'org', org.slug, 'cases', 'revisions', detail.id, detail.head.id],
     queryFn: () => listRevisions(org.slug, detail.id),
   });
+  // The documents each revision linked or unlinked, read once for their names.
+  const docs = useLinkedDocuments(org.slug, (revisions.data?.items ?? []).flatMap((r) => [...r.documentsAdded, ...r.documentsRemoved].map((d) => d.documentId)));
   if (revisions.isPending) return <ContentSkeleton />;
   if (revisions.error) return <PageError error={revisions.error} onRetry={() => void revisions.refetch()} />;
   const items = revisions.data.items;
@@ -38,14 +41,14 @@ export default function CaseHistory() {
       <p className="text-sm text-muted-foreground">{t.description}</p>
       <ol className="divide-y rounded-lg border bg-card">
         {items.map((revision, i) => (
-          <RevisionRow key={revision.id} revision={revision} parent={items[i + 1]} />
+          <RevisionRow key={revision.id} revision={revision} parent={items[i + 1]} docs={docs} />
         ))}
       </ol>
     </section>
   );
 }
 
-function RevisionRow({ revision, parent }: { revision: RevisionSummary; parent: RevisionSummary | undefined }) {
+function RevisionRow({ revision, parent, docs }: { revision: RevisionSummary; parent: RevisionSummary | undefined; docs: ReadonlyMap<string, DocumentDetail> }) {
   const { org, detail } = useCaseContext();
   const m = useMessages();
   const c = m.app.cases;
@@ -60,14 +63,8 @@ function RevisionRow({ revision, parent }: { revision: RevisionSummary; parent: 
   });
   const after = useQuery(read(revision.id));
   const before = useQuery(read(parent?.id));
-  const changes = [...revision.documentsAdded.map((d) => ({ ...d, added: true })), ...revision.documentsRemoved.map((d) => ({ ...d, added: false }))];
-  // Names of the versions this revision links or unlinks, from the revisions read for the comparison.
-  const known = [...(after.data?.documents ?? []), ...(before.data?.documents ?? [])].map((d) => ({ role: d.role, evidenceKind: d.evidenceKind, versionId: d.versionId, documentId: d.documentId }));
-  const docs = useLinkedDocuments(org.slug, known.map((d) => d.documentId));
-  const name = (versionId: string) => {
-    const link = known.find((d) => d.versionId === versionId);
-    return link ? versionName(m, docs, link) : versionId;
-  };
+  const linkLine = (d: RevisionSummary['documentsAdded'][number]) =>
+    fill(t.link, { role: d.evidenceKind ? `${c.documents.roles[d.role]} · ${c.documents.evidenceKinds[d.evidenceKind]}` : c.documents.roles[d.role], name: versionName(m, docs, d) });
   return (
     <li className="grid gap-3 px-4 py-4 text-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -98,33 +95,44 @@ function RevisionRow({ revision, parent }: { revision: RevisionSummary; parent: 
             <span className="text-muted-foreground">{parent ? t.onlyDocuments : t.noChanges}</span>
           )}
         </dd>
-        {changes.length > 0 && (
-          <>
-            <dt className="text-xs text-muted-foreground">{t.added} / {t.removed}</dt>
-            <dd>
-              <ul className="grid gap-1">
-                {changes.map((d) => (
-                  <li key={`${d.added}-${d.versionId}-${d.role}`}>
-                    <span className={d.added ? 'text-success' : 'text-danger'}>{d.added ? '+ ' : '− '}</span>
-                    {c.documents.roles[d.role]}
-                    {d.evidenceKind && ` · ${c.documents.evidenceKinds[d.evidenceKind]}`}
-                    {': '}
-                    <span className={open ? undefined : 'font-mono text-xs break-all'}>{open ? name(d.versionId) : d.versionId}</span>
-                  </li>
-                ))}
-              </ul>
-            </dd>
-          </>
+        {(
+          [
+            [t.added, revision.documentsAdded],
+            [t.removed, revision.documentsRemoved],
+          ] as const
+        ).map(
+          ([label, list]) =>
+            list.length > 0 && (
+              <div key={label} className="contents">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd>
+                  <ul className="grid gap-1">
+                    {list.map((d) => (
+                      <li key={`${d.versionId}-${d.role}-${d.evidenceKind ?? ''}`}>{linkLine(d)}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            ),
         )}
         <dt className="text-xs text-muted-foreground">{t.sha256}</dt>
         <dd className="font-mono text-xs break-all">{revision.contentSha256}</dd>
       </dl>
-      {parent && revision.changedFields.length + changes.length > 0 && (
+      {parent && revision.changedFields.length > 0 && (
         <div className="grid gap-2">
           <Button type="button" variant="ghost" size="sm" className="justify-self-start" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? t.hide : t.compare}
           </Button>
-          {open && revision.changedFields.length > 0 && after.data && before.data && (
+          {open && (after.error || before.error) && (
+            <LoadError
+              text={t.compareFailed}
+              onRetry={() => {
+                void after.refetch();
+                void before.refetch();
+              }}
+            />
+          )}
+          {open && after.data && before.data && (
             <div className="overflow-x-auto rounded-md border">
               <table className="w-full text-left text-sm">
                 <thead className="border-b text-xs text-muted-foreground">

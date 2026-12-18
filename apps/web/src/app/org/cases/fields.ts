@@ -73,7 +73,8 @@ export const SECTIONS: { id: SectionId; rows: (FieldSpec | ListSpec)[] }[] = [
   },
   {
     id: 'impact',
-    rows: IMPACT_AREAS.flatMap((area): FieldSpec[] => [{ path: `impact.${area}.answer`, kind: choice(ANSWERS, 'answers') }, text(`impact.${area}.notes`)]),
+    // Each area's answer and its notes side by side.
+    rows: IMPACT_AREAS.flatMap((area): FieldSpec[] => [{ path: `impact.${area}.answer`, kind: choice(ANSWERS, 'answers') }, { path: `impact.${area}.notes`, kind: paragraph }]),
   },
   {
     id: 'investigation',
@@ -207,6 +208,22 @@ export const sameLinks = (a: readonly CaseDocumentLink[], b: readonly CaseDocume
   const key = (links: readonly CaseDocumentLink[]) => canonical([...links].map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, versionId: l.versionId })).sort((x, y) => (x.versionId < y.versionId ? -1 : 1)));
   return key(a) === key(b);
 };
+
+/**
+ * The errors once row `index` of `list` is removed: that row's go, and those of the rows after it
+ * move up one, so each error stays on the field it was about.
+ */
+export function withoutRow<V>(errors: ReadonlyMap<string, V>, list: ListPath, index: number): Map<string, V> {
+  const row = new RegExp(`^${list.replace(/\./g, '\\.')}\\[(\\d+)\\]`);
+  const next = new Map<string, V>();
+  for (const [path, value] of errors) {
+    const at = row.exec(path);
+    if (!at) next.set(path, value);
+    else if (Number(at[1]) > index) next.set(path.replace(row, `${list}[${Number(at[1]) - 1}]`), value);
+    else if (Number(at[1]) < index) next.set(path, value);
+  }
+  return next;
+}
 
 export type DraftCheck = { ok: true; content: CaseContentV1 } | { ok: false; errors: Map<string, 'invalid' | 'statusRequired'> };
 

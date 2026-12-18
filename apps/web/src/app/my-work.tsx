@@ -8,19 +8,20 @@ import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { useLocale, useMessages } from '~/i18n';
-import { useAccountKey } from './account.ts';
+import { useAccount, useAccountKey } from './account.ts';
 import { LoadMore } from './load-more.tsx';
 import { CaseTable } from './org/cases/case-table.tsx';
 import { listCases } from './org/cases/data.ts';
 import { useOrganization } from './org/context.ts';
 import { PageError } from './org/page-error.tsx';
 
-/** `/app/o/:slug`: the cases the user reviews in this organization, draft or ready for evaluation (CAS-D8). */
+/** `/app/o/:slug`: the cases the user reviews or is to approve in this organization, draft or ready for evaluation, with their part in each (CAS-D8). */
 export default function MyWork() {
   const m = useMessages().app;
   const locale = useLocale();
   const org = useOrganization();
   const accountKey = useAccountKey();
+  const me = useAccount();
   const readsCases = holdsAny(org.roles, CASE_READERS);
   const cases = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'cases', 'mine'],
@@ -59,7 +60,7 @@ export default function MyWork() {
             <h2 id="mine-title" className="text-base font-semibold">
               {m.cases.mineTitle}
             </h2>
-            <CaseTable slug={org.slug} items={items} />
+            <CaseTable slug={org.slug} items={items} me={me.id} />
           </section>
         )}
         {cases.data && <LoadMore query={cases} shown={items.length} total={cases.data.pages[0]?.total ?? 0} />}

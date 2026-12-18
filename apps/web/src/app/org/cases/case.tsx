@@ -2,7 +2,7 @@ import { CASE_READERS } from '@mezq/contracts/cases';
 import { holdsAny, type CommandResponse } from '@mezq/contracts/orgs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, MoreHorizontal } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, NavLink, Outlet, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
@@ -15,6 +15,7 @@ import { useAccountKey } from '../../account.ts';
 import { api, ApiError } from '../../api.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { useOrganization } from '../context.ts';
+import { LoadError } from './linked-documents.tsx';
 import { PageError } from '../page-error.tsx';
 import { AssignmentFields, useAssignment } from './assignment.tsx';
 import { caseBase, readCase, type CaseContext } from './data.ts';
@@ -38,19 +39,34 @@ export default function CasePage() {
     queryKey: [...accountKey, 'org', org.slug, 'cases', 'detail', caseId],
     queryFn: () => readCase(org.slug, caseId),
     enabled: allowed,
+    // The editor learns that someone saved when it saves or submits (409), never mid-edit.
+    refetchOnWindowFocus: false,
   });
   const [action, setAction] = useState<Action>();
-  // Kept as a choice of text, so it follows a change of language.
-  const [notice, setNotice] = useState<'reopened' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'>();
+  // Kept as a choice of text, so it follows a change of language; shown only while the case is at
+  // the revision and state it was about.
+  const [notice, setNotice] = useState<{ kind: 'reopened' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'; headId: string; state: string }>();
   const assignment = useAssignment(org.slug, detail.data, action === 'reassign');
+  const { refetch } = detail;
+  const refresh = useCallback(async () => {
+    const read = await refetch();
+    return read.status === 'success' ? read.data : undefined;
+  }, [refetch]);
+  const clearNotice = useCallback(() => setNotice(undefined), []);
 
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
-  if (detail.isPending) return <ContentSkeleton />;
-  if (detail.error) return <PageError error={detail.error} onRetry={() => void detail.refetch()} />;
+  // Only the first read replaces the page: a failed refresh keeps the case (and the editor's draft) on screen.
+  if (!detail.data) return detail.error ? <PageError error={detail.error} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
-  const context: CaseContext = { org, detail: c, refresh: async () => (await detail.refetch()).data };
+  const context: CaseContext = { org, detail: c, refresh, clearNotice };
+  const notify = async (kind: NonNullable<typeof notice>['kind']) => {
+    const fresh = await refresh();
+    if (fresh) setNotice({ kind, headId: fresh.head.id, state: fresh.state });
+    void refreshAll();
+  };
+  const shownNotice = notice && notice.headId === c.head.id && notice.state === c.state ? notice.kind : undefined;
 
   function command(a: Action): Command {
     const reference = c.reference;
@@ -63,10 +79,7 @@ export default function CasePage() {
         extra: <AssignmentFields state={assignment} />,
         valid: assignment.valid,
         run: (reason) => api<CommandResponse>(`${base}/assignment`, { method: 'POST', body: { ...assignment.body(), reason } }),
-        onDone: (result) => {
-          setNotice((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned');
-          void refreshAll();
-        },
+        onDone: (result) => void notify((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned'),
       };
     }
     return {
@@ -76,10 +89,7 @@ export default function CasePage() {
       destructive: a === 'withdraw',
       reason: true,
       run: (reason) => api<CommandResponse>(`${base}/${a}`, { method: 'POST', body: { reason } }),
-      onDone: () => {
-        setNotice(a === 'reopen' ? 'reopened' : 'withdrawn');
-        void refreshAll();
-      },
+      onDone: () => void notify(a === 'reopen' ? 'reopened' : 'withdrawn'),
     };
   }
 
@@ -148,9 +158,14 @@ export default function CasePage() {
           <dd>{c.createdBy.displayName ?? '—'}</dd>
         </div>
       </dl>
-      {notice && (
+      {detail.error && (
         <div className="mt-4">
-          <FormMessage tone="success">{t.actions[notice]}</FormMessage>
+          <LoadError text={t.refreshFailed} onRetry={() => void detail.refetch()} />
+        </div>
+      )}
+      {shownNotice && (
+        <div className="mt-4">
+          <FormMessage tone="success">{t.actions[shownNotice]}</FormMessage>
         </div>
       )}
       <nav aria-label={t.tabs.label} className="mt-6 overflow-x-auto border-b">

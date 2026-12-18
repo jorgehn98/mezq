@@ -17,6 +17,10 @@ export const readRevision = (slug: string, caseId: string, revisionId: string) =
 export const listAssignees = (slug: string) => api<{ items: CaseAssignee[] }>(`${casesBase(slug)}/assignees`);
 export const caseAudit = (slug: string, caseId: string, cursor: string | undefined) => api<Page<AuditEventView>>(`${caseBase(slug, caseId)}/audit${query({ cursor, limit: 50 })}`);
 
-/** What a case's pages share (`/app/o/:slug/cases/:caseId/…`): the organization, the case and a way to read it again. */
-export type CaseContext = { org: OrganizationView; detail: CaseDetail; refresh: () => Promise<CaseDetail | undefined> };
+/**
+ * What a case's pages share (`/app/o/:slug/cases/:caseId/…`): the organization, the case, a way to
+ * read it again (undefined when that read failed: the page keeps what it had) and a way to retire the
+ * page's notice once the user edits.
+ */
+export type CaseContext = { org: OrganizationView; detail: CaseDetail; refresh: () => Promise<CaseDetail | undefined>; clearNotice: () => void };
 export const useCaseContext = () => useOutletContext<CaseContext>();

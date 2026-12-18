@@ -50,8 +50,9 @@ export function FormMessage({ tone, children }: { tone: 'error' | 'info' | 'succ
 
 /**
  * After a submit with errors, moves focus to the first invalid control of `form` (DESIGN.md §11),
- * once React has marked it with aria-invalid.
+ * once React has marked it with aria-invalid; a group of controls whose error is its own (a list too
+ * long) carries data-invalid and is focusable.
  */
 export function focusFirstInvalid(form: HTMLFormElement | null): void {
-  requestAnimationFrame(() => form?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+  requestAnimationFrame(() => form?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid="true"]')?.focus());
 }
