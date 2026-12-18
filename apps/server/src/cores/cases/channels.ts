@@ -148,6 +148,8 @@ export interface EvaluationStart extends RevisionSnapshot {
 
 /** Submitted: the submitted revision is the head, and E4 may evaluate it (CAS-D3, CAS-D11). The one list of both. */
 export const SUBMITTED_STATES: readonly CaseState[] = ['ready_for_evaluation', 'evaluated'];
+/** The states whose evaluation_id is the completed evaluation of the submitted revision (CAS-D11, CAS-D12). */
+const EVALUATED_STATES: readonly CaseState[] = ['evaluated', 'in_approval', 'review_approved'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -190,7 +192,8 @@ export type EvaluationOutcome = { kind: 'completed'; evaluationId: string } | { 
  * moves the case to `evaluated` with the evaluation's id, `not_completed` leaves its state
  * (ready for evaluation, or evaluated from an earlier one); both clear the mark. Idempotent: without
  * the mark nothing changes, `unchanged` when the outcome is the one already recorded (a repeated
- * end), `not_in_progress` otherwise. `stale` when `revisionId` is not the case's submission.
+ * end, also once the case is in approval or approved with that evaluation, which it leaves alone),
+ * `not_in_progress` otherwise. `stale` when `revisionId` is not the case's submission.
  */
 export async function endEvaluation<DB>(
   trx: Transaction<DB>,
@@ -212,7 +215,8 @@ export async function endEvaluation<DB>(
   if (!row) return 'not_found';
   if (row.submitted_revision_id !== revisionId) return 'stale';
   if (row.evaluation_started_at === null) {
-    const recorded = outcome.kind === 'not_completed' || (row.state === 'evaluated' && row.evaluation_id === outcome.evaluationId);
+    // A completed end repeated after the case went on to approval (CAS-D12) still names its evaluation: it is recorded, and the approval is left alone.
+    const recorded = outcome.kind === 'not_completed' || (EVALUATED_STATES.includes(row.state as CaseState) && row.evaluation_id === outcome.evaluationId);
     return recorded ? 'unchanged' : 'not_in_progress';
   }
   await db
@@ -361,6 +365,11 @@ export type ApprovalOutcome = 'returned' | 'approved';
  * `review_approved`. Idempotent: the same outcome again is `unchanged`; `stale` when `revisionId`
  * is not the case's submitted revision (reopened since an approval: nothing left to end), and
  * `not_in_approval` otherwise. No event of its own: reviews records it in the same transaction.
+ *
+ * `unchanged` only says the case is already in the outcome's state: it does not tell one approval
+ * cycle from another, nor `evaluated` after a return from `evaluated` that never was in approval.
+ * The caller checks the state of its own submission (submitted, returned, approved) under the
+ * case's lock before calling, and treats `unchanged` as a repetition only when its own rows say so.
  */
 export async function endApproval<DB>(
   trx: Transaction<DB>,

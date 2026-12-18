@@ -1402,6 +1402,9 @@ export const en: Messages = {
     same_person: 'Whoever approves cannot be whoever reviews, nor whoever created or edited the record.',
     already_submitted: 'The record is already submitted.',
     not_submitted: 'The record is not submitted.',
+    in_approval: 'The record is in approval: only the approver can return or approve it.',
+    review_approved: 'The record’s QA review is approved: to change it, reopen it with a reason.',
+    approver_required: 'An approver is required.',
     internal: 'Something went wrong. Try again.',
   },
   errors: {

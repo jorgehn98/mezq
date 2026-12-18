@@ -458,8 +458,10 @@ describe('verifyCredentials (re-authentication for E5 signatures)', () => {
     expect(await stillValid(verified.credentialGeneration)).toBe(false);
     const current = await credentialGeneration(user.id);
     expect(await stillValid(current)).toBe(true);
-    // A locked account signs nothing, whatever its generation.
+    // A locked or deactivated account signs nothing, whatever its generation.
     await setAccountStatus(user.id, 'locked');
+    expect(await stillValid(current)).toBe(false);
+    await setAccountStatus(user.id, 'deactivated');
     expect(await stillValid(current)).toBe(false);
   });
 });

@@ -358,10 +358,15 @@ export async function snapshotPassages<DB>(
   return { items: await snapshotPassageViews(trx, organizationId, shown), nextCursor: rows.length > limit ? (shown.at(-1)?.handle ?? null) : null };
 }
 
-/** Passages of the organization by id (EVL-D11), as snapshotPassages gives them, to show manual citations; ids it does not hold are left out. In evaluation and handle order. */
-export async function passagesByIds<DB>(trx: Transaction<DB>, organizationId: string, ids: readonly string[]): Promise<SnapshotPassageView[]> {
+/**
+ * Passages of one evaluation's snapshot by id (EVL-D11), as snapshotPassages gives them, to show
+ * the manual citations of a review of that evaluation. Ids that are not of that snapshot (another
+ * evaluation's of the same organization, another organization's, none) are left out: a caller that
+ * compares the answer with the ids it asked for knows which. In handle order.
+ */
+export async function passagesByIds<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string, ids: readonly string[]): Promise<SnapshotPassageView[]> {
   const wanted = [...new Set(ids.filter((id) => UUID.test(id)))];
-  if (wanted.length === 0) return [];
-  const rows = await passagesWithEvaluation(trx, organizationId).where('passages.id', 'in', wanted).orderBy('snapshots.evaluation_id').orderBy('passages.handle').execute();
+  if (wanted.length === 0 || !UUID.test(evaluationId)) return [];
+  const rows = await passagesWithEvaluation(trx, organizationId).where('snapshots.evaluation_id', '=', evaluationId).where('passages.id', 'in', wanted).orderBy('passages.handle').execute();
   return snapshotPassageViews(trx, organizationId, rows);
 }

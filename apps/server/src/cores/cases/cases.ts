@@ -71,7 +71,9 @@ export type CaseRefusal =
   /** It waits for its approver (CAS-D12): nothing but returning, approving or reassigning changes it. */
   | 'in_approval'
   /** Its QA review was approved (CAS-D12): only reopening it, with a reason, or reassigning changes it. */
-  | 'review_approved';
+  | 'review_approved'
+  /** A reassignment in approval that leaves it without an approver (CAS-D12). */
+  | 'approver_required';
 
 type Trx = Transaction<CasesDB>;
 type CaseRow = Selectable<CasesTable>;
@@ -606,6 +608,8 @@ export function createCases(options: CasesOptions) {
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (input.reviewerUserId === input.approverUserId) return 'same_person';
+        // In approval the case waits for its approver (CAS-D12): another may take the place, nobody may leave it empty.
+        if (row.state === 'in_approval' && input.approverUserId === null) return 'approver_required';
         if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
         // Who created the case or saved any revision of it never approves it.
         if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && (await isAuthor(trx, row, input.approverUserId))) return 'same_person';

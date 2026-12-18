@@ -1193,7 +1193,7 @@ describe('the passages of a snapshot for E5 (EVL-D11)', () => {
 
     // By id, the same views, for the passages a manual citation names.
     const picked = [all?.items[3], all?.items[0]].map((p) => p?.id as string);
-    expect(await read(w, (trx) => passagesByIds(trx, w.org, [...picked, randomUUID(), 'no-es-un-id']))).toEqual([all?.items[0], all?.items[3]]);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, evaluationId, [...picked, randomUUID(), 'no-es-un-id']))).toEqual([all?.items[0], all?.items[3]]);
     await expect(read(w, (trx) => snapshotPassages(trx, w.org, evaluationId, { limit: PASSAGE_PAGE_MAX + 1 }))).rejects.toThrow(RangeError);
   });
 
@@ -1203,13 +1203,31 @@ describe('the passages of a snapshot for E5 (EVL-D11)', () => {
     const other = await world();
     expect(await read(other, (trx) => snapshotPassages(trx, w.org, evaluationId))).toBeUndefined();
     expect(await read(other, (trx) => snapshotPassages(trx, other.org, evaluationId))).toBeUndefined();
-    expect(await read(other, (trx) => passagesByIds(trx, other.org, ids))).toEqual([]);
-    expect(await read(other, (trx) => passagesByIds(trx, w.org, ids))).toEqual([]);
+    expect(await read(other, (trx) => passagesByIds(trx, other.org, evaluationId, ids))).toEqual([]);
+    expect(await read(other, (trx) => passagesByIds(trx, w.org, evaluationId, ids))).toEqual([]);
     // Queued, not frozen yet: no snapshot.
     const { evaluations } = setup();
     const queued = await evaluations.request(other.request());
     if (typeof queued === 'string') throw new Error(queued);
     expect(await read(other, (trx) => snapshotPassages(trx, other.org, queued.evaluationId))).toBeUndefined();
+  });
+
+  it('by id, gives only the passages of the evaluation asked for, never those of another snapshot of the same organization', async () => {
+    const { w, evaluationId: first } = await completed();
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const again = await evaluations.request(w.request({ reason: 'Nueva versión del corpus' }));
+    if (typeof again === 'string') throw new Error(again);
+    expect(await settle(evaluations, w.org, again.evaluationId)).toMatchObject({ state: 'completed' });
+    const ofFirst = (await read(w, (trx) => snapshotPassages(trx, w.org, first)))?.items ?? [];
+    const ofSecond = (await read(w, (trx) => snapshotPassages(trx, w.org, again.evaluationId)))?.items ?? [];
+    // Two snapshots of one tenant, each with passages of its own.
+    expect(ofSecond.length).toBeGreaterThan(2);
+    expect(ofSecond.some((p) => ofFirst.some((q) => q.id === p.id))).toBe(false);
+    const mixed = [ofFirst[0]?.id, ofSecond[1]?.id, ofFirst[2]?.id] as string[];
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, again.evaluationId, mixed))).toEqual([ofSecond[1]]);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, first, mixed))).toEqual([ofFirst[0], ofFirst[2]]);
+    expect(await read(w, (trx) => passagesByIds(trx, w.org, 'no-es-un-id', mixed))).toEqual([]);
   });
 });
 

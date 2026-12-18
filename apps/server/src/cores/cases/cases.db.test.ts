@@ -917,6 +917,7 @@ describe('the approval states (E5, CAS-D12)', () => {
   const begin = (w: World, caseId: string, input: { revisionId: string; evaluationId: string; actorUserId?: string }) =>
     withTenant(app, w.org, input.actorUserId ?? w.ids.reviewer, (trx) => beginApproval(trx, w.org, caseId, { actorUserId: w.ids.reviewer, ...input }));
   const end = (w: World, caseId: string, revisionId: string, outcome: ApprovalOutcome) => withTenant(app, w.org, null, (trx) => endApproval(trx, w.org, caseId, revisionId, outcome));
+  const endEvaluationOf = (w: World, caseId: string, revisionId: string, outcome: EvaluationOutcome) => withTenant(app, w.org, null, (trx) => endEvaluation(trx, w.org, caseId, revisionId, outcome));
   const permissions = async (w: World, caseId: string, userId: string) => (await cases.caseDetail(w.org, userId, caseId))?.permissions;
   const none = { edit: false, saveNeedsReason: false, submit: false, reopen: false, reopenApproved: false, withdraw: false, reassign: false, evaluate: false };
 
@@ -962,6 +963,18 @@ describe('the approval states (E5, CAS-D12)', () => {
     expect((await streamEvents(w.org)).filter((e) => e.object_id === c.caseId).map((e) => e.action)).toEqual(['cases.case.created', 'cases.case.submitted']);
   });
 
+  it('a repeated end of the evaluation in approval or approved is unchanged and leaves the approval alone', async () => {
+    const w = await world();
+    const c = await inApproval(w);
+    for (const state of ['in_approval', 'review_approved']) {
+      if (state === 'review_approved') expect(await end(w, c.caseId, c.revisionId, 'approved')).toBe('done');
+      expect(await endEvaluationOf(w, c.caseId, c.revisionId, { kind: 'completed', evaluationId: c.evaluationId })).toBe('unchanged');
+      expect(await endEvaluationOf(w, c.caseId, c.revisionId, { kind: 'not_completed' })).toBe('unchanged');
+      expect(await endEvaluationOf(w, c.caseId, c.revisionId, { kind: 'completed', evaluationId: randomUUID() })).toBe('not_in_progress');
+      expect(await row(c.caseId)).toMatchObject({ state, evaluation_id: c.evaluationId, submitted_revision_id: c.revisionId });
+    }
+  });
+
   it('beginApproval needs the evaluated revision and evaluation, an assigned approver, an editor and no evaluation in progress', async () => {
     const w = await world();
     const c = await evaluated(w);
@@ -993,6 +1006,8 @@ describe('the approval states (E5, CAS-D12)', () => {
       const mine = await cases.listCases(w.org, userId, { mine: true });
       expect(mine !== 'invalid' && mine.items.map((i) => [i.id, i.state])).toEqual([[c.caseId, 'in_approval']]);
     }
+    // Nobody may leave it without an approver while it waits for one.
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: null, reason: 'Sin aprobador' }, ctx)).toBe('approver_required');
     // Reassigning the approver while it waits works (REV-D5); the case stays in approval.
     expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Vacaciones' }, ctx)).toBe('done');
     expect(await row(c.caseId)).toMatchObject({ state: 'in_approval', approver_user_id: w.ids.both });
@@ -1081,20 +1096,26 @@ describe('the approval states (E5, CAS-D12)', () => {
     expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.both, approverUserId: w.ids.approver, reason: 'Reparto' }, ctx)).toBe('done');
     const saved = await cases.saveRevision(w.as(w.ids.both), w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: retitled('Revisado'), documents: [], reason: 'Título' }, ctx);
     if (typeof saved === 'string') throw new Error(saved);
+    // The creator takes the review back and saves revision 3: who saved revision 2 is still an author, and never approves.
+    expect(await cases.reassign(w.as(w.ids.approver), w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.approver, reason: 'Vuelve' }, ctx)).toBe('done');
+    const third = await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: saved.revisionId, content: retitled('Revisado de nuevo'), documents: [], reason: 'Título' }, ctx);
+    if (typeof third === 'string') throw new Error(third);
+    expect(third.number).toBe(3);
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx)).toBe('same_person');
     const read = <T>(fn: (trx: Transaction<CasesDB>) => Promise<T>) => withTenant(app, w.org, w.ids.reviewer, fn);
     expect((await read((trx) => caseAuthors(trx, w.org, c.caseId))).sort()).toEqual([w.ids.reviewer, w.ids.both].sort());
     expect(await read((trx) => caseHeader(trx, w.org, c.caseId))).toEqual({
       caseId: c.caseId,
       reference: c.reference,
-      title: 'Revisado',
+      title: 'Revisado de nuevo',
       state: 'draft',
-      headRevisionId: saved.revisionId,
+      headRevisionId: third.revisionId,
       submittedRevisionId: null,
       submittedAt: null,
       evaluationId: null,
       evaluationInProgress: false,
       createdBy: w.ids.reviewer,
-      reviewerUserId: w.ids.both,
+      reviewerUserId: w.ids.reviewer,
       approverUserId: w.ids.approver,
     });
     expect(await read((trx) => ruleRun(trx, w.org, c.ruleRunId))).toMatchObject({ id: c.ruleRunId, revisionId: c.revisionId, passed: true });

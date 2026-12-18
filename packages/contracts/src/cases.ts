@@ -520,4 +520,6 @@ export type CaseErrorCode =
   /** The case waits for its approver (CAS-D12): nothing but returning, approving or reassigning changes it. */
   | 'in_approval'
   /** Its QA review was approved (CAS-D12): only reopening it, with a reason, or reassigning changes it. */
-  | 'review_approved';
+  | 'review_approved'
+  /** A reassignment while the case is in approval must keep an approver (CAS-D12). */
+  | 'approver_required';

@@ -1401,6 +1401,9 @@ export const es = {
     same_person: 'Quien aprueba no puede ser quien revisa, ni quien creó o editó el expediente.',
     already_submitted: 'El expediente ya está enviado.',
     not_submitted: 'El expediente no está enviado.',
+    in_approval: 'El expediente está en aprobación: solo quien aprueba puede devolverlo o aprobarlo.',
+    review_approved: 'La revisión QA del expediente está aprobada: para cambiarlo hay que reabrirlo con un motivo.',
+    approver_required: 'Hace falta una persona que apruebe.',
     internal: 'Algo ha fallado. Vuelve a intentarlo.',
   },
   errors: {
