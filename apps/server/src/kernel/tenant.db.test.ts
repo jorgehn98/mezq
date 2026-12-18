@@ -178,3 +178,33 @@ describe('withPlatform', () => {
     }
   });
 });
+
+describe('withTenant with a snapshot', () => {
+  it('reads one snapshot taken at its first statement, in the organization’s scope, and writes nothing', async () => {
+    const pool = new pg.Pool({ connectionString: urls.app, max: 1 });
+    const db = schemaDb<ProbeDB>(pool, 'probe');
+    const org = randomUUID();
+    try {
+      await admin.query('insert into probe.items (organization_id, label) values ($1, $2)', [org, 'before']);
+      const seen = await withTenant(
+        db,
+        org,
+        user,
+        async (trx) => {
+          const first = await trx.selectFrom('items').select('label').execute();
+          // Committed by another connection between two statements of the snapshot.
+          await admin.query('insert into probe.items (organization_id, label) values ($1, $2)', [org, 'after']);
+          const second = await trx.selectFrom('items').select('label').execute();
+          const isolation = await sql<{ level: string; readOnly: string }>`select current_setting('transaction_isolation') as level, current_setting('transaction_read_only') as "readOnly"`.execute(trx);
+          return { first, second, settings: isolation.rows[0] };
+        },
+        { snapshot: true },
+      );
+      expect(seen).toEqual({ first: [{ label: 'before' }], second: [{ label: 'before' }], settings: { level: 'repeatable read', readOnly: 'on' } });
+      await expect(withTenant(db, org, user, (trx) => trx.insertInto('items').values({ organization_id: org, label: 'written' }).execute(), { snapshot: true })).rejects.toMatchObject({ code: '25006' });
+      expect((await withTenant(db, org, user, (trx) => trx.selectFrom('items').select('label').orderBy('label').execute())).map((r) => r.label)).toEqual(['after', 'before']);
+    } finally {
+      await pool.end();
+    }
+  });
+});
