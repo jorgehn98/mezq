@@ -35,8 +35,12 @@ interface Harness {
   corpus: Corpus | undefined;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
-  /** Runs the identity and organizations job worker until `until` resolves. */
-  runJobs: <T>(until: () => Promise<T>) => Promise<T>;
+  /**
+   * Runs the identity and organizations job worker until `until` resolves; with `only`, just those
+   * kinds, so a test with a deadline never waits on jobs that earlier tests left due (a scan, an
+   * extraction).
+   */
+  runJobs: <T>(until: () => Promise<T>, only?: readonly string[]) => Promise<T>;
   end: () => Promise<void>;
 }
 
@@ -94,8 +98,9 @@ export function harness(options: HarnessOptions = {}): Harness {
     documents,
     corpus,
     authCalls: () => calls,
-    async runJobs(until) {
-      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...documents?.jobKinds() };
+    async runJobs(until, only) {
+      const all = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...documents?.jobKinds() };
+      const handlers = only ? Object.fromEntries(Object.entries(all).filter(([kind]) => only.includes(kind))) : all;
       const worker = startJobWorker(pool, handlers, { idleMs: 50 });
       try {
         return await until();

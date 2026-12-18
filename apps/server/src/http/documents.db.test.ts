@@ -92,7 +92,15 @@ const versionOf = async (member: Member, slug: string, documentId: string, versi
   ((await member.browser.call('GET', `/api/orgs/${slug}/documents/${documentId}`)).body as DocumentDetail).versions.find((v) => v.id === versionId) as VersionView;
 
 /** The version once `done` says so (by default, once it stops moving), running the worker meanwhile. */
-async function until(member: Member, slug: string, documentId: string, versionId: string, done = (v: VersionView) => !IN_PROGRESS_STATES.includes(v.state), on = h): Promise<VersionView> {
+async function until(
+  member: Member,
+  slug: string,
+  documentId: string,
+  versionId: string,
+  done = (v: VersionView) => !IN_PROGRESS_STATES.includes(v.state),
+  on = h,
+  only?: readonly string[],
+): Promise<VersionView> {
   return on.runJobs(async () => {
     let last: VersionView | undefined;
     for (let tries = 0; tries < 450; tries++) {
@@ -102,7 +110,7 @@ async function until(member: Member, slug: string, documentId: string, versionId
     }
     // Where it stopped, before the test's own timeout hides it.
     throw new Error(`the version did not settle: ${last?.state ?? 'missing'} ${last?.failure?.code ?? ''}`);
-  });
+  }, only);
 }
 
 const download = (member: Member, slug: string, documentId: string, versionId: string) =>
@@ -462,7 +470,10 @@ describe('the intent’s time', () => {
       const crossingPut = put(reviewer.browser, crossing.uploadUrl, slow.body, { 'content-length': String(file.bytes.length) }, quick);
       const stall = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
       const stalledPut = put(reviewer.browser, stalled.uploadUrl, stall.body, { 'content-length': String(file.bytes.length) }, quick);
-      const settle = (v: { documentId: string; versionId: string }, done: (x: VersionView) => boolean) => until(reviewer, slug, v.documentId, v.versionId, done, quick);
+      // Only expiries run while the receipts are under way: the queue is shared, and the scans and
+      // extractions earlier tests left due would otherwise run first, under load past the 8 s a
+      // receipt has, cutting `crossing` before the expiry of `never` is reached.
+      const settle = (v: { documentId: string; versionId: string }, done: (x: VersionView) => boolean) => until(reviewer, slug, v.documentId, v.versionId, done, quick, [UPLOAD_EXPIRY_JOB]);
       // Both receipts reserved first; the intent that must expire is created after, so its hour (and
       // theirs) runs out while they are under way.
       for (const v of [crossing, stalled]) await settle(v, (x) => x.state === 'receiving');
@@ -473,7 +484,7 @@ describe('the intent’s time', () => {
       slow.release();
       expect((await crossingPut).status).toBe(200);
       // Promoted: from here the knowledge pipeline takes it (this harness has no AI gateway).
-      expect(await settle(crossing, (v) => v.downloadable)).toMatchObject({ downloadable: true, failure: null });
+      expect(await until(reviewer, slug, crossing.documentId, crossing.versionId, (v) => v.downloadable, quick)).toMatchObject({ downloadable: true, failure: null });
       // The stalled one is cut at its own deadline.
       const cut = await stalledPut;
       expect([cut.status, await cut.json()]).toEqual([400, { error: 'upload_interrupted' }]);
