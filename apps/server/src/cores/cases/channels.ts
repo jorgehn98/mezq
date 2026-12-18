@@ -1,6 +1,9 @@
 import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, type CaseContentV1, type CaseDocumentRole, type EvidenceKind, type RuleResult } from '@mezq/contracts/cases';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { DB as CasesDB, RevisionDocuments, Revisions, RuleRuns } from '../../kernel/db/types/cases.ts';
+import type { CaseState } from '@mezq/contracts/cases';
+import type { Role } from '@mezq/contracts/orgs';
+import { editsAs } from './access.ts';
 import type { LinkedVersion } from './rules/rules.ts';
 import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
 
@@ -133,30 +136,91 @@ export async function revisionSnapshot<DB>(trx: Transaction<DB>, organizationId:
   };
 }
 
+/** What E4 evaluates, as beginEvaluation hands it over. */
+export interface EvaluationStart extends RevisionSnapshot {
+  /** The revision had a completed evaluation before (it is evaluated, or was before a reopening): a new one needs a reason (E4). */
+  previouslyEvaluated: boolean;
+  /** The role that authorized the actor, read in this transaction, for E4's audit event (CAS-D8). */
+  actorRole: Role;
+}
+
+/** Submitted: the submitted revision is the head, and E4 may evaluate it (CAS-D3, CAS-D11). The one list of both. */
+export const SUBMITTED_STATES: readonly CaseState[] = ['ready_for_evaluation', 'evaluated'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
- * E4 starts evaluating a case's submitted revision (CAS-D3): inside E4's transaction the case is
- * locked, must still be ready for evaluation with `revisionId` as its submission (`stale` otherwise)
- * and not already being evaluated, and is marked so: until E4 ends the evaluation through a channel
- * of this core, nothing edits, reopens, resubmits or withdraws it. Returns the revision's snapshot.
+ * E4 starts evaluating a case's submitted revision (CAS-D3, CAS-D11): inside E4's transaction the
+ * case is locked; `actorUserId` must be allowed to write it (CAS-D8: an active writing member who
+ * created it or reviews it, never its approver, membership held until the commit; `forbidden`
+ * otherwise); it must be ready for evaluation or evaluated (evaluating again) with `revisionId` as
+ * its submission (`stale` otherwise) and not already being evaluated. It is marked so: until E4 ends
+ * the evaluation (endEvaluation), nothing edits, reopens, resubmits or withdraws it. Returns the
+ * revision's snapshot, whether it was evaluated before and the actor's role.
  */
 export async function beginEvaluation<DB>(
   trx: Transaction<DB>,
   organizationId: string,
   caseId: string,
   revisionId: string,
-): Promise<RevisionSnapshot | 'not_found' | 'not_ready' | 'stale' | 'in_progress'> {
+  actorUserId: string,
+): Promise<EvaluationStart | 'not_found' | 'forbidden' | 'not_ready' | 'stale' | 'in_progress'> {
+  if (!UUID.test(caseId)) return 'not_found';
+  const db = casesView(trx);
+  const row = await db.selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId).forUpdate().executeTakeFirst();
+  if (!row) return 'not_found';
+  const actorRole = await editsAs(trx, organizationId, row, actorUserId);
+  if (!actorRole) return 'forbidden';
+  if (!SUBMITTED_STATES.includes(row.state as CaseState)) return 'not_ready';
+  if (row.submitted_revision_id !== revisionId) return 'stale';
+  if (row.evaluation_started_at !== null) return 'in_progress';
+  await db.updateTable('cases').set({ evaluation_started_at: sql<Date>`now()`, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
+  const snapshot = (await revisionSnapshot(trx, organizationId, revisionId)) as RevisionSnapshot;
+  // evaluation_id names the last completed evaluation of the head, kept across a reopening and
+  // cleared by a save; the submitted revision is the head (CAS-D3).
+  return { ...snapshot, previouslyEvaluated: row.evaluation_id !== null, actorRole };
+}
+
+/** How E4's evaluation of a case ended: completed, with its id, or not (failed, outcome unknown). */
+export type EvaluationOutcome = { kind: 'completed'; evaluationId: string } | { kind: 'not_completed' };
+
+/**
+ * E4 ends the evaluation beginEvaluation marked (CAS-D11), inside E4's transaction: `completed`
+ * moves the case to `evaluated` with the evaluation's id, `not_completed` leaves its state
+ * (ready for evaluation, or evaluated from an earlier one); both clear the mark. Idempotent: without
+ * the mark nothing changes, `unchanged` when the outcome is the one already recorded (a repeated
+ * end), `not_in_progress` otherwise. `stale` when `revisionId` is not the case's submission.
+ */
+export async function endEvaluation<DB>(
+  trx: Transaction<DB>,
+  organizationId: string,
+  caseId: string,
+  revisionId: string,
+  outcome: EvaluationOutcome,
+): Promise<'done' | 'unchanged' | 'not_found' | 'stale' | 'not_in_progress'> {
+  if (outcome.kind === 'completed' && !UUID.test(outcome.evaluationId)) throw new TypeError('an evaluation id is a UUID');
+  if (!UUID.test(caseId)) return 'not_found';
   const db = casesView(trx);
   const row = await db
     .selectFrom('cases')
-    .select(['state', 'submitted_revision_id', 'evaluation_started_at'])
+    .select(['state', 'submitted_revision_id', 'evaluation_started_at', 'evaluation_id'])
     .where('organization_id', '=', organizationId)
     .where('id', '=', caseId)
     .forUpdate()
     .executeTakeFirst();
   if (!row) return 'not_found';
-  if (row.state !== 'ready_for_evaluation') return 'not_ready';
   if (row.submitted_revision_id !== revisionId) return 'stale';
-  if (row.evaluation_started_at !== null) return 'in_progress';
-  await db.updateTable('cases').set({ evaluation_started_at: sql<Date>`now()`, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
-  return (await revisionSnapshot(trx, organizationId, revisionId)) as RevisionSnapshot;
+  if (row.evaluation_started_at === null) {
+    const recorded = outcome.kind === 'not_completed' || (row.state === 'evaluated' && row.evaluation_id === outcome.evaluationId);
+    return recorded ? 'unchanged' : 'not_in_progress';
+  }
+  await db
+    .updateTable('cases')
+    .set(
+      outcome.kind === 'completed'
+        ? { state: 'evaluated', evaluation_id: outcome.evaluationId, evaluation_started_at: null, updated_at: sql<Date>`now()` }
+        : { evaluation_started_at: null, updated_at: sql<Date>`now()` },
+    )
+    .where('id', '=', caseId)
+    .execute();
+  return 'done';
 }

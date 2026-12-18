@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPseudonymizer, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
+import { createPseudonymizer, firstTermIn, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
 
 /** Sends `text` and restores `answer` the way an evaluation does: the restorer knows only what was sent. */
 const roundTrip = (p: ReturnType<typeof createPseudonymizer>, text: string, answer?: (sent: string) => string) => {
@@ -87,6 +87,9 @@ describe('createPseudonymizer', () => {
     const restorer = p.restorer([p.forward('Acme Pharma')]);
     expect(restorer.reverse('[[TERM-001]] y [[TERM-007]] y [[TERM-000]] y [[term-001]]')).toBe('Acme Pharma y [[TERM-007]] y [[TERM-000]] y [[term-001]]');
     expect(restorer.unknownMarkers()).toBe(3);
+    // Any dash verification unifies with `-` is a marker's form too: counted, never restored.
+    expect(restorer.reverse('[[TERM—001]], [[TERM–001]] y [[TERM‑001]]')).toBe('[[TERM—001]], [[TERM–001]] y [[TERM‑001]]');
+    expect(restorer.unknownMarkers()).toBe(6);
   });
 
   it('holds no state: a restorer built from scratch from the same texts restores the same', () => {
@@ -133,6 +136,17 @@ describe('createPseudonymizer', () => {
     expect(() => createPseudonymizer(['ab'])).toThrow(TypeError);
   });
 });
+describe('firstTermIn', () => {
+  it('finds the first term of the list a text names, with the pseudonymizer’s equivalences, also inside a literal marker', () => {
+    const terms = ['Acme Pharma', "O'Brien", 'TERM-210'];
+    expect(firstTermIn(terms, 'Cliente O’Brien y ACME\npharma')).toBe(0);
+    expect(firstTermIn(terms, 'Cliente O’Brien')).toBe(1);
+    expect(firstTermIn(terms, 'Alta de [[TERM—210]]')).toBe(2);
+    expect(firstTermIn(terms, 'Acme Pharmaceuticals y TERM-2100')).toBe(-1);
+    expect(firstTermIn([], 'Acme Pharma')).toBe(-1);
+  });
+});
+
 describe('validatePseudonymTerms', () => {
   it.each([
     ['too short', ['ab'], 'too_short'],
@@ -144,6 +158,8 @@ describe('validatePseudonymTerms', () => {
     ['the marker pattern in lowercase', ['x [[term-'], 'marker'],
     ['the marker pattern with a non-breaking hyphen', ['x [[TERM‑1'], 'marker'],
     ['a duplicate ignoring case', ['Acme', 'ACME'], 'duplicate'],
+    ['a term that is two characters in NFC, though three as written (decomposed)', ['A\u0301B'], 'too_short'],
+    ['a duplicate in NFC only', ['Ácme', 'A\u0301cme'], 'duplicate'],
     ['more than 500', Array.from({ length: 501 }, (_, i) => `term${i}`), 'too_many'],
   ])('refuses %s', (_name, terms, code) => {
     expect(validatePseudonymTerms(terms).map((i) => i.code)).toContain(code);

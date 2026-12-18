@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { microUsdFromUsd, monthStart, worstCaseMicroUsd } from './cost.ts';
+import { maxReservationMicroUsd, microUsdFromUsd, monthStart, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
 
@@ -29,6 +29,13 @@ describe('AI money in whole micro-USD (AI-D4)', () => {
   it('adds max_tokens of answer at the completion price for a generation', () => {
     // (500 + 16) × 2 200 000 / 1e6 = 1135.2, plus 8192 × 11 000 000 / 1e6 = 90 112: 91 247.2 → 91 248.
     expect(worstCaseMicroUsd(PROFILES['completion-sonnet-5-5'], 500, 1)).toBe(91_248);
+  });
+
+  it('gives the reservation of a request before asking, by profile id: an evaluation at the hard ceiling', () => {
+    // (720 000 + 2 × 16) × 2.2 = 1 584 070.4, plus 90 112 of answer: 1 674 182.4 → 1 674 183 (about 1.67 USD, stage E4).
+    expect(maxReservationMicroUsd('completion-sonnet-5-5', 720_000, 2)).toBe(1_674_183);
+    expect(maxReservationMicroUsd('completion-sonnet-5-5', 720_000, 2)).toBe(worstCaseMicroUsd(PROFILES['completion-sonnet-5-5'], 720_000, 2));
+    expect(maxReservationMicroUsd('embedding-titan-v2-1024', 1000, 2)).toBe(104);
   });
 
   it('refuses, as an invalid request, a request too large to price exactly', () => {

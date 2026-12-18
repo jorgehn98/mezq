@@ -1,7 +1,7 @@
 import { caseContentV1, ruleResult } from '@mezq/contracts/cases';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../../kernel/hash.ts';
-import { createPseudonymizer, identityPseudonymizer, type Pseudonymizer } from '../ai/index.ts';
+import { createPseudonymizer, identityPseudonymizer, type Protector } from '../ai/index.ts';
 import { requestBytes } from './prompt.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
@@ -211,7 +211,7 @@ describe('buildContext', () => {
   it('measures the pseudonymized case: a pseudonymizer that lengthens it can make it too large', () => {
     const fits = caseContentV1.parse({ header: { language: 'es' }, event: { description: 'Acme '.repeat(3_000) }, investigation: { rootCauseStatement: 'Acme '.repeat(3_000) } });
     expect(buildContext(input({ content: fits })).ok).toBe(true);
-    const longer: Pseudonymizer = { forward: (t) => t.replaceAll('Acme', 'x'.repeat(60)), reverse: (t) => t };
+    const longer: Protector = { forward: (t) => t.replaceAll('Acme', 'x'.repeat(60)) };
     expect(buildContext(input({ content: fits, pseudonymizer: longer }))).toEqual({ ok: false, code: 'case_too_large' });
   });
 
@@ -224,8 +224,9 @@ describe('buildContext', () => {
   });
 
   it('cuts text of two bytes per character by bytes instead of failing whole', () => {
-    // Greek: two UTF-8 bytes per letter. 25 chunks of 4 000 tokens fit the tokens left (about 120k)
-    // but are about 800 KB, over the ceiling: the report cannot go whole.
+    // Greek: two UTF-8 bytes per letter. 40 chunks of 4 000 tokens (about 32 KB each, 1.3 MB in all)
+    // cannot go whole: by tokens about 30 would enter (about 120k left), by bytes fewer, so the bytes
+    // are what cuts the report.
     const greek = (n: number, ordinal: number): DocumentChunk => ({ ...chunk(n, ordinal, 4_000), content: text(4_000, 'ελληνικό') });
     const report = doc(1, 'deviation_report', Array.from({ length: 40 }, (_, i) => greek(i, i)));
     // Four queries of ten hits: 40 candidates, far more than the bytes hold.
@@ -251,7 +252,7 @@ describe('buildContext', () => {
 
   it('fails with context_too_large when the case alone, as sent, passes the ceiling in bytes', () => {
     // Each letter sent as a control character: one character, six bytes once escaped in JSON.
-    const escaped: Pseudonymizer = { forward: (t) => t.replace(/[a-z]/g, '\u0001'), reverse: (t) => t };
+    const escaped: Protector = { forward: (t) => t.replace(/[a-z]/g, '\u0001') };
     // About 35k tokens of case: under the 40k cap; about 760 KB once sent.
     const words = (n: number) => 'abcdefghi '.repeat(n);
     const big = caseContentV1.parse({ header: { language: 'es' }, event: { description: words(2_000) }, investigation: { rootCauseStatement: words(2_000) }, capa: { actions: Array.from({ length: 25 }, () => ({ description: words(400) })) } });

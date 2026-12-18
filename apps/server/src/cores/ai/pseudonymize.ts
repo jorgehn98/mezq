@@ -1,13 +1,13 @@
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 
 /**
- * Replaces the terms an organization marks as sensitive with markers before a prompt leaves Mezq,
- * and puts them back in the answer (decision 0006, AI-D8, EVL-D7). Only generation is
- * pseudonymized: embeddings go in clear to the pinned provider (owner, 2026-12-18).
+ * Replaces the terms an organization marks as sensitive with markers before a prompt leaves Mezq
+ * (decision 0006, AI-D8, EVL-D7): what builds and checks what the model reads. A Restorer puts the
+ * terms back in the answer. Only generation is pseudonymized: embeddings go in clear to the pinned
+ * provider (owner, 2026-12-18).
  */
-export interface Pseudonymizer {
+export interface Protector {
   forward(text: string): string;
-  reverse(text: string): string;
   /**
    * `forward` over texts that follow one another in their source (consecutive chunks), so a term cut
    * by the boundary («Acme ⏎ Pharma») is still found: each part of it becomes the term's marker.
@@ -16,13 +16,8 @@ export interface Pseudonymizer {
   forwardSequence?(texts: readonly string[]): string[];
 }
 
-export const identityPseudonymizer: Pseudonymizer = {
-  forward: (text) => text,
-  reverse: (text) => text,
-};
-
-/** The protecting half of a pseudonymizer: what builds and checks what the model reads. */
-export type Protector = Pick<Pseudonymizer, 'forward' | 'forwardSequence'>;
+/** Protects nothing: no term list. */
+export const identityPseudonymizer: Protector = { forward: (text) => text };
 
 /** `forwardSequence` when the pseudonymizer has it, `forward` text by text otherwise. */
 export function forwardSequence(pseudonymizer: Protector, texts: readonly string[]): string[] {
@@ -91,12 +86,15 @@ const fold = (term: string) => term.normalize('NFC').toLowerCase();
 /**
  * What is wrong with a list, term by term: 3 to 200 characters (code points), no surrounding
  * spaces, no control characters, nothing like a marker, unique ignoring case, 500 at most. Empty when
- * the list is valid; the administration shows it (T23).
+ * the list is valid; the administration shows it (T23). Each term is judged in NFC, the form
+ * createPseudonymizer uses and setPseudonymTerms stores: «ÁB» written decomposed is two characters,
+ * not three.
  */
 export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermIssue[] {
   const issues: PseudonymTermIssue[] = [];
   const seen = new Set<string>();
-  terms.forEach((term, index) => {
+  terms.forEach((written, index) => {
+    const term = written.isWellFormed() ? written.normalize('NFC') : written;
     const length = [...term].length;
     if (index >= PSEUDONYM_LIMITS.maxTerms) issues.push({ index, code: 'too_many' });
     if (length < PSEUDONYM_LIMITS.minLength) issues.push({ index, code: 'too_short' });
@@ -145,6 +143,18 @@ function patternOf(term: string): string {
   const first = chars[0] ?? '';
   const last = chars.at(-1) ?? '';
   return `${WORD.test(first) ? '(?<![\\p{L}\\p{N}\\p{M}_])' : ''}${body}${WORD.test(last) ? '(?![\\p{L}\\p{N}\\p{M}_])' : ''}`;
+}
+
+/**
+ * The index (0-based) of the first of `terms` that `text` names, as the pseudonymizer matches them
+ * (any case, any run of white space, typographic equivalents, word boundaries), or -1. It looks for
+ * the terms themselves, with no marker escaping in between: a term written inside a literal marker
+ * (`[[TERM-210]]` for the term `TERM-210`) is found too. Text that must never carry a term, such
+ * as an audited reason, is checked with it.
+ */
+export function firstTermIn(terms: readonly string[], text: string): number {
+  const normalized = text.normalize('NFC');
+  return terms.findIndex((term) => new RegExp(patternOf(term.normalize('NFC')), 'iu').test(normalized));
 }
 
 /**
@@ -213,8 +223,9 @@ export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer
     return parts.map((part, i) => out[i] + part.slice(cursor[i]));
   };
 
-  // A marker in its exact form, or an escaped prefix (any form, then exactly ESC-).
-  const answer = new RegExp(`\\[\\[TERM-(\\d{3})\\]\\]|(${MARKER_PREFIX_LIKE})${ESCAPE}`, 'giu');
+  // A marker in any form verification takes for one (any case, any dash), or an escaped prefix (any
+  // form, then exactly ESC-). Only the exact form is restored; the others are counted.
+  const answer = new RegExp(`${MARKER_PREFIX_LIKE}(\\d{3})\\]\\]|(${MARKER_PREFIX_LIKE})${ESCAPE}`, 'giu');
   const restorer = (sent: readonly string[]): Restorer => {
     // Forward escapes every literal prefix, so an exact marker in a sent text is one forward wrote.
     const restorable = new Set<number>();

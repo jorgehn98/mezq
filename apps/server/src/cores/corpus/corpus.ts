@@ -228,15 +228,20 @@ export async function activeRelease<DB>(trx: Transaction<DB>): Promise<ActiveRel
  * caller's transaction and from any scope: every organization reads the corpus (CRP-D1). Only the
  * release's versions are searched, and each hit says which source, version and frozen state it comes
  * from, with its licence and attribution, which every citation carries. The query's vector, if any,
- * must come from `ai.embed` under the release's embedding profile. Undefined when no release is active.
+ * must come from `ai.embed` under the release's embedding profile. With `states`, only the items
+ * frozen in one of them are searched (an evaluation reads `current` only, decision 0016), so a hit
+ * of another state never comes back; none in those states finds nothing. Undefined when no release
+ * is active.
  */
 export async function searchActiveRelease<DB>(
   trx: Transaction<DB>,
-  request: { query: string; vector?: readonly number[]; limit?: number },
+  request: { query: string; vector?: readonly number[]; limit?: number; states?: readonly RegulatoryState[] },
 ): Promise<{ release: ActiveRelease; hits: CorpusHit[] } | undefined> {
   const release = await activeRelease(trx);
   if (!release) return undefined;
-  const items = await itemsOf(view(trx), release.id);
+  const all = await itemsOf(view(trx), release.id);
+  const items = request.states === undefined ? all : all.filter((i) => request.states?.includes(i.state));
+  if (items.length === 0) return { release, hits: [] };
   const hits = await search(trx, {
     scope: 'corpus',
     query: request.query,

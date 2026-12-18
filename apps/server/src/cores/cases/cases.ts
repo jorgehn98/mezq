@@ -27,8 +27,9 @@ import { record, type AuditAction, type AuditActor } from '../audit/index.ts';
 import { versionsForCase, type CaseVersion } from '../documents/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
+import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
 import { actions } from './actions.ts';
-import { latestRuleRun, loadRevision, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
@@ -74,7 +75,7 @@ type Values = { [key: string]: CanonicalJson };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PAGE = 200;
-const OPEN_STATES: readonly CaseState[] = ['draft', 'ready_for_evaluation'];
+const OPEN_STATES: readonly CaseState[] = ['draft', ...SUBMITTED_STATES];
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
 
@@ -118,36 +119,6 @@ export function createCases(options: CasesOptions) {
       ? trx.selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId).forUpdate().executeTakeFirst()
       : Promise.resolve(undefined);
 
-  /** Whether the user's account exists and is not deactivated (identity), whatever their membership says. */
-  const accountActive = async (trx: Trx, userId: string) => {
-    const profile = (await userProfiles(trx, [userId])).get(userId);
-    return profile !== undefined && profile.status !== 'deactivated';
-  };
-
-  /**
-   * The roles a write relies on (CAS-D8): those of an active membership, held share-locked until the
-   * write commits (activeMemberRoles' `hold`), of an account that is not deactivated; null otherwise.
-   */
-  const rolesForWrite = async (trx: Trx, organizationId: string, userId: string): Promise<Role[] | null> => {
-    if (!UUID.test(userId)) return null;
-    const roles = await activeMemberRoles(trx, organizationId, userId, { hold: true });
-    return roles !== null && (await accountActive(trx, userId)) ? roles : null;
-  };
-
-  /** Whether the user may write cases now: an active member with a writing role (CASE_WRITERS). */
-  const isWriter = async (trx: Trx, organizationId: string, userId: string) => holdsAny((await rolesForWrite(trx, organizationId, userId)) ?? [], CASE_WRITERS);
-
-  /**
-   * Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1), and
-   * never for its assigned approver, who must not author what they approve (CAS-D8). The single home
-   * of the rule: the commands and the permissions a read reports both use it.
-   */
-  const isEditor = (row: CaseRow, userId: string) => (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId;
-  /** The writing role a member edits in: review when they hold it, else approval; null for a non-writer. */
-  const editorRole = (roles: readonly Role[]): Role | null => (roles.includes('qa_reviewer') ? 'qa_reviewer' : roles.includes('qa_approver') ? 'qa_approver' : null);
-  /** The role that lets the user edit the case now, for its audit event; null when they may not. */
-  const editsAs = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) =>
-    isEditor(row, userId) ? editorRole((await rolesForWrite(trx, organizationId, userId)) ?? []) : null;
   /**
    * The role a reassignment is authorized by (CAS-D8): the case's own reviewer acts in their writing
    * role; anyone else only as an approver of the organization. Null when neither applies.
@@ -257,8 +228,9 @@ export function createCases(options: CasesOptions) {
       edit,
       saveNeedsReason: edit && (await everSubmitted(trx, row)),
       submit: edit && row.state === 'draft',
-      reopen: edit && row.state === 'ready_for_evaluation',
+      reopen: edit && SUBMITTED_STATES.includes(row.state as CaseState),
       withdraw: edit,
+      evaluate: edit && SUBMITTED_STATES.includes(row.state as CaseState),
       reassign: row.state !== 'withdrawn' && reassignsAs(row, userId, roles) !== null,
     };
   }
@@ -424,7 +396,7 @@ export function createCases(options: CasesOptions) {
         await insertRevision(trx, organizationId, caseId, { id: revisionId, number, parentId: head.row.id, content: content.data, links, hash, reason, userId: actor.userId });
         await trx
           .updateTable('cases')
-          .set({ head_revision_id: revisionId, title: content.data.header.title, state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` })
+          .set({ head_revision_id: revisionId, title: content.data.header.title, state: 'draft', submitted_revision_id: null, submitted_at: null, evaluation_id: null, updated_at: sql<Date>`now()` })
           .where('id', '=', caseId)
           .execute();
         const changes = linkChanges(head.links, links);
@@ -534,7 +506,7 @@ export function createCases(options: CasesOptions) {
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
-        if (row.state !== 'ready_for_evaluation') return 'not_submitted';
+        if (!SUBMITTED_STATES.includes(row.state as CaseState)) return 'not_submitted';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
         await audit(trx, organizationId, ctx, { ...actor, role }, actions.reopened, caseId, { old: { state: row.state, revision_id: row.head_revision_id }, new: { state: 'draft' } }, reason);
@@ -615,7 +587,7 @@ export function createCases(options: CasesOptions) {
 
     /**
      * The organization's cases, newest first, with a total and a cursor over (created_at, id). By
-     * state, or `mine`: «Mi trabajo», the user's cases as reviewer in draft or ready for evaluation
+     * state, or `mine`: «Mi trabajo», the user's cases as reviewer or approver in draft, ready for evaluation or evaluated
      * (CAS-D8).
      */
     async listCases(organizationId: string, userId: string, filters: { state?: CaseState; mine?: boolean }, page: { cursor?: string; limit?: number } = {}): Promise<Page<CaseSummary> | 'invalid'> {

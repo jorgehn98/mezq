@@ -3,7 +3,11 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { AiError } from './errors.ts';
 import { createAi } from './gateway.ts';
 import { PROFILES } from './profiles.ts';
-import type { Pseudonymizer } from './pseudonymize.ts';
+import { abandonDispatched, requestCalls } from './calls.ts';
+import { createPseudonymizer, type Restorer } from './pseudonymize.ts';
+import { schemaDb } from '../../kernel/db.ts';
+import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
+import { withTenant } from '../../kernel/tenant.ts';
 import type { fakeOpenRouter } from './testing/fake-openrouter.ts';
 import { aiPools, budget, callsOf, fakeAi, platformBudget } from './testing/db.ts';
 
@@ -74,19 +78,20 @@ const embedOf = (organizationId: string | null, texts = ['Desviación 12: temper
 
 const completionOf = (
   organizationId: string | null,
-  extra: Partial<{ pseudonymizer: Pseudonymizer; parse: (v: unknown) => unknown }> = {},
+  extra: Partial<{ restorer: Pick<Restorer, 'reverse'>; parse: (v: unknown) => unknown; requestId: string; messages: { role: 'system' | 'user'; content: string }[] }> = {},
 ) => ({
   organizationId,
   profile: COMPLETE,
   consumer: 'evaluations.run',
   promptVersion: 'eval-1',
-  messages: [
+  messages: extra.messages ?? [
     { role: 'system' as const, content: 'Revisa la desviación.' },
     { role: 'user' as const, content: 'La CAPA propuesta es formar al operario.' },
   ],
   output: { name: 'verdict', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false } },
   parse: extra.parse ?? ((v: unknown) => v),
-  ...(extra.pseudonymizer ? { pseudonymizer: extra.pseudonymizer } : {}),
+  ...(extra.restorer ? { restorer: extra.restorer } : {}),
+  ...(extra.requestId === undefined ? {} : { requestId: extra.requestId }),
 });
 
 async function refusal(promise: Promise<unknown>): Promise<AiError> {
@@ -403,19 +408,105 @@ describe('complete()', () => {
     expect((await callsOf(pools.owner, id)).map((r) => [r.status, r.cost_micro_usd])).toEqual([['failed', '0']]);
   });
 
-  it('sends the pseudonymized messages and restores the terms in the answer', async () => {
+  it('sends the messages as they come, already protected, and restores the terms of the validated answer (EVL-D7)', async () => {
     const id = await org();
     const { ai, fake } = gateway();
-    const pseudonymizer: Pseudonymizer = {
-      forward: (text) => text.replaceAll('operario', '[PERSONA-1]'),
-      reverse: (text) => text.replaceAll('[PERSONA-1]', 'operario'),
+    const p = createPseudonymizer(['Acme Pharma']);
+    const user = p.forward('El proveedor Acme Pharma entregó el lote.');
+    fake.next({ content: '{"who":"[[TERM-001]]","quote":"proveedor [[TERM-001]] entregó"}' });
+    const seen: unknown[] = [];
+    const parse = (v: unknown) => {
+      seen.push(v);
+      return v;
     };
-    fake.next({ content: '{"who":"[PERSONA-1]"}' });
-    const result = await ai.complete(completionOf(id, { pseudonymizer }));
-    expect(result.value).toEqual({ who: 'operario' });
-    const sent = fake.inferences()[0]?.text ?? '';
-    expect(sent).toContain('[PERSONA-1]');
-    expect(sent).not.toContain('operario');
+    const messages = [
+      { role: 'system' as const, content: 'Un ejemplo de marcador: [[TERM-001]].' },
+      { role: 'user' as const, content: user },
+    ];
+    const result = await ai.complete(completionOf(id, { restorer: p.restorer([user]), parse, messages }));
+    // The schema saw what the model wrote, markers included; the caller gets the terms back.
+    expect(seen).toEqual([{ who: '[[TERM-001]]', quote: 'proveedor [[TERM-001]] entregó' }]);
+    expect(result.value).toEqual({ who: 'Acme Pharma', quote: 'proveedor Acme Pharma entregó' });
+    // Nothing is pseudonymized again on the way out: the template's example and the protected text go as they are.
+    const sent = fake.inferences()[0]?.body as { messages: { content: string }[] };
+    expect(sent.messages.map((m) => m.content)).toEqual(['Un ejemplo de marcador: [[TERM-001]].', 'El proveedor [[TERM-001]] entregó el lote.']);
+    expect(fake.inferences()[0]?.text ?? '').not.toContain('Acme');
+  });
+
+  it('parses an answer whose restored terms carry a quote or a backslash, and hashes the raw answer', async () => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    const p = createPseudonymizer(['Laboratorios "Norte"', 'Sala C:\\Limpia']);
+    const user = p.forward('Laboratorios "Norte" limpió la Sala C:\\Limpia.');
+    const raw = '{"who":"[[TERM-001]]","where":["[[TERM-002]]"],"n":1}';
+    fake.next({ content: raw });
+    const result = await ai.complete(completionOf(id, { restorer: p.restorer([user]) }));
+    expect(result.value).toEqual({ who: 'Laboratorios "Norte"', where: ['Sala C:\\Limpia'], n: 1 });
+    const [row] = await callsOf(pools.owner, id);
+    expect([row?.status, row?.output_hash]).toEqual(['succeeded', sha256(raw)]);
+  });
+
+  it('refuses, with a restorer, a validated value that is not plain objects and arrays', async () => {
+    const id = await org();
+    const { ai, fake } = gateway();
+    const p = createPseudonymizer(['Acme Pharma']);
+    fake.next({ content: '{"who":"[[TERM-001]]"}' });
+    const error = await refusal(ai.complete(completionOf(id, { restorer: p.restorer([p.forward('Acme Pharma')]), parse: (v: unknown) => new Map(Object.entries(v as object)) })));
+    expect([error.code, error.message]).toEqual(['invalid_output', 'invalid_output: schema_mismatch']);
+  });
+
+  it('records every attempt under the request id the caller gives, and lists them in order', async () => {
+    const id = await org();
+    const requestId = randomUUID();
+    const { ai, fake } = gateway();
+    // The first attempt never reached a provider (429), the second answered.
+    fake.next({ status: 429 }, { content: '{"ok":true}' });
+    await ai.complete(completionOf(id, { requestId }));
+    const rows = await callsOf(pools.owner, id);
+    expect(rows.map((r) => [r.request_id, r.attempt, r.status])).toEqual([
+      [requestId, 1, 'failed'],
+      [requestId, 2, 'succeeded'],
+    ]);
+    const listed = await withTenant(schemaDb<AiDB>(pools.app, 'ai'), id, null, (trx) => requestCalls(trx, id, requestId));
+    expect(listed.map((c) => [c.callId, c.attempt, c.status, c.errorCode, c.costMicroUsd])).toEqual([
+      [rows[0]?.id, 1, 'failed', 'rate_limited', 0],
+      [rows[1]?.id, 2, 'succeeded', null, DEFAULT_COST_MICRO],
+    ]);
+    expect(listed[1]).toMatchObject({ reservedMicroUsd: Number(rows[1]?.reserved_micro_usd), provider: 'Amazon Bedrock', model: 'anthropic/claude-sonnet-5.5' });
+    // Another organization's scope sees none of them.
+    expect(await withTenant(schemaDb<AiDB>(pools.app, 'ai'), randomUUID(), null, (trx) => requestCalls(trx, id, requestId))).toEqual([]);
+  });
+
+  it('refuses a request id another call used, and a malformed one, before sending or reserving anything', async () => {
+    const id = await org();
+    const requestId = randomUUID();
+    const { ai, fake } = gateway();
+    fake.next({ content: '{"ok":true}' });
+    await ai.complete(completionOf(id, { requestId }));
+    const again = await refusal(ai.complete(completionOf(id, { requestId })));
+    expect([again.code, again.message]).toEqual(['invalid_request', 'invalid_request: the request id is already used']);
+    const malformed = await refusal(ai.complete(completionOf(id, { requestId: 'not-a-uuid' })));
+    expect(malformed.code).toBe('invalid_request');
+    expect(fake.inferences()).toHaveLength(1);
+    expect((await callsOf(pools.owner, id)).map((r) => r.request_id)).toEqual([requestId]);
+  });
+
+  it('cannot settle an attempt abandoned meanwhile: the late answer is record_failed and the row stays unknown', async () => {
+    const id = await org();
+    const requestId = randomUUID();
+    const { ai, fake } = gateway();
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    fake.next({ gate, content: '{"ok":true}' });
+    const call = ai.complete(completionOf(id, { requestId }));
+    await expect.poll(async () => (await callsOf(pools.owner, id)).length).toBe(1);
+    const abandoned = await withTenant(schemaDb<AiDB>(pools.app, 'ai'), id, null, (trx) => abandonDispatched(trx, id, requestId, new Date(Date.now() + 60_000)));
+    expect(abandoned).toBe(1);
+    open();
+    const error = await refusal(call);
+    const [row] = await callsOf(pools.owner, id);
+    expect([error.code, error.callId]).toEqual(['record_failed', row?.id]);
+    expect([row?.status, row?.error_code, row?.cost_micro_usd]).toEqual(['outcome_unknown', 'abandoned', null]);
   });
 
   it('reports a result whose row could not be settled as record_failed, with the call id, instead of returning it', async () => {

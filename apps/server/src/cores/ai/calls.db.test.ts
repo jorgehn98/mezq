@@ -8,7 +8,7 @@ import { withTenant, withUser } from '../../kernel/tenant.ts';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { urls } from '../../kernel/testing/db.ts';
-import { assertSeesEveryOrganization, reserve, setMonthlyBudget, staleReservations } from './calls.ts';
+import { abandonDispatched, assertSeesEveryOrganization, monthlyBudget, reserve, setMonthlyBudget, staleReservations } from './calls.ts';
 import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
 import { aiPools, budget, fakeAi, platformBudget } from './testing/db.ts';
@@ -185,6 +185,63 @@ describe('staleReservations', () => {
       [a, 'test.stale', 7],
       [b, 'test.stale', 7],
     ]);
+  });
+});
+
+describe('abandonDispatched (AI-D4)', () => {
+  /** An attempt inserted as the owner: dispatched, or settled as failed, reserved `minutesAgo`. */
+  const attempt = (org: string, requestId: string, n: number, minutesAgo: number, settled = false) =>
+    pools.owner.query(
+      `insert into ai.calls (id, request_id, attempt, organization_id, kind, profile_id, profile_hash, consumer, input_hash,
+         input_items, input_bytes, status, error_code, cost_micro_usd, reserved_micro_usd, created_at, finished_at)
+       select gen_random_uuid(), $2, $3, $1, 'completion', id, hash, 'test.abandon', repeat('0', 64), 1, 1,
+         case when $5 then 'failed' else 'dispatched' end, case when $5 then 'test' end, case when $5 then 0 end, 9,
+         now() - make_interval(mins => $4), case when $5 then now() end
+       from ai.profiles where id = 'embedding-titan-v2-1024'`,
+      [org, requestId, n, minutesAgo, settled],
+    );
+  const statuses = async (requestId: string) =>
+    (await pools.owner.query<{ attempt: number; organization_id: string; status: string; error_code: string | null; cost_micro_usd: string | null }>(
+      'select attempt, organization_id, status, error_code, cost_micro_usd from ai.calls where request_id = $1 order by attempt',
+      [requestId],
+    )).rows.map((r) => [r.attempt, r.organization_id, r.status, r.error_code, r.cost_micro_usd]);
+
+  it('settles as unknown only the dispatched attempts of that request and organization reserved before the cut', async () => {
+    const [a, b] = [randomUUID(), randomUUID()];
+    await settledCall(a); // registers the profile
+    const [request, other] = [randomUUID(), randomUUID()];
+    await attempt(a, request, 1, 30, true); // already settled
+    await attempt(a, request, 2, 20); // left behind
+    await attempt(a, request, 3, 1); // newer than the cut: may still be in flight
+    await attempt(b, request, 4, 20); // the same request id, another organization
+    await attempt(a, other, 1, 20); // another request
+
+    const cut = new Date(Date.now() - 5 * 60_000);
+    expect(await withTenant(app, a, null, (trx) => abandonDispatched(trx, a, request, cut))).toBe(1);
+    expect(await statuses(request)).toEqual([
+      [1, a, 'failed', 'test', '0'],
+      [2, a, 'outcome_unknown', 'abandoned', null],
+      [3, a, 'dispatched', null, null],
+      [4, b, 'dispatched', null, null],
+    ]);
+    expect(await statuses(other)).toEqual([[1, a, 'dispatched', null, null]]);
+    // Again, nothing left to settle; and from another organization's scope, nothing visible.
+    expect(await withTenant(app, a, null, (trx) => abandonDispatched(trx, a, request, cut))).toBe(0);
+    expect(await withTenant(app, b, null, (trx) => abandonDispatched(trx, a, request, cut))).toBe(0);
+  });
+
+  it('keeps an abandoned attempt counted at its reservation (9 micro-USD) in the month it was reserved', async () => {
+    await settledCall(randomUUID()); // registers the profile; this organization has no other call
+    const id = randomUUID();
+    const request = randomUUID();
+    await attempt(id, request, 1, 20);
+    const { rows } = await pools.owner.query<{ created_at: Date }>('select created_at from ai.calls where request_id = $1', [request]);
+    // The month of the reservation, whatever the clock says now.
+    const reservedAt = rows[0]?.created_at as Date;
+    const used = () => withTenant(app, id, null, async (trx) => (await monthlyBudget(trx, id, reservedAt)).usedMicroUsd);
+    expect(await used()).toBe(9);
+    expect(await withTenant(app, id, null, (trx) => abandonDispatched(trx, id, request, new Date()))).toBe(1);
+    expect(await used()).toBe(9);
   });
 });
 

@@ -85,7 +85,7 @@ export async function reserve(db: AiDb, call: NewCall): Promise<void> {
     const limit = Number(budget?.monthly_limit_micro_usd ?? 0);
     const used = await monthUsed(trx, call.organizationId, call.createdAt);
     if (used + call.reservedMicroUsd > limit) throw new AiError('budget_exhausted', `${scope} cannot cover this call this month`);
-    await trx
+    const inserted = trx
       .insertInto('calls')
       .values({
         id: call.id,
@@ -105,6 +105,12 @@ export async function reserve(db: AiDb, call: NewCall): Promise<void> {
         created_at: call.createdAt,
       })
       .execute();
+    // A caller's request id another call already used (unique with the attempt): nothing is sent.
+    await inserted.catch((error: unknown) => {
+      const e = error as { code?: unknown; constraint?: unknown } | null;
+      if (e?.code === '23505' && e.constraint === 'calls_request_id_attempt_key') throw new AiError('invalid_request', 'the request id is already used');
+      throw error;
+    });
   });
 }
 
@@ -153,6 +159,80 @@ export async function settle(db: AiDb, organizationId: string | null, callId: st
       .executeTakeFirst(),
   );
   if (result.numUpdatedRows !== 1n) throw new Error('the attempt is not dispatched');
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Settles as `outcome_unknown` (`abandoned`, cost unknown) the attempts of one request of the
+ * organization in scope that are still `dispatched` and were reserved before `olderThan`: a
+ * process that stopped mid-call left them, and nobody else will settle them (AI-D4). Their
+ * reservation keeps counting, as any unknown outcome's. The same path as `settle`: only a dispatched
+ * row moves, once, and a late settlement of it then fails (record_failed). Runs in the caller's
+ * withTenant transaction; returns how many it settled.
+ */
+export async function abandonDispatched<DB>(trx: Transaction<DB>, organizationId: string, requestId: string, olderThan: Date): Promise<number> {
+  if (!UUID.test(organizationId) || !UUID.test(requestId)) throw new AiError('invalid_request', 'organization and request ids are UUIDs');
+  const db = (trx as unknown as AiDb).withoutPlugins().withSchema('ai');
+  const result = await db
+    .updateTable('calls')
+    .set({ status: 'outcome_unknown', error_code: 'abandoned', cost_micro_usd: null, finished_at: now() })
+    .where('organization_id', '=', organizationId)
+    .where('request_id', '=', requestId)
+    .where('status', '=', 'dispatched')
+    .where('created_at', '<', olderThan)
+    .executeTakeFirst();
+  return Number(result.numUpdatedRows);
+}
+
+/** One attempt of a request as ai.calls records it: identifiers, counts, money and the route, never content. */
+export interface RequestCall {
+  callId: string;
+  attempt: number;
+  status: 'dispatched' | 'succeeded' | 'rejected_route' | 'failed' | 'outcome_unknown';
+  errorCode: string | null;
+  reservedMicroUsd: number;
+  /** Null while dispatched or unknown: the reservation counts instead. */
+  costMicroUsd: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  provider: string | null;
+  model: string | null;
+  latencyMs: number | null;
+  createdAt: Date;
+  finishedAt: Date | null;
+}
+
+/**
+ * The attempts of one request of the organization in scope, in order: what an evaluation shows of its
+ * call and records in its manifest (SC-15). Empty when the request has none there.
+ */
+export async function requestCalls<DB>(trx: Transaction<DB>, organizationId: string, requestId: string): Promise<RequestCall[]> {
+  if (!UUID.test(organizationId) || !UUID.test(requestId)) throw new AiError('invalid_request', 'organization and request ids are UUIDs');
+  const rows = await (trx as unknown as AiDb)
+    .withoutPlugins()
+    .withSchema('ai')
+    .selectFrom('calls')
+    .select(['id', 'attempt', 'status', 'error_code', 'reserved_micro_usd', 'cost_micro_usd', 'prompt_tokens', 'completion_tokens', 'provider', 'model', 'latency_ms', 'created_at', 'finished_at'])
+    .where('organization_id', '=', organizationId)
+    .where('request_id', '=', requestId)
+    .orderBy('attempt')
+    .execute();
+  return rows.map((r) => ({
+    callId: r.id,
+    attempt: r.attempt,
+    status: r.status as RequestCall['status'],
+    errorCode: r.error_code,
+    reservedMicroUsd: Number(r.reserved_micro_usd),
+    costMicroUsd: r.cost_micro_usd === null ? null : Number(r.cost_micro_usd),
+    promptTokens: r.prompt_tokens,
+    completionTokens: r.completion_tokens,
+    provider: r.provider,
+    model: r.model,
+    latencyMs: r.latency_ms,
+    createdAt: r.created_at,
+    finishedAt: r.finished_at,
+  }));
 }
 
 /**

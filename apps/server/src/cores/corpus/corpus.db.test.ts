@@ -17,6 +17,7 @@ import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
 import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
+import { textPdf } from '../knowledge/testing/documents.ts';
 import { chapterPdf, directivePdf, guidelinePdf } from './testing.ts';
 
 // The corpus core on the local stack (CRP-D1..D6): a source version's PDF through quarantine, clamd,
@@ -547,6 +548,32 @@ describe('releases', () => {
     expect(found?.release.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(found?.hits[0]).toMatchObject({ sourceCode: CODES.dir, sectionPath: ['CHAPTER IV', 'Article 51'], attribution: '© Synthetic for tests' });
     await expect(withTenant(db, org, null, (trx) => sql`insert into corpus.sources (id, code, title, publisher, licence, attribution, anchor_profile, created_by) values (gen_random_uuid(), ${unique('x')}, 'x', 'ema', 'ema-reuse', 'x', 'ich-decimal', gen_random_uuid())`.execute(trx))).rejects.toThrow(/row-level security/);
+  });
+
+  it('searches only the items in the states asked for, before ranking: an evaluation reads current ones only', async () => {
+    const code = unique('states');
+    const sourceId = await sourceOf(corpus, actor, code, 'eudralex-numbered');
+    // The version in force mentions the query once; the draft (the chapter) many times, so it ranks first.
+    const weak = textPdf([{ lines: ['1.1 Storage', 'Products are stored at a controlled temperature in validated containers.', 'Storage records belong to the quality system.'] }]);
+    const inForce = await versionWith(corpus, actor, sourceId, weak, CURRENT, 'In force');
+    const draft = await versionWith(corpus, actor, sourceId, chapterPdf(), { draft: true, effectiveFrom: null, effectiveTo: null }, 'Draft');
+    const mixed = (await corpus.buildRelease(actor, { versionIds: [inForce.versionId, draft.versionId] }, ctx)) as { id: string };
+    // Made active as the tables' owner under the releases' lock: what is tested is the search, not the activation.
+    const held = await holdingLock();
+    await held.query("update corpus.releases set status = 'retired', retired_at = now() where status = 'active'");
+    await held.query("update corpus.releases set status = 'active', activated_at = now(), activated_by = $2 where id = $1", [mixed.id, actor.userId]);
+    await held.release();
+
+    const db = schemaDb(app, 'corpus');
+    const found = (limit: number, states?: ('current' | 'superseded')[]) =>
+      withTenant(db, randomUUID(), null, (trx) => searchActiveRelease(trx, { query: 'quality system', limit, ...(states ? { states } : {}) }));
+    const best = await found(1);
+    expect(best?.release.id).toBe(mixed.id);
+    expect(best?.hits.map((h) => [h.sourceId, h.state])).toEqual([[draft.versionId, 'draft']]);
+    // Filtered before ranking, the one hit allowed is the version in force, not nothing.
+    expect((await found(1, ['current']))?.hits.map((h) => [h.sourceId, h.state])).toEqual([[inForce.versionId, 'current']]);
+    expect((await found(50, ['current']))?.hits.every((h) => h.sourceId === inForce.versionId)).toBe(true);
+    expect((await found(50, ['superseded']))?.hits).toEqual([]);
   });
 });
 

@@ -9,7 +9,7 @@ import { holdHead, streamEvents } from '../audit/testing.ts';
 import { addVersion, deleteVersion, setVersionState } from '../documents/testing.ts';
 import { addAccount, setAccountStatus } from '../identity/testing.ts';
 import { addMember, addOrganization, deactivateMember, holdMembershipEnd, holdOrganization, tryDeactivateMember } from '../organizations/testing.ts';
-import { beginEvaluation, CaseIntegrityError, createCases, revisionSnapshot, type Actor } from './index.ts';
+import { beginEvaluation, CaseIntegrityError, createCases, endEvaluation, revisionSnapshot, type Actor, type EvaluationOutcome } from './index.ts';
 import { SYNTHETIC_CASES } from './rules/fixtures.ts';
 import { runRules } from './rules/rules.ts';
 
@@ -368,7 +368,7 @@ describe('after a submission', () => {
 });
 
 describe('what a reader may do (permissions)', () => {
-  const none = { edit: false, saveNeedsReason: false, submit: false, reopen: false, withdraw: false, reassign: false };
+  const none = { edit: false, saveNeedsReason: false, submit: false, reopen: false, withdraw: false, reassign: false, evaluate: false };
   const permissions = async (w: Awaited<ReturnType<typeof world>>, caseId: string, userId: string) => (await cases.caseDetail(w.org, userId, caseId))?.permissions;
 
   it('follows the commands: the reviewer edits, the assigned approver and the auditor only read, any approver reassigns', async () => {
@@ -383,7 +383,8 @@ describe('what a reader may do (permissions)', () => {
 
     const outcome = await cases.submit(w.reviewer, w.org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
     expect(typeof outcome === 'object' && outcome.outcome).toBe('submitted');
-    expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual({ ...none, edit: true, saveNeedsReason: true, reopen: true, withdraw: true, reassign: true });
+    expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual({ ...none, edit: true, saveNeedsReason: true, reopen: true, withdraw: true, reassign: true, evaluate: true });
+    expect(await permissions(w, created.caseId, w.ids.approver)).toEqual({ ...none, reassign: true });
     expect(await cases.withdraw(w.reviewer, w.org, created.caseId, { reason: 'Duplicado' }, ctx)).toBe('done');
     expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual(none);
   });
@@ -518,17 +519,154 @@ describe('beginEvaluation (E4)', () => {
     const w = await world();
     const report = await addVersion(w.org, { state: 'indexed' });
     const c = await newCase(w, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }] });
-    const begin = (revisionId: string) => withTenant(app, w.org, null, (trx) => beginEvaluation(trx, w.org, c.caseId, revisionId));
+    const begin = (revisionId: string) => withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, revisionId, w.ids.reviewer));
     expect(await begin(c.revisionId)).toBe('not_ready');
     await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx);
     expect(await begin(randomUUID())).toBe('stale');
     const snapshot = await begin(c.revisionId);
-    expect(snapshot).toMatchObject({ caseId: c.caseId, revisionId: c.revisionId, contentSha256: c.contentSha256, ruleRun: { passed: true } });
+    expect(snapshot).toMatchObject({ caseId: c.caseId, revisionId: c.revisionId, contentSha256: c.contentSha256, ruleRun: { passed: true }, previouslyEvaluated: false, actorRole: 'qa_reviewer' });
     expect(await begin(c.revisionId)).toBe('in_progress');
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft(), reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
     expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
     expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
     expect((await cases.caseDetail(w.org, w.ids.reviewer, c.caseId))?.evaluationInProgress).toBe(true);
+  });
+
+  it('is for those who may write the case (CAS-D8): never its approver, an auditor, the administration or another reviewer', async () => {
+    const w = await world();
+    const report = await addVersion(w.org, { state: 'indexed' });
+    const created = await cases.create(w.reviewer, w.org, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: w.ids.approver }, ctx);
+    if (typeof created === 'string') throw new Error(created);
+    await cases.submit(w.reviewer, w.org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
+    const beginAs = (userId: string) => withTenant(app, w.org, userId, (trx) => beginEvaluation(trx, w.org, created.caseId, created.revisionId, userId));
+    for (const userId of [w.ids.approver, w.ids.auditor, w.ids.admin, w.ids.other, randomUUID()]) expect(await beginAs(userId)).toBe('forbidden');
+    // A reviewer whose account was deactivated may not either.
+    await setAccountStatus(w.ids.reviewer, 'deactivated');
+    expect(await beginAs(w.ids.reviewer)).toBe('forbidden');
+    await setAccountStatus(w.ids.reviewer, 'active');
+    expect(await beginAs(w.ids.reviewer)).toMatchObject({ revisionId: created.revisionId });
+    // Another organization's case does not exist there.
+    const elsewhere = await world();
+    expect(await withTenant(app, elsewhere.org, elsewhere.ids.reviewer, (trx) => beginEvaluation(trx, elsewhere.org, created.caseId, created.revisionId, elsewhere.ids.reviewer))).toBe('not_found');
+  });
+});
+
+describe('endEvaluation and the evaluated state (E4, CAS-D11)', () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const begin = (w: World, caseId: string, revisionId: string) => withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, caseId, revisionId, w.ids.reviewer));
+  const end = (w: World, caseId: string, revisionId: string, outcome: EvaluationOutcome) => withTenant(app, w.org, null, (trx) => endEvaluation(trx, w.org, caseId, revisionId, outcome));
+  const row = async (caseId: string) =>
+    (await ownerQuery<{ state: string; evaluation_id: string | null; marked: boolean }>('select state, evaluation_id, evaluation_started_at is not null as marked from cases.cases where id = $1', [caseId])).rows[0];
+  const completed = (evaluationId: string = randomUUID()): EvaluationOutcome => ({ kind: 'completed', evaluationId });
+  const notCompleted: EvaluationOutcome = { kind: 'not_completed' };
+
+  /** A submitted case with one completed evaluation: evaluated. */
+  async function evaluatedCase(w: World) {
+    const submitted = await submittedCase(w);
+    const { c } = submitted;
+    expect(typeof (await begin(w, c.caseId, c.revisionId))).toBe('object');
+    const outcome = completed();
+    expect(await end(w, c.caseId, c.revisionId, outcome)).toBe('done');
+    return { ...submitted, evaluationId: (outcome as { evaluationId: string }).evaluationId };
+  }
+
+  it('begin, then a completed end: the case is evaluated with the evaluation’s id, still submitted, offered again and in «Mi trabajo»', async () => {
+    const w = await world();
+    const { c, evaluationId } = await evaluatedCase(w);
+    expect(await row(c.caseId)).toEqual({ state: 'evaluated', evaluation_id: evaluationId, marked: false });
+    const detail = await cases.caseDetail(w.org, w.ids.reviewer, c.caseId);
+    expect(detail).toMatchObject({ state: 'evaluated', evaluationInProgress: false });
+    expect(detail?.submittedAt).not.toBeNull();
+    expect(detail?.permissions).toMatchObject({ evaluate: true, reopen: true, withdraw: true, submit: false });
+    const mine = await cases.listCases(w.org, w.ids.reviewer, { mine: true });
+    expect(mine !== 'invalid' && mine.items.map((i) => [i.id, i.state])).toEqual([[c.caseId, 'evaluated']]);
+    expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx)).toBe('already_submitted');
+  });
+
+  it('is idempotent: the same end again changes nothing, and any end without the mark changes nothing', async () => {
+    const w = await world();
+    const { c, evaluationId } = await evaluatedCase(w);
+    expect(await end(w, c.caseId, c.revisionId, completed(evaluationId))).toBe('unchanged');
+    expect(await end(w, c.caseId, c.revisionId, notCompleted)).toBe('unchanged');
+    expect(await end(w, c.caseId, c.revisionId, completed())).toBe('not_in_progress');
+    expect(await row(c.caseId)).toEqual({ state: 'evaluated', evaluation_id: evaluationId, marked: false });
+
+    const other = await submittedCase(w);
+    expect(await end(w, other.c.caseId, other.c.revisionId, completed())).toBe('not_in_progress');
+    expect(await end(w, other.c.caseId, other.c.revisionId, notCompleted)).toBe('unchanged');
+    expect(await row(other.c.caseId)).toEqual({ state: 'ready_for_evaluation', evaluation_id: null, marked: false });
+  });
+
+  it('a not completed end clears the mark and keeps the state it found: ready for evaluation, or evaluated', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    expect(typeof (await begin(w, c.caseId, c.revisionId))).toBe('object');
+    expect(await end(w, c.caseId, c.revisionId, notCompleted)).toBe('done');
+    expect(await row(c.caseId)).toEqual({ state: 'ready_for_evaluation', evaluation_id: null, marked: false });
+    expect(await end(w, c.caseId, c.revisionId, notCompleted)).toBe('unchanged');
+
+    const evaluated = await evaluatedCase(w);
+    expect(await begin(w, evaluated.c.caseId, evaluated.c.revisionId)).toMatchObject({ previouslyEvaluated: true });
+    expect(await end(w, evaluated.c.caseId, evaluated.c.revisionId, notCompleted)).toBe('done');
+    expect(await row(evaluated.c.caseId)).toEqual({ state: 'evaluated', evaluation_id: evaluated.evaluationId, marked: false });
+  });
+
+  it('evaluates an evaluated case again, which knows it was evaluated, and keeps the new evaluation', async () => {
+    const w = await world();
+    const { c } = await evaluatedCase(w);
+    expect(await begin(w, c.caseId, c.revisionId)).toMatchObject({ revisionId: c.revisionId, previouslyEvaluated: true });
+    expect(await begin(w, c.caseId, c.revisionId)).toBe('in_progress');
+    expect((await cases.caseDetail(w.org, w.ids.reviewer, c.caseId))?.permissions).toMatchObject({ evaluate: false, edit: false, reopen: false });
+    const again = completed();
+    expect(await end(w, c.caseId, c.revisionId, again)).toBe('done');
+    expect(await row(c.caseId)).toEqual({ state: 'evaluated', evaluation_id: (again as { evaluationId: string }).evaluationId, marked: false });
+  });
+
+  it('refuses an end for another revision than the submitted one', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    await begin(w, c.caseId, c.revisionId);
+    expect(await end(w, c.caseId, randomUUID(), completed())).toBe('stale');
+    expect(await end(w, randomUUID(), c.revisionId, completed())).toBe('not_found');
+    expect(await row(c.caseId)).toEqual({ state: 'ready_for_evaluation', evaluation_id: null, marked: true });
+  });
+
+  it('from evaluated, editing makes a new revision back in draft (SC-10) and forgets the evaluation', async () => {
+    const w = await world();
+    const { c, documents } = await evaluatedCase(w);
+    const save = (reason?: string) => cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: retitled('Revisado tras la evaluación'), documents, reason }, ctx);
+    expect(await save()).toBe('reason_required');
+    const saved = await save('Corrige lo que señaló la evaluación');
+    if (typeof saved === 'string') throw new Error(saved);
+    expect(saved.number).toBe(2);
+    expect(await row(c.caseId)).toEqual({ state: 'draft', evaluation_id: null, marked: false });
+    expect(await cases.caseDetail(w.org, w.ids.reviewer, c.caseId)).toMatchObject({ state: 'draft', submittedAt: null, head: { number: 2 } });
+  });
+
+  it('from evaluated, reopening keeps the evaluation for that head: submitted again, it knows it was evaluated', async () => {
+    const w = await world();
+    const { c, evaluationId } = await evaluatedCase(w);
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Falta un dato' }, ctx)).toBe('done');
+    expect(await row(c.caseId)).toEqual({ state: 'draft', evaluation_id: evaluationId, marked: false });
+    expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx)).toMatchObject({ outcome: 'submitted' });
+    expect(await begin(w, c.caseId, c.revisionId)).toMatchObject({ previouslyEvaluated: true });
+  });
+
+  it('from evaluated, withdrawing and reassigning work as from ready for evaluation', async () => {
+    const w = await world();
+    const first = await evaluatedCase(w);
+    expect(await cases.reassign(w.reviewer, w.org, first.c.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.approver, reason: 'Vacaciones' }, ctx)).toBe('done');
+    const second = await evaluatedCase(w);
+    expect(await cases.withdraw(w.reviewer, w.org, second.c.caseId, { reason: 'Duplicado' }, ctx)).toBe('done');
+    expect(await row(second.c.caseId)).toMatchObject({ state: 'withdrawn', marked: false });
+    expect(await begin(w, second.c.caseId, second.c.revisionId)).toBe('not_ready');
+  });
+
+  it('the database refuses an evaluated case without its evaluation, or not submitted', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    await expect(ownerQuery("update cases.cases set state = 'evaluated' where id = $1", [c.caseId])).rejects.toMatchObject({ code: '23514' });
+    await expect(ownerQuery("update cases.cases set state = 'evaluated', evaluation_id = gen_random_uuid(), submitted_revision_id = null, submitted_at = null where id = $1", [c.caseId])).rejects.toMatchObject({ code: '23514' });
   });
 });
 
@@ -761,7 +899,7 @@ describe('submission order and concurrency', () => {
   it('a reassignment is allowed while E4 evaluates: assignment is not content', async () => {
     const w = await world();
     const { c } = await submittedCase(w);
-    expect(typeof (await withTenant(app, w.org, null, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId)))).toBe('object');
+    expect(typeof (await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId, w.ids.reviewer)))).toBe('object');
     expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.approver, reason: 'Vacaciones' }, ctx)).toBe('done');
   });
 });
