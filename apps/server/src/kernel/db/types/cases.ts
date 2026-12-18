@@ -29,6 +29,7 @@ export interface Cases {
   approver_user_id: string | null;
   created_at: Generated<Timestamp>;
   created_by: string;
+  evaluation_id: string | null;
   evaluation_started_at: Timestamp | null;
   head_revision_id: string;
   id: string;

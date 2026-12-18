@@ -548,6 +548,30 @@ describe('releases', () => {
     expect(found?.hits[0]).toMatchObject({ sourceCode: CODES.dir, sectionPath: ['CHAPTER IV', 'Article 51'], attribution: '© Synthetic for tests' });
     await expect(withTenant(db, org, null, (trx) => sql`insert into corpus.sources (id, code, title, publisher, licence, attribution, anchor_profile, created_by) values (gen_random_uuid(), ${unique('x')}, 'x', 'ema', 'ema-reuse', 'x', 'ich-decimal', gen_random_uuid())`.execute(trx))).rejects.toThrow(/row-level security/);
   });
+
+  it('searches only the items in the states asked for: an evaluation reads current ones only', async () => {
+    const code = unique('states');
+    const sourceId = await sourceOf(corpus, actor, code, 'eurlex-articles');
+    const inForce = await versionWith(corpus, actor, sourceId, directivePdf(), CURRENT, 'In force');
+    const draft = await versionWith(corpus, actor, sourceId, directivePdf(), { draft: true, effectiveFrom: null, effectiveTo: null }, 'Draft');
+    const mixed = (await corpus.buildRelease(actor, { versionIds: [inForce.versionId, draft.versionId] }, ctx)) as { id: string };
+    // Made active as the tables' owner under the releases' lock: what is tested is the search, not the activation.
+    const held = await holdingLock();
+    await held.query("update corpus.releases set status = 'retired', retired_at = now() where status = 'active'");
+    await held.query("update corpus.releases set status = 'active', activated_at = now(), activated_by = $2 where id = $1", [mixed.id, actor.userId]);
+    await held.release();
+
+    const db = schemaDb(app, 'corpus');
+    const found = (states?: ('current' | 'draft' | 'superseded')[]) =>
+      withTenant(db, randomUUID(), null, (trx) => searchActiveRelease(trx, { query: 'qualified person batch', limit: 50, ...(states ? { states } : {}) }));
+    const all = await found();
+    expect(all?.release.id).toBe(mixed.id);
+    expect(new Set(all?.hits.map((h) => [h.sourceId, h.state].join(' ')))).toEqual(new Set([`${inForce.versionId} current`, `${draft.versionId} draft`]));
+    const current = await found(['current']);
+    expect(current?.hits.length).toBeGreaterThan(0);
+    expect(current?.hits.every((h) => h.sourceId === inForce.versionId && h.state === 'current')).toBe(true);
+    expect((await found(['superseded']))?.hits).toEqual([]);
+  });
 });
 
 describe('the releases’ lock (CRP-D5)', () => {

@@ -1,5 +1,5 @@
 import { AiError } from './errors.ts';
-import type { Profile } from './profiles.ts';
+import { PROFILES, type Profile, type ProfileId } from './profiles.ts';
 
 // Money in the AI core is whole micro-USD (AI-D4): integers hash and add exactly, and a month of a
 // generous budget stays far below 2^53.
@@ -23,6 +23,15 @@ export function worstCaseMicroUsd(profile: Profile, bodyBytes: number, items: nu
   const scaled = promptTokens * profile.maxPrice.prompt + completionTokens * profile.maxPrice.completion;
   if (!Number.isSafeInteger(scaled)) throw new AiError('invalid_request', 'request too large to price');
   return Math.ceil(scaled / 1_000_000);
+}
+
+/**
+ * The reservation a request of `bodyBytes` with `items` texts or messages would take under a
+ * profile (AI-D4), for a check before asking: an evaluation compares it with what is left of the
+ * month. The reservation itself still decides.
+ */
+export function maxReservationMicroUsd(profileId: ProfileId, bodyBytes: number, items: number): number {
+  return worstCaseMicroUsd(PROFILES[profileId], bodyBytes, items);
 }
 
 /**

@@ -501,7 +501,7 @@ export const es = {
       mineTitle: 'Expedientes asignados',
       notFoundTitle: 'Expediente no encontrado',
       notFoundText: 'No existe o ya no tienes acceso a él.',
-      states: { draft: 'Borrador', ready_for_evaluation: 'Listo para evaluación', withdrawn: 'Retirado' },
+      states: { draft: 'Borrador', ready_for_evaluation: 'Listo para evaluación', evaluated: 'Evaluado', withdrawn: 'Retirado' },
       evaluating: 'En evaluación',
       back: 'Expedientes',
       headerLine: '{reference} · revisión {number} · {state}',

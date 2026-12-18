@@ -10,7 +10,7 @@ import { microUsdFromUsd, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
 import { known, openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
 import { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
-import { identityPseudonymizer, type Pseudonymizer } from './pseudonymize.ts';
+import type { Restorer } from './pseudonymize.ts';
 
 /** Most texts per embeddings request. */
 export const MAX_EMBED_BATCH = 64;
@@ -76,7 +76,18 @@ export interface CompleteRequest<T> {
    * before the attempt is settled, so a late rejection never leaves a call `succeeded`.
    */
   parse: (value: unknown) => T | Promise<T>;
-  pseudonymizer?: Pseudonymizer;
+  /**
+   * Puts the organization's terms back in the answer (EVL-D7): built from the texts sent, which
+   * reach this call already protected, so the messages are sent as they are. It applies to the text
+   * leaves of the value `parse` returned, after it validated what the model wrote, markers included.
+   */
+  restorer?: Pick<Restorer, 'reverse'>;
+  /**
+   * The ai.calls `request_id` of every attempt of this call, so the caller knows which rows are
+   * its own (an evaluation's run). A UUID; without it one is generated. A request id already used
+   * by another call is refused (unique with the attempt) before anything is sent.
+   */
+  requestId?: string;
 }
 
 export interface Completion<T> {
@@ -94,6 +105,8 @@ export interface Ai {
 type Interpreted<T> = { ok: true; value: T; outputHash: string } | { ok: false; code: string };
 
 interface CallSpec {
+  /** The logical call's request id, or null to generate one. */
+  requestId: string | null;
   organizationId: string | null;
   profile: Profile;
   consumer: string;
@@ -111,6 +124,7 @@ interface CallSpec {
 
 const CONSUMER = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
 const PROMPT_VERSION = /^[a-z0-9][a-z0-9._-]*$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -141,7 +155,7 @@ export function createAi(options: AiOptions): Ai {
 
   async function run<T>(spec: CallSpec, interpret: (body: Record<string, unknown>) => Promise<Interpreted<T>>) {
     if (!CONSUMER.test(spec.consumer)) throw new AiError('invalid_request', 'consumer is a lowercase dotted identifier');
-    const requestId = randomUUID();
+    const requestId = spec.requestId ?? randomUUID();
     const inputBytes = Buffer.byteLength(spec.body, 'utf8');
     const reservedMicroUsd = worstCaseMicroUsd(spec.profile, inputBytes, spec.items);
     let last: AiError | null = null;
@@ -242,7 +256,7 @@ export function createAi(options: AiOptions): Ai {
         provider: routing(profile),
       });
       const { callId, value } = await run(
-        { organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, operation: 'embeddings', body, retryUnknown: true, signal: request.signal },
+        { requestId: null, organizationId: request.organizationId, profile, consumer: request.consumer, promptVersion: null, items: texts.length, operation: 'embeddings', body, retryUnknown: true, signal: request.signal },
         (answer) => Promise.resolve(vectorsOf(answer, texts.length, profile.dimensions)),
       );
       return { callId, profileId: profile.id, profileHash: profileHash(profile), vectors: value };
@@ -252,10 +266,10 @@ export function createAi(options: AiOptions): Ai {
       const profile = PROFILES[request.profile];
       if (!PROMPT_VERSION.test(request.promptVersion)) throw new AiError('invalid_request', 'promptVersion is a lowercase version identifier');
       if (request.messages.length === 0) throw new AiError('invalid_request', 'at least one message');
-      const pseudonymizer = request.pseudonymizer ?? identityPseudonymizer;
+      if (request.requestId !== undefined && !UUID.test(request.requestId)) throw new AiError('invalid_request', 'requestId is a lowercase UUID');
       const body = JSON.stringify({
         model: profile.model,
-        messages: request.messages.map((m) => ({ role: m.role, content: pseudonymizer.forward(m.content) })),
+        messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
         temperature: profile.temperatureMilli / 1000,
         max_tokens: profile.maxTokens,
         response_format: { type: 'json_schema', json_schema: { name: request.output.name, strict: true, schema: request.output.schema } },
@@ -263,6 +277,7 @@ export function createAi(options: AiOptions): Ai {
       });
       const { callId, value } = await run(
         {
+          requestId: request.requestId ?? null,
           organizationId: request.organizationId,
           profile,
           consumer: request.consumer,
@@ -272,7 +287,7 @@ export function createAi(options: AiOptions): Ai {
           body,
           retryUnknown: false,
         },
-        (answer) => outputOf(answer, pseudonymizer, request.parse),
+        (answer) => outputOf(answer, request.parse, request.restorer),
       );
       return { callId, profileId: profile.id, profileHash: profileHash(profile), value };
     },
@@ -298,8 +313,26 @@ function vectorsOf(answer: Record<string, unknown>, expected: number, dimensions
   return { ok: true, value: complete, outputHash: sha256Hex(JSON.stringify(complete)) };
 }
 
-/** The parsed and validated answer of a completion; anything short of a finished JSON answer is refused. */
-async function outputOf<T>(answer: Record<string, unknown>, pseudonymizer: Pseudonymizer, parse: (value: unknown) => T | Promise<T>): Promise<Interpreted<T>> {
+/**
+ * Every string of a parsed JSON value through `reverse`: object values and array items, never keys.
+ * Other values (numbers, booleans, null) stay as they are.
+ */
+function restoreLeaves(value: unknown, reverse: (text: string) => string): unknown {
+  if (typeof value === 'string') return reverse(value);
+  if (Array.isArray(value)) return value.map((item) => restoreLeaves(item, reverse));
+  if (isObject(value) && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreLeaves(item, reverse)]));
+  }
+  return value;
+}
+
+/**
+ * The parsed, validated and restored answer of a completion; anything short of a finished JSON
+ * answer is refused. The order matters (EVL-D7): the schema is checked on what the model wrote,
+ * markers included, and the terms go back into the parsed strings, so a term with `"` or `\` never
+ * breaks the JSON. The output hash is the raw answer's.
+ */
+async function outputOf<T>(answer: Record<string, unknown>, parse: (value: unknown) => T | Promise<T>, restorer?: Pick<Restorer, 'reverse'>): Promise<Interpreted<T>> {
   const choice: unknown = Array.isArray(answer.choices) ? answer.choices[0] : undefined;
   if (!isObject(choice) || !isObject(choice.message) || typeof choice.message.content !== 'string') return { ok: false, code: 'invalid_output' };
   // `length` means max_tokens cut the answer: never parse a partial one.
@@ -307,14 +340,15 @@ async function outputOf<T>(answer: Record<string, unknown>, pseudonymizer: Pseud
   const raw = choice.message.content;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(pseudonymizer.reverse(raw));
+    parsed = JSON.parse(raw);
   } catch {
     return { ok: false, code: 'invalid_json' };
   }
   try {
     // Awaited here, so a validator's rejection is caught like a throw; its message, which may quote
     // the answer, is dropped.
-    return { ok: true, value: await parse(parsed), outputHash: sha256Hex(raw) };
+    const value = await parse(parsed);
+    return { ok: true, value: (restorer ? restoreLeaves(value, (text) => restorer.reverse(text)) : value) as T, outputHash: sha256Hex(raw) };
   } catch {
     return { ok: false, code: 'schema_mismatch' };
   }

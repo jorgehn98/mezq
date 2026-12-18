@@ -68,8 +68,16 @@ export interface Profiles {
   id: string;
 }
 
+export interface PseudonymTerms {
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  organization_id: string;
+  term: string;
+}
+
 export interface DB {
   budgets: Budgets;
   calls: Calls;
   profiles: Profiles;
+  pseudonym_terms: PseudonymTerms;
 }

@@ -379,6 +379,45 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
   }));
 }
 
+/** A stored chunk with its anchors, as search returns it without its ranks. */
+export type SourceChunk = Omit<SearchHit, 'score' | 'textRank' | 'vectorRank'>;
+
+/**
+ * Every chunk of one of an organization's sources, in order (`ordinal`), with its content and
+ * anchors: what an evaluation copies of a linked document that fits whole (EVL-D2). Only an
+ * organization's scope: the corpus is read through a release (KNW-D1). Empty when the source has no
+ * chunks there; row level security hides another organization's whatever the arguments say.
+ */
+export async function chunksOf<DB>(trx: Transaction<DB>, scope: { organizationId: string }, source: SourceRef): Promise<SourceChunk[]> {
+  assertSource(source);
+  if (typeof scope !== 'object') throw new TypeError('the corpus is read through a release');
+  const t = tablesOf(scope);
+  const rows = await view(trx)
+    .selectFrom(t.chunks)
+    .select(['id', 'source_kind', 'source_id', 'ordinal', 'content', 'section_path', 'page_start', 'page_end', 'page_label_start', 'page_label_end', 'paragraph_start', 'paragraph_end', 'char_start', 'char_end'])
+    .where('organization_id', '=', scope.organizationId)
+    .where('source_kind', '=', source.kind)
+    .where('source_id', '=', source.id)
+    .orderBy('ordinal')
+    .execute();
+  return rows.map((r) => ({
+    chunkId: r.id,
+    sourceKind: r.source_kind,
+    sourceId: r.source_id,
+    ordinal: r.ordinal,
+    content: r.content,
+    sectionPath: r.section_path,
+    pageStart: r.page_start,
+    pageEnd: r.page_end,
+    pageLabelStart: r.page_label_start,
+    pageLabelEnd: r.page_label_end,
+    paragraphStart: r.paragraph_start,
+    paragraphEnd: r.paragraph_end,
+    charStart: r.char_start,
+    charEnd: r.char_end,
+  }));
+}
+
 /**
  * Removes an organization's source text with its chunks and vectors (the foreign keys cascade), in
  * the caller's transaction: its owner calls it in the one that deletes the source (stage E2 design).

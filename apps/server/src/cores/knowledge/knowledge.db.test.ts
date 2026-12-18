@@ -9,7 +9,8 @@ import { withPlatform, withTenant, withUser } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { openZip } from '../../kernel/files.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
-import { CorpusTextExists, DIMENSIONS, ingest, missingEmbeddings, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
+import { storedChunks, storedText } from './testing/db.ts';
+import { chunksOf, CorpusTextExists, DIMENSIONS, ingest, missingEmbeddings, pendingEmbeddings, remove, search, storeEmbeddings, textOf, type SourceRef } from './knowledge.ts';
 
 /** As the isolated task runs it, here in the test's own process. */
 const extract = (bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile) => extractWith(bytes, format, profile, (b) => openZip(b, DOCX_ZIP_LIMITS));
@@ -333,6 +334,22 @@ describe('the platform’s scope', () => {
     // It still reads the corpus, as every scope does.
     const written = (await admin.query<{ id: string }>("select source_id as id from knowledge.corpus_texts where title = 'Directive' limit 50")).rows.map((r) => r.id);
     expect((await withUser(db, operator, (trx) => search(trx, { scope: 'corpus', query: 'manufacturing practice', sourceIds: written }))).length).toBeGreaterThan(0);
+  });
+});
+
+describe('chunksOf', () => {
+  it('gives exactly the chunks ingest stored for a source, in order, with their anchors, and none of another organization', async () => {
+    const org = randomUUID();
+    const src = await indexed(org, await extract(fixture('libreoffice.pdf'), 'pdf', 'document'));
+    const chunks = await inOrg(org, (trx) => chunksOf(trx, { organizationId: org }, src));
+    const stored = await storedChunks(admin, src.id);
+    expect(stored.length).toBeGreaterThan(1);
+    expect(chunks.map((c) => ({ ordinal: c.ordinal, organization_id: org, page_start: c.pageStart, page_label_start: c.pageLabelStart, paragraph_start: c.paragraphStart, section_path: c.sectionPath }))).toEqual(stored);
+    // Each chunk's content is its span of the stored canonical text.
+    const text = (await storedText(admin, src.id)) as string;
+    expect(chunks.every((c) => c.sourceId === src.id && c.content === text.slice(c.charStart, c.charEnd))).toBe(true);
+    expect(await inOrg(randomUUID(), (trx) => chunksOf(trx, { organizationId: org }, src))).toEqual([]);
+    expect(await inOrg(org, (trx) => chunksOf(trx, { organizationId: org }, source()))).toEqual([]);
   });
 });
 

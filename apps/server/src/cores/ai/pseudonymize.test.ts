@@ -87,6 +87,9 @@ describe('createPseudonymizer', () => {
     const restorer = p.restorer([p.forward('Acme Pharma')]);
     expect(restorer.reverse('[[TERM-001]] y [[TERM-007]] y [[TERM-000]] y [[term-001]]')).toBe('Acme Pharma y [[TERM-007]] y [[TERM-000]] y [[term-001]]');
     expect(restorer.unknownMarkers()).toBe(3);
+    // Any dash verification unifies with `-` is a marker's form too: counted, never restored.
+    expect(restorer.reverse('[[TERM—001]], [[TERM–001]] y [[TERM‑001]]')).toBe('[[TERM—001]], [[TERM–001]] y [[TERM‑001]]');
+    expect(restorer.unknownMarkers()).toBe(6);
   });
 
   it('holds no state: a restorer built from scratch from the same texts restores the same', () => {

@@ -1,19 +1,23 @@
 // The AI core's channels (decision 0006, docs/decisions/ai.md). Other cores and the composition
 // layer import from here only.
 export {
+  abandonDispatched,
   assertSeesEveryOrganization,
   DEFAULT_ORG_BUDGET_USD,
   defaultBudgetFromEnv,
   monthlyBudget,
   organizationBudgets,
   platformBudget,
+  requestCalls,
   setMonthlyBudget,
   staleReservations,
   type BudgetChange,
   type OrganizationBudgets,
   type PlatformBudget,
+  type RequestCall,
   type StaleReservation,
 } from './calls.ts';
+export { maxReservationMicroUsd } from './cost.ts';
 export { AiError } from './errors.ts';
 export {
   createAi,
@@ -38,8 +42,8 @@ export {
   TYPOGRAPHIC_EQUIVALENTS,
   validatePseudonymTerms,
   type Protector,
-  type Pseudonymizer,
   type PseudonymTermIssue,
   type Restorer,
   type TermPseudonymizer,
 } from './pseudonymize.ts';
+export { pseudonymTerms, setPseudonymTerms, type PseudonymTermsChange } from './terms.ts';

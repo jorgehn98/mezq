@@ -237,7 +237,7 @@
     "ai": {
       "kind": "core",
       "level": 4,
-      "description": "The gateway to OpenRouter's EU API (decision 0006, docs/decisions/ai.md): profiles as code mirrored with their hash, one ai.calls row per attempt with metadata only, monthly budgets in micro-USD reserved before sending. Channels: embed, complete and setMonthlyBudget.",
+      "description": "The gateway to OpenRouter's EU API (decision 0006, docs/decisions/ai.md): profiles as code mirrored with their hash, one ai.calls row per attempt with metadata only, monthly budgets in micro-USD reserved before sending. Each organization's list of terms to pseudonymize, audited by count and hash only. Channels: embed, complete, setMonthlyBudget, pseudonymTerms, setPseudonymTerms, abandonDispatched, requestCalls and maxReservationMicroUsd.",
       "paths": ["apps/server/src/cores/ai"],
       "schemas": ["ai"],
       "grants": {
@@ -257,7 +257,8 @@
           "ai.calls.completion_tokens": ["update"],
           "ai.calls.output_hash": ["update"],
           "ai.calls.latency_ms": ["update"],
-          "ai.calls.finished_at": ["update"]
+          "ai.calls.finished_at": ["update"],
+          "ai.pseudonym_terms": ["select", "insert", "delete"]
         }
       },
       "policies": {
@@ -307,6 +308,15 @@
             "permissive": true,
             "using": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))",
             "check": "((organization_id IS NULL) AND (NULLIF(current_setting('app.org_id'::text, true), ''::text) IS NULL))"
+          }
+        },
+        "ai.pseudonym_terms": {
+          "pseudonym_terms_tenant": {
+            "command": "all",
+            "roles": ["mezq_app"],
+            "permissive": true,
+            "using": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)",
+            "check": "(organization_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)"
           }
         }
       }
@@ -601,7 +611,7 @@
     "cases": {
       "kind": "core",
       "level": 6,
-      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot and beginEvaluation.",
+      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11).",
       "paths": ["apps/server/src/cores/cases"],
       "schemas": ["cases"],
       "grants": {
@@ -614,6 +624,7 @@
           "cases.cases.submitted_revision_id": ["update"],
           "cases.cases.submitted_at": ["update"],
           "cases.cases.evaluation_started_at": ["update"],
+          "cases.cases.evaluation_id": ["update"],
           "cases.cases.reviewer_user_id": ["update"],
           "cases.cases.approver_user_id": ["update"],
           "cases.cases.updated_at": ["update"],

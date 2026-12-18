@@ -17,8 +17,12 @@ import { line, type OrgErrorCode, type Role } from './orgs.ts';
 export const CASE_READERS: readonly Role[] = ['auditor', 'qa_reviewer', 'qa_approver'];
 export const CASE_WRITERS: readonly Role[] = ['qa_reviewer', 'qa_approver'];
 
-/** Where a case stands (CAS-D3). E4 and E5 add their states through the core's channels. */
-export const CASE_STATES = ['draft', 'ready_for_evaluation', 'withdrawn'] as const;
+/**
+ * Where a case stands (CAS-D3). `evaluated` (CAS-D11): an evaluation of its submitted revision
+ * completed; it is still submitted and may be evaluated again. E5 adds its states through the core's
+ * channels.
+ */
+export const CASE_STATES = ['draft', 'ready_for_evaluation', 'evaluated', 'withdrawn'] as const;
 export type CaseState = (typeof CASE_STATES)[number];
 
 /** The version of `caseContentV1`, stored with every revision as `content_schema_version`. */
@@ -357,7 +361,7 @@ export type RuleResult = z.infer<typeof ruleResult>;
 /** A member as a case shows them: null when nobody is assigned or the assignee is no longer an active member («sin asignar», CAS-D8). */
 export type CaseMember = { userId: string; displayName: string | null };
 
-/** A case in the lists (CAS-D8): «Mi trabajo» is the cases the user reviews or is to approve, in draft or ready for evaluation. */
+/** A case in the lists (CAS-D8): «Mi trabajo» is the cases the user reviews or is to approve, in draft, ready for evaluation or evaluated. */
 export type CaseSummary = {
   id: string;
   /** Mezq's reference, DEV-0001, numbered per organization; the customer's own lives in the content. */
@@ -422,6 +426,8 @@ export type CasePermissions = {
   submit: boolean;
   reopen: boolean;
   withdraw: boolean;
+  /** Ask E4 for an evaluation (CAS-D11): an editor, on a submitted case not being evaluated. */
+  evaluate: boolean;
   /** An approver of the organization, or the case's own reviewer, while it is not withdrawn. */
   reassign: boolean;
 };

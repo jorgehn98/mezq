@@ -502,7 +502,7 @@ export const en: Messages = {
       mineTitle: 'Assigned records',
       notFoundTitle: 'Record not found',
       notFoundText: 'It does not exist or you no longer have access to it.',
-      states: { draft: 'Draft', ready_for_evaluation: 'Ready for evaluation', withdrawn: 'Withdrawn' },
+      states: { draft: 'Draft', ready_for_evaluation: 'Ready for evaluation', evaluated: 'Evaluated', withdrawn: 'Withdrawn' },
       evaluating: 'Being evaluated',
       back: 'Records',
       headerLine: '{reference} · revision {number} · {state}',
