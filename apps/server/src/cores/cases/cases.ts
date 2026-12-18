@@ -1,0 +1,685 @@
+import { randomUUID } from 'node:crypto';
+import { reasonText } from '@mezq/contracts/auth';
+import {
+  CASE_CONTENT_SCHEMA_VERSION,
+  CASE_WRITERS,
+  caseContentV1,
+  caseDocumentLinks,
+  type CaseContentV1,
+  type CaseDetail,
+  type CaseMember,
+  type CaseState,
+  type CaseSummary,
+  type LinkedDocumentView,
+  type RevisionSummary,
+  type RevisionView,
+  type RuleRunView,
+} from '@mezq/contracts/cases';
+import { holdsAny, type Page, type Role } from '@mezq/contracts/orgs';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import type pg from 'pg';
+import type { Cases as CasesTable, DB as CasesDB } from '../../kernel/db/types/cases.ts';
+import { schemaDb } from '../../kernel/db.ts';
+import type { CanonicalJson } from '../../kernel/hash.ts';
+import { withTenant } from '../../kernel/tenant.ts';
+import { record, type AuditAction, type AuditActor } from '../audit/index.ts';
+import { versionsForCase, type CaseVersion } from '../documents/index.ts';
+import { userProfiles, type RequestContext } from '../identity/index.ts';
+import { activeMemberRoles } from '../organizations/index.ts';
+import { actions } from './actions.ts';
+import { latestRuleRun, loadRevision, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
+import { runRules, type LinkedVersion } from './rules/rules.ts';
+
+export interface CasesOptions {
+  /** The mezq_app pool. */
+  pool: pg.Pool;
+}
+
+/** A member acting on a case, as the audit trail records them. */
+export type Actor = AuditActor & { userId: string };
+
+/** Why a command changed nothing. A case of another organization is `not_found`, as a missing one. */
+export type CaseRefusal =
+  | 'not_found'
+  /** Not a writing member (CASE_WRITERS), or not the case's creator or assigned reviewer (CAS-D1). */
+  | 'forbidden'
+  /** `expectedHeadRevisionId` is no longer the head: someone saved in between (CAS-D3). */
+  | 'stale'
+  | 'withdrawn'
+  | 'evaluation_in_progress'
+  | 'invalid_reason'
+  /** A save after a submission needs a reason (CAS-D8). */
+  | 'reason_required'
+  | 'invalid_content'
+  | 'invalid_documents'
+  /** A linked version this organization does not hold. */
+  | 'document_not_found'
+  /** A linked version whose bytes have not arrived: nothing pins what it is yet. */
+  | 'document_not_ready'
+  | 'invalid_reviewer'
+  | 'invalid_approver'
+  /** The reviewer and the approver would be the same person (CAS-D8). */
+  | 'same_person'
+  | 'already_submitted'
+  | 'not_submitted';
+
+type Trx = Transaction<CasesDB>;
+type CaseRow = Selectable<CasesTable>;
+type Values = { [key: string]: CanonicalJson };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_PAGE = 200;
+const OPEN_STATES: readonly CaseState[] = ['draft', 'ready_for_evaluation'];
+const iso = (d: Date | null) => (d === null ? null : d.toISOString());
+const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
+
+/** A reason given to a command: blank is none (null), anything else must be a valid reason (one line, 1 to 500 characters) or it is invalid. */
+function parseReason(reason: string | null | undefined): { valid: true; reason: string | null } | { valid: false } {
+  if (reason === null || reason === undefined || reason.trim() === '') return { valid: true, reason: null };
+  const parsed = reasonText.safeParse(reason);
+  return parsed.success ? { valid: true, reason: parsed.data } : { valid: false };
+}
+
+/** `created_at` in ms and the id: the lists' order (newest first) and cursor. */
+const cursorOf = (row: { created_at: Date; id: string }) => `${row.created_at.getTime()}.${row.id}`;
+
+export type Cases = ReturnType<typeof createCases>;
+
+/*
+ * Every command runs as mezq_app inside withTenant(organization, actor), locks the case row first
+ * (saves, submissions, reopening, withdrawal and assignment of one case serialize) and records its
+ * event last, on the organization's stream (AUD-D2). Other cores are reached through their channels:
+ * documents' versions, organizations' member roles, identity's names and audit's record.
+ */
+export function createCases(options: CasesOptions) {
+  const db: Kysely<CasesDB> = schemaDb<CasesDB>(options.pool, 'cases');
+
+  const audit = (trx: Trx, organizationId: string, ctx: RequestContext, actor: Actor, action: AuditAction, caseId: string, values: { old?: Values; new?: Values }, reason: string | null = null) =>
+    record(trx, {
+      organizationId,
+      actor,
+      action,
+      object: { type: 'case', id: caseId },
+      oldValues: values.old ?? null,
+      newValues: values.new ?? null,
+      reason,
+      ip: ctx.ip,
+      requestId: ctx.requestId,
+    });
+
+  /** The case row, locked until the transaction ends; undefined outside the organization or missing. */
+  const lockCase = (trx: Trx, organizationId: string, caseId: string) =>
+    UUID.test(caseId)
+      ? trx.selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId).forUpdate().executeTakeFirst()
+      : Promise.resolve(undefined);
+
+  /** Whether the user's account exists and is not deactivated (identity), whatever their membership says. */
+  const accountActive = async (trx: Trx, userId: string) => {
+    const profile = (await userProfiles(trx, [userId])).get(userId);
+    return profile !== undefined && profile.status !== 'deactivated';
+  };
+
+  /**
+   * The roles a write relies on (CAS-D8): those of an active membership, held share-locked until the
+   * write commits (activeMemberRoles' `hold`), of an account that is not deactivated; null otherwise.
+   */
+  const rolesForWrite = async (trx: Trx, organizationId: string, userId: string): Promise<Role[] | null> => {
+    if (!UUID.test(userId)) return null;
+    const roles = await activeMemberRoles(trx, organizationId, userId, { hold: true });
+    return roles !== null && (await accountActive(trx, userId)) ? roles : null;
+  };
+
+  /** Whether the user may write cases now: an active member with a writing role (CASE_WRITERS). */
+  const isWriter = async (trx: Trx, organizationId: string, userId: string) => holdsAny((await rolesForWrite(trx, organizationId, userId)) ?? [], CASE_WRITERS);
+
+  /**
+   * Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1), and
+   * never for its assigned approver, who must not author what they approve (CAS-D8).
+   */
+  const mayEdit = async (trx: Trx, organizationId: string, row: CaseRow, userId: string) =>
+    (row.created_by === userId || row.reviewer_user_id === userId) && row.approver_user_id !== userId && (await isWriter(trx, organizationId, userId));
+
+  /** An approver is an active member with the qa_approver role. */
+  const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
+
+  /** Whether the user created the case or saved any of its revisions: such a person never approves it (CAS-D8). */
+  const isAuthor = async (trx: Trx, row: CaseRow, userId: string) =>
+    row.created_by === userId ||
+    (await trx.selectFrom('revisions').select('id').where('organization_id', '=', row.organization_id).where('case_id', '=', row.id).where('created_by', '=', userId).limit(1).executeTakeFirst()) !== undefined;
+
+  /** Whether a submission of the case ever passed (any revision): every later save needs a reason (CAS-D8). Read under the case's lock. */
+  const everSubmitted = async (trx: Trx, row: CaseRow) =>
+    (await trx.selectFrom('rule_runs').select('id').where('organization_id', '=', row.organization_id).where('case_id', '=', row.id).where('passed', '=', true).limit(1).executeTakeFirst()) !== undefined;
+
+  /** The links of a save, each version checked with documents (this organization's, bytes arrived) and pinned by its SHA-256. */
+  async function resolveLinks(trx: Trx, organizationId: string, input: unknown): Promise<RevisionLink[] | 'invalid_documents' | 'document_not_found' | 'document_not_ready'> {
+    const parsed = caseDocumentLinks.safeParse(input ?? []);
+    if (!parsed.success) return 'invalid_documents';
+    const versions = await versionsForCase(trx, organizationId, parsed.data.map((l) => l.versionId));
+    const links: RevisionLink[] = [];
+    for (const link of parsed.data) {
+      const version = versions.get(link.versionId);
+      if (!version) return 'document_not_found';
+      if (version.sha256 === null) return 'document_not_ready';
+      links.push({ role: link.role, evidenceKind: link.evidenceKind, documentId: version.documentId, versionId: link.versionId, sha256: version.sha256 });
+    }
+    return sortedLinks(links);
+  }
+
+  async function insertRevision(
+    trx: Trx,
+    organizationId: string,
+    caseId: string,
+    revision: { id: string; number: number; parentId: string | null; content: CaseContentV1; links: RevisionLink[]; hash: string; reason: string | null; userId: string },
+  ): Promise<void> {
+    await trx
+      .insertInto('revisions')
+      .values({
+        id: revision.id,
+        organization_id: organizationId,
+        case_id: caseId,
+        number: revision.number,
+        content: JSON.stringify(revision.content),
+        content_schema_version: CASE_CONTENT_SCHEMA_VERSION,
+        content_sha256: revision.hash,
+        parent_revision_id: revision.parentId,
+        change_reason: revision.reason,
+        created_by: revision.userId,
+      })
+      .execute();
+    if (revision.links.length === 0) return;
+    await trx
+      .insertInto('revision_documents')
+      .values(
+        revision.links.map((l) => ({
+          revision_id: revision.id,
+          organization_id: organizationId,
+          role: l.role,
+          evidence_kind: l.evidenceKind,
+          document_id: l.documentId,
+          document_version_id: l.versionId,
+          version_sha256: l.sha256,
+        })),
+      )
+      .execute();
+  }
+
+  /** What the rules see of each linked version now (CAS-D6): its state and the newest version of its document with text. */
+  async function observe(trx: Trx, organizationId: string, links: readonly RevisionLink[]): Promise<LinkedVersion[]> {
+    const versions = await versionsForCase(trx, organizationId, links.map((l) => l.versionId));
+    return links.map((l) => {
+      const version = versions.get(l.versionId);
+      // documents never deletes a version (DOC-D1): a linked one that is gone is a broken database.
+      if (!version) throw missingVersion(l.versionId);
+      return { role: l.role, documentId: l.documentId, versionId: l.versionId, state: version.state, latestVersionId: version.latestVersionId };
+    });
+  }
+
+  /**
+   * The rules' "now" (CAS-D7): the database clock when the rules run, after the case's lock was
+   * taken (clock_timestamp(), not the transaction's start), so runs of one case are ordered as they
+   * happened. Truncated to milliseconds, which is what timestamptz(3) stores and `Date` holds, so
+   * rules run again on the stored row give the same input hash.
+   */
+  const submissionInstant = async (trx: Trx) =>
+    (await sql<{ at: Date }>`select date_trunc('milliseconds', clock_timestamp()) as at`.execute(trx)).rows[0]?.at as Date;
+
+  // ----- Read helpers -----
+
+  /**
+   * Names of the given users and the roles each still holds: an assignee who is no longer an active
+   * member with the role of their assignment (a writing role for the reviewer, qa_approver for the
+   * approver), or whose account is deactivated, shows «sin asignar» (CAS-D8). Nothing is locked.
+   */
+  async function membersOf(trx: Trx, organizationId: string, ids: readonly (string | null)[]) {
+    const unique = [...new Set(ids.filter((id): id is string => id !== null))];
+    const profiles = await userProfiles(trx, unique);
+    const roles = new Map<string, Role[]>();
+    for (const id of unique) {
+      const held = await activeMemberRoles(trx, organizationId, id);
+      if (held !== null && profiles.get(id)?.status !== 'deactivated') roles.set(id, held);
+    }
+    const shown = (id: string): CaseMember => ({ userId: id, displayName: profiles.get(id)?.displayName ?? null });
+    return {
+      person: shown,
+      assignee: (id: string | null, as: 'reviewer' | 'approver'): CaseMember | null => {
+        const held = id === null ? undefined : roles.get(id);
+        if (id === null || held === undefined) return null;
+        return (as === 'reviewer' ? holdsAny(held, CASE_WRITERS) : held.includes('qa_approver')) ? shown(id) : null;
+      },
+    };
+  }
+  type Members = Awaited<ReturnType<typeof membersOf>>;
+
+  const summaryOf = (row: CaseRow, members: Members): CaseSummary => ({
+    id: row.id,
+    reference: row.reference,
+    title: row.title,
+    state: row.state as CaseState,
+    evaluationInProgress: row.evaluation_started_at !== null,
+    reviewer: members.assignee(row.reviewer_user_id, 'reviewer'),
+    approver: members.assignee(row.approver_user_id, 'approver'),
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  });
+
+  const missingVersion = (versionId: string) => new Error(`linked version ${versionId} is missing`);
+
+  const linkedView = (l: RevisionLink, version: CaseVersion | undefined): LinkedDocumentView => {
+    // As observe: a linked version that is gone is a broken database, never shown as some state.
+    if (!version) throw missingVersion(l.versionId);
+    return { role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, state: version.state, latestVersionId: version.latestVersionId };
+  };
+
+  async function revisionView(trx: Trx, organizationId: string, stored: StoredRevision, members: Members): Promise<RevisionView> {
+    const versions = await versionsForCase(trx, organizationId, stored.links.map((l) => l.versionId));
+    const { row } = stored;
+    return {
+      id: row.id,
+      number: row.number,
+      contentSchemaVersion: row.content_schema_version,
+      content: stored.content,
+      contentSha256: row.content_sha256,
+      parentRevisionId: row.parent_revision_id,
+      changeReason: row.change_reason,
+      createdAt: row.created_at.toISOString(),
+      createdBy: members.person(row.created_by),
+      documents: stored.links.map((l) => linkedView(l, versions.get(l.versionId))),
+    };
+  }
+
+  const runView = (run: Omit<StoredRuleRun, 'id'> & { id: string | null }): RuleRunView => ({
+    id: run.id,
+    revisionId: run.revisionId,
+    rulesetVersion: run.rulesetVersion,
+    rulesetSha256: run.rulesetSha256,
+    inputSha256: run.inputSha256,
+    submittedAt: run.submittedAt.toISOString(),
+    passed: run.passed,
+    results: run.results,
+  });
+
+  return {
+    // ----- Commands -----
+
+    /**
+     * A new case (CAS-D3, CAS-D8) with its first revision: numbered per organization (DEV-0001), the
+     * creator as its reviewer and, optionally, an approver who is another person holding qa_approver.
+     */
+    async create(
+      actor: Actor,
+      organizationId: string,
+      input: { content: unknown; documents?: unknown; approverUserId?: string | null },
+      ctx: RequestContext,
+    ): Promise<{ caseId: string; reference: string; revisionId: string; contentSha256: string } | CaseRefusal> {
+      const content = caseContentV1.safeParse(input.content);
+      if (!content.success) return 'invalid_content';
+      const approver = input.approverUserId ?? null;
+      if (approver === actor.userId) return 'same_person';
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        if (!(await isWriter(trx, organizationId, actor.userId))) return 'forbidden';
+        if (approver !== null && !(await isApprover(trx, organizationId, approver))) return 'invalid_approver';
+        const links = await resolveLinks(trx, organizationId, input.documents);
+        if (typeof links === 'string') return links;
+        // Numbers are given one after another per organization.
+        await sql`select pg_advisory_xact_lock(hashtextextended(${`cases.number:${organizationId}`}, 0))`.execute(trx);
+        const last = await trx.selectFrom('cases').select((eb) => eb.fn.max('number').as('n')).where('organization_id', '=', organizationId).executeTakeFirstOrThrow();
+        const caseId = randomUUID();
+        const revisionId = randomUUID();
+        const hash = revisionHash(content.data, links);
+        const created = await trx
+          .insertInto('cases')
+          .values({
+            id: caseId,
+            organization_id: organizationId,
+            number: (last.n ?? 0) + 1,
+            title: content.data.header.title,
+            head_revision_id: revisionId,
+            reviewer_user_id: actor.userId,
+            approver_user_id: approver,
+            created_by: actor.userId,
+          })
+          .returning('reference')
+          .executeTakeFirstOrThrow();
+        await insertRevision(trx, organizationId, caseId, { id: revisionId, number: 1, parentId: null, content: content.data, links, hash, reason: null, userId: actor.userId });
+        await audit(trx, organizationId, ctx, actor, actions.created, caseId, {
+          new: { reference: created.reference, revision_id: revisionId, number: 1, content_sha256: hash, reviewer_user_id: actor.userId, approver_user_id: approver, documents: linkKeys(links) },
+        });
+        return { caseId, reference: created.reference, revisionId, contentSha256: hash };
+      });
+    },
+
+    /**
+     * Saves a new immutable revision (CAS-D3, CAS-D4) on top of `expectedHeadRevisionId`, or `stale`.
+     * After a submission it needs a reason and returns the case to draft. The same content and links
+     * as the head save nothing (`unchanged`). Audited with both hashes, the paths of the changed
+     * fields and the links added and removed, never the content.
+     */
+    async saveRevision(
+      actor: Actor,
+      organizationId: string,
+      caseId: string,
+      input: { expectedHeadRevisionId: string; content: unknown; documents?: unknown; reason?: string | null },
+      ctx: RequestContext,
+    ): Promise<{ revisionId: string; number: number; contentSha256: string } | 'unchanged' | CaseRefusal> {
+      const content = caseContentV1.safeParse(input.content);
+      if (!content.success) return 'invalid_content';
+      const given = parseReason(input.reason);
+      if (!given.valid) return 'invalid_reason';
+      const reason = given.reason;
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const row = await lockCase(trx, organizationId, caseId);
+        if (!row) return 'not_found';
+        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        if (row.state === 'withdrawn') return 'withdrawn';
+        if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
+        if (reason === null && (await everSubmitted(trx, row))) return 'reason_required';
+        const links = await resolveLinks(trx, organizationId, input.documents);
+        if (typeof links === 'string') return links;
+        const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
+        const hash = revisionHash(content.data, links);
+        if (hash === head.row.content_sha256) return 'unchanged';
+        const revisionId = randomUUID();
+        const number = head.row.number + 1;
+        await insertRevision(trx, organizationId, caseId, { id: revisionId, number, parentId: head.row.id, content: content.data, links, hash, reason, userId: actor.userId });
+        await trx
+          .updateTable('cases')
+          .set({ head_revision_id: revisionId, title: content.data.header.title, state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` })
+          .where('id', '=', caseId)
+          .execute();
+        const changes = linkChanges(head.links, links);
+        await audit(
+          trx,
+          organizationId,
+          ctx,
+          actor,
+          actions.revisionSaved,
+          caseId,
+          {
+            old: { revision_id: head.row.id, number: head.row.number, content_sha256: head.row.content_sha256, state: row.state },
+            new: {
+              revision_id: revisionId,
+              number,
+              content_sha256: hash,
+              state: 'draft',
+              changed_fields: changedFields(head.content, content.data),
+              documents_added: linkKeys(changes.added),
+              documents_removed: linkKeys(changes.removed),
+            },
+          },
+          reason,
+        );
+        return { revisionId, number, contentSha256: hash };
+      });
+    },
+
+    /**
+     * Submits the head revision (CAS-D3, CAS-D6): the rules run on it, on what documents reports of
+     * its linked versions and on the transaction's instant, and the run is stored. Without a blocking
+     * failure the case is ready for evaluation (`submitted`); with one it stays a draft and the
+     * refusal is audited (`blocked`, SC-10).
+     */
+    async submit(
+      actor: Actor,
+      organizationId: string,
+      caseId: string,
+      input: { expectedHeadRevisionId: string },
+      ctx: RequestContext,
+    ): Promise<{ outcome: 'submitted' | 'blocked'; ruleRun: RuleRunView } | CaseRefusal> {
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const row = await lockCase(trx, organizationId, caseId);
+        if (!row) return 'not_found';
+        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        // A caller who saw an older head learns that first, whatever happened since.
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
+        if (row.state === 'withdrawn') return 'withdrawn';
+        if (row.state !== 'draft') return 'already_submitted';
+        const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
+        const documents = await observe(trx, organizationId, head.links);
+        const submittedAt = await submissionInstant(trx);
+        const run = runRules({ content: head.content, documents, submittedAt });
+        const ruleRunId = randomUUID();
+        await trx
+          .insertInto('rule_runs')
+          .values({
+            id: ruleRunId,
+            organization_id: organizationId,
+            case_id: caseId,
+            revision_id: head.row.id,
+            ruleset_version: run.rulesetVersion,
+            ruleset_sha256: run.rulesetSha256,
+            input_sha256: run.inputSha256,
+            submitted_at: submittedAt,
+            documents: JSON.stringify(documents),
+            results: JSON.stringify(run.results),
+            passed: run.passed,
+            created_by: actor.userId,
+          })
+          .execute();
+        if (run.passed) {
+          await trx
+            .updateTable('cases')
+            .set({ state: 'ready_for_evaluation', submitted_revision_id: head.row.id, submitted_at: submittedAt, updated_at: sql<Date>`now()` })
+            .where('id', '=', caseId)
+            .execute();
+        }
+        const blocking = [...new Set(run.results.filter((r) => r.blocking && r.outcome === 'failed').map((r) => r.ruleId))];
+        await audit(trx, organizationId, ctx, actor, run.passed ? actions.submitted : actions.submissionBlocked, caseId, {
+          old: { state: row.state },
+          new: {
+            state: run.passed ? 'ready_for_evaluation' : row.state,
+            revision_id: head.row.id,
+            content_sha256: head.row.content_sha256,
+            rule_run_id: ruleRunId,
+            ruleset_version: run.rulesetVersion,
+            ruleset_sha256: run.rulesetSha256,
+            input_sha256: run.inputSha256,
+            blocking_rules: blocking,
+          },
+        });
+        const ruleRun = runView({ id: ruleRunId, revisionId: head.row.id, rulesetVersion: run.rulesetVersion, rulesetSha256: run.rulesetSha256, inputSha256: run.inputSha256, submittedAt, documents, results: run.results, passed: run.passed });
+        return { outcome: run.passed ? 'submitted' : 'blocked', ruleRun };
+      });
+    },
+
+    /** Returns a submitted case to draft, with a reason (CAS-D3); its head revision stays as it is. */
+    async reopen(actor: Actor, organizationId: string, caseId: string, input: { reason: string }, ctx: RequestContext): Promise<'done' | CaseRefusal> {
+      const given = parseReason(input.reason);
+      if (!given.valid || given.reason === null) return 'invalid_reason';
+      const reason = given.reason;
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const row = await lockCase(trx, organizationId, caseId);
+        if (!row) return 'not_found';
+        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        if (row.state === 'withdrawn') return 'withdrawn';
+        if (row.state !== 'ready_for_evaluation') return 'not_submitted';
+        if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
+        await trx.updateTable('cases').set({ state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
+        await audit(trx, organizationId, ctx, actor, actions.reopened, caseId, { old: { state: row.state, revision_id: row.head_revision_id }, new: { state: 'draft' } }, reason);
+        return 'done';
+      });
+    },
+
+    /** Withdraws a case, with a reason: it is kept, read-only, and leaves the work lists. */
+    async withdraw(actor: Actor, organizationId: string, caseId: string, input: { reason: string }, ctx: RequestContext): Promise<'done' | CaseRefusal> {
+      const given = parseReason(input.reason);
+      if (!given.valid || given.reason === null) return 'invalid_reason';
+      const reason = given.reason;
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const row = await lockCase(trx, organizationId, caseId);
+        if (!row) return 'not_found';
+        if (!(await mayEdit(trx, organizationId, row, actor.userId))) return 'forbidden';
+        if (row.state === 'withdrawn') return 'withdrawn';
+        if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
+        await trx.updateTable('cases').set({ state: 'withdrawn', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
+        await audit(trx, organizationId, ctx, actor, actions.withdrawn, caseId, { old: { state: row.state }, new: { state: 'withdrawn' } }, reason);
+        return 'done';
+      });
+    },
+
+    /**
+     * Assigns the reviewer and the approver (CAS-D8), with a reason: an approver (qa_approver) or the
+     * case's own reviewer may. The reviewer is an active member with a writing role, the approver one
+     * with qa_approver (or nobody yet), and never the same person.
+     */
+    async reassign(
+      actor: Actor,
+      organizationId: string,
+      caseId: string,
+      input: { reviewerUserId: string; approverUserId: string | null; reason: string },
+      ctx: RequestContext,
+    ): Promise<'done' | 'unchanged' | CaseRefusal> {
+      const given = parseReason(input.reason);
+      if (!given.valid || given.reason === null) return 'invalid_reason';
+      const reason = given.reason;
+      if (!UUID.test(input.reviewerUserId)) return 'invalid_reviewer';
+      if (input.approverUserId !== null && !UUID.test(input.approverUserId)) return 'invalid_approver';
+      return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const row = await lockCase(trx, organizationId, caseId);
+        if (!row) return 'not_found';
+        const roles = (await rolesForWrite(trx, organizationId, actor.userId)) ?? [];
+        const allowed = roles.includes('qa_approver') || (row.reviewer_user_id === actor.userId && holdsAny(roles, CASE_WRITERS));
+        if (!allowed) return 'forbidden';
+        if (row.state === 'withdrawn') return 'withdrawn';
+        if (input.reviewerUserId === input.approverUserId) return 'same_person';
+        if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
+        // Who created the case or saved any revision of it never approves it.
+        if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && (await isAuthor(trx, row, input.approverUserId))) return 'same_person';
+        if (input.reviewerUserId !== row.reviewer_user_id && !(await isWriter(trx, organizationId, input.reviewerUserId))) return 'invalid_reviewer';
+        if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && !(await isApprover(trx, organizationId, input.approverUserId))) return 'invalid_approver';
+        await trx
+          .updateTable('cases')
+          .set({ reviewer_user_id: input.reviewerUserId, approver_user_id: input.approverUserId, updated_at: sql<Date>`now()` })
+          .where('id', '=', caseId)
+          .execute();
+        await audit(
+          trx,
+          organizationId,
+          ctx,
+          actor,
+          actions.assignmentChanged,
+          caseId,
+          {
+            old: { reviewer_user_id: row.reviewer_user_id, approver_user_id: row.approver_user_id },
+            new: { reviewer_user_id: input.reviewerUserId, approver_user_id: input.approverUserId },
+          },
+          reason,
+        );
+        return 'done';
+      });
+    },
+
+    // ----- Reads -----
+
+    /**
+     * The organization's cases, newest first, with a total and a cursor over (created_at, id). By
+     * state, or `mine`: «Mi trabajo», the user's cases as reviewer in draft or ready for evaluation
+     * (CAS-D8).
+     */
+    async listCases(organizationId: string, userId: string, filters: { state?: CaseState; mine?: boolean }, page: { cursor?: string; limit?: number } = {}): Promise<Page<CaseSummary> | 'invalid'> {
+      const limit = page.limit ?? 50;
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) return 'invalid';
+      const after = page.cursor === undefined ? undefined : /^(\d{1,15})\.([0-9a-f-]{36})$/.exec(page.cursor);
+      if (page.cursor !== undefined && !(after && UUID.test(after[2] as string))) return 'invalid';
+      return withTenant(db, organizationId, userId, async (trx) => {
+        let matching = trx.selectFrom('cases').where('organization_id', '=', organizationId);
+        if (filters.state) matching = matching.where('state', '=', filters.state);
+        if (filters.mine) matching = matching.where('reviewer_user_id', '=', userId).where('state', 'in', [...OPEN_STATES]);
+        const { total } = await matching.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
+        let rows = matching.selectAll();
+        if (after) {
+          const at = new Date(Number(after[1]));
+          rows = rows.where((w) => w.or([w('created_at', '<', at), w.and([w('created_at', '=', at), w('id', '<', after[2] as string)])]));
+        }
+        const found = await rows.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit + 1).execute();
+        const shown = found.slice(0, limit);
+        const members = await membersOf(trx, organizationId, shown.flatMap((r) => [r.reviewer_user_id, r.approver_user_id]));
+        const last = shown.at(-1);
+        return { items: shown.map((r) => summaryOf(r, members)), total: Number(total), nextCursor: found.length > limit && last ? cursorOf(last) : null };
+      });
+    },
+
+    /** One case with its head revision, its linked documents as they stand now and the latest run of its head; undefined when it is not this organization's. */
+    async caseDetail(organizationId: string, userId: string, caseId: string): Promise<CaseDetail | undefined> {
+      if (!UUID.test(caseId)) return undefined;
+      return withTenant(db, organizationId, userId, async (trx) => {
+        const row = await trx.selectFrom('cases').selectAll().where('organization_id', '=', organizationId).where('id', '=', caseId).executeTakeFirst();
+        if (!row) return undefined;
+        const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
+        const members = await membersOf(trx, organizationId, [row.reviewer_user_id, row.approver_user_id, row.created_by, head.row.created_by]);
+        const lastRun = await latestRuleRun(trx, organizationId, head.row.id);
+        return {
+          ...summaryOf(row, members),
+          createdBy: members.person(row.created_by),
+          submittedAt: iso(row.submitted_at),
+          head: await revisionView(trx, organizationId, head, members),
+          lastRuleRun: lastRun && runView(lastRun),
+        };
+      });
+    },
+
+    /** One revision of a case whole, to read or compare an older one; undefined when the case has no such revision. */
+    async readRevision(organizationId: string, userId: string, caseId: string, revisionId: string): Promise<RevisionView | undefined> {
+      if (!UUID.test(revisionId)) return undefined;
+      return withTenant(db, organizationId, userId, async (trx) => {
+        const stored = await loadRevision(trx, organizationId, revisionId);
+        if (!stored || stored.row.case_id !== caseId) return undefined;
+        return revisionView(trx, organizationId, stored, await membersOf(trx, organizationId, [stored.row.created_by]));
+      });
+    },
+
+    /** A case's revisions, newest first, each with what it changed from its parent (field paths and links), without content. */
+    async listRevisions(organizationId: string, userId: string, caseId: string): Promise<RevisionSummary[] | undefined> {
+      if (!UUID.test(caseId)) return undefined;
+      return withTenant(db, organizationId, userId, async (trx) => {
+        const rows = await trx.selectFrom('revisions').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', caseId).orderBy('number').execute();
+        if (rows.length === 0) return undefined;
+        const linkRows = await trx
+          .selectFrom('revision_documents')
+          .selectAll()
+          .where('organization_id', '=', organizationId)
+          .where('revision_id', 'in', rows.map((r) => r.id))
+          .execute();
+        // Every revision is verified against its hash before anything about it is shown.
+        const revisions = verifyRevisions(rows, linkRows);
+        const members = await membersOf(trx, organizationId, rows.map((r) => r.created_by));
+        return revisions
+          .map(({ row: r, links }, i): RevisionSummary => {
+            const parent = i === 0 ? undefined : revisions[i - 1];
+            const changes = linkChanges(parent?.links ?? [], links);
+            return {
+              id: r.id,
+              number: r.number,
+              contentSha256: r.content_sha256,
+              changeReason: r.change_reason,
+              createdAt: r.created_at.toISOString(),
+              createdBy: members.person(r.created_by),
+              changedFields: parent ? changedFields(parent.row.content, r.content) : [],
+              documentsAdded: changes.added,
+              documentsRemoved: changes.removed,
+            };
+          })
+          .reverse();
+      });
+    },
+
+    /**
+     * The readiness panel (CAS-D6): the rules on the head revision now, as a submission would run
+     * them, without storing anything or changing the case. Its id is null.
+     */
+    async readiness(organizationId: string, userId: string, caseId: string): Promise<RuleRunView | undefined> {
+      if (!UUID.test(caseId)) return undefined;
+      return withTenant(db, organizationId, userId, async (trx) => {
+        const row = await trx.selectFrom('cases').select('head_revision_id').where('organization_id', '=', organizationId).where('id', '=', caseId).executeTakeFirst();
+        if (!row) return undefined;
+        const head = (await loadRevision(trx, organizationId, row.head_revision_id)) as StoredRevision;
+        const documents = await observe(trx, organizationId, head.links);
+        const submittedAt = await submissionInstant(trx);
+        const run = runRules({ content: head.content, documents, submittedAt });
+        return runView({ id: null, revisionId: head.row.id, rulesetVersion: run.rulesetVersion, rulesetSha256: run.rulesetSha256, inputSha256: run.inputSha256, submittedAt, documents, results: run.results, passed: run.passed });
+      });
+    },
+  };
+}

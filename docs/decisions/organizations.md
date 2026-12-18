@@ -15,6 +15,7 @@ Log del core `organizations` (nivel 3, decisión 0012). Desarrolla las decisione
 - Una membresía tiene un conjunto de roles. `org_admin` va solo (no se combina con roles GMP, borrador del Annex 11) y `auditor` va solo (solo lectura). `qa_reviewer` y `qa_approver` pueden ir juntos, porque en equipos pequeños un QA manager revisa unos expedientes y aprueba otros; la segregación revisor ≠ aprobador se impone por expediente en E5.
 - La regla vive una vez, en `roleSet` de `@mezq/contracts/orgs`, que también ordena los roles y quita repeticiones. La base de datos comprueba los mismos conjuntos como respaldo.
 - Permisos en las rutas: el administrador ejecuta todos los comandos; el administrador y el auditor leen los miembros, el informe de usuarios y roles y la auditoría de la organización; los roles QA no ven nada de administración.
+- **Para `cases`** (CAS-D8): `activeMemberRoles(trx, orgId, userId, { hold })` da los roles de la membresía activa de una persona en la organización, o `null` si no es miembro activo, dentro de la transacción de quien llama. Con `hold` (validaciones de escritura) deja la membresía bloqueada en modo compartido hasta que esa transacción termina: un cambio de roles o una desactivación en curso se espera y se lee su resultado, y uno posterior espera al commit.
 
 ## ORG-D3. Siempre un administrador activo
 

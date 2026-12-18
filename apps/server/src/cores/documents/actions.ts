@@ -14,4 +14,6 @@ export const actions = {
   // A reader downloading a clean version (who, which version, when), and a stored copy found changed.
   versionDownloaded: defineAction('documents.version.downloaded', { reason: 'optional' }),
   versionIntegrityFailed: defineAction('documents.version.integrity_failed', { reason: 'optional' }),
+  // A member marking a document as an SOP or as any other document (DOC-D10).
+  documentKindChanged: defineAction('documents.document.kind_changed', { reason: 'optional' }),
 };

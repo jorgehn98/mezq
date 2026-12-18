@@ -47,9 +47,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function holdHead(stream: string) {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
   await client.query('begin');
   await client.query('select seq from audit.chain_heads where stream_id = $1 for update', [stream]);
   return {
+    /** The holding connection's backend, to wait for the transactions it blocks. */
+    pid,
     async end() {
       await client.query('commit');
       await client.end();

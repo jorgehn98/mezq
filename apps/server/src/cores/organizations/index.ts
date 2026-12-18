@@ -1,5 +1,6 @@
 // The organizations core's channels. The composition layer imports from here only.
 export {
+  activeMemberRoles,
   createOrganizations,
   hasActiveMemberships,
   INVITATION_MAIL_JOB,

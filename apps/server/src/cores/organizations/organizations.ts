@@ -128,6 +128,29 @@ export async function hasActiveMemberships<DB>(trx: Transaction<DB>, userId: str
   return (await view.selectFrom('memberships').select('id').where('user_id', '=', userId).where('status', '=', 'active').executeTakeFirst()) !== undefined;
 }
 
+/**
+ * The roles of the user's active membership in the organization, or null when they are not an active
+ * member of it, inside the caller's transaction and tenant scope (seen through this schema). For
+ * cases, which validates the actor, the reviewer and the approver with it (CAS-D8).
+ *
+ * With `hold`, for a write that relies on the answer: the membership row stays share-locked until the
+ * caller's transaction ends, so a change of roles or a deactivation in course is waited for and its
+ * outcome read, and one that starts later waits until the write commits. What was validated still
+ * holds when it commits. Reads that only show names pass nothing and lock nothing.
+ */
+export async function activeMemberRoles<DB>(trx: Transaction<DB>, organizationId: string, userId: string, options: { hold?: boolean } = {}): Promise<Role[] | null> {
+  const view = (trx as unknown as Kysely<OrganizationsDB>).withoutPlugins().withSchema('organizations');
+  let query = view
+    .selectFrom('memberships')
+    .select('roles')
+    .where('organization_id', '=', organizationId)
+    .where('user_id', '=', userId)
+    .where('status', '=', 'active');
+  if (options.hold) query = query.forShare();
+  const row = await query.executeTakeFirst();
+  return row ? asRoles(row.roles) : null;
+}
+
 export type Organizations = ReturnType<typeof createOrganizations>;
 
 /*

@@ -4,6 +4,17 @@ import { type OrgErrorCode, type Role } from './orgs.ts';
 // Schemas and bodies of /api/orgs/:slug/documents (docs/decisions/documents.md). The server validates
 // every body and query with them; the web uses the same rules before asking.
 
+/**
+ * What a document is (DOC-D10): an SOP of the organization or any other document. E4 searches every
+ * current SOP besides a case's own documents (decision 0015).
+ */
+export const DOCUMENT_KINDS = ['sop', 'other'] as const;
+export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
+
+/** Changing a document's kind. */
+export const documentKindRequest = z.strictObject({ kind: z.enum(DOCUMENT_KINDS) });
+export type DocumentKindRequest = z.infer<typeof documentKindRequest>;
+
 /** Largest upload: 50 MiB (DOC-D2). The server counts every byte; the buckets repeat the limit. */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
@@ -109,9 +120,9 @@ export type VersionView = {
   retryable: boolean;
 };
 
-export type DocumentSummary = { id: string; name: string; createdAt: string; updatedAt: string; versions: number; latest: VersionView };
+export type DocumentSummary = { id: string; name: string; kind: DocumentKind; createdAt: string; updatedAt: string; versions: number; latest: VersionView };
 
-export type DocumentDetail = { id: string; name: string; createdAt: string; updatedAt: string; versions: VersionView[] };
+export type DocumentDetail = { id: string; name: string; kind: DocumentKind; createdAt: string; updatedAt: string; versions: VersionView[] };
 
 /**
  * Error bodies of the document routes, besides the organization's: an upload refused before or while
