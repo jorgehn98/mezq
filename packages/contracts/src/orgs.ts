@@ -34,7 +34,7 @@ export const roleSet = z
 export const organizationSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/);
 
 /** One line of text: NFC, trimmed, no control characters or lone surrogates. */
-const line = (max: number) =>
+export const line = (max: number) =>
   z
     .string()
     .normalize('NFC')
