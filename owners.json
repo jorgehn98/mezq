@@ -661,6 +661,12 @@
         }
       }
     },
+    "evaluations": {
+      "kind": "core",
+      "level": 7,
+      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md). T20 brings its pure functions: the output schema mezq.evaluation.v1 (from contracts), citation verification with abstention, the retrieval queries, the context builder and the prompt. Its schema evaluations, tables, jobs and channels for E5 arrive with T22, which declares the schema here with its first migration.",
+      "paths": ["apps/server/src/cores/evaluations"]
+    },
     "contracts": {
       "kind": "platform",
       "description": "Types shared by web and server. It also runs in the browser, so it imports nothing of ours.",

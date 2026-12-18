@@ -1,0 +1,345 @@
+import { z } from 'zod';
+import { CLASSIFICATIONS, RULE_IDS, RULE_SEVERITIES, type CaseDocumentRole, type CaseMember, type RuleId, type RuleMessageKey } from './cases.ts';
+import { LOCALES, type Locale } from './locale.ts';
+
+// Contracts of the evaluations core (decision 0016, docs/decisions/evaluations.md): the states of an
+// evaluation and its runs, the model's output (`mezq.evaluation.v1`) in its two forms, the findings
+// and citations the web reads, and the error codes. An evaluation proposes; it never closes a
+// deviation, approves anything or releases a batch.
+
+/** Where an evaluation, and each of its runs, stands (SC-12). The last three are terminal. */
+export const EVALUATION_STATES = ['queued', 'retrieving', 'dispatched', 'completed', 'failed', 'outcome_unknown'] as const;
+export type EvaluationState = (typeof EVALUATION_STATES)[number];
+export const RUN_STATES = EVALUATION_STATES;
+export type RunState = EvaluationState;
+export const TERMINAL_STATES: readonly EvaluationState[] = ['completed', 'failed', 'outcome_unknown'];
+
+/** The sections of an evaluation, as findings store them. */
+export const FINDING_SECTIONS = ['classification', 'impact', 'missing_evidence', 'contradictions', 'root_cause', 'capa', 'effectiveness', 'recommendation'] as const;
+export type FindingSection = (typeof FINDING_SECTIONS)[number];
+
+/** The same sections as the model's output names them, in the same order. */
+export const OUTPUT_SECTIONS = ['classification', 'impact', 'missingEvidence', 'contradictions', 'rootCause', 'capa', 'effectiveness', 'recommendation'] as const;
+export type OutputSection = (typeof OUTPUT_SECTIONS)[number];
+export const SECTION_OF_OUTPUT: Record<OutputSection, FindingSection> = {
+  classification: 'classification',
+  impact: 'impact',
+  missingEvidence: 'missing_evidence',
+  contradictions: 'contradictions',
+  rootCause: 'root_cause',
+  capa: 'capa',
+  effectiveness: 'effectiveness',
+  recommendation: 'recommendation',
+};
+
+export const FINDING_KINDS = ['gap', 'contradiction', 'missing_evidence', 'observation', 'risk'] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
+/** The rules' severities (RULE_SEVERITIES): one scale for both origins. */
+export const FINDING_SEVERITIES = RULE_SEVERITIES;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+export const FINDING_ORIGINS = ['rule', 'model'] as const;
+export type FindingOrigin = (typeof FINDING_ORIGINS)[number];
+
+/**
+ * Whether a finding stands on verified text: a model claim without any verified citation is
+ * `insufficient_evidence` (abstention); its statement is kept but never shown as a conclusion.
+ */
+export const SUPPORT = ['supported', 'insufficient_evidence'] as const;
+export type Support = (typeof SUPPORT)[number];
+
+export const SECTION_STATUSES = ['assessed', 'insufficient_evidence'] as const;
+export type SectionStatus = (typeof SECTION_STATUSES)[number];
+
+/** The model's proposals. None closes, approves or releases anything; QA decides (pending confirmation with the pilot's QA). */
+export const PROPOSALS = ['complete_for_qa_decision', 'needs_more_information', 'needs_reclassification', 'needs_investigation'] as const;
+export type Proposal = (typeof PROPOSALS)[number];
+export const ROOT_CAUSE_STRENGTHS = ['supported', 'weak', 'unsupported'] as const;
+export type RootCauseStrength = (typeof ROOT_CAUSE_STRENGTHS)[number];
+export const CAPA_ADEQUACIES = ['adequate', 'partially_adequate', 'inadequate'] as const;
+export type CapaAdequacy = (typeof CAPA_ADEQUACIES)[number];
+
+/** What a passage of an evaluation's snapshot is: a field of the case, a chunk of a linked document, of a current SOP or of the corpus. */
+export const PASSAGE_KINDS = ['case_field', 'case_document', 'sop', 'corpus'] as const;
+export type PassageKind = (typeof PASSAGE_KINDS)[number];
+
+// ----- The model's output, mezq.evaluation.v1 -----
+
+export const EVALUATION_OUTPUT_SCHEMA_VERSION = 'mezq.evaluation.v1';
+
+/**
+ * The caps that keep an answer inside the profile's 8 192 output tokens (stage E4, «Presupuesto de
+ * contexto y coste»): at worst about 7.9k tokens at 3 characters per token.
+ */
+export const OUTPUT_LIMITS = {
+  claims: 20,
+  statement: 400,
+  citationsPerClaim: 2,
+  quoteMin: 20,
+  quoteMax: 240,
+  questions: 6,
+  question: 200,
+} as const;
+
+/** A passage handle as the model sees it: P001…P999. */
+export const PASSAGE_HANDLE = /^P\d{3}$/;
+const CLAIM_ID = /^c\d{2}$/;
+
+const nullableEnum = (values: readonly string[]) => ({ anyOf: [{ type: 'string', enum: values }, { type: 'null' }] });
+const claimJson = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'kind', 'severity', 'statement', 'citations', 'ruleRef'],
+  properties: {
+    id: { type: 'string', pattern: CLAIM_ID.source },
+    kind: { type: 'string', enum: FINDING_KINDS },
+    severity: { type: 'string', enum: FINDING_SEVERITIES },
+    statement: { type: 'string', minLength: 1, maxLength: OUTPUT_LIMITS.statement },
+    citations: {
+      type: 'array',
+      minItems: 1,
+      maxItems: OUTPUT_LIMITS.citationsPerClaim,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ref', 'quote'],
+        properties: {
+          ref: { type: 'string', pattern: PASSAGE_HANDLE.source },
+          quote: { type: 'string', minLength: OUTPUT_LIMITS.quoteMin, maxLength: OUTPUT_LIMITS.quoteMax },
+        },
+      },
+    },
+    ruleRef: nullableEnum(RULE_IDS),
+  },
+} as const;
+// JSON Schema cannot cap the claims of all sections together, so each list takes up to the total and
+// the zod form adds the total (the one difference between the two forms, pinned by a test).
+const claimsJson = { type: 'array', maxItems: OUTPUT_LIMITS.claims, items: claimJson } as const;
+const statusJson = { type: 'string', enum: SECTION_STATUSES } as const;
+/** A section with its status, its value (`proposed`, `strength`…) when it has one, and its claims. */
+const sectionJson = (value?: readonly [string, object]) => ({
+  type: 'object',
+  additionalProperties: false,
+  required: ['status', ...(value ? [value[0]] : []), 'claims'],
+  properties: { status: statusJson, ...(value ? { [value[0]]: value[1] } : {}), claims: claimsJson },
+});
+const claimsOnlyJson = { type: 'object', additionalProperties: false, required: ['claims'], properties: { claims: claimsJson } } as const;
+
+/**
+ * mezq.evaluation.v1 as strict JSON Schema, for `response_format` (AI-D5): every property required,
+ * no other property at any level. Written by hand, not generated, so what the provider receives does
+ * not move with a zod release; a test checks that it accepts and refuses the same answers as
+ * `evaluationOutputV1`, and another pins its SHA-256.
+ */
+export const EVALUATION_OUTPUT_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['language', 'sections', 'questions'],
+  properties: {
+    language: { type: 'string', enum: LOCALES },
+    sections: {
+      type: 'object',
+      additionalProperties: false,
+      required: [...OUTPUT_SECTIONS],
+      properties: {
+        classification: sectionJson(['proposed', nullableEnum(CLASSIFICATIONS)]),
+        impact: sectionJson(),
+        missingEvidence: claimsOnlyJson,
+        contradictions: claimsOnlyJson,
+        rootCause: sectionJson(['strength', nullableEnum(ROOT_CAUSE_STRENGTHS)]),
+        capa: sectionJson(['adequacy', nullableEnum(CAPA_ADEQUACIES)]),
+        effectiveness: sectionJson(),
+        recommendation: sectionJson(['proposal', nullableEnum(PROPOSALS)]),
+      },
+    },
+    questions: { type: 'array', maxItems: OUTPUT_LIMITS.questions, items: { type: 'string', minLength: 1, maxLength: OUTPUT_LIMITS.question } },
+  },
+} as const;
+
+/**
+ * A string of `min` to `max` characters counted as JSON Schema counts them (`minLength`,
+ * `maxLength`): Unicode code points, not the UTF-16 units of zod's `min` and `max`. An astral
+ * character (`𝔸`, an emoji) is one.
+ */
+const text = (min: number, max: number) =>
+  z.string().refine((s) => {
+    const n = [...s].length;
+    return n >= min && n <= max;
+  }, `${min} to ${max} characters`);
+
+const citation = z.strictObject({
+  ref: z.string().regex(PASSAGE_HANDLE),
+  quote: text(OUTPUT_LIMITS.quoteMin, OUTPUT_LIMITS.quoteMax),
+});
+const claim = z.strictObject({
+  id: z.string().regex(CLAIM_ID),
+  kind: z.enum(FINDING_KINDS),
+  severity: z.enum(FINDING_SEVERITIES),
+  statement: text(1, OUTPUT_LIMITS.statement),
+  citations: z.array(citation).min(1).max(OUTPUT_LIMITS.citationsPerClaim),
+  ruleRef: z.enum(RULE_IDS).nullable(),
+});
+export type OutputClaim = z.infer<typeof claim>;
+const claims = z.array(claim).max(OUTPUT_LIMITS.claims);
+const status = z.enum(SECTION_STATUSES);
+
+/**
+ * mezq.evaluation.v1 for `parse` (AI-D5), the same schema as EVALUATION_OUTPUT_JSON_SCHEMA plus the
+ * cap on all claims together, lengths in code points as JSON Schema counts them. It validates and
+ * changes nothing. It runs on the answer as the model wrote it, before the gateway restores
+ * pseudonymized terms (EVL-D7): the caps hold for what the model produced, markers included.
+ */
+export const evaluationOutputV1 = z
+  .strictObject({
+    language: z.enum(LOCALES),
+    sections: z.strictObject({
+      classification: z.strictObject({ status, proposed: z.enum(CLASSIFICATIONS).nullable(), claims }),
+      impact: z.strictObject({ status, claims }),
+      missingEvidence: z.strictObject({ claims }),
+      contradictions: z.strictObject({ claims }),
+      rootCause: z.strictObject({ status, strength: z.enum(ROOT_CAUSE_STRENGTHS).nullable(), claims }),
+      capa: z.strictObject({ status, adequacy: z.enum(CAPA_ADEQUACIES).nullable(), claims }),
+      effectiveness: z.strictObject({ status, claims }),
+      recommendation: z.strictObject({ status, proposal: z.enum(PROPOSALS).nullable(), claims }),
+    }),
+    questions: z.array(text(1, OUTPUT_LIMITS.question)).max(OUTPUT_LIMITS.questions),
+  })
+  .refine((output) => OUTPUT_SECTIONS.reduce((n, s) => n + output.sections[s].claims.length, 0) <= OUTPUT_LIMITS.claims, {
+    message: `at most ${OUTPUT_LIMITS.claims} claims in all`,
+    path: ['sections'],
+  });
+export type EvaluationOutputV1 = z.infer<typeof evaluationOutputV1>;
+
+// ----- What the web reads (E4 views, E5 decides on them) -----
+
+/**
+ * Where a verified quote is in its passage: offsets (UTF-16 code units, end excluded) in the
+ * passage's content as stored, in clear, so the web highlights `content.slice(start, end)` as it is.
+ * Null when the restored quote cannot be found in clear (EVL-D5); the citation stays verified.
+ */
+export type QuoteMatch = { start: number; end: number };
+
+/** What a run counted: the model's claims, its verified citations and the claims left without any. */
+export type RunCounts = { claims: number; citations: number; verifiedCitations: number; downgradedClaims: number; ruleFindings: number };
+
+export type RunView = {
+  id: string;
+  number: number;
+  state: RunState;
+  /** The reason of a rerun; null for the first run. */
+  reason: string | null;
+  profileId: string | null;
+  promptVersion: string;
+  outputSchemaVersion: string;
+  dispatchedAt: string | null;
+  finishedAt: string | null;
+  errorCode: EvaluationErrorCode | null;
+  counts: RunCounts | null;
+};
+
+export type EvaluationView = {
+  id: string;
+  caseId: string;
+  revisionId: string;
+  revisionSha256: string;
+  state: EvaluationState;
+  requestedBy: CaseMember;
+  requestedAt: string;
+  /** Required when the revision already had an evaluation. */
+  reason: string | null;
+  language: Locale;
+  currentRun: RunView;
+  /** The corpus release, ruleset and retrieval it was frozen with. */
+  rulesetVersion: string;
+  corpusReleaseNumber: number | null;
+  retrievalVersion: string;
+  contextTruncated: boolean;
+  /** Linked document versions that entered only through search. */
+  partialDocumentVersionIds: string[];
+  /** Linked document versions that did not fit and none of whose chunks entered. */
+  omittedDocumentVersionIds: string[];
+};
+
+/** A passage a finding cites, with its anchor: a field of the case, a document's chunk or a corpus text. */
+export type CitedPassageView = {
+  handle: string;
+  kind: PassageKind;
+  /** The content path of a case field (`event.description`). */
+  path: string | null;
+  role: CaseDocumentRole | null;
+  /** The document version, SOP version or corpus source version. */
+  sourceId: string | null;
+  sectionPath: string[];
+  pageLabelStart: string | null;
+  pageLabelEnd: string | null;
+  content: string;
+  corpus: { sourceCode: string; sourceTitle: string; edition: string; language: string; state: string; licence: string; attribution: string } | null;
+};
+
+export type CitationView = {
+  id: string;
+  passageHandle: string;
+  quote: string;
+  /** Verified text only: whether the quote is literally in the passage. Its relevance is the reviewer's call. */
+  verified: boolean;
+  match: QuoteMatch | null;
+};
+
+export type FindingView = {
+  id: string;
+  ordinal: number;
+  origin: FindingOrigin;
+  section: FindingSection;
+  kind: FindingKind;
+  severity: FindingSeverity;
+  /** The model's statement; null for a rule's finding, which carries its catalog key and parameters instead. */
+  statement: string | null;
+  messageKey: RuleMessageKey | null;
+  params: Record<string, string | number> | null;
+  support: Support;
+  downgraded: boolean;
+  ruleRef: { ruleId: RuleId; target: string | null } | null;
+  /** AI Act art. 50 (decision 0006): true for every finding of the model. */
+  aiGenerated: boolean;
+  citations: CitationView[];
+};
+
+/** A section after verification: its status and value, nulled when nothing in it stands on verified text. */
+export type SectionView = {
+  section: FindingSection;
+  status: SectionStatus | null;
+  value: string | null;
+};
+
+export type EvaluationReview = {
+  evaluation: EvaluationView;
+  sections: SectionView[];
+  findings: FindingView[];
+  passages: CitedPassageView[];
+  questions: string[];
+};
+
+/**
+ * Error bodies and run codes of evaluations. A run's `error_code` holds the codes of `ai`
+ * (`refused`, `unavailable`, `rejected_route`, `invalid_output`, `outcome_unknown`) or its own.
+ */
+export type EvaluationErrorCode =
+  /** No active corpus release: the evaluation fails closed before any call. */
+  | 'corpus_unavailable'
+  /** The case content and its failed rules exceed 40k estimated tokens. */
+  | 'case_too_large'
+  /** The pseudonymized request body exceeds MAX_REQUEST_BYTES. */
+  | 'context_too_large'
+  | 'budget_exhausted'
+  /** No OpenRouter key: AI is not configured. */
+  | 'ai_unavailable'
+  /** An idempotency key already used for another case, revision or evaluation. */
+  | 'key_reused'
+  /** The job's last lease expired before the run was dispatched. */
+  | 'lease_expired'
+  /** The answer passed the schema in another language than the case's (EVL-D4): the run fails with this code. */
+  | 'language_mismatch'
+  | 'refused'
+  | 'unavailable'
+  | 'rejected_route'
+  | 'invalid_output'
+  | 'outcome_unknown';

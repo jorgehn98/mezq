@@ -9,7 +9,8 @@
     "./documents": "./src/documents.ts",
     "./ai": "./src/ai.ts",
     "./corpus": "./src/corpus.ts",
-    "./cases": "./src/cases.ts"
+    "./cases": "./src/cases.ts",
+    "./evaluations": "./src/evaluations.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

@@ -67,4 +67,6 @@ Log del core `ai` (nivel 4, decisión 0012). Desarrolla la decisión [0006](0006
 
 ## AI-D8. Seudonimización
 
-- `complete()` acepta un `Pseudonymizer` (`forward` sobre cada mensaje antes de enviarlo y `reverse` sobre la respuesta antes de analizarla). La única implementación es la identidad; las listas de términos de la organización y del expediente llegan con E4.
+- `complete()` acepta un `Pseudonymizer` (`forward` sobre cada mensaje antes de enviarlo y `reverse` sobre la respuesta antes de analizarla).
+- **Con listas (E4, decisión 0016).** `createPseudonymizer(terms)` y `validatePseudonymTerms(terms)` en `cores/ai/pseudonymize.ts` (T20), esquema `pseudonym-1`: el algoritmo, la validación de los términos y lo que la instantánea registra están en EVL-D7. Solo se seudonimiza la generación; los embeddings van en claro al proveedor fijado (propietario, 2026-12-18). Las listas por expediente que mencionaba 0006 quedan fuera de V1.
+- **Pendiente de T21** (requisitos en EVL-D7): la tabla `ai.pseudonym_terms` con sus canales; que `complete()` no aplique `forward` a los mensajes de una evaluación, que llegan ya protegidos, y solo `reverse` a la respuesta; y el orden `JSON.parse` → `parse` → `reverse` sobre las hojas de texto. Hoy `reverse` se aplica al JSON en crudo, y un término con `"` o `\` convertiría una salida válida en `invalid_json`; hasta entonces ningún llamante pasa una lista.
