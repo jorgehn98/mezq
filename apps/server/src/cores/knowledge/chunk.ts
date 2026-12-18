@@ -38,20 +38,38 @@ export interface Chunk {
 const MAX_CHARS_PER_CHUNK = MAX_TOKENS * CHARS_PER_TOKEN;
 
 /**
+ * Words that end in a stop without ending a sentence, lower case and without their last stop
+ * (Spanish and English): `p. ej.`, `etc.`, `Fig.`, `No.`, `Sr.`, `Dra.`, `e.g.`, `i.e.` and the like.
+ * A single letter (an initial, `J. García`) is never a sentence end either.
+ */
+const ABBREVIATIONS = new Set([
+  'p', 'ej', 'etc', 'fig', 'figs', 'no', 'nº', 'núm', 'num', 'sr', 'sra', 'srta', 'dr', 'dra', 'ud', 'uds', 'pág', 'págs', 'art', 'arts',
+  'apdo', 'cap', 'vol', 'ed', 'aprox', 'máx', 'mín', 'cf', 'vs', 'e.g', 'i.e', 'mr', 'mrs', 'ms', 'st', 'approx', 'max', 'min', 'sec',
+]);
+
+/** Whether the stop at `index` of `window` ends a sentence: not after an abbreviation or an initial. */
+function endsSentence(window: string, index: number): boolean {
+  if (window[index] !== '.') return true;
+  const word = /(\S+)$/u.exec(window.slice(0, index))?.[1]?.replace(/^[(«"'¿¡]+/u, '').toLowerCase() ?? '';
+  return !(ABBREVIATIONS.has(word) || /^\p{L}$/u.test(word));
+}
+
+/**
  * Where to cut `room` characters or fewer of `text` from `at`: after the last sentence end (or line
- * break) in the second half of the room, else at the last space there, else at the room's end
- * (moved back off a surrogate pair). Never 0.
+ * break) in the second half of the room, else at the last space there, else at the room's end. Never
+ * after an abbreviation, never between the two halves of a surrogate pair. Never 0.
  */
 function cutLength(text: string, at: number, room: number): number {
   const window = text.slice(at, at + room);
   const floor = Math.floor(room / 2);
   let cut = -1;
-  for (const m of window.matchAll(/[.!?;:](?=\s)|\n/g)) if (m.index >= floor) cut = m.index + 1;
+  for (const m of window.matchAll(/[.!?;:](?=\s)|\n/g)) if (m.index >= floor && endsSentence(window, m.index)) cut = m.index + 1;
   if (cut < 0) cut = window.lastIndexOf(' ') > floor ? window.lastIndexOf(' ') : room;
-  if (cut < window.length && /[\udc00-\udfff]/.test(window[cut] ?? '')) cut -= 1;
+  // The character after the cut, in the text: a low surrogate would leave its pair split.
+  const next = text.charCodeAt(at + cut);
+  if (next >= 0xdc00 && next <= 0xdfff) cut -= 1;
   return Math.max(1, cut);
 }
-
 /**
  * Tells a numbered step of a procedure («1 Abrir la válvula», which the anchor profile reads as a
  * heading) from a section heading («6 Registros») by the numbering of top-level sections: a number

@@ -129,6 +129,22 @@ describe('chunk', () => {
     expect(chunk(x).map((c) => c.sectionPath)).toEqual([['5 Procedimiento', '1 Preparación']]);
   });
 
+  it('never cuts a long paragraph after an abbreviation or an initial', () => {
+    const sentence = 'Se revisan los equipos, p. ej. la cámara, la balanza, etc. y el registro de la Dra. Ruiz y el Sr. Gil según la Fig. 3 y el No. 12 del anexo, e.g. el lote, i.e. el que firmó J. García.';
+    const x = blocks(['paragraph', Array.from({ length: 14 }, () => sentence).join(' ')]);
+    const chunks = chunk(x);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks.slice(0, -1)) expect(x.text.slice(c.start, c.end).endsWith('J. García.')).toBe(true);
+  });
+
+  it('never splits a character outside the basic plane when it has to cut without a space', () => {
+    // 2 001 characters of two UTF-16 units each, and no space or stop: a hard cut.
+    const x = blocks(['paragraph', `a${'😀'.repeat(2_000)}`]);
+    const chunks = chunk(x);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(x.text.slice(c.start, c.end).isWellFormed()).toBe(true);
+  });
+
   it('gives a document without text no chunks', () => {
     expect(chunk({ format: 'pdf', status: 'requires_ocr', text: '', blocks: [], pages: [], pagesWithoutText: [1] })).toEqual([]);
   });
