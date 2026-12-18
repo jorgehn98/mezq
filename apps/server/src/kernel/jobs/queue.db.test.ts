@@ -193,8 +193,15 @@ describe('holdsClaim', () => {
     const held = new Promise<void>((resolve) => (finish = resolve));
     let locked!: () => void;
     const taken = new Promise<void>((resolve) => (locked = resolve));
+    let checked!: () => void;
+    const claimed = new Promise<void>((resolve) => (checked = resolve));
+    let probed!: () => void;
+    const lockProbed = new Promise<void>((resolve) => (probed = resolve));
     const holding = kernel.transaction().execute(async (trx) => {
       expect(await holdsClaim(trx, first)).toBe(true);
+      // holdsClaim alone holds the row (FOR UPDATE): another connection cannot lock it now.
+      checked();
+      await lockProbed;
       // The lease runs out while the row is held: ended by the holder itself, the only one that can
       // write the row now, rather than by a short lease that under load could end before the check.
       await trx.updateTable('jobs').set({ lease_until: sql<Date>`clock_timestamp() - interval '1 millisecond'` }).where('id', '=', first.id).execute();
@@ -202,6 +209,16 @@ describe('holdsClaim', () => {
       await held;
     });
     try {
+      await claimed;
+      const probe = await admin.connect();
+      try {
+        await probe.query('begin');
+        await expect(probe.query('select id from kernel.jobs where id = $1 for update nowait', [first.id])).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        await probe.query('rollback');
+        probe.release();
+        probed();
+      }
       await taken;
       expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
     } finally {

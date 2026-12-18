@@ -140,6 +140,8 @@ export function reviewRoutes(reviews: Reviews): Hono<OrgEnv> {
     return c.json<QuoteCheckView>(check);
   });
 
+  // Opens the QA review of an evaluation with nothing to decide, so it can be signed (REV-D6); idempotent.
+  routes.post('/review/open', allow(CASE_WRITERS), command((t) => reviews.open(t)));
   routes.put('/review/decisions', allow(CASE_WRITERS), command((t) => reviews.decide(t)));
   routes.post('/review/manual-findings', allow(CASE_WRITERS), command((t) => reviews.addManualFinding(t), 201));
   routes.delete('/review/manual-findings/:manualFindingId', allow(CASE_WRITERS), command((t, c) => reviews.retractManualFinding({ ...t, manualFindingId: c.req.param('manualFindingId') ?? '' })));

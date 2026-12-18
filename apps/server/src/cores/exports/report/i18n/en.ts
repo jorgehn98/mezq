@@ -339,6 +339,8 @@ export const en: ReportCatalog = {
   decisions: {
     decision: 'QA decision',
     values: { accepted: 'Accepted', rejected: 'Rejected', corrected: 'Corrected' },
+    /** A claim without verified evidence, decided as the review tab says it. */
+    downgradedValues: { accepted: 'Noted: no evidence', rejected: 'Discarded' },
     comment: 'Comment',
     decidedBy: 'Decided by',
     decidedAt: 'Date and time',
@@ -389,7 +391,7 @@ export const en: ReportCatalog = {
     note: 'The model asked them to guide the review; they are not findings.',
   },
   verification: [
-    'This file’s SHA-256 cannot be printed in it: Mezq’s report screen and the exports.report.generated event of the audit trail show it. Compute it over the file and compare.',
+    'This file’s SHA-256 cannot be printed in it: the review’s “Report” panel in Mezq and the “Report generated” event of the audit trail show it. Compute it over the file and compare.',
     'The content’s SHA-256, {hash}, is the same in the Spanish and the English version of this report.',
     'The audit chain is checked with the JSON export of the organisation’s audit trail up to event seq {seq}, whose hash is the one under “Audit trail head”.',
   ],

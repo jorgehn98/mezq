@@ -86,7 +86,17 @@ type Passage = { handle: string; kind: 'case_field' | 'case_document' | 'sop' | 
  */
 export async function seedEvaluation(
   appUrl: string,
-  input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: SeededState; /** A failed one's code; `unavailable` by default. */ errorCode?: EvaluationErrorCode },
+  input: {
+    organizationId: string;
+    caseId: string;
+    revisionId: string;
+    userId: string;
+    state: SeededState;
+    /** A failed one's code; `unavailable` by default. */
+    errorCode?: EvaluationErrorCode;
+    /** A completed one with nothing to decide: no finding (of the rules or the model) and no section value (REV-D6's `open`). */
+    empty?: boolean;
+  },
 ): Promise<{ evaluationId: string; runId: string }> {
   const pool = new pg.Pool({ connectionString: appUrl, max: 1 });
   try {
@@ -139,7 +149,7 @@ export async function seedEvaluation(
         questions: [text.question],
       };
       // As verification leaves them (EVL-D5): impact had no verified citation, so it is insufficient.
-      const sections: SectionView[] = [
+      const allSections: SectionView[] = [
         { section: 'classification', status: 'assessed', value: 'minor' },
         { section: 'impact', status: 'insufficient_evidence', value: null },
         { section: 'missing_evidence', status: null, value: null },
@@ -149,14 +159,19 @@ export async function seedEvaluation(
         { section: 'effectiveness', status: 'insufficient_evidence', value: null },
         { section: 'recommendation', status: 'insufficient_evidence', value: null },
       ];
-      const modelFindings = [
+      const allFindings = [
         { section: 'classification', c: claim, downgraded: false },
         { section: 'impact', c: weak, downgraded: true },
         ...(missing.citations.length > 0 ? [{ section: 'missing_evidence', c: missing, downgraded: false }] : []),
         { section: 'capa', c: capa, downgraded: false },
       ];
+      // Nothing to decide: every section without a value, no claim of the model.
+      const sections = input.empty ? allSections.map((x) => ({ ...x, value: null })) : allSections;
+      const modelFindings = input.empty ? [] : allFindings;
       const citationCount = modelFindings.reduce((n, f) => n + f.c.citations.length, 0);
-      const counts: RunCounts = { claims: modelFindings.length, citations: citationCount, verifiedCitations: citationCount - 1, downgradedClaims: 1, ruleFindings: 1 };
+      const counts: RunCounts = input.empty
+        ? { claims: 0, citations: 0, verifiedCitations: 0, downgradedClaims: 0, ruleFindings: 0 }
+        : { claims: modelFindings.length, citations: citationCount, verifiedCitations: citationCount - 1, downgradedClaims: 1, ruleFindings: 1 };
 
       await trx
         .insertInto('evaluations')
@@ -199,8 +214,8 @@ export async function seedEvaluation(
           dispatched_at: finishedAt,
           finished_at: finishedAt,
           error_code: input.state === 'failed' ? (input.errorCode ?? 'unavailable') : input.state === 'outcome_unknown' ? 'outcome_unknown' : null,
-          output: completed ? JSON.stringify(output) : null,
-          output_sha256: completed ? sha256Hex(canonicalJson(output)) : null,
+          output: completed ? JSON.stringify(input.empty ? emptied(output) : output) : null,
+          output_sha256: completed ? sha256Hex(canonicalJson(input.empty ? emptied(output) : output)) : null,
           sections: completed ? JSON.stringify(sections) : null,
           counts: completed ? JSON.stringify(counts) : null,
         })
@@ -265,7 +280,7 @@ export async function seedEvaluation(
           })),
         )
         .execute();
-      if (completed) {
+      if (completed && !input.empty) {
         const base = { organization_id: input.organizationId, run_id: runId };
         const rows = [
           // A rule's finding comes first, with its catalog key and no statement (EVL-D5).
@@ -312,6 +327,23 @@ export async function seedEvaluation(
   } finally {
     await pool.end();
   }
+}
+
+/** The output of an evaluation with nothing to decide: no claim and no proposed value in any section. */
+function emptied(output: EvaluationOutputV1): EvaluationOutputV1 {
+  return {
+    ...output,
+    sections: {
+      classification: { status: 'insufficient_evidence', proposed: null, claims: [] },
+      impact: { status: 'insufficient_evidence', claims: [] },
+      missingEvidence: { claims: [] },
+      contradictions: { claims: [] },
+      rootCause: { status: 'insufficient_evidence', strength: null, claims: [] },
+      capa: { status: 'insufficient_evidence', adequacy: null, claims: [] },
+      effectiveness: { status: 'insufficient_evidence', claims: [] },
+      recommendation: { status: 'insufficient_evidence', proposal: null, claims: [] },
+    },
+  };
 }
 
 /** Runs `statements` as the owner in one transaction. */

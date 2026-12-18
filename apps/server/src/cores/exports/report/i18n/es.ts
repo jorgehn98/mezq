@@ -341,6 +341,8 @@ export const es = {
   decisions: {
     decision: 'Decisión de QA',
     values: { accepted: 'Aceptada', rejected: 'Rechazada', corrected: 'Corregida' },
+    /** A claim without verified evidence, decided as the review tab says it. */
+    downgradedValues: { accepted: 'Conforme: sin evidencia', rejected: 'Descartado' },
     comment: 'Comentario',
     decidedBy: 'Decidió',
     decidedAt: 'Fecha y hora',
@@ -391,7 +393,7 @@ export const es = {
     note: 'Las formuló el modelo para orientar la revisión; no son hallazgos.',
   },
   verification: [
-    'El SHA-256 de este fichero no puede ir impreso en él: lo muestran la pantalla del informe en Mezq y el evento exports.report.generated del registro de auditoría. Calcúlalo sobre el fichero y compáralo.',
+    'El SHA-256 de este fichero no puede ir impreso en él: lo muestran el panel «Informe» de la revisión en Mezq y el evento «Informe generado» del registro de auditoría. Calcúlalo sobre el fichero y compáralo.',
     'El SHA-256 del contenido, {hash}, es el mismo en la versión en español y en la versión en inglés de este informe.',
     'La cadena de auditoría se comprueba con la exportación JSON del registro de auditoría de la organización hasta el evento seq {seq}, cuyo hash es el que figura en «Cabeza de la auditoría».',
   ],
