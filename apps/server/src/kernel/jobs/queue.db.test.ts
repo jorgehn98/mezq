@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { KyselyPlugin } from 'kysely';
+import { sql, type KyselyPlugin } from 'kysely';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
 import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
-import { ageJob, claimParkedJob, completeParkedJob, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../testing/jobs.ts';
+import { ageJob, claimParkedJob, completeParkedJob, expireLease, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../testing/jobs.ts';
 import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
@@ -102,11 +102,13 @@ describe('claim', () => {
   it('hands out an expired lease again with one more attempt and fences the old claim', async () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);
-    const first = (await claim(kernel, kind, 100)) as ClaimedJob;
+    // A live lease is not handed out; the lease is then ended by hand, not by a short one running
+    // out: under load a 100 ms lease expired before the second claim could even ask (carry 04).
+    const first = (await claim(kernel, kind, 60_000)) as ClaimedJob;
     expect(first).toMatchObject({ id, attempt: 1 });
-    expect(await claim(otherKernel, kind, 100)).toBeUndefined();
+    expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
 
-    await sleep(200);
+    await expireLease(admin, id);
     const second = (await claim(otherKernel, kind, 60_000)) as ClaimedJob;
     expect(second).toMatchObject({ id, attempt: 2 });
 
@@ -183,7 +185,7 @@ describe('holdsClaim', () => {
   it('is true only for the claim that owns the job, and keeps it from changing owner while the caller’s transaction lasts', async () => {
     const kind = newKind();
     await enqueueOne(kind);
-    const first = (await claim(kernel, kind, 200)) as ClaimedJob;
+    const first = (await claim(kernel, kind, 60_000)) as ClaimedJob;
     expect(await kernel.transaction().execute((trx) => holdsClaim(trx, first))).toBe(true);
     expect(await kernel.transaction().execute((trx) => holdsClaim(trx, { id: first.id, token: randomUUID() }))).toBe(false);
     // While a transaction holds it, the expired lease cannot be claimed again; once it ends, it can.
@@ -191,20 +193,33 @@ describe('holdsClaim', () => {
     const held = new Promise<void>((resolve) => (finish = resolve));
     let locked!: () => void;
     const taken = new Promise<void>((resolve) => (locked = resolve));
+    let checked!: () => void;
+    const claimed = new Promise<void>((resolve) => (checked = resolve));
+    let probed!: () => void;
+    const lockProbed = new Promise<void>((resolve) => (probed = resolve));
     const holding = kernel.transaction().execute(async (trx) => {
       expect(await holdsClaim(trx, first)).toBe(true);
+      // holdsClaim alone holds the row (FOR UPDATE): another connection cannot lock it now.
+      checked();
+      await lockProbed;
+      // The lease runs out while the row is held: ended by the holder itself, the only one that can
+      // write the row now, rather than by a short lease that under load could end before the check.
+      await trx.updateTable('jobs').set({ lease_until: sql<Date>`clock_timestamp() - interval '1 millisecond'` }).where('id', '=', first.id).execute();
       locked();
       await held;
     });
     try {
-      await taken;
-      // The lease runs out while the row is held.
-      for (let tries = 0; ; tries++) {
-        const { rows } = await admin.query<{ expired: boolean }>('select lease_until < clock_timestamp() as expired from kernel.jobs where id = $1', [first.id]);
-        if (rows[0]?.expired) break;
-        if (tries > 200) throw new Error('the lease never ran out');
-        await sleep(10);
+      await claimed;
+      const probe = await admin.connect();
+      try {
+        await probe.query('begin');
+        await expect(probe.query('select id from kernel.jobs where id = $1 for update nowait', [first.id])).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        await probe.query('rollback');
+        probe.release();
+        probed();
       }
+      await taken;
       expect(await claim(otherKernel, kind, 60_000)).toBeUndefined();
     } finally {
       finish();
@@ -308,6 +323,25 @@ describe('a scoped claim (ClaimScope)', () => {
     expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toMatchObject({ id: own.id, organizationId: mine });
     expect(await claim(kernel, kind, 60_000, { organizationId: mine })).toBeUndefined();
     expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { organizationId: mine })).toBe(0);
+    expect(await jobRow(queued.id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
+    expect((await jobRow(expired.id))?.state).toBe('running');
+    expect([(await jobRow(failed.id))?.state, await handled(failed.id)]).toEqual(['failed', false]);
+  });
+
+  it("to a subject takes only that subject's jobs, also without an organization (a platform job about one account)", async () => {
+    const kind = newKind();
+    const mine = randomUUID();
+    const enqueueAbout = (subjectId: string, extra: { maxAttempts?: number } = {}) => kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:${randomUUID()}`, subjectId, ...extra }));
+    const queued = await enqueueAbout(randomUUID());
+    const expired = await enqueueAbout(randomUUID(), { maxAttempts: 1 });
+    const failed = await enqueueAbout(randomUUID());
+    await admin.query("update kernel.jobs set state = 'failed', last_error_code = 'unavailable' where id = $1", [failed.id]);
+    await admin.query("update kernel.jobs set state = 'running', attempts = 1, claim_token = gen_random_uuid(), lease_until = now() - interval '1 second' where id = $1", [expired.id]);
+    const own = await enqueueAbout(mine);
+
+    expect(await claim(kernel, kind, 60_000, { subjectId: mine })).toMatchObject({ id: own.id, subjectId: mine, organizationId: null });
+    expect(await claim(kernel, kind, 60_000, { subjectId: mine })).toBeUndefined();
+    expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError, 20, { subjectId: mine })).toBe(0);
     expect(await jobRow(queued.id)).toEqual({ state: 'queued', attempts: 0, last_error_code: null });
     expect((await jobRow(expired.id))?.state).toBe('running');
     expect([(await jobRow(failed.id))?.state, await handled(failed.id)]).toEqual(['failed', false]);

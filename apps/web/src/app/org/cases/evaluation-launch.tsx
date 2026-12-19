@@ -2,6 +2,7 @@ import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationEstimateView, EvaluationRequested } from '@mezq/contracts/evaluations';
 import { RotateCcw } from 'lucide-react';
 import { useState } from 'react';
+import { FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { isApiError } from '../../api.ts';
@@ -46,7 +47,25 @@ interface RunButtonProps {
  * send from it, so a repeated click never makes a second evaluation. Without AI on the server, or
  * without budget, the button is off and the page says why.
  */
-export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluatedBefore, onLaunched }: RunButtonProps & { caseDetail: CaseDetail; evaluatedBefore: boolean; onLaunched: (evaluationId: string) => void }) {
+export function LaunchEvaluation({
+  slug,
+  estimate,
+  noticeId,
+  caseDetail,
+  evaluatedBefore,
+  decisions = 'no',
+  onLaunched,
+}: RunButtonProps & {
+  caseDetail: CaseDetail;
+  evaluatedBefore: boolean;
+  /**
+   * Whether the QA review of the current evaluation has decisions, which stay there when a new
+   * evaluation supersedes it (stage E5, decisionsState): only a valid read lets one be asked for;
+   * `loading` and `unknown` keep the button off, and the dialog's confirmation too if it is open.
+   */
+  decisions?: 'loading' | 'yes' | 'no' | 'unknown';
+  onLaunched: (evaluationId: string) => void;
+}) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [key, setKey] = useState<string>();
@@ -65,8 +84,16 @@ export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluat
             <>
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
+              {decisions === 'loading' && <p className="text-sm text-muted-foreground">{t.decisionsChecking}</p>}
+              {(decisions === 'yes' || decisions === 'unknown') && (
+                <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
+                  {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
+                </FormMessage>
+              )}
             </>
           ),
+          // Confirmed only on a valid read of the review (decisionsState).
+          valid: () => decisions === 'yes' || decisions === 'no',
           run: async (reason) => {
             try {
               return await requestEvaluation(slug, caseDetail.id, { revisionId: caseDetail.head.id, idempotencyKey: key, ...(reason ? { reason } : {}) });
@@ -81,7 +108,7 @@ export function LaunchEvaluation({ slug, estimate, noticeId, caseDetail, evaluat
       : undefined;
   return (
     <>
-      <Button type="button" disabled={!ready} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" disabled={!ready || decisions === 'loading' || decisions === 'unknown'} aria-describedby={ready && decisions !== 'unknown' ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         {t.launch}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />

@@ -8,8 +8,10 @@ import { createCases } from '../cores/cases/index.ts';
 import { createCorpus, type Corpus, type CorpusOptions } from '../cores/corpus/index.ts';
 import { createDocuments, type Documents, type DocumentsOptions } from '../cores/documents/index.ts';
 import { createEvaluations } from '../cores/evaluations/index.ts';
+import { createExports, type Exports } from '../cores/exports/index.ts';
 import { createIdentity, type Identity } from '../cores/identity/index.ts';
 import { createOrganizations, type Organizations } from '../cores/organizations/index.ts';
+import { createReviews } from '../cores/reviews/index.ts';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { elapseDelay, totpCodes } from '../cores/identity/testing.ts';
 import { startJobWorker } from '../kernel/jobs/worker.ts';
@@ -35,15 +37,19 @@ interface Harness {
   documents: Documents | undefined;
   /** With the `corpus` option: the core, on the same services. Its jobs run only in its own core's tests. */
   corpus: Corpus | undefined;
+  /** With the `reviews` option: the reports' core, whose jobs runJobs runs for its `organizationId`. */
+  reports: Exports | undefined;
   /** Requests sent to Supabase Auth so far. */
   authCalls: () => number;
   /**
    * Runs the identity and organizations job worker until `until` resolves. With `organizationId`
    * the worker takes only that organization's jobs (ClaimScope, decision 0004) and also runs the
-   * documents pipeline, which runs nowhere else: a test never takes another test's uploads, or
-   * those an earlier run left due an hour later (an upload's expiry), with its own options.
+   * documents pipeline and the reports, which run nowhere else: a test never takes another test's
+   * uploads, or those an earlier run left due an hour later (an upload's expiry), with its own
+   * options. With `subjectId` it takes only the jobs about that subject (an account's Auth ban, its
+   * mails): the queue is shared by every test file, and an unscoped worker would run theirs too.
    */
-  runJobs: <T>(until: () => Promise<T>, scope?: { organizationId: string }) => Promise<T>;
+  runJobs: <T>(until: () => Promise<T>, scope?: { organizationId?: string; subjectId?: string }) => Promise<T>;
   end: () => Promise<void>;
 }
 
@@ -73,6 +79,11 @@ interface HarnessOptions {
   /** Adds the routes of the organization's terms to pseudonymize. */
   terms?: boolean;
   /**
+   * Adds the QA reviews' routes (with `cases` and `evaluations`), signing with this harness's real
+   * identity, and the reports' routes on the local Storage; runJobs with an organization renders its reports.
+   */
+  reviews?: boolean;
+  /**
    * Most connections of the app's pool (default 8). The local stack allows 100, and its own services
    * hold about 70, so a file that opens several harnesses at once keeps each one small.
    */
@@ -101,7 +112,9 @@ export function harness(options: HarnessOptions = {}): Harness {
   const cases = options.cases ? createCases({ pool }) : undefined;
   const evaluations = options.evaluations && createEvaluations({ pool, ai: options.evaluations === 'fake_ai' ? fakeAi(pool).ai : undefined });
   const terms = options.terms ? organizationPseudonymTerms(pool) : undefined;
-  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus, cases, evaluations, terms });
+  const reviews = options.reviews ? createReviews({ pool, identity }) : undefined;
+  const reports = options.reviews ? createExports({ pool, store: createObjectStore(localStorageConfig()) }) : undefined;
+  const app = createApp({ pool, identity, organizations, origins: [ORIGIN], clientIpHeader: 'x-real-ip', documents, ai, corpus, cases, evaluations, terms, reviews, reports });
   const mailer = mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test', name: 'Mezq' } });
   return {
     app,
@@ -109,10 +122,12 @@ export function harness(options: HarnessOptions = {}): Harness {
     organizations,
     documents,
     corpus,
+    reports,
     authCalls: () => calls,
     async runJobs(until, scope) {
-      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...(scope ? documents?.jobKinds() : {}) };
-      const worker = startJobWorker(pool, handlers, { idleMs: 50, organizationId: scope?.organizationId });
+      const scoped = scope?.organizationId !== undefined;
+      const handlers = { ...(options.jobs === 'organizations' ? {} : identity.jobHandlers(mailer)), ...organizations.jobHandlers(mailer), ...(scoped ? documents?.jobKinds() : {}), ...(scoped ? reports?.jobKinds() : {}) };
+      const worker = startJobWorker(pool, handlers, { idleMs: 50, organizationId: scope?.organizationId, subjectId: scope?.subjectId });
       try {
         return await until();
       } finally {

@@ -42,8 +42,8 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: 'b809765667ea535d185aa1ec72ae62859f85508b14082e8b5bf675c2c5c55bd4', en: '3033b640bed6e7157c7b62fa688c5571d2e48ee0c324d86001b44bcb232ad654' },
-    catalog: '4e98ee4a83b9ac9f498784a755acb8edcf3bcae87e3964c2ae65659eb173bc9a',
+    files: { es: 'c1466ce917cdce9773fe4058b25e0a18a25d6d662d25da64e8ec5865ad18c866', en: '2e1bbe734d118d59d4d4968fc2940b02b4f8f4190d73b408567681cec2c7265a' },
+    catalog: '40d6a71dad572a32d1f27787098473a751be51916378bb931af3aa3bad19b6cd',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -148,6 +148,14 @@ describe('the report PDF', () => {
   it('says which corpus release a cited source’s state is frozen in: the evaluation’s, not today’s (CRP-D4)', () => {
     expect(occurrences(body('es'), 'estado en la release 2 del corpus: Vigente')).toBeGreaterThan(0);
     expect(occurrences(body('en'), 'state in corpus release 2: Current')).toBeGreaterThan(0);
+  });
+
+  it.each(['es', 'en'] as const)('prints a discarded claim without evidence as the review tab says it, and no internal event code (%s)', (locale) => {
+    const text = flat(body(locale));
+    expect(text).toContain(locale === 'es' ? 'Decisión de QA Descartada' : 'QA decision Discarded');
+    expect(text).toContain(locale === 'es' ? 'Último evento de auditoría n.º 42' : 'Last audit event no. 42');
+    expect(text).not.toMatch(/\bseq\b/);
+    expect(text).not.toContain('exports.report.generated');
   });
 
   it('prints the same content hash in both languages', () => {

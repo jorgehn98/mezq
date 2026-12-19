@@ -1,0 +1,682 @@
+import { CASE_WRITERS } from '@mezq/contracts/cases';
+import type { EvaluationDetail } from '@mezq/contracts/evaluations';
+import type { ReportView } from '@mezq/contracts/exports';
+import { holdsAny } from '@mezq/contracts/orgs';
+import type { ReviewErrorCode, ReviewSummary, ReviewTabView, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ClipboardCheck } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { EmptyState } from '~/components/empty-state';
+import { FormMessage } from '~/components/field';
+import { ContentSkeleton } from '~/components/page-skeleton';
+import { Badge } from '~/components/ui/badge';
+import { Button } from '~/components/ui/button';
+import { fill, LOCALE_NAMES, plural, useLocale, useMessages } from '~/i18n';
+import { useAccessGuard } from '../../access.ts';
+import { useAccount, useAccountKey } from '../../account.ts';
+import { CommandDialog, type Command } from '../../command-dialog.tsx';
+import { say } from '../../live.ts';
+import { LoadError } from '../../load-error.tsx';
+import { PageError } from '../page-error.tsx';
+import { useCaseContext } from './data.ts';
+import { readEvaluation } from './evaluation-data.ts';
+import { AiBand, useDocumentName } from './evaluation-result.tsx';
+import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
+import { ReportPanel } from './report-panel.tsx';
+import { cardId, DecisionCard, type DecisionContext, type Draft } from './review-decision.tsx';
+import {
+  decisionsByTarget,
+  listReports,
+  listReviewCycles,
+  openReview,
+  orderFindings,
+  readReviewTab,
+  REPORT_POLL_MS,
+  readCycle,
+  readsDisagree,
+  reportsAwaited,
+  reportsOf,
+  retractManualFinding,
+  returnReview,
+  reviewTargets,
+  segregationReason,
+  utcInstant,
+  type SegregationReason,
+} from './review-data.ts';
+import { reviewErrorText, SignatureDialog, type SignatureTarget } from './signature-dialog.tsx';
+import { ReturnedSubmissions, SignaturesBlock } from './signature-view.tsx';
+
+const STATE_VARIANT = { open: 'neutral', submitted: 'info', approved: 'success', superseded: 'outline' } as const;
+/** The refusals of «Sign and send» that are the reviewer's to fix (decide the rest, or reassign the approval): the button shows, off, with them. */
+const SUBMIT_REASONS: readonly ReviewErrorCode[] = ['undecided', 'approver_required', 'invalid_approver', 'same_person'];
+/** The refusals a reassignment fixes: who approves. */
+const REASSIGN_REASONS: readonly (ReviewErrorCode | undefined)[] = ['approver_required', 'invalid_approver', 'same_person'];
+/** Reads of the reports while they are generated, about three minutes; then the panel says so and stops. */
+const MAX_REPORT_POLLS = 60;
+
+/**
+ * `/app/o/:slug/cases/:caseId/review`: the AI-assisted QA review (stage E5, «Interfaz»). The reviewer
+ * decides every finding and proposal of the case's current evaluation, adds manual findings with a
+ * verified quote and signs the submission; the assigned approver reads it as sent, returns it with a
+ * reason or signs the approval; every reader sees the signatures, returned ones included, and
+ * downloads the reports, ES and EN. Earlier cycles (superseded by a new evaluation, or of revisions
+ * reopened after an approval) stay below with their signatures and reports. The API says who may do
+ * what, and every command checks again. Nothing here closes, approves or releases anything but the
+ * QA review.
+ */
+export default function CaseReview() {
+  const { org, detail, refresh, reassign } = useCaseContext();
+  const m = useMessages();
+  const t = m.app.review;
+  const me = useAccount();
+  const queryClient = useQueryClient();
+  const accountKey = useAccountKey();
+  const casesKey = [...accountKey, 'org', org.slug, 'cases'];
+  const key = [...casesKey, 'review', detail.id];
+  // Orders go outside the query cache; a refusal that withdraws access reads the case's views again.
+  const guard = useAccessGuard(casesKey);
+  const tab = useQuery({ queryKey: [...key, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id) });
+  const cycles = useQuery({ queryKey: [...key, 'cycles'], queryFn: () => listReviewCycles(org.slug, detail.id) });
+  // The approval of the shown review, if it was approved: its reports appear once the approval's
+  // notice has run (EXP-D5), so the panel reads again until both are there and none is pending, for
+  // a bounded number of reads.
+  const approvalId = tab.data?.review?.state === 'approved' ? tab.data.review.submissions.at(-1)?.approvalSignature?.id : undefined;
+  const [polls, setPolls] = useState(0);
+  const reports = useQuery({
+    queryKey: [...key, 'reports'],
+    queryFn: async () => {
+      setPolls((n) => n + 1);
+      return listReports(org.slug, detail.id);
+    },
+    refetchInterval: (q) => (reportsAwaited(q.state.data?.items ?? [], approvalId) && polls < MAX_REPORT_POLLS ? REPORT_POLL_MS : false),
+  });
+  const evaluationId = tab.data?.evaluationId ?? null;
+  const evaluation = useQuery({
+    // The evaluation tab's own key: both read the same detail.
+    queryKey: [...casesKey, 'evaluations', detail.id, 'detail', evaluationId],
+    queryFn: () => readEvaluation(org.slug, detail.id, evaluationId as string),
+    enabled: evaluationId !== null,
+  });
+  // The view's one live region, held as state so announcing never reads a ref during render.
+  const [live, setLive] = useState<HTMLParagraphElement | null>(null);
+  const announce = (text: string) => say(live, text);
+  // What the reviewer is writing on each card, kept while cards fold or move.
+  const [drafts] = useState(() => new Map<string, Draft>());
+  const [signing, setSigning] = useState<SignatureTarget>();
+  const [returning, setReturning] = useState<{ submissionId: string; evaluationId: string }>();
+  const [retracting, setRetracting] = useState<{ id: string; statement: string; evaluationId: string }>();
+  const [adding, setAdding] = useState(false);
+  // After a signature or a return, the focus goes to the review's status once it is read again in the state it left.
+  const status = useRef<HTMLDivElement>(null);
+  const [focusWanted, setFocusWanted] = useState<{ state: string; at: number }>();
+  const focused = useRef<number>(undefined);
+  const setFocusStatus = (state: string) => setFocusWanted({ state, at: Date.now() });
+  const state = tab.data?.review?.state;
+  useEffect(() => {
+    if (focusWanted && focused.current !== focusWanted.at && state === focusWanted.state) {
+      status.current?.focus();
+      focused.current = focusWanted.at;
+    }
+  }, [focusWanted, state]);
+
+  // A report that was generating and has ended is announced, in its language's name.
+  const seen = useRef<Map<string, ReportView['state']>>(undefined);
+  const reportItems = reports.data?.items;
+  const said = t.reports;
+  useEffect(() => {
+    if (!reportItems) return;
+    const before = seen.current;
+    seen.current = new Map(reportItems.map((r) => [r.id, r.state]));
+    for (const r of reportItems) {
+      if (before?.get(r.id) !== 'pending' || r.state === 'pending') continue;
+      say(live, fill(r.state === 'ready' ? said.announceReady : said.announceFailed, { language: LOCALE_NAMES[r.locale] }));
+    }
+  }, [reportItems, live, said]);
+
+  // The three reads are apart: when they disagree (a submission, an approval or a reopening fell
+  // between them), they are read again, once per set of answers.
+  const handled = useRef<unknown[]>(undefined);
+  const tabData = tab.data;
+  const cycleItems = cycles.data?.items;
+  useEffect(() => {
+    if (!tabData || !cycleItems || !reportItems) return;
+    const answers = [tabData, cycleItems, reportItems];
+    if (handled.current?.every((a, i) => a === answers[i])) return;
+    handled.current = answers;
+    if (readsDisagree(tabData, cycleItems, reportItems)) void queryClient.invalidateQueries({ queryKey: key });
+  });
+  const documentName = useDocumentName(org.slug, detail);
+
+  if (tab.isPending) return <ContentSkeleton />;
+  if (!tab.data) return <PageError error={tab.error} onRetry={() => void tab.refetch()} />;
+
+  const view: ReviewTabView = tab.data;
+  // The review decided on: the one of the case's current evaluation, if it was opened.
+  const current = view.review && view.review.evaluationId === evaluationId ? view.review : null;
+  const superseded = view.review?.state === 'superseded' && view.review.evaluationId !== evaluationId;
+  const allReports = reports.data?.items ?? [];
+  const earlier = [...(cycles.data?.items ?? [])].filter((c) => c.id !== current?.id && (c.historic || c.state === 'superseded')).reverse();
+  const awaited = reportsAwaited(allReports, approvalId);
+  // The core's rule for «Retry» (EXP-D5): the case's editors and its assigned approver; the server checks it again.
+  const canRetry =
+    holdsAny(org.roles, CASE_WRITERS) && (me.id === detail.createdBy.userId || me.id === detail.reviewer?.userId || (me.id === detail.approver?.userId && org.roles.includes('qa_approver')));
+  const readAgain = () => queryClient.invalidateQueries({ queryKey: key });
+  const caseChanged = () => {
+    void queryClient.invalidateQueries({ queryKey: casesKey });
+    void refresh();
+  };
+  const readReports = () => {
+    setPolls(0);
+    void reports.refetch();
+  };
+  const panel = (reportsOfIt: ReportView[], revisionNumber: number, historic: boolean) => (
+    <ReportPanel slug={org.slug} caseId={detail.id} reports={reportsOfIt} revisionNumber={revisionNumber} historic={historic} canRetry={canRetry} guard={guard} onChanged={readReports} say={announce} />
+  );
+
+  const returnCommand: Command | undefined = returning && {
+    title: fill(t.returnTitle, { reference: detail.reference }),
+    text: t.returnText,
+    submit: t.returnAction,
+    reason: true,
+    run: (reason) => guard(returnReview(org.slug, detail.id, returning.evaluationId, { expectedSubmissionId: returning.submissionId, reason })),
+    onDone: () => {
+      announce(t.returnedDone);
+      setFocusStatus('open');
+      caseChanged();
+    },
+    errorText: (error) => reviewErrorText(m, error),
+  };
+  const retractCommand: Command | undefined = retracting && {
+    title: fill(t.retractLabel, { statement: retracting.statement }),
+    text: t.retractText,
+    submit: t.retract,
+    destructive: true,
+    reason: false,
+    run: () => guard(retractManualFinding(org.slug, detail.id, retracting.evaluationId, retracting.id)),
+    onDone: () => {
+      announce(t.manualRetracted);
+      void readAgain();
+    },
+    errorText: (error) => reviewErrorText(m, error),
+  };
+
+  return (
+    <section aria-labelledby="review-title" className="grid gap-6">
+      <p ref={setLive} role="status" className="sr-only" />
+      <div>
+        <h2 id="review-title" className="text-base font-semibold">
+          {t.title}
+        </h2>
+        <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
+      </div>
+      {tab.error && <LoadError text={m.app.evaluation.refreshFailed} onRetry={() => void tab.refetch()} />}
+      {reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />}
+      {awaited && polls >= MAX_REPORT_POLLS && !reports.isFetching && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-3 py-2 text-sm text-info">
+          <span>{t.reports.slow}</span>
+          <Button type="button" variant="outline" size="sm" onClick={readReports}>
+            {t.reports.check}
+          </Button>
+        </div>
+      )}
+      {superseded && (
+        <FormMessage tone="info" live={false}>
+          {t.supersededNotice}
+        </FormMessage>
+      )}
+      {evaluationId === null ? (
+        <EmptyState icon={ClipboardCheck} title={t.emptyTitle} text={t.emptyText} />
+      ) : evaluation.error && !evaluation.data ? (
+        <PageError error={evaluation.error} onRetry={() => void evaluation.refetch()} />
+      ) : !evaluation.data ? (
+        <ContentSkeleton />
+      ) : (
+        // A new evaluation is a new set of cards: nothing of the previous one's carries over (drafts are by evaluation too).
+        <Current
+          key={evaluationId}
+          view={view}
+          reading={tab.isFetching}
+          review={current}
+          detail={evaluation.data}
+          ctxBase={{
+            slug: org.slug,
+            caseId: detail.id,
+            evaluationId,
+            canDecide: view.permissions.decide,
+            passages: new Map(evaluation.data.passages.map((p) => [p.handle, p])),
+            language: evaluation.data.evaluation.language,
+            documentName,
+            drafts,
+            progress: view.progress,
+            guard,
+            onSaved: () => void readAgain(),
+            say: announce,
+          }}
+          segregation={(userId) =>
+            segregationReason(userId, { creator: detail.createdBy.userId, headAuthor: detail.head.createdBy.userId, review: current, requester: evaluation.data?.evaluation.requestedBy.userId ?? null })
+          }
+          me={me.id}
+          approverId={detail.approver?.userId ?? null}
+          reassign={reassign}
+          statusRef={status}
+          onOpen={async () => {
+            try {
+              await guard(openReview(org.slug, detail.id, evaluationId));
+              announce(t.opened);
+              void readAgain();
+            } catch (error) {
+              announce(reviewErrorText(m, error));
+            }
+          }}
+          onSign={(kind) =>
+            setSigning({ slug: org.slug, caseId: detail.id, evaluationId, kind, reference: detail.reference, revisionNumber: current?.revisionNumber ?? detail.head.number, recordSha256: current?.recordSha256 as string })
+          }
+          onReturn={(submissionId) => setReturning({ submissionId, evaluationId })}
+          onAdd={() => setAdding(true)}
+          onRetract={(f) => setRetracting({ id: f.id, statement: f.statement, evaluationId })}
+          reports={current?.state === 'approved' ? panel(reportsOf(allReports, current.submissions.at(-1)?.approvalSignature?.id), current.revisionNumber, false) : undefined}
+        />
+      )}
+      {(earlier.length > 0 || cycles.error) && (
+        <section aria-labelledby="review-history" className="grid gap-4">
+          <div>
+            <h3 id="review-history" className="text-sm font-semibold">
+              {t.history}
+            </h3>
+            <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.historyNote}</p>
+          </div>
+          {cycles.error && <LoadError text={t.cyclesFailed} onRetry={() => void cycles.refetch()} />}
+          {earlier.map((c) => {
+            const approval = c.state === 'approved' ? c.submissions.at(-1)?.approvalSignature?.id : undefined;
+            return (
+              <EarlierCycle key={c.id} cycle={c}>
+                {approval && panel(reportsOf(allReports, approval), c.revisionNumber, c.historic)}
+                <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} documentName={documentName} guard={guard} say={announce} />
+              </EarlierCycle>
+            );
+          })}
+        </section>
+      )}
+      <SignatureDialog
+        target={signing}
+        guard={guard}
+        onClose={() => setSigning(undefined)}
+        onSigned={() => {
+          const approval = signing?.kind === 'approval';
+          announce(approval ? t.approvedDone : t.submittedDone);
+          setFocusStatus(approval ? 'approved' : 'submitted');
+          if (approval) setPolls(0);
+          caseChanged();
+        }}
+      />
+      <CommandDialog command={returnCommand ?? retractCommand} onClose={() => (setReturning(undefined), setRetracting(undefined))} />
+      {evaluationId !== null && evaluation.data && (
+        <ManualFindingDialog
+          open={adding}
+          ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluation.data.evaluation.language, guard }}
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            announce(t.manualAdded);
+            void readAgain();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+/** The review of the case's current evaluation: its status, actions, signatures, report, proposals, findings and manual findings. */
+function Current({
+  view,
+  reading,
+  review,
+  detail,
+  ctxBase,
+  segregation,
+  me,
+  approverId,
+  reassign,
+  statusRef,
+  onOpen,
+  onSign,
+  onReturn,
+  onAdd,
+  onRetract,
+  reports,
+}: {
+  view: ReviewTabView;
+  /** The tab is being read again: a signature waits for the record it will show. */
+  reading: boolean;
+  review: ReviewView | null;
+  detail: EvaluationDetail;
+  ctxBase: Omit<DecisionContext, 'goToNextPending'>;
+  segregation: (userId: string) => SegregationReason | undefined;
+  me: string;
+  approverId: string | null;
+  reassign: (() => void) | undefined;
+  statusRef: RefObject<HTMLDivElement | null>;
+  onOpen: () => Promise<void>;
+  onSign: (kind: 'review' | 'approval') => void;
+  onReturn: (submissionId: string) => void;
+  onAdd: () => void;
+  onRetract: (finding: { id: string; statement: string }) => void;
+  reports: ReactNode;
+}) {
+  const m = useMessages();
+  const t = m.app.review;
+  const locale = useLocale();
+  const signaturesId = useId();
+  const [unfolded, setUnfolded] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const foldId = useId();
+  const targets = reviewTargets(detail);
+  const decisions = decisionsByTarget(review?.decisions ?? []);
+  const { shown, downgraded } = orderFindings(targets, new Set(decisions.keys()));
+  const proposals = targets.filter((x) => x.kind === 'proposal');
+  const { permissions: p, refusals, progress } = view;
+  // The targets still pending, in the order they are shown; the first one takes the focus on «Next pending».
+  const pendingKeys = [...proposals, ...shown, ...downgraded].map((x) => x.key).filter((k) => !decisions.has(k));
+  const firstPending = pendingKeys[0];
+  const goToNextPending =
+    firstPending === undefined
+      ? undefined
+      : () => {
+          const id = cardId(ctxBase.evaluationId, firstPending);
+          const focus = () => document.getElementById(id)?.focus();
+          if (document.getElementById(id)) return focus();
+          // A folded downgraded claim: unfolded first, then focused once it is there.
+          setUnfolded(true);
+          requestAnimationFrame(() => requestAnimationFrame(focus));
+        };
+  const ctx: DecisionContext = { ...ctxBase, goToNextPending };
+  const last: SubmissionView | undefined = review?.submissions.at(-1);
+  const returned = review?.state === 'open' && last?.returned ? last.returned : null;
+  const submitShown = review?.state !== 'submitted' && review?.state !== 'approved' && (p.submit || (refusals.submit !== undefined && SUBMIT_REASONS.includes(refusals.submit)));
+  // Why the user may not send or approve, in plain words: which condition of the segregation is met, when the page can tell.
+  const segregationText = (userId: string | null, self: boolean) => {
+    const reason = userId === null ? undefined : segregation(userId);
+    return reason ? fill(self ? t.segregation.self : t.segregation.assigned, { reason: t.segregation.reasons[reason] }) : t.refusals.same_person;
+  };
+  const refusalText = (code: ReviewErrorCode | undefined, self: boolean) =>
+    code === 'same_person' ? segregationText(self ? me : approverId, self) : code && (t.refusals as Record<string, string>)[code];
+  const submitWhy = p.submit ? undefined : refusals.submit === 'undecided' ? plural(locale, t.undecided, progress.total - progress.decided) : refusalText(refusals.submit, false);
+  const approveWhy = p.return && !p.approve ? refusalText(refusals.approve, true) : undefined;
+  const offerReassign = reassign && ((submitShown && REASSIGN_REASONS.includes(refusals.submit)) || (approveWhy && REASSIGN_REASONS.includes(refusals.approve)));
+  const whyId = useId();
+  const readOnly = p.return ? t.readOnlyApprover : review?.state === 'submitted' ? t.readOnlyWaiting : undefined;
+  const nothingToDecide = !review && progress.total === 0 && p.decide;
+
+  return (
+    <div className="grid gap-6">
+      <AiBand />
+      <div ref={statusRef} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="flex flex-wrap items-center gap-2 text-sm">
+            {review && <Badge variant={STATE_VARIANT[review.state]}>{t.states[review.state]}</Badge>}
+            {returned && <Badge variant="warning">{t.returned}</Badge>}
+            <span className="tabular-nums">{fill(t.progress, { decided: progress.decided, total: progress.total })}</span>
+            {goToNextPending && p.decide && (
+              <Button type="button" variant="link" size="sm" onClick={goToNextPending}>
+                {t.nextPending}
+              </Button>
+            )}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {p.return && last && (
+              <Button type="button" variant="outline" onClick={() => onReturn(last.id)}>
+                {t.returnAction}
+              </Button>
+            )}
+            {p.approve && review?.recordSha256 && (
+              <Button type="button" disabled={reading} onClick={() => onSign('approval')}>
+                {t.approve}
+              </Button>
+            )}
+            {nothingToDecide && (
+              <Button type="button" disabled={opening} onClick={() => (setOpening(true), void onOpen().finally(() => setOpening(false)))}>
+                {t.openReview}
+              </Button>
+            )}
+            {submitShown && (
+              <Button type="button" disabled={!p.submit || !review?.recordSha256 || reading} aria-describedby={submitWhy ? whyId : undefined} onClick={() => onSign('review')}>
+                {t.submit}
+              </Button>
+            )}
+          </div>
+        </div>
+        {nothingToDecide && <p className="text-sm text-muted-foreground">{t.nothingToDecide}</p>}
+        {returned && <p className="break-words text-sm">{fill(t.returnedLine, { name: returned.returnedBy.displayName ?? m.app.evaluation.none, date: utcInstant(returned.returnedAt), reason: returned.reason })}</p>}
+        {submitShown && submitWhy && (
+          <p id={whyId} className="text-sm text-muted-foreground">
+            {submitWhy}
+          </p>
+        )}
+        {approveWhy && <p className="text-sm text-danger">{approveWhy}</p>}
+        {offerReassign && (
+          <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={reassign}>
+            {t.reassign}
+          </Button>
+        )}
+        {readOnly && <p className="text-sm text-muted-foreground">{readOnly}</p>}
+      </div>
+
+      {last && !last.returned && <SignaturesBlock submission={last} headingId={signaturesId} />}
+      {reports}
+      {review && <ReturnedSubmissions submissions={review.submissions} />}
+
+      {proposals.length > 0 && (
+        <section aria-labelledby="review-proposals" className="grid gap-3">
+          <div>
+            <h3 id="review-proposals" className="text-sm font-semibold">
+              {t.proposals}
+            </h3>
+            <p className="mt-1 text-xs text-muted-foreground">{t.proposalsNote}</p>
+          </div>
+          <ul className="grid gap-3">
+            {proposals.map((x) => (
+              <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section aria-labelledby="review-findings" className="grid gap-3">
+        <div>
+          <h3 id="review-findings" className="text-sm font-semibold">
+            {t.findings}
+          </h3>
+          <p className="mt-1 text-xs text-muted-foreground">{t.findingsNote}</p>
+        </div>
+        {shown.length > 0 ? (
+          <ul className="grid gap-3">
+            {shown.map((x) => (
+              <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">{m.app.evaluation.noFindings}</p>
+        )}
+        {downgraded.length > 0 && (
+          <div className="grid gap-3">
+            <Button type="button" variant="ghost" className="justify-self-start" aria-expanded={unfolded} aria-controls={foldId} onClick={() => setUnfolded(!unfolded)}>
+              {fill(t.downgraded, { count: downgraded.length })}
+            </Button>
+            {unfolded && (
+              <div id={foldId} className="grid gap-3">
+                <p className="text-xs text-muted-foreground">{t.downgradedNote}</p>
+                <ul className="grid gap-3">
+                  {downgraded.map((x) => (
+                    <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby="review-manual" className="grid gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 id="review-manual" className="text-sm font-semibold">
+              {t.manualTitle}
+            </h3>
+            <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.manualNote}</p>
+          </div>
+          {p.addManualFinding && (
+            <Button type="button" variant="outline" onClick={onAdd}>
+              {t.addManual}
+            </Button>
+          )}
+        </div>
+        {review && review.manualFindings.length > 0 ? (
+          <ul className="grid gap-3">
+            {review.manualFindings.map((f) => (
+              <ManualFindingItem key={f.id} finding={f} language={ctx.language} onRetract={p.retractManualFinding ? () => onRetract(f) : undefined} />
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">{t.manualEmpty}</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/**
+ * An earlier cycle, said in words: approved on a revision that was reopened since («Historical ·
+ * superseded by revision n + 1»), or superseded by a new evaluation; with its signatures, returned
+ * ones included, and the reports of an approval.
+ */
+function EarlierCycle({ cycle, children }: { cycle: ReviewSummary; children: ReactNode }) {
+  const t = useMessages().app.review;
+  const id = useId();
+  const last = cycle.submissions.at(-1);
+  return (
+    <article aria-labelledby={id} className="grid gap-4 rounded-lg border border-dashed px-5 py-4">
+      <div className="grid gap-1">
+        <p id={id} className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <Badge variant="outline">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
+          <span>{fill(t.sign.revision, { number: cycle.revisionNumber })}</span>
+        </p>
+        {cycle.state === 'superseded' && <p className="text-xs text-muted-foreground">{t.supersededCycleNote}</p>}
+      </div>
+      {last && !last.returned && <SignaturesBlock submission={last} headingId={`${id}-signatures`} />}
+      <ReturnedSubmissions submissions={cycle.submissions} />
+      {children}
+    </article>
+  );
+}
+/**
+ * An earlier cycle's decisions and manual findings, read only and on request (`GET …/reviews/:id`,
+ * with the evaluation it reviewed): what was decided there stays inspectable after it was superseded
+ * or reopened.
+ */
+function CycleContent({
+  slug,
+  caseId,
+  cycle,
+  casesKey,
+  documentName,
+  guard,
+  say: announce,
+}: {
+  slug: string;
+  caseId: string;
+  cycle: ReviewSummary;
+  casesKey: readonly unknown[];
+  documentName: (versionId: string) => string;
+  guard: <T>(request: Promise<T>) => Promise<T>;
+  say: (text: string) => void;
+}) {
+  const m = useMessages();
+  const t = m.app.review;
+  const [open, setOpen] = useState(false);
+  const [drafts] = useState(() => new Map<string, Draft>());
+  const id = useId();
+  const view = useQuery({ queryKey: [...casesKey, 'review', caseId, 'cycle', cycle.id], queryFn: () => readCycle(slug, caseId, cycle.id), enabled: open });
+  const evaluation = useQuery({ queryKey: [...casesKey, 'evaluations', caseId, 'detail', cycle.evaluationId], queryFn: () => readEvaluation(slug, caseId, cycle.evaluationId), enabled: open });
+  const failed = view.error ?? evaluation.error;
+  let body: ReactNode = null;
+  if (open && view.data && evaluation.data) {
+    const review = view.data;
+    const detail = evaluation.data;
+    const ctx: DecisionContext = {
+      slug,
+      caseId,
+      evaluationId: cycle.evaluationId,
+      canDecide: false,
+      passages: new Map(detail.passages.map((p) => [p.handle, p])),
+      language: detail.evaluation.language,
+      documentName,
+      drafts,
+      progress: review.progress,
+      goToNextPending: undefined,
+      guard,
+      onSaved: () => undefined,
+      say: announce,
+    };
+    const targets = reviewTargets(detail);
+    const decisions = decisionsByTarget(review.decisions);
+    const { shown, downgraded } = orderFindings(targets, new Set(decisions.keys()));
+    const proposals = targets.filter((x) => x.kind === 'proposal');
+    body = (
+      <div className="grid gap-4">
+        <AiBand />
+        <p className="text-sm tabular-nums">{fill(t.progress, { decided: review.progress.decided, total: review.progress.total })}</p>
+        {proposals.length > 0 && (
+          <section aria-label={t.proposals} className="grid gap-2">
+            <h4 className="text-sm font-semibold">{t.proposals}</h4>
+            <ul className="grid gap-3">
+              {proposals.map((x) => (
+                <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+              ))}
+            </ul>
+          </section>
+        )}
+        <section aria-label={t.findings} className="grid gap-2">
+          <h4 className="text-sm font-semibold">{t.findings}</h4>
+          <ul className="grid gap-3">
+            {[...shown, ...downgraded].map((x) => (
+              <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+            ))}
+          </ul>
+        </section>
+        <section aria-label={t.manualTitle} className="grid gap-2">
+          <h4 className="text-sm font-semibold">{t.manualTitle}</h4>
+          {review.manualFindings.length > 0 ? (
+            <ul className="grid gap-3">
+              {review.manualFindings.map((f) => (
+                <ManualFindingItem key={f.id} finding={f} language={ctx.language} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t.manualEmpty}</p>
+          )}
+        </section>
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-3">
+      <Button type="button" variant="outline" size="sm" className="justify-self-start" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        {open ? t.hideCycle : t.showCycle}
+      </Button>
+      {open && (
+        <div id={id} className="grid gap-3">
+          {failed ? (
+            <LoadError
+              text={t.cycleFailed}
+              onRetry={() => {
+                void view.refetch();
+                void evaluation.refetch();
+              }}
+            />
+          ) : (
+            (body ?? <ContentSkeleton />)
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

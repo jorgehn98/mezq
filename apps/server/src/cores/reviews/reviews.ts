@@ -13,11 +13,11 @@ import { enqueue } from '../../kernel/jobs/queue.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { record, type AuditAction, type AuditEvent } from '../audit/index.ts';
 import { beginApproval, endApproval, revisionSnapshot, type ReviewAccess } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
+import { evaluationForReview, evaluationManifest, listEvaluations, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
 import { IdentityError, signerStillValid, userProfiles, type Identity, type RequestContext } from '../identity/index.ts';
 import { actions, refuse, REVIEW_APPROVED_JOB, UUID, type Actor, type ReviewRefusal, type Trx } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
-import { listReviews, reviewView } from './reads.ts';
+import { cycleView, listReviews, reviewTab, reviewView } from './reads.ts';
 import { reviewRecordSha256 } from './record.ts';
 import {
   clockNow,
@@ -632,6 +632,40 @@ export function createReviews(options: ReviewsOptions) {
     reviewView(organizationId: string, userId: string, caseId: string) {
       // One snapshot for every statement (REV-D6): a submission committing meanwhile is either all seen or not at all.
       return withTenant(db, organizationId, userId, (trx) => reviewView(trx, organizationId, caseId, userId), { snapshot: true });
+    },
+
+    /** The «Revisión» tab: the shown QA review and what the user may do on the case's current evaluation (reviewTab). */
+    reviewTab(organizationId: string, userId: string, caseId: string) {
+      return withTenant(db, organizationId, userId, (trx) => reviewTab(trx, organizationId, caseId, userId), { snapshot: true });
+    },
+
+    /**
+     * The picker of manual citations: a page of the passages of an evaluation of the case
+     * (evaluations.snapshotPassages, EVL-D11), `limit` at a time after the handle `cursor`, filtered
+     * by `query`. Undefined when the evaluation is not one of the case's or has no snapshot.
+     */
+    passages(organizationId: string, userId: string, caseId: string, evaluationId: string, options: { query?: string; cursor?: string; limit?: number }) {
+      return withTenant(db, organizationId, userId, async (trx) => {
+        if (!(await listEvaluations(trx, organizationId, caseId)).some((e) => e.id === evaluationId)) return undefined;
+        return snapshotPassages(trx, organizationId, evaluationId, options);
+      });
+    },
+
+    /**
+     * Checks a quote of a passage of an evaluation of the case as a manual finding's would be checked
+     * (evaluations.verifyQuote, EVL-D5), storing nothing. Undefined when the evaluation is not one of
+     * the case's or has no snapshot.
+     */
+    checkQuote(organizationId: string, userId: string, caseId: string, evaluationId: string, ref: string, quote: string) {
+      return withTenant(db, organizationId, userId, async (trx) => {
+        if (!(await listEvaluations(trx, organizationId, caseId)).some((e) => e.id === evaluationId)) return undefined;
+        return verifyQuote(trx, organizationId, evaluationId, ref, quote);
+      });
+    },
+
+    /** One QA review of the case by its id, read only: an earlier cycle's decisions and manual findings (cycleView). */
+    cycleView(organizationId: string, userId: string, caseId: string, reviewId: string) {
+      return withTenant(db, organizationId, userId, (trx) => cycleView(trx, organizationId, caseId, reviewId, userId), { snapshot: true });
     },
 
     /** Every QA review of the case, oldest first, approved ones of reopened revisions marked historic. */

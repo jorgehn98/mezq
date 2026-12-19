@@ -193,6 +193,8 @@ function releaseSummary(r: ReleaseRow, items: number, outdated: boolean): Releas
 }
 
 // Calendar dates are read as text: pg would turn them into Dates at local midnight.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const view = <DB>(trx: Transaction<DB>): Kysely<CorpusDB> => (trx as unknown as Kysely<CorpusDB>).withoutPlugins().withSchema('corpus');
 const versions = (db: Kysely<CorpusDB>) =>
   db.selectFrom('source_versions').selectAll().select([sql<string | null>`effective_from::text`.as('from_day'), sql<string | null>`effective_to::text`.as('to_day')]);
@@ -1080,15 +1082,22 @@ export function createCorpus(options: CorpusOptions) {
 
     // ----- Reads of the console -----
 
-    /** Sources by code, each with its versions (newest first), a page at a time with the total. */
+    /**
+     * Sources newest first, each with its versions (newest first), a page at a time with the total:
+     * the one the operator just created is always on the first page, to add its version. The cursor
+     * is the last source's id; the order is (created_at, id) descending.
+     */
     async listSources(actorUserId: string, page: { cursor?: string; limit?: number } = {}): Promise<Page<CorpusSourceView> | 'invalid'> {
       const limit = pageLimit(page.limit);
-      if (!limit) return 'invalid';
+      if (!limit || (page.cursor !== undefined && !UUID.test(page.cursor))) return 'invalid';
       return platform(actorUserId, async (trx) => {
         const day = today();
         const { total } = await trx.selectFrom('sources').select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow();
-        let query = trx.selectFrom('sources').selectAll().orderBy('code').limit(limit + 1);
-        if (page.cursor !== undefined) query = query.where('code', '>', page.cursor);
+        let query = trx.selectFrom('sources').selectAll().orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit + 1);
+        if (page.cursor !== undefined) {
+          const after = trx.selectFrom('sources as c').where('c.id', '=', page.cursor);
+          query = query.where((eb) => eb(eb.refTuple('created_at', 'id'), '<', eb.tuple(after.select('c.created_at'), after.select('c.id'))));
+        }
         const rows = await query.execute();
         const shown = rows.slice(0, limit);
         const ids = shown.map((s) => s.id);
@@ -1108,7 +1117,7 @@ export function createCorpus(options: CorpusOptions) {
             }),
           ),
           total: Number(total),
-          nextCursor: rows.length > limit ? (shown.at(-1)?.code ?? null) : null,
+          nextCursor: rows.length > limit ? (shown.at(-1)?.id ?? null) : null,
         };
       });
     },

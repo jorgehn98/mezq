@@ -10,7 +10,7 @@ import { streamEvents } from '../cores/audit/testing.ts';
 import { ExtractionError } from '../cores/knowledge/index.ts';
 import { storedChunks, storedText, storedVectors } from '../cores/knowledge/testing/db.ts';
 import { textPdf } from '../cores/knowledge/testing/documents.ts';
-import { DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
+import { createDocuments, DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../kernel/testing/uploads.ts';
 import { idleSessions, openSessions } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
@@ -247,6 +247,58 @@ describe('an upload', () => {
     const larger = await download(reviewer, slug, up.documentId, up.versionId);
     expect([larger.status, await larger.json()]).toEqual([500, { error: 'integrity_mismatch' }]);
     await expect.poll(async () => (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId && e.action === 'documents.version.integrity_failed').length).toBe(2);
+  });
+
+  it('cuts a changed copy only once its audit is recorded, and logs a failed audit by ids and code instead of dropping it', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const up = await upload(reviewer, slug, clean());
+    await until(reviewer, slug, up.documentId, up.versionId);
+    const key = `${orgId}/${up.versionId}`;
+    const original = Buffer.from(await new Response((await real.get(DOCUMENTS_BUCKET, key))?.body).arrayBuffer());
+    const tampered = Buffer.from(original);
+    tampered[0] = (tampered[0] as number) ^ 1;
+    await real.put(DOCUMENTS_BUCKET, key, tampered);
+    const drain = async (body: ReadableStream<Uint8Array>) => {
+      try {
+        await new Response(body).arrayBuffer();
+        return 'read';
+      } catch (error) {
+        return String((error as { code?: unknown }).code);
+      }
+    };
+    // The event is there as soon as the reader sees the error: no polling.
+    const opened = await h.documents?.openVersion(orgId, null, up.documentId, up.versionId);
+    if (!opened || typeof opened === 'string') throw new Error(String(opened));
+    expect(await drain(opened.body)).toBe('integrity_mismatch');
+    const failedEvents = async () => (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId && e.action === 'documents.version.integrity_failed');
+    expect(await failedEvents()).toHaveLength(1);
+
+    // A second instance whose database goes away while the copy streams: still cut, and its audit's failure is logged by ids and code.
+    const pool = new pg.Pool({ connectionString: urls.app, max: 2 });
+    const outage = { down: false };
+    const flaky = new Proxy(pool, {
+      get(target, prop) {
+        if (prop === 'connect') return () => (outage.down ? Promise.reject(Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' })) : target.connect());
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const other = createDocuments({ pool: flaky, store: real, clamd: localClamd() });
+      const again = await other.openVersion(orgId, null, up.documentId, up.versionId);
+      if (typeof again === 'string') throw new Error(again);
+      outage.down = true;
+      expect(await drain(again.body)).toBe('integrity_mismatch');
+    } finally {
+      outage.down = false;
+      await pool.end();
+    }
+    const lines = logged.mock.calls.map((c) => String(c[0]));
+    logged.mockRestore();
+    expect(lines).toContain(`document integrity_mismatch audit failed organization=${orgId} version=${up.versionId} code=ECONNREFUSED`);
+    for (const line of lines) expect(line).not.toMatch(/connection refused/);
+    expect(await failedEvents()).toHaveLength(1);
   });
 });
 

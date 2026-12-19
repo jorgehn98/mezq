@@ -20,7 +20,7 @@ export const caseAudit = (slug: string, caseId: string, cursor: string | undefin
 /**
  * What a case's pages share (`/app/o/:slug/cases/:caseId/…`): the organization, the case, a way to
  * read it again (undefined when that read failed: the page keeps what it had) and a way to retire the
- * page's notice once the user edits.
+ * page's notice once the user edits; and «Reassign», when the user may (the review's segregation refusals lead to it).
  */
-export type CaseContext = { org: OrganizationView; detail: CaseDetail; refresh: () => Promise<CaseDetail | undefined>; clearNotice: () => void };
+export type CaseContext = { org: OrganizationView; detail: CaseDetail; refresh: () => Promise<CaseDetail | undefined>; clearNotice: () => void; reassign: (() => void) | undefined };
 export const useCaseContext = () => useOutletContext<CaseContext>();

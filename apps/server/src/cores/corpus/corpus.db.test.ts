@@ -353,6 +353,29 @@ describe('a source version', () => {
   });
 });
 
+describe('the console', () => {
+  it('lists sources newest first, so the one just created is on the first page, and pages on by the last id', async () => {
+    const actor = operator();
+    const older = await sourceOf(corpus, actor, unique('dir-order'), 'eudralex-numbered');
+    const newer = await sourceOf(corpus, actor, unique('aaa-order'), 'eudralex-numbered');
+    const first = await corpus.listSources(actor.userId, { limit: 1 });
+    if (first === 'invalid') throw new Error('invalid page');
+    // Another test may create one meanwhile; ours are still in creation order, the newest first.
+    const ids: string[] = [];
+    let page: typeof first = first;
+    while (!ids.includes(older)) {
+      ids.push(...page.items.map((s) => s.id));
+      if (page.nextCursor === null) break;
+      const next = await corpus.listSources(actor.userId, { cursor: page.nextCursor, limit: 1 });
+      if (next === 'invalid') throw new Error('invalid page');
+      page = next;
+    }
+    expect(ids.indexOf(newer)).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf(newer)).toBeLessThan(ids.indexOf(older));
+    expect(await corpus.listSources(actor.userId, { cursor: 'dir-order', limit: 1 })).toBe('invalid');
+  });
+});
+
 describe('releases', () => {
   const actor = operator();
   let set: { ch1: string; q9: string; dir: string; future: string; dirSource: string };

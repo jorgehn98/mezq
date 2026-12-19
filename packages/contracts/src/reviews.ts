@@ -222,6 +222,35 @@ export type SignRequest = z.infer<typeof signRequest>;
 export const returnRequest = z.strictObject({ expectedSubmissionId: uuid, reason: reasonText });
 export type ReturnRequest = z.infer<typeof returnRequest>;
 
+/**
+ * Which QA review a command of the «Revisión» tab acts on: the evaluation the page showed, as a query
+ * parameter beside the command's body. A page left open on an evaluation the case no longer has is
+ * refused (`superseded`) instead of acting on the new one.
+ */
+export const reviewCommandQuery = z.strictObject({ evaluationId: uuid });
+export type ReviewCommandQuery = z.infer<typeof reviewCommandQuery>;
+
+/** The picker of manual citations: a page of the reviewed snapshot's passages, filtered by text, after a handle. */
+export const passagesQuery = z.strictObject({
+  evaluationId: uuid,
+  query: z.string().max(200).optional(),
+  cursor: z.string().regex(PASSAGE_HANDLE).optional(),
+});
+export type PassagesQuery = z.infer<typeof passagesQuery>;
+
+/**
+ * A quote checked while the reviewer writes it, nothing stored: any length the field holds, so a quote
+ * still too short is answered `too_short` by the check itself (EVL-D5).
+ */
+export const quoteCheckRequest = z.strictObject({
+  evaluationId: uuid,
+  ref: z.string().regex(PASSAGE_HANDLE),
+  quote: z.string().min(1).max(1000).refine((text) => text.isWellFormed() && !text.includes('\u0000')),
+});
+export type QuoteCheckRequest = z.infer<typeof quoteCheckRequest>;
+/** The answer of a quote check: verified with where it was found, or why not. */
+export type QuoteCheckView = { verified: true; match: QuoteMatch | null; reason: null } | { verified: false; match: null; reason: CitationRefusal };
+
 // ----- The canonical record, mezq.review-record.v1 (REV-D4) -----
 
 export const REVIEW_RECORD_SCHEMA = 'mezq.review-record.v1';
@@ -484,4 +513,18 @@ export type ReviewSummary = {
   openedAt: string;
   updatedAt: string;
   submissions: SubmissionView[];
+};
+
+/**
+ * `GET …/review`: the case's current evaluation (the one a first decision or manual finding opens a
+ * QA review of; null when the case has none), the QA review the tab shows (`reviewView`: the current
+ * one, else the last opened, superseded or approved; null when none was), and what the reading user
+ * may do on the current evaluation's review now, opened or not, with the progress of its targets.
+ */
+export type ReviewTabView = {
+  evaluationId: string | null;
+  review: ReviewView | null;
+  permissions: ReviewPermissions;
+  refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;
+  progress: { decided: number; total: number };
 };

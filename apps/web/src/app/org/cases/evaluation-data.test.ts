@@ -1,7 +1,8 @@
 import { POLL_HEADER } from '@mezq/contracts/auth';
 import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { caseDisagrees, endedSince, listEvaluations, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
+import type { ReviewTabView } from '@mezq/contracts/reviews';
+import { caseDisagrees, decisionsState, endedSince, listEvaluations, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -44,5 +45,23 @@ describe('when the case is read again', () => {
     expect(caseDisagrees(false, [view('new', 'queued')])).toBe(true);
     expect(caseDisagrees(true, [view('new', 'retrieving')])).toBe(false);
     expect(caseDisagrees(false, [view('new', 'failed')])).toBe(false);
+  });
+});
+
+describe('the decisions «Evaluate with AI» warns about', () => {
+  const tab = (decisions: number, evaluationId = 'e1') => ({ evaluationId: 'e1', review: { evaluationId, state: 'open', decisions: Array.from({ length: decisions }) } }) as unknown as ReviewTabView;
+  const read = (data: ReviewTabView | undefined, isError = false, isFetching = false) => decisionsState({ data, isError, isFetching });
+  it('are unknown when the last read of the review failed, even after a read with none', () => {
+    expect(read(tab(0), true)).toBe('unknown');
+    expect(read(undefined, true)).toBe('unknown');
+    expect(read(undefined)).toBe('loading');
+    expect(read(tab(0))).toBe('no');
+    expect(read(tab(2))).toBe('yes');
+    expect(read(tab(2, 'e0'))).toBe('no');
+  });
+  it('are not known while the review is read again: an older answer, with or without decisions, may be stale', () => {
+    expect(read(tab(0), false, true)).toBe('loading');
+    expect(read(tab(2), false, true)).toBe('loading');
+    expect(read(tab(0), true, true)).toBe('loading');
   });
 });

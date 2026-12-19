@@ -458,7 +458,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
     for (const c of finding.citations) citation(c, finding.origin !== 'manual');
     if (finding.decision) {
       const dec = finding.decision;
-      kv(d.decision, [run(d.values[dec.decision], S.strong)]);
+      kv(d.decision, [run(finding.downgraded && dec.decision !== 'corrected' ? d.downgradedValues[dec.decision] : d.values[dec.decision], S.strong)]);
       if (dec.correctedStatement !== null) kv(f.correctedStatement, dec.correctedStatement);
       if (dec.correctedSeverity !== null) kv(f.correctedSeverity, `${f.severities[dec.correctedSeverity]} (${f.original}: ${f.severities[finding.severity].toLowerCase()})`);
       kv(d.comment, orNone(dec.comment));

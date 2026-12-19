@@ -31,6 +31,7 @@ export default [
         route('cases/:caseId', 'app/org/cases/case.tsx', [
           index('app/org/cases/case-content.tsx'),
           route('evaluation', 'app/org/cases/evaluation.tsx'),
+          route('review', 'app/org/cases/review.tsx'),
           route('history', 'app/org/cases/case-history.tsx'),
           route('audit', 'app/org/cases/case-audit.tsx'),
         ]),

@@ -89,6 +89,11 @@ const objectKey = (organizationId: string, versionId: string) => `${organization
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 // Identifiers only: a file name or content never reaches the logs.
 const logIntegrity = (organizationId: string, versionId: string) => console.error(`document integrity_mismatch organization=${organizationId} version=${versionId}`);
+/** A driver's or Storage's code, never its message (which can quote values). */
+const codeOf = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Za-z0-9_]+$/.test(code) ? code : 'unknown';
+};
 
 /** The job that redoes a failed stage, by stage, and the state it starts from (DOC-D3, DOC-D9). */
 const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = {
@@ -222,10 +227,18 @@ export function createDocuments(options: DocumentsOptions) {
   /** Removes an upload's quarantined bytes; a failure is left to the expiry job, which cleans again. */
   const dropQuarantine = (organizationId: string, versionId: string) => store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId)).catch(() => undefined);
 
-  /** A stored copy that does not match its hash (DOC-D1): logged by id and audited, never served. */
+  /**
+   * A stored copy that does not match its hash (DOC-D1): logged by id and audited, never served. An
+   * audit that fails is logged by ids and code and its error kept, never dropped (as EXP-D6).
+   */
   async function integrityFailed(organizationId: string, versionId: string): Promise<void> {
     logIntegrity(organizationId, versionId);
-    await withTenant(db, organizationId, null, (trx) => audit(trx, organizationId, null, SYSTEM, actions.versionIntegrityFailed, versionId));
+    try {
+      await withTenant(db, organizationId, null, (trx) => audit(trx, organizationId, null, SYSTEM, actions.versionIntegrityFailed, versionId));
+    } catch (error) {
+      console.error(`document integrity_mismatch audit failed organization=${organizationId} version=${versionId} code=${codeOf(error)}`);
+      throw error;
+    }
   }
 
   /** The version's failure on its stage, recorded once, for the job that still owns it. */
@@ -428,7 +441,8 @@ export function createDocuments(options: DocumentsOptions) {
       await integrityFailed(organizationId, version.id);
       return 'integrity_mismatch';
     }
-    return verifiedStream(object.body, version.sha256, size, () => void integrityFailed(organizationId, version.id).catch(() => undefined));
+    // Awaited before the stream is cut, so the event is there when the reader sees the error; its own failure is the error's cause.
+    return verifiedStream(object.body, version.sha256, size, () => integrityFailed(organizationId, version.id));
   }
 
   /** The version this job may work on in `state` (the job still owns it), or undefined. */

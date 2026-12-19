@@ -82,8 +82,8 @@ describe('the corpus console', () => {
     expect([res.status, await res.json()]).toEqual([200, { status: 'done' }]);
     expect(await (await put(op.browser, path, pdf())).json()).toEqual({ error: 'conflict' });
 
-    // The first page holds this run's source: codes sort, and this one starts with «q9-».
-    const listed = await op.browser.call('GET', `/api/ops/corpus/sources?limit=100&cursor=${code.slice(0, -1)}`);
+    // The first page holds this run's source: the newest come first.
+    const listed = await op.browser.call('GET', '/api/ops/corpus/sources?limit=100');
     expect((listed.body as CorpusSources).items.find((s) => s.id === sourceId)).toMatchObject({
       code,
       licence: 'ich-reuse',
