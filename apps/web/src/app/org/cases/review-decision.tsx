@@ -13,8 +13,8 @@ import { reviewErrorText } from './signature-dialog.tsx';
 
 const DECISION_VARIANT: Record<Decision, 'success' | 'neutral' | 'info'> = { accepted: 'success', rejected: 'neutral', corrected: 'info' };
 
-/** The id of a target's card, to take the focus to it. */
-export const cardId = (key: string) => `review-target-${key.replace(':', '-')}`;
+/** The id of a target's card, to take the focus to it: of its evaluation (one QA review each), so a cycle's cards never repeat the current one's. */
+export const cardId = (evaluationId: string, key: string) => `review-${evaluationId}-${key.replace(':', '-')}`;
 
 /**
  * What the reviewer is writing on a card and has not saved: kept by the page, so folding a group or
@@ -84,7 +84,7 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
   };
 
   return (
-    <li ref={card} id={cardId(target.key)} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <li ref={card} id={cardId(ctx.evaluationId, target.key)} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {target.kind === 'proposal' ? (
         <div className="grid gap-2">
           <p className="flex flex-wrap items-center gap-2">

@@ -217,8 +217,24 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(dialog.getByText(v.reasonNeeded)).toBeVisible();
     await expect(dialog.getByText(v.decisionsWarning)).toHaveCount(0);
     await dialog.getByRole('button', { name: t.app.cancel }).click();
-    // The review read with no decision; the next read fails: that error wins over the old answer.
     const reviewRead = `**/api/orgs/${slug}/cases/${caseId}/review`;
+    // The review read with no decision is read again, slowly on purpose: meanwhile that older answer
+    // does not let anyone ask for an evaluation.
+    let released!: () => void;
+    const slow = new Promise<void>((resolve) => (released = resolve));
+    await page.route(reviewRead, async (route) => {
+      await slow;
+      await route.continue();
+    });
+    await page.getByRole('link', { name: t.app.cases.tabs.content, exact: true }).click();
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
+    await expect(launch).toBeDisabled();
+    await page.waitForTimeout(1_500);
+    await expect(launch).toBeDisabled();
+    released();
+    await expect(launch).toBeEnabled();
+    await page.unroute(reviewRead);
+    // The next read fails: that error wins over the older answer with no decision.
     await page.route(reviewRead, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
     await page.getByRole('link', { name: t.app.cases.tabs.content, exact: true }).click();
     await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();

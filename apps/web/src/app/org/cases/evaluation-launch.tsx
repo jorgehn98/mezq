@@ -84,6 +84,7 @@ export function LaunchEvaluation({
             <>
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
+              {decisions === 'loading' && <p className="text-sm text-muted-foreground">{t.decisionsChecking}</p>}
               {(decisions === 'yes' || decisions === 'unknown') && (
                 <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
                   {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}

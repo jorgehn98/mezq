@@ -507,6 +507,7 @@ export const en: Messages = {
       reasonNeeded: 'This revision already has a completed evaluation: a reason to evaluate it again is required.',
       decisionsWarning: 'The QA review of the current evaluation already has decisions. They do not carry over to the new evaluation: they stay in that QA review, which will be superseded.',
       decisionsUnknown: 'Whether the QA review of the current evaluation has decisions, which would not carry over to the new evaluation, could not be checked. It cannot be asked for until that is checked.',
+      decisionsChecking: 'Checking whether the QA review of the current evaluation has decisions…',
       decisionsCheckFailed: 'Whether the QA review of the current evaluation has decisions could not be checked: no new evaluation can be asked for until it is.',
       aiUnavailable: 'AI is not configured on this server: evaluations cannot run for now. Tell platform operations.',
       estimateFailed: 'The AI budget could not be read: “Evaluate with AI” and “Run again” stay off until it is.',

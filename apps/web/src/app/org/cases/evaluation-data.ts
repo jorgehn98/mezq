@@ -53,11 +53,12 @@ export const caseDisagrees = (caseEvaluating: boolean, items: readonly Evaluatio
 
 /**
  * What «Evaluate with AI» knows of the decisions on the current evaluation's QA review, which stay
- * there when a new evaluation supersedes it (stage E5): `loading` before the review was read;
- * `unknown` when its last read failed, whatever an older read said (it may be stale), so no new
- * evaluation is confirmed until a valid read; else `yes` or `no`.
+ * there when a new evaluation supersedes it (stage E5): `loading` before the review was read and
+ * while it is read again (the older answer may be stale); `unknown` when its last read failed,
+ * whatever an older read said; else `yes` or `no`. No new evaluation is confirmed but on `yes` or `no`.
  */
-export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean }): 'loading' | 'yes' | 'no' | 'unknown' {
+export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean; isFetching: boolean }): 'loading' | 'yes' | 'no' | 'unknown' {
+  if (read.isFetching) return 'loading';
   if (read.isError) return 'unknown';
   if (!read.data) return 'loading';
   const review = read.data.review;

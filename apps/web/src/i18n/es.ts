@@ -506,6 +506,7 @@ export const es = {
       reasonNeeded: 'Esta revisión ya tiene una evaluación completada: el motivo de evaluarla otra vez es obligatorio.',
       decisionsWarning: 'La revisión QA de la evaluación actual ya tiene decisiones. No pasan a la evaluación nueva: se quedan en esa revisión QA, que pasará a sustituida.',
       decisionsUnknown: 'No se ha podido comprobar si la revisión QA de la evaluación actual tiene decisiones, que no pasarían a la evaluación nueva. Hasta comprobarlo no se puede pedir.',
+      decisionsChecking: 'Comprobando si la revisión QA de la evaluación actual tiene decisiones…',
       decisionsCheckFailed: 'No se ha podido comprobar si la revisión QA de la evaluación actual tiene decisiones: hasta comprobarlo no se puede pedir otra evaluación.',
       aiUnavailable: 'La IA no está configurada en este servidor: por ahora no se puede evaluar. Avisa a la operación de plataforma.',
       estimateFailed: 'No se ha podido consultar el presupuesto de IA: «Evaluar con IA» y «Reejecutar» siguen desactivados hasta que se lea.',

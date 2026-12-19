@@ -381,8 +381,9 @@ function Current({
     firstPending === undefined
       ? undefined
       : () => {
-          const focus = () => document.getElementById(cardId(firstPending))?.focus();
-          if (document.getElementById(cardId(firstPending))) return focus();
+          const id = cardId(ctxBase.evaluationId, firstPending);
+          const focus = () => document.getElementById(id)?.focus();
+          if (document.getElementById(id)) return focus();
           // A folded downgraded claim: unfolded first, then focused once it is there.
           setUnfolded(true);
           requestAnimationFrame(() => requestAnimationFrame(focus));
@@ -621,6 +622,7 @@ function CycleContent({
     const proposals = targets.filter((x) => x.kind === 'proposal');
     body = (
       <div className="grid gap-4">
+        <AiBand />
         <p className="text-sm tabular-nums">{fill(t.progress, { decided: review.progress.decided, total: review.progress.total })}</p>
         {proposals.length > 0 && (
           <section aria-label={t.proposals} className="grid gap-2">

@@ -61,13 +61,16 @@ describe('the report panel', () => {
 
 describe('the reads of the tab', () => {
   const sub = (approval: string | null) => ({ approvalSignature: approval ? { id: approval } : null }) as unknown as SubmissionView;
-  const cycle = (id: string, state: ReviewSummary['state'], historic: boolean, approval: string | null) => ({ id, state, historic, submissions: [sub(approval)] }) as unknown as ReviewSummary;
+  const cycle = (id: string, state: ReviewSummary['state'], historic: boolean, approval: string | null) => ({ id, evaluationId: `ev-${id}`, state, historic, submissions: [sub(approval)] }) as unknown as ReviewSummary;
   const report = (signatureId: string, historical: boolean) => ({ signatureId, historical }) as ReportView;
-  const shown = (id: string, state: ReviewView['state']) => ({ review: { id, state, submissions: [sub(null)] } as unknown as ReviewView });
+  /** `/review` showing the review `id`, with `evaluationId` the case's current evaluation (by default that review's). */
+  const shown = (id: string, state: ReviewView['state'], evaluationId: string | null = `ev-${id}`) => ({ evaluationId, review: { id, evaluationId: `ev-${id}`, state, submissions: [sub(null)] } as unknown as ReviewView });
   const cycles = [cycle('old', 'approved', true, 'a-old'), cycle('now', 'approved', false, 'a-now')];
   it('agree when the shown review is a cycle as it is and each report says what its cycle is', () => {
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-old', true), report('a-now', false)])).toBe(false);
-    expect(readsDisagree({ review: null }, [], [])).toBe(false);
+    expect(readsDisagree({ review: null, evaluationId: null }, [], [])).toBe(false);
+    // After a reopening every read says so: no current evaluation, the cycle and its reports historical.
+    expect(readsDisagree(shown('old', 'approved', null), cycles, [report('a-old', true)])).toBe(false);
   });
   it('disagree when one read is ahead of another', () => {
     // The review was approved after the cycles were read.
@@ -76,6 +79,11 @@ describe('the reads of the tab', () => {
     // The case was reopened after the reports were read, or before.
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-now', true)])).toBe(true);
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-old', false)])).toBe(true);
+    // A reopening that `/review` has not seen yet: it still shows the approval as the current
+    // evaluation's, while `/reviews` and `/reports` already say it is historical.
+    expect(readsDisagree(shown('now', 'approved'), [cycle('now', 'approved', true, 'a-now')], [report('a-now', true)])).toBe(true);
+    // And the other way round: `/review` saw the reopening, the cycles not yet.
+    expect(readsDisagree(shown('now', 'approved', null), cycles, [report('a-now', false)])).toBe(true);
     // A report of an approval no cycle shows yet.
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-next', false)])).toBe(true);
   });

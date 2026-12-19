@@ -115,14 +115,19 @@ export const reportsOf = (reports: readonly ReportView[], signatureId: string | 
 /**
  * Whether the tab's three reads (`/review`, `/reviews` and `/reports`, made apart, so a submission,
  * an approval or a reopening can fall between them) disagree: the shown review is not among the
- * cycles as it is, or a report is not of an approved cycle, or says historical when its cycle does
- * not (or the other way round). The page then reads them again, once per set of answers.
+ * cycles as it is; an approved one is the case's current evaluation's in `/review` while its cycle
+ * says historical, or the other way round (a reopening seen by one read and not the other); or a
+ * report is not of an approved cycle, or says historical when its cycle does not (or the other way
+ * round). The page then reads them again, once per set of answers.
  */
-export function readsDisagree(tab: Pick<ReviewTabView, 'review'>, cycles: readonly ReviewSummary[], reports: readonly ReportView[]): boolean {
+export function readsDisagree(tab: Pick<ReviewTabView, 'review' | 'evaluationId'>, cycles: readonly ReviewSummary[], reports: readonly ReportView[]): boolean {
   const shown = tab.review;
   if (shown) {
     const cycle = cycles.find((c) => c.id === shown.id);
-    if (!cycle || cycle.state !== shown.state || cycle.submissions.length !== shown.submissions.length) return true;
+    if (!cycle || cycle.state !== shown.state || cycle.submissions.length !== shown.submissions.length || cycle.evaluationId !== shown.evaluationId) return true;
+    // An approved review is current exactly while its evaluation is the case's; historical once reopened.
+    const current = tab.evaluationId !== null && tab.evaluationId === cycle.evaluationId;
+    if (cycle.state === 'approved' && cycle.historic === current) return true;
   }
   const approvals = new Map(cycles.flatMap((c) => (c.state === 'approved' ? c.submissions.flatMap((x) => (x.approvalSignature ? [[x.approvalSignature.id, c.historic] as const] : [])) : [])));
   return reports.some((r) => approvals.get(r.signatureId) !== r.historical);

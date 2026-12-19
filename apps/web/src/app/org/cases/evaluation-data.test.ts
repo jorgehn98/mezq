@@ -50,12 +50,18 @@ describe('when the case is read again', () => {
 
 describe('the decisions «Evaluate with AI» warns about', () => {
   const tab = (decisions: number, evaluationId = 'e1') => ({ evaluationId: 'e1', review: { evaluationId, state: 'open', decisions: Array.from({ length: decisions }) } }) as unknown as ReviewTabView;
+  const read = (data: ReviewTabView | undefined, isError = false, isFetching = false) => decisionsState({ data, isError, isFetching });
   it('are unknown when the last read of the review failed, even after a read with none', () => {
-    expect(decisionsState({ data: tab(0), isError: true })).toBe('unknown');
-    expect(decisionsState({ data: undefined, isError: true })).toBe('unknown');
-    expect(decisionsState({ data: undefined, isError: false })).toBe('loading');
-    expect(decisionsState({ data: tab(0), isError: false })).toBe('no');
-    expect(decisionsState({ data: tab(2), isError: false })).toBe('yes');
-    expect(decisionsState({ data: tab(2, 'e0'), isError: false })).toBe('no');
+    expect(read(tab(0), true)).toBe('unknown');
+    expect(read(undefined, true)).toBe('unknown');
+    expect(read(undefined)).toBe('loading');
+    expect(read(tab(0))).toBe('no');
+    expect(read(tab(2))).toBe('yes');
+    expect(read(tab(2, 'e0'))).toBe('no');
+  });
+  it('are not known while the review is read again: an older answer, with or without decisions, may be stale', () => {
+    expect(read(tab(0), false, true)).toBe('loading');
+    expect(read(tab(2), false, true)).toBe('loading');
+    expect(read(tab(0), true, true)).toBe('loading');
   });
 });
