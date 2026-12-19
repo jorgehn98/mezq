@@ -1,7 +1,7 @@
 import { CASE_READERS, CASE_WRITERS } from '@mezq/contracts/cases';
 import type { SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import { holdsAny, type Role } from '@mezq/contracts/orgs';
-import { passagesQuery, quoteCheckRequest, reviewCommandQuery, type QuoteCheckView, type ReviewErrorCode, type ReviewSummary, type ReviewTabView } from '@mezq/contracts/reviews';
+import { passagesQuery, quoteCheckRequest, reviewCommandQuery, type QuoteCheckView, type ReviewErrorCode, type ReviewSummary, type ReviewTabView, type ReviewView } from '@mezq/contracts/reviews';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { ReviewRefusal, Reviews, Target } from '../cores/reviews/index.ts';
@@ -117,6 +117,15 @@ export function reviewRoutes(reviews: Reviews): Hono<OrgEnv> {
     const items = caseId && (await reviews.listReviews(orgId, userId, caseId));
     if (!items) return fail(c, 'not_found', 404);
     return c.json<{ items: ReviewSummary[] }>({ items });
+  });
+
+  // An earlier cycle read whole, read only (its decisions and manual findings).
+  routes.get('/reviews/:reviewId', allow(CASE_READERS), async (c) => {
+    const caseId = caseOf(c);
+    const { orgId, userId } = scope(c);
+    const cycle = caseId && (await reviews.cycleView(orgId, userId, caseId, c.req.param('reviewId') ?? ''));
+    if (!cycle) return fail(c, 'not_found', 404);
+    return c.json<ReviewView>(cycle);
   });
 
   routes.get('/review/passages', allow(CASE_READERS), async (c) => {

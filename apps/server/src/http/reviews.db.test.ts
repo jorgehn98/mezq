@@ -1,7 +1,7 @@
 import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationDetail, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
-import type { ReviewSummary, ReviewTabView } from '@mezq/contracts/reviews';
+import type { ReviewSummary, ReviewTabView, ReviewView } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION } from '@mezq/contracts/signatures';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
@@ -206,6 +206,14 @@ describe('the review routes', () => {
       ]);
       const cycles = (await w.auditor.browser.call('GET', `${w.url}/reviews`)).body?.items as ReviewSummary[];
       expect(cycles.map((r) => [r.state, r.historic])).toEqual([['approved', false]]);
+      // One cycle read whole, read only: its decisions and manual findings; through another case, nothing.
+      const cycle = await w.auditor.browser.call('GET', `${w.url}/reviews/${cycles[0]?.id}`);
+      expect(cycle.status).toBe(200);
+      expect((cycle.body as ReviewView).decisions).toHaveLength(total);
+      expect((cycle.body as ReviewView).manualFindings.map((f) => f.statement)).toEqual([manual.statement, 'Hallazgo que se retira.']);
+      expect((cycle.body as ReviewView).permissions).toEqual({ decide: false, addManualFinding: false, retractManualFinding: false, submit: false, return: false, approve: false });
+      expect((await w.admin.browser.call('GET', `${w.url}/reviews/${cycles[0]?.id}`)).status).toBe(403);
+      expect((await w.auditor.browser.call('GET', `${w.url}/reviews/${w.caseId}`)).status).toBe(404);
 
       // The reports render on this file's worker; the auditor lists and downloads them.
       const list = async () => ((await w.auditor.browser.call('GET', `${w.url}/reports`)).body?.items ?? []) as ReportView[];
@@ -246,6 +254,7 @@ describe('the review routes', () => {
       expect((await w.reviewer.browser.call('POST', `${otherUrl}/reports/${es.id}/retries`, {})).status).toBe(404);
       expect(((await w.auditor.browser.call('GET', `${otherUrl}/reports`)).body?.items as ReportView[]).map((x) => x.id)).toEqual([]);
       expect((await w.reviewer.browser.call('GET', `${otherUrl}/review/passages${w.q}`)).status).toBe(404);
+      expect((await w.auditor.browser.call('GET', `${otherUrl}/reviews/${cycles[0]?.id}`)).status).toBe(404);
       expect((await w.reviewer.browser.call('GET', `${w.url}/review/passages?evaluationId=${other.evaluationId}`)).status).toBe(404);
       expect((await w.reviewer.browser.call('POST', `${otherUrl}/review/quote-checks`, { evaluationId: w.evaluationId, ref: 'P002', quote: 'cualquier cita de prueba larga' })).status).toBe(404);
       for (const [path, body] of [

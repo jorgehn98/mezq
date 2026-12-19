@@ -60,8 +60,8 @@ export function LaunchEvaluation({
   evaluatedBefore: boolean;
   /**
    * Whether the QA review of the current evaluation has decisions, which stay there when a new
-   * evaluation supersedes it (stage E5): `loading` keeps the button off until the review is read;
-   * `unknown` (it could not be read) warns as if it had.
+   * evaluation supersedes it (stage E5, decisionsState): only a valid read lets one be asked for;
+   * `loading` and `unknown` keep the button off, and the dialog's confirmation too if it is open.
    */
   decisions?: 'loading' | 'yes' | 'no' | 'unknown';
   onLaunched: (evaluationId: string) => void;
@@ -85,12 +85,14 @@ export function LaunchEvaluation({
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
               {(decisions === 'yes' || decisions === 'unknown') && (
-                <FormMessage tone="info" live={false}>
+                <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
                   {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
                 </FormMessage>
               )}
             </>
           ),
+          // Confirmed only on a valid read of the review (decisionsState).
+          valid: () => decisions === 'yes' || decisions === 'no',
           run: async (reason) => {
             try {
               return await requestEvaluation(slug, caseDetail.id, { revisionId: caseDetail.head.id, idempotencyKey: key, ...(reason ? { reason } : {}) });
@@ -105,7 +107,7 @@ export function LaunchEvaluation({
       : undefined;
   return (
     <>
-      <Button type="button" disabled={!ready || decisions === 'loading'} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" disabled={!ready || decisions === 'loading' || decisions === 'unknown'} aria-describedby={ready && decisions !== 'unknown' ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         {t.launch}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />

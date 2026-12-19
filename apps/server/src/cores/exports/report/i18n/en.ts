@@ -43,8 +43,8 @@ export const en: ReportCatalog = {
     recordSha256: 'SHA-256 of the signed review record',
     template: 'Report template',
     contentSha256: 'SHA-256 of the report’s content',
-    auditHead: 'Audit trail head',
-    auditHeadValue: 'event seq {seq}',
+    auditHead: 'Last audit event',
+    auditHeadValue: 'no. {seq}',
     auditHash: 'SHA-256 of the event',
     auditEvent: 'Approval event',
     contentLanguage: 'Content language',
@@ -393,6 +393,6 @@ export const en: ReportCatalog = {
   verification: [
     'This file’s SHA-256 cannot be printed in it: the review’s “Report” panel in Mezq and the “Report generated” event of the audit trail show it. Compute it over the file and compare.',
     'The content’s SHA-256, {hash}, is the same in the Spanish and the English version of this report.',
-    'The audit chain is checked with the JSON export of the organisation’s audit trail up to event seq {seq}, whose hash is the one under “Audit trail head”.',
+    'The audit chain is checked with the JSON export of the organisation’s audit trail up to event no. {seq}, whose hash is the one under “Last audit event”.',
   ],
 };

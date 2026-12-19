@@ -1,4 +1,5 @@
 import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
+import type { ReviewTabView } from '@mezq/contracts/reviews';
 import { api, query } from '../../api.ts';
 import { caseBase } from './data.ts';
 
@@ -49,3 +50,16 @@ export function endedSince(previous: ReadonlyMap<string, EvaluationState> | unde
  * asked for one). Either way the case is read again.
  */
 export const caseDisagrees = (caseEvaluating: boolean, items: readonly EvaluationView[]) => caseEvaluating !== items.some((e) => !isTerminal(e.state));
+
+/**
+ * What «Evaluate with AI» knows of the decisions on the current evaluation's QA review, which stay
+ * there when a new evaluation supersedes it (stage E5): `loading` before the review was read;
+ * `unknown` when its last read failed, whatever an older read said (it may be stale), so no new
+ * evaluation is confirmed until a valid read; else `yes` or `no`.
+ */
+export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean }): 'loading' | 'yes' | 'no' | 'unknown' {
+  if (read.isError) return 'unknown';
+  if (!read.data) return 'loading';
+  const review = read.data.review;
+  return review && review.evaluationId === read.data.evaluationId && review.state === 'open' && review.decisions.length > 0 ? 'yes' : 'no';
+}

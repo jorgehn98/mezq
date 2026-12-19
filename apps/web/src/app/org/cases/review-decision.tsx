@@ -8,7 +8,7 @@ import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
 import { FindingContent } from './evaluation-result.tsx';
-import { decide, utcInstant, type ReviewTarget } from './review-data.ts';
+import { decide, draftKey, utcInstant, type ReviewTarget } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 const DECISION_VARIANT: Record<Decision, 'success' | 'neutral' | 'info'> = { accepted: 'success', rejected: 'neutral', corrected: 'info' };
@@ -32,7 +32,7 @@ export interface DecisionContext {
   passages: ReadonlyMap<string, CitedPassageView>;
   language: string;
   documentName: (versionId: string) => string;
-  /** The drafts of the page's cards, by target key. */
+  /** The drafts of the page's cards, by evaluation and target (draftKey). */
   drafts: Map<string, Draft>;
   progress: { decided: number; total: number };
   /** Takes the focus to the first target still pending; undefined when none is. */
@@ -60,6 +60,9 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
   const e = m.app.evaluation;
   const [editing, setEditing] = useState(false);
   const [formKey, setFormKey] = useState(0);
+  // «Next pending» is offered on the card just saved, besides the status block.
+  const [justSaved, setJustSaved] = useState(false);
+  const key = draftKey(ctx.evaluationId, target.key);
   // After saving, the focus comes back to this card once it shows the saved decision.
   const focusOn = useRef<string>(undefined);
   const card = useRef<HTMLLIElement>(null);
@@ -73,9 +76,9 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
   const corrected = current?.decision === 'corrected';
   const decisionLabel = (d: Decision) => (downgraded ? t.downgradedDecisions[d as 'accepted' | 'rejected'] : t.decisions[d]);
   // A draft keeps its form open, also when another session decided the target meanwhile.
-  const showForm = ctx.canDecide && (current === undefined || editing || ctx.drafts.has(target.key));
+  const showForm = ctx.canDecide && (current === undefined || editing || ctx.drafts.has(key));
   const close = () => {
-    ctx.drafts.delete(target.key);
+    ctx.drafts.delete(key);
     setEditing(false);
     setFormKey(formKey + 1);
   };
@@ -120,11 +123,11 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
         {current && !showForm && (
           <span className="flex flex-wrap gap-2">
             {ctx.canDecide && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => (setEditing(true), setJustSaved(false))}>
                 {t.change}
               </Button>
             )}
-            {ctx.goToNextPending && (
+            {justSaved && ctx.goToNextPending && (
               <Button type="button" variant="link" size="sm" onClick={ctx.goToNextPending}>
                 {t.nextPending}
               </Button>
@@ -140,7 +143,8 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
           ctx={ctx}
           onCancel={current ? close : undefined}
           onSaved={(decisionId) => {
-            ctx.drafts.delete(target.key);
+            ctx.drafts.delete(key);
+            setJustSaved(true);
             setEditing(false);
             setFormKey(formKey + 1);
             focusOn.current = decisionId;
@@ -188,12 +192,13 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const m = useMessages();
   const t = m.app.review;
   const e = m.app.evaluation;
+  const key = draftKey(ctx.evaluationId, target.key);
   const downgraded = target.kind === 'finding' && target.finding.downgraded;
   const options: Decision[] = downgraded ? ['accepted', 'rejected'] : ['accepted', 'rejected', 'corrected'];
   // The draft this form left, or a new one on the decision the card shows now.
   const [draft, setDraftState] = useState<Draft>(
     () =>
-      ctx.drafts.get(target.key) ?? {
+      ctx.drafts.get(key) ?? {
         base: current?.id ?? null,
         decision: current?.decision,
         comment: current?.comment ?? '',
@@ -204,7 +209,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   );
   const setDraft = (patch: Partial<Draft>) => {
     const next = { ...draft, ...patch };
-    ctx.drafts.set(target.key, next);
+    ctx.drafts.set(key, next);
     setDraftState(next);
   };
   const [errors, setErrors] = useState<Errors>({});

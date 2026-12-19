@@ -202,37 +202,76 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await capture(page, 'review-deciding');
   });
 
-  await test.step('with a decision, «Evaluate with AI» warns, conservatively when the review cannot be read; a new evaluation supersedes the QA review, which stays visible', async () => {
+  await test.step('«Evaluate with AI» waits for a valid read of the review: none after a 503, even following a read with no decision; with one, it warns', async () => {
     const { page } = reviewer;
     const v = t.app.evaluation;
-    await decideOn(card(page, v.valueLabels.classification), r.options.accepted, r.decisions.accepted);
     const estimate = `**/api/orgs/${slug}/cases/*/evaluations/estimate`;
     await page.route(estimate, async (route) => {
       const real = await route.fetch();
       await route.fulfill({ response: real, json: { ...((await real.json()) as object), aiAvailable: true } });
     });
     await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
-    await page.getByRole('button', { name: v.launch }).click();
+    const launch = page.getByRole('button', { name: v.launch });
+    await launch.click();
     let dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(v.reasonNeeded)).toBeVisible();
+    await expect(dialog.getByText(v.decisionsWarning)).toHaveCount(0);
+    await dialog.getByRole('button', { name: t.app.cancel }).click();
+    // The review read with no decision; the next read fails: that error wins over the old answer.
+    const reviewRead = `**/api/orgs/${slug}/cases/${caseId}/review`;
+    await page.route(reviewRead, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
+    await page.getByRole('link', { name: t.app.cases.tabs.content, exact: true }).click();
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
+    const failed = page.getByRole('alert').filter({ hasText: v.decisionsCheckFailed });
+    await expect(failed).toBeVisible();
+    await expect(launch).toBeDisabled();
+    await capture(page, 'review-reevaluate-unknown');
+    await page.unroute(reviewRead);
+    await failed.getByRole('button', { name: t.app.retry }).click();
+    await expect(launch).toBeEnabled();
+
+    // With a decision on the current evaluation, the dialog warns that it stays in this QA review.
+    await page.getByRole('link', { name: t.app.cases.tabs.review, exact: true }).click();
+    await decideOn(card(page, v.valueLabels.classification), r.options.accepted, r.decisions.accepted);
+    await page.getByRole('link', { name: t.app.cases.tabs.evaluation, exact: true }).click();
+    await launch.click();
+    dialog = page.getByRole('dialog');
     await expect(dialog.getByText(v.decisionsWarning)).toBeVisible();
     await capture(page, 'review-reevaluate-warning', { window: true });
     await dialog.getByRole('button', { name: t.app.cancel }).click();
-    const reviewRead = `**/api/orgs/${slug}/cases/${caseId}/review`;
-    await page.route(reviewRead, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
-    await page.reload();
-    await page.getByRole('button', { name: v.launch }).click();
-    dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(v.decisionsUnknown)).toBeVisible();
-    await dialog.getByRole('button', { name: t.app.cancel }).click();
-    await page.unroute(reviewRead);
     await page.unroute(estimate);
-    // A new evaluation (seeded) supersedes the QA review and its decision.
+  });
+
+  await test.step('a draft does not outlive a new evaluation asked for in another session; the superseded QA review stays inspectable, read only', async () => {
+    const { page } = reviewer;
+    const v = t.app.evaluation;
+    await page.getByRole('link', { name: t.app.cases.tabs.review, exact: true }).click();
+    // A draft on the CAPA proposal, which has the same key in every evaluation.
+    const capa = card(page, v.valueLabels.capa);
+    await capa.getByLabel(r.options.rejected, { exact: true }).check();
+    await capa.getByLabel(r.comment, { exact: true }).fill('Borrador de la evaluación anterior');
+    // Another session asks for a new evaluation (seeded); this page learns it when its next order is refused.
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'completed' });
-    await page.goto(tab);
+    const rule = card(page, t.app.cases.rules.capa_effectiveness.failed);
+    await rule.getByLabel(r.options.accepted, { exact: true }).check();
+    await rule.getByRole('button', { name: r.save }).click();
     await expect(page.getByText(r.supersededNotice)).toBeVisible();
     await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
-    await expect(page.getByRole('region', { name: r.history }).getByText(r.supersededCycleNote)).toBeVisible();
+    const newCapa = card(page, v.valueLabels.capa);
+    await expect(newCapa.getByText(r.pending)).toBeVisible();
+    await expect(newCapa.getByLabel(r.options.rejected, { exact: true })).not.toBeChecked();
+    await expect(newCapa.getByLabel(r.comment, { exact: true })).toHaveCount(0);
+    expect(await page.locator('input').evaluateAll((inputs) => inputs.some((i) => (i as HTMLInputElement).value === 'Borrador de la evaluación anterior'))).toBe(false);
+    // The superseded cycle, with what was decided there, read only.
+    const superseded = page.getByRole('region', { name: r.history }).getByRole('article');
+    await expect(superseded.getByText(r.supersededCycleNote)).toBeVisible();
+    await superseded.getByRole('button', { name: r.showCycle }).click();
+    const decided = superseded.getByRole('listitem').filter({ hasText: v.valueLabels.classification });
+    await expect(decided.getByText(fill(r.decision, { decision: r.decisions.accepted }))).toBeVisible();
+    await expect(superseded.getByRole('button', { name: r.save })).toHaveCount(0);
+    await expect(superseded.getByRole('button', { name: r.change })).toHaveCount(0);
     await capture(page, 'review-superseded');
+    await superseded.getByRole('button', { name: r.hideCycle }).click();
   });
 
   await test.step('deciding: accept, reject with a comment, correct, a downgraded claim and the proposals', async () => {
@@ -315,6 +354,35 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(manual.getByText(fill(t.app.evaluation.quoted, { text: SEEDED.documentQuote }))).toBeVisible();
     await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
     await capture(page, 'review-ready');
+  });
+
+  await test.step('a refusal by segregation says which condition is met and offers «Reassign» (simulated over HTTP)', async () => {
+    const { page } = reviewer;
+    const casePath = `/api/orgs/${slug}/cases/${caseId}`;
+    const theCase = (url: URL) => url.pathname === casePath;
+    const theReview = (url: URL) => url.pathname === `${casePath}/review`;
+    // As the server would answer if the assigned approver were the case's creator.
+    await page.route(theCase, async (route) => {
+      const real = await route.fetch();
+      await route.fulfill({ response: real, json: { ...((await real.json()) as object), approver: { userId: reviewerId, displayName: people.reviewer.name } } });
+    });
+    await page.route(theReview, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as { permissions: object; refusals: object };
+      await route.fulfill({ response: real, json: { ...body, permissions: { ...body.permissions, submit: false }, refusals: { ...body.refusals, submit: 'same_person' } } });
+    });
+    await page.reload();
+    await expect(page.getByText(fill(r.segregation.assigned, { reason: r.segregation.reasons.creator }))).toBeVisible();
+    await expect(page.getByRole('button', { name: r.submit })).toBeDisabled();
+    await capture(page, 'review-segregation');
+    await page.getByRole('button', { name: r.reassign }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(fill(t.app.cases.actions.reassignTitle, { reference: 'DEV-0001' }))).toBeVisible();
+    await dialog.getByRole('button', { name: t.app.cancel }).click();
+    await page.unroute(theCase);
+    await page.unroute(theReview);
+    await page.reload();
+    await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
   });
 
   await test.step('«Sign and send»: the literal meaning and declaration; a wrong password is refused in place; then signed: in approval, «Reviewed by»', async () => {
@@ -505,6 +573,15 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(history.getByRole('region', { name: `Aprobado por ${people.approver.name}` })).toBeVisible();
     const historic = await downloadFrom(page, history.getByRole('button', { name: fill(r.reports.downloadLabel, { language: NAMES.es }) }), 'DEV-0001-r1-revision-qa-es-historic.pdf');
     expect(historic.length).toBeGreaterThan(1000);
+    // What was decided and written in the approved cycle, read only.
+    const approvedCycle = history.getByRole('article').filter({ hasText: fill(r.historic, { number: 2 }) });
+    await approvedCycle.getByRole('button', { name: r.showCycle }).click();
+    await expect(approvedCycle.getByText(fill(r.correctedTo, { value: CORRECTED }))).toBeVisible();
+    await expect(approvedCycle.getByRole('listitem').filter({ hasText: MANUAL }).getByText(r.manualBadge, { exact: true })).toBeVisible();
+    await expect(approvedCycle.getByText(fill(r.progress, { decided: 7, total: 7 }))).toBeVisible();
+    await expect(approvedCycle.getByRole('button', { name: r.change })).toHaveCount(0);
+    await capture(page, 'review-history-content');
+    await approvedCycle.getByRole('button', { name: r.hideCycle }).click();
     await capture(page, 'review-history');
   });
 

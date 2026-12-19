@@ -17,7 +17,7 @@ import { evaluationForReview, evaluationManifest, listEvaluations, snapshotPassa
 import { IdentityError, signerStillValid, userProfiles, type Identity, type RequestContext } from '../identity/index.ts';
 import { actions, refuse, REVIEW_APPROVED_JOB, UUID, type Actor, type ReviewRefusal, type Trx } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
-import { listReviews, reviewTab, reviewView } from './reads.ts';
+import { cycleView, listReviews, reviewTab, reviewView } from './reads.ts';
 import { reviewRecordSha256 } from './record.ts';
 import {
   clockNow,
@@ -661,6 +661,11 @@ export function createReviews(options: ReviewsOptions) {
         if (!(await listEvaluations(trx, organizationId, caseId)).some((e) => e.id === evaluationId)) return undefined;
         return verifyQuote(trx, organizationId, evaluationId, ref, quote);
       });
+    },
+
+    /** One QA review of the case by its id, read only: an earlier cycle's decisions and manual findings (cycleView). */
+    cycleView(organizationId: string, userId: string, caseId: string, reviewId: string) {
+      return withTenant(db, organizationId, userId, (trx) => cycleView(trx, organizationId, caseId, reviewId, userId), { snapshot: true });
     },
 
     /** Every QA review of the case, oldest first, approved ones of reopened revisions marked historic. */

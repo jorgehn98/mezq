@@ -25,6 +25,7 @@ import { caseBase } from './data.ts';
 
 const commandPath = (slug: string, caseId: string, path: string, evaluationId: string) => `${caseBase(slug, caseId)}/review/${path}${query({ evaluationId })}`;
 
+export const readCycle = (slug: string, caseId: string, reviewId: string) => api<ReviewView>(`${caseBase(slug, caseId)}/reviews/${encodeURIComponent(reviewId)}`);
 export const readReviewTab = (slug: string, caseId: string) => api<ReviewTabView>(`${caseBase(slug, caseId)}/review`);
 export const listReviewCycles = (slug: string, caseId: string) => api<{ items: ReviewSummary[] }>(`${caseBase(slug, caseId)}/reviews`);
 // Read again every few seconds while a report is being generated: a poll, so it never keeps the session alive (IDN-D4).
@@ -112,13 +113,23 @@ export const reportsAwaited = (reports: readonly ReportView[], approvalId: strin
 export const reportsOf = (reports: readonly ReportView[], signatureId: string | undefined) => (signatureId === undefined ? [] : reports.filter((r) => r.signatureId === signatureId));
 
 /**
- * Whether the reads of the tab disagree about the reports (they are read apart, so a reopening or an
- * approval can fall between them): the shown approval's reports said historical, or a historical
- * cycle's reports said current. The page then reads again, once per set of answers.
+ * Whether the tab's three reads (`/review`, `/reviews` and `/reports`, made apart, so a submission,
+ * an approval or a reopening can fall between them) disagree: the shown review is not among the
+ * cycles as it is, or a report is not of an approved cycle, or says historical when its cycle does
+ * not (or the other way round). The page then reads them again, once per set of answers.
  */
-export function reportsDisagree(reports: readonly ReportView[], shownApprovalId: string | undefined, historicApprovalIds: ReadonlySet<string>): boolean {
-  return reports.some((r) => (r.signatureId === shownApprovalId && r.historical) || (historicApprovalIds.has(r.signatureId) && !r.historical));
+export function readsDisagree(tab: Pick<ReviewTabView, 'review'>, cycles: readonly ReviewSummary[], reports: readonly ReportView[]): boolean {
+  const shown = tab.review;
+  if (shown) {
+    const cycle = cycles.find((c) => c.id === shown.id);
+    if (!cycle || cycle.state !== shown.state || cycle.submissions.length !== shown.submissions.length) return true;
+  }
+  const approvals = new Map(cycles.flatMap((c) => (c.state === 'approved' ? c.submissions.flatMap((x) => (x.approvalSignature ? [[x.approvalSignature.id, c.historic] as const] : [])) : [])));
+  return reports.some((r) => approvals.get(r.signatureId) !== r.historical);
 }
+
+/** The draft of a target is of one evaluation's target: a proposal has the same key in every evaluation. */
+export const draftKey = (evaluationId: string, targetKey: string) => `${evaluationId}|${targetKey}`;
 
 /** Why someone may not approve a QA review (REV-D5), as far as the page can tell; undefined when it cannot. */
 export type SegregationReason = 'creator' | 'author' | 'decided' | 'wrote' | 'signed' | 'requested';

@@ -141,7 +141,14 @@ function SignatureForm({ target, guard, onClose, onSigned }: { target: Signature
           <span className="border-l-2 border-border pl-3 text-sm">{text}</span>
           <span className="text-sm">{declaration}</span>
         </span>
-        {locale !== shown && <span className="text-xs">{fill(s.meaningLanguage, { language: LOCALE_NAMES[locale] })}</span>}
+        {locale !== shown && (
+          // The language is named in itself, marked as such inside a sentence of the interface's language.
+          <span className="text-xs">
+            {s.meaningLanguage.split('{language}')[0]}
+            <span lang={locale}>{LOCALE_NAMES[locale]}</span>
+            {s.meaningLanguage.split('{language}')[1]}
+          </span>
+        )}
       </DialogDescription>
       <div ref={passwordRef}>
         <Field label={s.password} error={invalid.password ? s.passwordRequired : undefined}>

@@ -45,8 +45,8 @@ export const es = {
     recordSha256: 'SHA-256 del registro firmado',
     template: 'Plantilla del informe',
     contentSha256: 'SHA-256 del contenido del informe',
-    auditHead: 'Cabeza de la auditoría',
-    auditHeadValue: 'evento seq {seq}',
+    auditHead: 'Último evento de auditoría',
+    auditHeadValue: 'n.º {seq}',
     auditHash: 'SHA-256 del evento',
     auditEvent: 'Evento de la aprobación',
     contentLanguage: 'Idioma del contenido',
@@ -342,7 +342,7 @@ export const es = {
     decision: 'Decisión de QA',
     values: { accepted: 'Aceptada', rejected: 'Rechazada', corrected: 'Corregida' },
     /** A claim without verified evidence, decided as the review tab says it. */
-    downgradedValues: { accepted: 'Conforme: sin evidencia', rejected: 'Descartado' },
+    downgradedValues: { accepted: 'Conforme: sin evidencia', rejected: 'Descartada' },
     comment: 'Comentario',
     decidedBy: 'Decidió',
     decidedAt: 'Fecha y hora',
@@ -395,7 +395,7 @@ export const es = {
   verification: [
     'El SHA-256 de este fichero no puede ir impreso en él: lo muestran el panel «Informe» de la revisión en Mezq y el evento «Informe generado» del registro de auditoría. Calcúlalo sobre el fichero y compáralo.',
     'El SHA-256 del contenido, {hash}, es el mismo en la versión en español y en la versión en inglés de este informe.',
-    'La cadena de auditoría se comprueba con la exportación JSON del registro de auditoría de la organización hasta el evento seq {seq}, cuyo hash es el que figura en «Cabeza de la auditoría».',
+    'La cadena de auditoría se comprueba con la exportación JSON del registro de auditoría de la organización hasta el evento n.º {seq}, cuyo hash es el que figura en «Último evento de auditoría».',
   ],
 };
 

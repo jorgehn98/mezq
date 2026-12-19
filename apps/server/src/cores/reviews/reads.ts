@@ -192,7 +192,23 @@ export async function reviewView<DB>(trx: Transaction<DB>, organizationId: strin
   const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
   if (!access) return undefined;
   const review = await shownReview(trx, organizationId, access.case);
-  if (!review) return undefined;
+  return review && viewOf(trx, organizationId, access, review, userId);
+}
+
+/**
+ * One QA review of the case by its id, as reviewView reads the shown one: for an earlier cycle
+ * (superseded by a new evaluation, or approved on a revision reopened since), read only, with its
+ * decisions and manual findings. Undefined when the case has no such review.
+ */
+export async function cycleView<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, reviewId: string, userId: string): Promise<ReviewView | undefined> {
+  if (!UUID.test(reviewId)) return undefined;
+  const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
+  if (!access) return undefined;
+  const review = await reviewsView(trx).selectFrom('reviews').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', caseId).where('id', '=', reviewId).executeTakeFirst();
+  return review && viewOf(trx, organizationId, access, review, userId);
+}
+
+async function viewOf<DB>(trx: Transaction<DB>, organizationId: string, access: ReviewAccess, review: ReviewRow, userId: string): Promise<ReviewView> {
   const load = await loaded(trx, organizationId, access.case, review);
   const { rows, ev, submissions } = load;
   const member = await namer(trx, peopleOf(rows));

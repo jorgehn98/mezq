@@ -14,7 +14,7 @@ import { say } from '../../live.ts';
 import { LoadError } from '../../load-error.tsx';
 import { PageError } from '../page-error.tsx';
 import { useCaseContext } from './data.ts';
-import { budgetCovers, caseDisagrees, endedSince, isTerminal, listEvaluations, outsideEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
+import { budgetCovers, caseDisagrees, decisionsState, endedSince, isTerminal, listEvaluations, outsideEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
 import { LaunchEvaluation, RerunEvaluation } from './evaluation-launch.tsx';
 import { EvaluationProgress, EvaluationResult, EvaluationStateBadge } from './evaluation-result.tsx';
 import { runErrorText } from './evaluation-text.ts';
@@ -48,16 +48,9 @@ export default function CaseEvaluation() {
   const canEvaluate = detail.permissions.evaluate;
   const estimate = useQuery({ queryKey: [...key, 'estimate'], queryFn: () => readEstimate(org.slug, detail.id), enabled: canEvaluate, staleTime: 0 });
   // The review tab's read, to warn before a new evaluation supersedes a QA review with decisions.
-  const review = useQuery({ queryKey: [...accountKey, 'org', org.slug, 'cases', 'review', detail.id, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id), enabled: canEvaluate });
-  // Not known until the review has been read; if it cannot be read, the dialog warns as if it had decisions.
-  const reviewed = review.data?.review;
-  const decisions = review.data
-    ? reviewed && reviewed.evaluationId === review.data.evaluationId && reviewed.state === 'open' && reviewed.decisions.length > 0
-      ? 'yes'
-      : 'no'
-    : review.error
-      ? 'unknown'
-      : 'loading';
+  // Read fresh each time this tab shows (staleTime 0): a warning must not stand on an old read.
+  const review = useQuery({ queryKey: [...accountKey, 'org', org.slug, 'cases', 'review', detail.id, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id), enabled: canEvaluate, staleTime: 0 });
+  const decisions = decisionsState(review);
   const [chosen, setChosen] = useState<string>();
   const items = list.data?.items ?? [];
   const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : items[0]?.id;
@@ -126,7 +119,9 @@ export default function CaseEvaluation() {
   // Why «Evaluate with AI» and «Run again» are off; both can hold at once, and each is said.
   const notices = canEvaluate && e ? [...(e.aiAvailable ? [] : [t.aiUnavailable]), ...(budgetCovers(e) ? [] : [t.budgetExhausted])] : [];
   const estimateFailed = canEvaluate && !e && estimate.error;
-  const noticeId = notices.length > 0 || estimateFailed ? NOTICE_ID : undefined;
+  // No new evaluation is asked for while it is not known whether the current QA review has decisions.
+  const decisionsFailed = canEvaluate && decisions === 'unknown';
+  const noticeId = notices.length > 0 || estimateFailed || decisionsFailed ? NOTICE_ID : undefined;
   const submitted = detail.state === 'ready_for_evaluation' || detail.state === 'evaluated';
   const s = shown.data?.evaluation;
   // Failures a rerun cannot fix are not offered one: their text says to ask for a new evaluation or change the case.
@@ -150,6 +145,7 @@ export default function CaseEvaluation() {
       {noticeId && (
         <div id={NOTICE_ID} className="grid gap-2">
           {estimateFailed && <LoadError text={t.estimateFailed} onRetry={() => void estimate.refetch()} />}
+          {decisionsFailed && <LoadError text={t.decisionsCheckFailed} onRetry={() => void review.refetch()} />}
           {notices.map((text) => (
             <FormMessage key={text} tone="info" live={false}>
               {text}

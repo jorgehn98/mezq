@@ -32,8 +32,9 @@ import {
   orderFindings,
   readReviewTab,
   REPORT_POLL_MS,
+  readCycle,
+  readsDisagree,
   reportsAwaited,
-  reportsDisagree,
   reportsOf,
   retractManualFinding,
   returnReview,
@@ -132,8 +133,8 @@ export default function CaseReview() {
     }
   }, [reportItems, live, said]);
 
-  // The three reads are apart: when they disagree about which reports are historical (a reopening or
-  // an approval fell between them), they are read again, once per set of answers.
+  // The three reads are apart: when they disagree (a submission, an approval or a reopening fell
+  // between them), they are read again, once per set of answers.
   const handled = useRef<unknown[]>(undefined);
   const tabData = tab.data;
   const cycleItems = cycles.data?.items;
@@ -142,9 +143,7 @@ export default function CaseReview() {
     const answers = [tabData, cycleItems, reportItems];
     if (handled.current?.every((a, i) => a === answers[i])) return;
     handled.current = answers;
-    const historicIds = new Set(cycleItems.filter((c) => c.historic).flatMap((c) => c.submissions.flatMap((s) => (s.approvalSignature ? [s.approvalSignature.id] : []))));
-    const shownApproval = tabData.review && !cycleItems.find((c) => c.id === tabData.review?.id)?.historic ? tabData.review.submissions.at(-1)?.approvalSignature?.id : undefined;
-    if (reportsDisagree(reportItems, shownApproval, historicIds)) void queryClient.invalidateQueries({ queryKey: key });
+    if (readsDisagree(tabData, cycleItems, reportItems)) void queryClient.invalidateQueries({ queryKey: key });
   });
   const documentName = useDocumentName(org.slug, detail);
 
@@ -232,7 +231,9 @@ export default function CaseReview() {
       ) : !evaluation.data ? (
         <ContentSkeleton />
       ) : (
+        // A new evaluation is a new set of cards: nothing of the previous one's carries over (drafts are by evaluation too).
         <Current
+          key={evaluationId}
           view={view}
           reading={tab.isFetching}
           review={current}
@@ -290,6 +291,7 @@ export default function CaseReview() {
             return (
               <EarlierCycle key={c.id} cycle={c}>
                 {approval && panel(reportsOf(allReports, approval), c.revisionNumber, c.historic)}
+                <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} documentName={documentName} guard={guard} say={announce} />
               </EarlierCycle>
             );
           })}
@@ -562,5 +564,117 @@ function EarlierCycle({ cycle, children }: { cycle: ReviewSummary; children: Rea
       <ReturnedSubmissions submissions={cycle.submissions} />
       {children}
     </article>
+  );
+}
+/**
+ * An earlier cycle's decisions and manual findings, read only and on request (`GET …/reviews/:id`,
+ * with the evaluation it reviewed): what was decided there stays inspectable after it was superseded
+ * or reopened.
+ */
+function CycleContent({
+  slug,
+  caseId,
+  cycle,
+  casesKey,
+  documentName,
+  guard,
+  say: announce,
+}: {
+  slug: string;
+  caseId: string;
+  cycle: ReviewSummary;
+  casesKey: readonly unknown[];
+  documentName: (versionId: string) => string;
+  guard: <T>(request: Promise<T>) => Promise<T>;
+  say: (text: string) => void;
+}) {
+  const m = useMessages();
+  const t = m.app.review;
+  const [open, setOpen] = useState(false);
+  const [drafts] = useState(() => new Map<string, Draft>());
+  const id = useId();
+  const view = useQuery({ queryKey: [...casesKey, 'review', caseId, 'cycle', cycle.id], queryFn: () => readCycle(slug, caseId, cycle.id), enabled: open });
+  const evaluation = useQuery({ queryKey: [...casesKey, 'evaluations', caseId, 'detail', cycle.evaluationId], queryFn: () => readEvaluation(slug, caseId, cycle.evaluationId), enabled: open });
+  const failed = view.error ?? evaluation.error;
+  let body: ReactNode = null;
+  if (open && view.data && evaluation.data) {
+    const review = view.data;
+    const detail = evaluation.data;
+    const ctx: DecisionContext = {
+      slug,
+      caseId,
+      evaluationId: cycle.evaluationId,
+      canDecide: false,
+      passages: new Map(detail.passages.map((p) => [p.handle, p])),
+      language: detail.evaluation.language,
+      documentName,
+      drafts,
+      progress: review.progress,
+      goToNextPending: undefined,
+      guard,
+      onSaved: () => undefined,
+      say: announce,
+    };
+    const targets = reviewTargets(detail);
+    const decisions = decisionsByTarget(review.decisions);
+    const { shown, downgraded } = orderFindings(targets, new Set(decisions.keys()));
+    const proposals = targets.filter((x) => x.kind === 'proposal');
+    body = (
+      <div className="grid gap-4">
+        <p className="text-sm tabular-nums">{fill(t.progress, { decided: review.progress.decided, total: review.progress.total })}</p>
+        {proposals.length > 0 && (
+          <section aria-label={t.proposals} className="grid gap-2">
+            <h4 className="text-sm font-semibold">{t.proposals}</h4>
+            <ul className="grid gap-3">
+              {proposals.map((x) => (
+                <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+              ))}
+            </ul>
+          </section>
+        )}
+        <section aria-label={t.findings} className="grid gap-2">
+          <h4 className="text-sm font-semibold">{t.findings}</h4>
+          <ul className="grid gap-3">
+            {[...shown, ...downgraded].map((x) => (
+              <DecisionCard key={x.key} target={x} current={decisions.get(x.key)} ctx={ctx} />
+            ))}
+          </ul>
+        </section>
+        <section aria-label={t.manualTitle} className="grid gap-2">
+          <h4 className="text-sm font-semibold">{t.manualTitle}</h4>
+          {review.manualFindings.length > 0 ? (
+            <ul className="grid gap-3">
+              {review.manualFindings.map((f) => (
+                <ManualFindingItem key={f.id} finding={f} language={ctx.language} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t.manualEmpty}</p>
+          )}
+        </section>
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-3">
+      <Button type="button" variant="outline" size="sm" className="justify-self-start" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        {open ? t.hideCycle : t.showCycle}
+      </Button>
+      {open && (
+        <div id={id} className="grid gap-3">
+          {failed ? (
+            <LoadError
+              text={t.cycleFailed}
+              onRetry={() => {
+                void view.refetch();
+                void evaluation.refetch();
+              }}
+            />
+          ) : (
+            (body ?? <ContentSkeleton />)
+          )}
+        </div>
+      )}
+    </div>
   );
 }

@@ -1,8 +1,8 @@
 import type { FindingView, SectionView } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
 import type { ReportView } from '@mezq/contracts/exports';
-import type { ReviewView } from '@mezq/contracts/reviews';
-import { orderFindings, reportsAwaited, reportsDisagree, reviewTargets, segregationReason, utcInstant } from './review-data.ts';
+import type { ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
+import { orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, utcInstant } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -60,12 +60,24 @@ describe('the report panel', () => {
 });
 
 describe('the reads of the tab', () => {
+  const sub = (approval: string | null) => ({ approvalSignature: approval ? { id: approval } : null }) as unknown as SubmissionView;
+  const cycle = (id: string, state: ReviewSummary['state'], historic: boolean, approval: string | null) => ({ id, state, historic, submissions: [sub(approval)] }) as unknown as ReviewSummary;
   const report = (signatureId: string, historical: boolean) => ({ signatureId, historical }) as ReportView;
-  it('disagree when the shown approval’s reports say historical, or a historical cycle’s say current', () => {
-    expect(reportsDisagree([report('now', false), report('old', true)], 'now', new Set(['old']))).toBe(false);
-    expect(reportsDisagree([report('now', true)], 'now', new Set())).toBe(true);
-    expect(reportsDisagree([report('old', false)], undefined, new Set(['old']))).toBe(true);
-    expect(reportsDisagree([report('other', false)], undefined, new Set())).toBe(false);
+  const shown = (id: string, state: ReviewView['state']) => ({ review: { id, state, submissions: [sub(null)] } as unknown as ReviewView });
+  const cycles = [cycle('old', 'approved', true, 'a-old'), cycle('now', 'approved', false, 'a-now')];
+  it('agree when the shown review is a cycle as it is and each report says what its cycle is', () => {
+    expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-old', true), report('a-now', false)])).toBe(false);
+    expect(readsDisagree({ review: null }, [], [])).toBe(false);
+  });
+  it('disagree when one read is ahead of another', () => {
+    // The review was approved after the cycles were read.
+    expect(readsDisagree(shown('now', 'approved'), [cycles[0] as ReviewSummary, cycle('now', 'submitted', false, null)], [])).toBe(true);
+    expect(readsDisagree(shown('new', 'open'), cycles, [])).toBe(true);
+    // The case was reopened after the reports were read, or before.
+    expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-now', true)])).toBe(true);
+    expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-old', false)])).toBe(true);
+    // A report of an approval no cycle shows yet.
+    expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-next', false)])).toBe(true);
   });
 });
 
