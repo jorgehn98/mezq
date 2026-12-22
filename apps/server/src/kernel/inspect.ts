@@ -62,18 +62,21 @@ export function inspectText(bytes: Uint8Array): void {
 
 /**
  * Names that refuse a PDF wherever they appear as a name token, decoded (`/Java#53cript` is
- * `/JavaScript`). Each one is long enough that compressed or image bytes do not spell it by chance
- * (the short `/JS` key always comes with `/S /JavaScript`, which pdf.js and readers require).
+ * `/JavaScript`). Each one is long enough that compressed or image bytes do not spell it by chance; the
+ * short `/JS` key is not looked for, and its carriers are: JavaScript actions, rendition actions (which
+ * need no script, so their code is the general one) and the OnInstantiate script of a 3D stream.
  */
 const REFUSED_NAMES: ReadonlyMap<string, string> = new Map([
   ['Encrypt', 'pdf_encrypted'],
   ['JavaScript', 'pdf_javascript'],
+  ['OnInstantiate', 'pdf_javascript'],
   ['Launch', 'pdf_launch'],
   ['EmbeddedFile', 'pdf_embedded_file'],
   ['EmbeddedFiles', 'pdf_embedded_file'],
   ['FileAttachment', 'pdf_embedded_file'],
   ['XFA', 'pdf_xfa'],
   ['RichMedia', 'pdf_active_content'],
+  ['Rendition', 'pdf_active_content'],
   ['SubmitForm', 'pdf_active_content'],
   ['ImportData', 'pdf_active_content'],
   ['GoToE', 'pdf_active_content'],
@@ -95,9 +98,6 @@ function refuseNames(text: string): void {
   }
 }
 
-/** Longest stream dictionary read; a real one is a few hundred bytes, anything past this is refused. */
-const MAX_DICTIONARY = 64 * 1024;
-
 const isSpace = (c: number) => c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
 const isDelimiter = (c: number) => c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37;
 const isRegular = (c: number) => !Number.isNaN(c) && !isSpace(c) && !isDelimiter(c);
@@ -107,7 +107,8 @@ type Token = { kind: 'name' | 'word'; value: string } | { kind: '<<' | '>>' | '[
 /**
  * A PDF lexer over latin1 text from `at`, as ISO 32000-1 §7.2 and pdf.js read it: white space and
  * comments skipped, literal strings with nesting and escapes, hex strings, names decoded. Refuses
- * what pdf.js would not read (an unbalanced delimiter) and anything longer than `limit`.
+ * what pdf.js would not read (an unbalanced delimiter), a stream or an inline image, whose data pdf.js
+ * skips wherever they are, and anything longer than `limit`.
  */
 function lexer(text: string, start: number, limit: number) {
   let at = start;
@@ -162,22 +163,28 @@ function lexer(text: string, start: number, limit: number) {
       if (!isRegular(c)) throw malformed();
       const from = at;
       while (isRegular(char(at))) at++;
-      return { kind: 'word', value: text.slice(from, at) };
+      const value = text.slice(from, at);
+      if (/(?:stream|BI)$/.test(value)) throw malformed();
+      return { kind: 'word', value };
     },
   };
 }
 
-/** One value of a dictionary as its tokens: a name, a number, a reference `n g R`, a string, an array or a dictionary. */
+/**
+ * One value of a dictionary as its tokens: a name, a number, a reference `n g R`, a string, an array or
+ * a dictionary. Only the first tokens are kept: enough to tell a lone name, bare or in an array.
+ */
 function readValue(lx: ReturnType<typeof lexer>, first: Token): Token[] {
   if (first.kind === '<<' || first.kind === '[') {
     const tokens: Token[] = [first];
-    let depth = 1;
-    while (depth > 0) {
+    // What closes each open array and dictionary: for pdf.js a >> inside an array closes nothing.
+    const open: string[] = [first.kind === '[' ? ']' : '>>'];
+    while (open.length > 0) {
       const t = lx.next();
       if (!t) throw new InspectionError('pdf_malformed');
-      if (t.kind === '<<' || t.kind === '[') depth++;
-      else if (t.kind === '>>' || t.kind === ']') depth--;
-      tokens.push(t);
+      if (t.kind === '<<' || t.kind === '[') open.push(t.kind === '[' ? ']' : '>>');
+      else if ((t.kind === '>>' || t.kind === ']') && open.pop() !== t.kind) throw new InspectionError('pdf_malformed');
+      if (tokens.length < 4) tokens.push(t);
     }
     return tokens;
   }
@@ -192,14 +199,19 @@ function readValue(lx: ReturnType<typeof lexer>, first: Token): Token[] {
   return [first];
 }
 
+/** The keys of a stream dictionary that say whether it is an object stream and how it is encoded. */
+const STREAM_KEYS = new Set(['Type', 'N', 'First', 'Filter', 'F', 'DecodeParms', 'DP']);
+
 /**
- * The dictionary of a stream object that starts at `at` (right after its `obj` keyword), with the
- * offset where its data begins; undefined when the object there is not a dictionary followed by
- * `stream`. Its keys map to their values' tokens.
+ * The dictionary of the stream object `lx` is at (right after its `obj` keyword), with the offset where
+ * its data begins (undefined unless a line end follows `stream`, as it must: readers skip to the next
+ * one); undefined when the object there is not a dictionary followed by `stream`. The dictionary maps
+ * its STREAM_KEYS to their values' tokens, and a repeated one to none: readers differ on which counts.
  */
-function streamAt(text: string, at: number): { dict: Map<string, Token[]>; dataStart: number } | undefined {
-  const lx = lexer(text, at, MAX_DICTIONARY);
-  if (lx.next()?.kind !== '<<') return undefined;
+function streamAt(text: string, lx: ReturnType<typeof lexer>): { dict: Map<string, Token[]>; dataStart: number | undefined } | undefined {
+  lx.space();
+  if (!text.startsWith('<<', lx.at)) return undefined;
+  lx.next();
   const dict = new Map<string, Token[]>();
   for (;;) {
     const key = lx.next();
@@ -208,14 +220,14 @@ function streamAt(text: string, at: number): { dict: Map<string, Token[]>; dataS
     if (key.kind !== 'name') throw new InspectionError('pdf_malformed');
     const first = lx.next();
     if (!first || first.kind === '>>') throw new InspectionError('pdf_malformed');
-    dict.set(key.value, readValue(lx, first));
+    const value = readValue(lx, first);
+    if (STREAM_KEYS.has(key.value)) dict.set(key.value, dict.has(key.value) ? [] : value);
   }
   lx.space();
   if (!text.startsWith('stream', lx.at) || isRegular(text.charCodeAt(lx.at + 6))) return undefined;
-  let dataStart = lx.at + 6;
-  if (text.startsWith('\r\n', dataStart)) dataStart += 2;
-  else if (text[dataStart] === '\n' || text[dataStart] === '\r') dataStart += 1;
-  return { dict, dataStart };
+  const end = lx.at + 6;
+  const eol = text.startsWith('\r\n', end) ? 2 : text[end] === '\n' || text[end] === '\r' ? 1 : 0;
+  return { dict, dataStart: eol === 0 ? undefined : end + eol };
 }
 
 const isName = (value: Token[] | undefined, name: string) => value?.length === 1 && value[0]?.kind === 'name' && value[0].value === name;
@@ -223,9 +235,10 @@ const isName = (value: Token[] | undefined, name: string) => value?.length === 1
 /**
  * The filters of a stream (`/Filter`, or `/F` as pdf.js also reads it): [] without one, the names in
  * order, or 'opaque' when they are not written out as names (an indirect reference), which this
- * check cannot follow.
+ * check cannot follow, or when both keys are there, and each reader takes its own.
  */
 function filtersOf(dict: Map<string, Token[]>): string[] | 'opaque' {
+  if (dict.has('Filter') && dict.has('F')) return 'opaque';
   const value = dict.get('Filter') ?? dict.get('F');
   if (!value) return [];
   const names = value.filter((t) => t.kind === 'name').map((t) => (t as { value: string }).value);
@@ -238,11 +251,14 @@ function filtersOf(dict: Map<string, Token[]>): string[] | 'opaque' {
  * that holds JavaScript, launch actions, attachments, XFA forms or other active content. Names are
  * looked for in every byte of the file, so an object at any offset an xref may point to is covered,
  * and in the inflated content of every object stream, where compressed objects hide. Object streams
- * are found as pdf.js reads them: from each `n g obj` header a lexer reads the dictionary (strings
- * and comments included), and a stream whose dictionary has /Type /ObjStm, or the /N and /First
- * pdf.js requires, is one. An object stream with any filter other than a lone FlateDecode, with
- * decode parameters (a predictor interleaves bytes between the names read here), with filters this
- * check cannot read, or past the size ceilings is refused: what it cannot read whole does not pass.
+ * are found as pdf.js reads them: from each `obj` keyword (whatever number forms come before it) a lexer
+ * reads the dictionary (strings and comments included), and a stream whose dictionary has /Type
+ * /ObjStm, or the /N and /First pdf.js requires, is one. A dictionary may be as long as the file, but all
+ * of them together take at most twice its size: they do not overlap unless the file nests headers to
+ * have the same bytes read again and again, and then it is refused. An object stream with any filter
+ * other than a lone FlateDecode, with decode parameters (a predictor interleaves bytes between the
+ * names read here), with filters this check cannot read, or past the size ceilings is refused: what it
+ * cannot read whole does not pass.
  */
 export function inspectPdf(bytes: Uint8Array): void {
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -250,8 +266,12 @@ export function inspectPdf(bytes: Uint8Array): void {
   const text = buf.toString('latin1');
   refuseNames(text);
   let inflated = 0;
-  for (const header of text.matchAll(/(?<![0-9])\d+(?:[\0\t\n\f\r ]|%[^\r\n]*[\r\n])+\d+(?:[\0\t\n\f\r ]|%[^\r\n]*[\r\n])+obj(?![A-Za-z0-9])/g)) {
-    const stream = streamAt(text, header.index + header[0].length);
+  let unread = 2 * text.length;
+  for (let at = text.indexOf('obj'); at >= 0; at = text.indexOf('obj', at + 3)) {
+    if (text.startsWith('end', at - 3) || isRegular(text.charCodeAt(at + 3))) continue;
+    const lx = lexer(text, at + 3, unread);
+    const stream = streamAt(text, lx);
+    unread -= lx.at - (at + 3);
     if (!stream) continue;
     const { dict } = stream;
     if (!isName(dict.get('Type'), 'ObjStm') && !(dict.has('N') && dict.has('First'))) continue;
@@ -260,6 +280,7 @@ export function inspectPdf(bytes: Uint8Array): void {
     if (filters.length === 0) continue;
     if (filters === 'opaque' || filters.length !== 1 || (filters[0] !== 'FlateDecode' && filters[0] !== 'Fl')) throw new InspectionError('pdf_unsupported_filter');
     if (dict.has('DecodeParms') || dict.has('DP')) throw new InspectionError('pdf_unsupported_filter');
+    if (stream.dataStart === undefined) throw new InspectionError('pdf_malformed');
     // Inflation stops where the deflate data ends, whatever /Length says.
     let out: Buffer;
     try {
@@ -272,6 +293,7 @@ export function inspectPdf(bytes: Uint8Array): void {
     refuseNames(out.toString('latin1'));
   }
 }
+
 // ----- DOCX -----
 
 /** The events of an XML part; a part the tokenizer cannot read whole refuses the file. */

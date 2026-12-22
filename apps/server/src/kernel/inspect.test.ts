@@ -1,3 +1,4 @@
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
 import { inspectDocx, inspectPdf, inspectText, InspectionError } from './inspect.ts';
@@ -57,6 +58,64 @@ describe('inspectPdf', () => {
     const broken = Buffer.from('<< /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode >>\nstream\nnot deflate data\nendstream', 'latin1');
     expect(pdfCode(pdf({ objects: [broken] }))).toBe('pdf_malformed');
     expect(pdfCode(Buffer.from('%!PS-Adobe-3.0\n'))).toBe('pdf_malformed');
+  });
+
+  // How a reader may find a compressed object stream that a narrower check would skip. Each case holds a
+  // Launch action, except the last ones, whose action is another.
+  const launch = (from = '', to = '') => {
+    const stream = objectStream('<< /S /Launch /F (cmd.exe) >>').toString('latin1');
+    if (!stream.includes(from)) throw new Error('the fixture does not hold what the case replaces');
+    return Buffer.from(stream.replace(from, () => to), 'latin1');
+  };
+  const withHeader = (header: string) => Buffer.concat([pdf(), Buffer.from(`${header}\n`, 'latin1'), launch(), Buffer.from('\nendobj\n', 'latin1')]);
+
+  it.each(['9 0 obj', '9 0obj', '9 0. obj', '+9 +0 obj', '9 0 % note\nobj', '9 0 obj% note\n'])('finds a compressed object stream under the header «%s», as readers do', (header) => {
+    expect(pdfCode(withHeader(header))).toBe('pdf_launch');
+  });
+
+  it('refuses an object stream whose data readers start elsewhere: something between stream and its line end', () => {
+    // Deflate data whose first byte is «(», so the keyword ends there: what a check that did not look inflates.
+    const decoy = deflateSync(Buffer.from('10 0 << >>'), { windowBits: 10 }).toString('latin1');
+    expect(decoy).toMatch(/^\([^\r\n]*$/);
+    expect(pdfCode(pdf({ objects: [launch('stream\n', `stream${decoy}\n`)] }))).toBe('pdf_malformed');
+    expect(pdfCode(pdf({ objects: [launch('stream\n', 'stream \n')] }))).toBe('pdf_malformed');
+    for (const end of ['\r\n', '\r']) expect(pdfCode(pdf({ objects: [launch('stream\n', `stream${end}`)] }))).toBe('pdf_launch');
+  });
+
+  it('refuses an object stream that names its filter twice, which readers resolve differently', () => {
+    expect(pdfCode(pdf({ objects: [launch('/Filter /FlateDecode', '/F /ASCIIHexDecode /Filter /FlateDecode')] }))).toBe('pdf_unsupported_filter');
+    expect(pdfCode(pdf({ objects: [launch('/Filter /FlateDecode', '/Filter /ASCIIHexDecode /Filter /FlateDecode')] }))).toBe('pdf_unsupported_filter');
+  });
+
+  it('refuses a dictionary that ends in one place here and in another for a reader', () => {
+    // A >> inside an array closes nothing for pdf.js, and the data of a nested stream or inline image is skipped.
+    for (const value of ['[ [ >> >> >> ] ]', '[ << /Length 5 >> stream\n] >> \nendstream ]', '[ BI /W 1 ID ] >> \nEI ]']) {
+      expect(pdfCode(pdf({ objects: [launch('<< ', `<< /X ${value} `)] })), value).toBe('pdf_malformed');
+    }
+    expect(pdfCode(pdf({ objects: [launch('<< ', '<< /X [ << /Y [ 1 ] >> (>>) ] ')] }))).toBe('pdf_launch');
+  });
+
+  it('refuses scripts of rendition actions and of 3D streams, also in a compressed object stream', () => {
+    expect(pdfCode(pdf({ catalogExtra: '/OpenAction << /S /Rendition /JS (app.alert(1)) >> ' }))).toBe('pdf_active_content');
+    expect(pdfCode(pdf({ objects: [objectStream('<< /S /Rendition /JS (app.alert(1)) >>')] }))).toBe('pdf_active_content');
+    expect(pdfCode(pdf({ objects: ['<< /Type /3D /Subtype /U3D /OnInstantiate 6 0 R /Length 1 >>\nstream\nx\nendstream'] }))).toBe('pdf_javascript');
+  });
+
+  it('passes a signed PDF and long plain dictionaries, whatever their length', () => {
+    // A PAdES signature with its revocation data: 200 KiB of DER, 400 KiB of hexadecimal.
+    const signature = `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached /ByteRange [0 840 410440 1200] /Contents <${'30'.repeat(200 * 1024)}> >>`;
+    expect(pdfCode(pdf({ catalogExtra: '/AcroForm << /SigFlags 3 /Fields [5 0 R] >> ', objects: [signature] }))).toBeUndefined();
+    const children = `<< /Type /StructElem /S /Document /K [${Array.from({ length: 20_000 }, (_, i) => `${i + 10} 0 R`).join(' ')}] >>`;
+    expect(pdfCode(pdf({ objects: [children] }))).toBeUndefined();
+    // What follows a long dictionary is still read, and so is a long dictionary of an object stream.
+    expect(pdfCode(pdf({ objects: [signature, launch()] }))).toBe('pdf_launch');
+    expect(pdfCode(pdf({ objects: [launch('<< ', `<< /X (${'x'.repeat(100_000)}) `)] }))).toBe('pdf_launch');
+  });
+
+  it('bounds the dictionaries it reads by the size of the file, not by how many headers point into them', () => {
+    // Every header of a line opens a dictionary that runs to the next one, so each would read the line again.
+    const line = `${'1 0 obj<<%'.repeat(6000)}\n>>\n`;
+    expect(pdfCode(Buffer.from(`%PDF-1.7\n${line.repeat(17)}`, 'latin1'))).toBe('pdf_malformed');
   });
 });
 
