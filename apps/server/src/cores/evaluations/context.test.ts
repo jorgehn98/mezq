@@ -276,8 +276,13 @@ describe('buildContext', () => {
     const ctx = build({ documents: many });
     expect(ctx.documents).toHaveLength(200);
     expect(ctx.omittedDocuments.length).toBeGreaterThan(50);
-    expect(Math.ceil(ctx.messages[1]!.content.length / 4) + CONTEXT_LIMITS.sopTokens + CONTEXT_LIMITS.corpusTokens).toBeLessThanOrEqual(CONTEXT_TOKEN_BUDGET);
-    expect(ctx.tokens.total).toBeLessThanOrEqual(CONTEXT_TOKEN_BUDGET);
+    // The list counts as documents, and with it they stay within what documents may take, filled to the brim.
+    const list = ctx.messages[1]!.content.split('\n').filter((l) => /^- \d+: evidence/.test(l)).join('\n');
+    const passages = ctx.passages.filter((p) => p.kind === 'case_document').reduce((n, p) => n + p.tokens, 0);
+    const room = CONTEXT_TOKEN_BUDGET - CONTEXT_LIMITS.instructionsTokens - CONTEXT_LIMITS.sopTokens - CONTEXT_LIMITS.corpusTokens - ctx.tokens.case;
+    expect(ctx.tokens.documents).toBeGreaterThanOrEqual(passages + Math.ceil(list.length / 4));
+    expect(ctx.tokens.documents).toBeLessThanOrEqual(room);
+    expect(ctx.tokens.documents).toBeGreaterThan(room - 1_100);
   });
 
   it('gives the same context in its worker thread as here (context-isolated.ts)', async () => {
