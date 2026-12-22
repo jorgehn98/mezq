@@ -392,7 +392,7 @@ describe('releases', () => {
   it('freezes each version’s state on its day, with what knowledge holds of its text, in the manifest’s hash', async () => {
     const built = (await corpus.buildRelease(actor, { versionIds: [set.ch1, set.q9, set.dir, set.future] }, ctx)) as { id: string };
     const detail = (await corpus.releaseDetail(actor.userId, built.id)) as ReleaseDetail;
-    expect(detail).toMatchObject({ status: 'draft', asOf: day, origin: 'operator', items: 4, pipelineVersion: 2, embeddingProfile: 'embedding-titan-v2-1024' });
+    expect(detail).toMatchObject({ status: 'draft', asOf: day, origin: 'operator', items: 4, pipelineVersion: 3, embeddingProfile: 'embedding-titan-v2-1024' });
     expect(Object.fromEntries(detail.itemsDetail.map((i) => [i.versionId, i.state]))).toEqual({ [set.ch1]: 'current', [set.q9]: 'current', [set.dir]: 'current', [set.future]: 'adopted_future' });
     const stored = await owner.query<{ manifest: CanonicalJson & { items: { version: { id: string; pipelineVersion: number; contentSha256: string } }[] }; manifest_sha256: string }>(
       'select manifest, manifest_sha256 from corpus.releases where id = $1',
@@ -403,7 +403,7 @@ describe('releases', () => {
     expect(row.manifest_sha256).toBe(detail.manifestSha256);
     // Each item records the pipeline and text knowledge stored, read from its tables.
     const q9 = row.manifest.items.find((i) => i.version.id === set.q9);
-    expect(q9?.version).toMatchObject({ pipelineVersion: 2, contentSha256: await storedCorpusTextSha256(owner, set.q9) });
+    expect(q9?.version).toMatchObject({ pipelineVersion: 3, contentSha256: await storedCorpusTextSha256(owner, set.q9) });
     // On the day the successor applies, the old directive is superseded.
     const later = (await corpus.buildRelease(actor, { versionIds: [set.dir, set.future], asOf: '2028-12-24' }, ctx)) as { id: string };
     expect(Object.fromEntries(((await corpus.releaseDetail(actor.userId, later.id)) as ReleaseDetail).itemsDetail.map((i) => [i.versionId, i.state]))).toEqual({ [set.dir]: 'superseded', [set.future]: 'current' });

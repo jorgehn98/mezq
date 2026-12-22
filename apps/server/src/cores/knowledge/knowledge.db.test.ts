@@ -217,7 +217,7 @@ describe('the corpus', () => {
     const chunkId = (await admin.query<{ id: string }>('select id from knowledge.corpus_chunks where source_id = $1', [src.id])).rows[0]?.id as string;
     await expect(inOrg(org, (trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'other-profile', vectors: [{ chunkId, values: unit(1) }] }))).rejects.toThrow();
     await expect(inOrg(org, (trx) => remove(trx, 'corpus', src))).rejects.toThrow('never removed');
-    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1, pipelineVersion: 2 });
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1, pipelineVersion: 3 });
   });
 
   it('never replaces nor removes a text: a release froze it (CRP-D3)', async () => {
