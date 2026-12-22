@@ -25,7 +25,7 @@ export function forwardSequence(pseudonymizer: Protector, texts: readonly string
 }
 
 /** The version of the scheme below; an evaluation's snapshot records it with the list's hash and size, never the list. */
-export const PSEUDONYM_SCHEME_VERSION = 'pseudonym-1' as const;
+export const PSEUDONYM_SCHEME_VERSION = 'pseudonym-2' as const;
 export const PSEUDONYM_LIMITS = { minLength: 3, maxLength: 200, maxTerms: 500 } as const;
 
 /**
@@ -41,9 +41,17 @@ export const TYPOGRAPHIC_EQUIVALENTS: Readonly<Record<string, string>> = {
   '„': '"',
   '‘': "'",
   '’': "'",
+  '‛': "'",
+  '´': "'",
+  'ʼ': "'",
+  '′': "'",
   '–': '-',
   '—': '-',
+  '‐': '-',
   '‑': '-',
+  '‒': '-',
+  '―': '-',
+  '−': '-',
 };
 
 /**
@@ -80,12 +88,15 @@ export type PseudonymTermIssue = {
 /** What `forward` inserts after a literal marker prefix of the input, and `reverse` takes out. */
 const ESCAPE = 'ESC-';
 const MARKER = /\[\[TERM-(\d{3})\]\]/g;
-const WORD = /[\p{L}\p{N}\p{M}_]/u;
+/** A letter, a digit or a mark: what a term's edge must not touch. `_` is none, so `QA_García` names García (EVL-D7). */
+const WORD = /[\p{L}\p{N}\p{M}]/u;
+/** Characters nobody sees: a term with one would never match clean text, and one inside a name must not hide it. */
+const INVISIBLE = /\p{Cf}/u;
 const fold = (term: string) => term.normalize('NFC').toLowerCase();
 
 /**
  * What is wrong with a list, term by term: 3 to 200 characters (code points), no surrounding
- * spaces, no control characters, nothing like a marker, unique ignoring case, 500 at most. Empty when
+ * spaces, no control or invisible format characters, nothing like a marker, unique ignoring case, 500 at most. Empty when
  * the list is valid; the administration shows it (T23). Each term is judged in NFC, the form
  * createPseudonymizer uses and setPseudonymTerms stores: «ÁB» written decomposed is two characters,
  * not three.
@@ -100,7 +111,7 @@ export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermI
     if (length < PSEUDONYM_LIMITS.minLength) issues.push({ index, code: 'too_short' });
     if (length > PSEUDONYM_LIMITS.maxLength) issues.push({ index, code: 'too_long' });
     if (term !== term.trim()) issues.push({ index, code: 'untrimmed' });
-    if (/\p{Cc}/u.test(term) || !term.isWellFormed()) issues.push({ index, code: 'control' });
+    if (/\p{Cc}/u.test(term) || INVISIBLE.test(term) || !term.isWellFormed()) issues.push({ index, code: 'control' });
     if (MARKER_LIKE.test(term)) issues.push({ index, code: 'marker' });
     const key = fold(term);
     if (seen.has(key)) issues.push({ index, code: 'duplicate' });
@@ -109,18 +120,8 @@ export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermI
   return issues;
 }
 
-// The syntax characters of RegExp (ECMA-262 SyntaxCharacter): the only ones `u` mode lets you escape outside a class.
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`);
-
-/** Every character a typographic one counts as, the ASCII form first: `'` → `['‘’]`. */
-const EQUIVALENT_CLASSES = new Map<string, string>();
-for (const ascii of new Set(Object.values(TYPOGRAPHIC_EQUIVALENTS))) {
-  const members = [ascii, ...Object.keys(TYPOGRAPHIC_EQUIVALENTS).filter((c) => TYPOGRAPHIC_EQUIVALENTS[c] === ascii)];
-  const pattern = `[${members.map((c) => (c === '-' ? '\\-' : c)).join('')}]`;
-  for (const c of members) EQUIVALENT_CLASSES.set(c, pattern);
-}
-
-const DASHES = EQUIVALENT_CLASSES.get('-') as string;
+/** Every dash a marker can be written with, ASCII first, as a class. */
+const DASHES = `[\\-${Object.keys(TYPOGRAPHIC_EQUIVALENTS).filter((c) => TYPOGRAPHIC_EQUIVALENTS[c] === '-').join('')}]`;
 /**
  * Every form of a marker's prefix that citation verification takes for `[[TERM-`: any case, any
  * dash `normalize` unifies with `-` (a marker has no space for white space to vary). In input text
@@ -128,40 +129,189 @@ const DASHES = EQUIVALENT_CLASSES.get('-') as string;
  */
 const MARKER_PREFIX_LIKE = `\\[\\[TERM${DASHES}`;
 const MARKER_LIKE = new RegExp(MARKER_PREFIX_LIKE, 'iu');
+const MARKER_PREFIX = '[[term-';
+
+const SPACE = 0x20;
+const SKIP = 0;
+/** One character without its case, as Unicode's simple folding does it (one character to one: `ß` is `ẞ`, never `SS`). */
+function withoutCase(c: string): string {
+  // Dotless i has no simple folding, though its uppercase is I.
+  if (c === 'ı') return c;
+  const upper = c.toUpperCase();
+  const lower = (upper.length === c.length ? upper : c).toLowerCase();
+  return lower.length === c.length ? lower : c;
+}
+/** What each UTF-16 unit of the Basic Multilingual Plane is compared as: its unit, SPACE for white space, SKIP for an invisible character. */
+let foldedUnits: Uint16Array | undefined;
+function unitTable(): Uint16Array {
+  if (foldedUnits) return foldedUnits;
+  const table = new Uint16Array(0x10000);
+  for (let u = 0; u < table.length; u++) {
+    const c = String.fromCharCode(u);
+    if (u >= 0xd800 && u <= 0xdfff) table[u] = u;
+    else if (INVISIBLE.test(c)) table[u] = SKIP;
+    else if (/\s/u.test(c)) table[u] = SPACE;
+    else table[u] = (TYPOGRAPHIC_EQUIVALENTS[c] ?? withoutCase(c)).charCodeAt(0);
+  }
+  return (foldedUnits = table);
+}
+
+/** A text as terms are matched on it, with the offset in the text each of its `length` units comes from. */
+interface Folded {
+  units: Uint16Array;
+  at: Int32Array;
+  length: number;
+}
 
 /**
- * A term as a pattern: any run of white space inside it matches any other (a line break in a PDF
- * must not leak a name), a typographic quote or dash matches its equivalents, and an edge that is a
- * letter or digit must not touch another one, so «Acme» leaves «Acmetech» alone.
+ * `text` (in NFC) without what a match ignores: case, the form of quotes and dashes, invisible
+ * characters, and the length and kind of each run of white space (one space: a line break in a PDF must not leak a name).
  */
-function patternOf(term: string): string {
-  const body = term
-    .split(/\s+/u)
-    .map((word) => Array.from(word, (c) => EQUIVALENT_CLASSES.get(c) ?? escape(c)).join(''))
-    .join('\\s+');
-  const chars = [...term];
-  const first = chars[0] ?? '';
-  const last = chars.at(-1) ?? '';
-  return `${WORD.test(first) ? '(?<![\\p{L}\\p{N}\\p{M}_])' : ''}${body}${WORD.test(last) ? '(?![\\p{L}\\p{N}\\p{M}_])' : ''}`;
+function foldText(text: string): Folded {
+  const table = unitTable();
+  const units = new Uint16Array(text.length);
+  const at = new Int32Array(text.length);
+  let length = 0;
+  for (let i = 0; i < text.length; i++) {
+    const u = text.charCodeAt(i);
+    if (u >= 0xd800 && u <= 0xdbff && i + 1 < text.length) {
+      const c = String.fromCodePoint(text.codePointAt(i) as number);
+      if (c.length === 2) {
+        if (!INVISIBLE.test(c)) {
+          const folded = withoutCase(c);
+          for (let k = 0; k < 2; k++) {
+            units[length] = folded.charCodeAt(k);
+            at[length++] = i + k;
+          }
+        }
+        i++;
+        continue;
+      }
+    }
+    const folded = table[u] as number;
+    if (folded === SKIP || (folded === SPACE && length > 0 && units[length - 1] === SPACE)) continue;
+    units[length] = folded;
+    at[length++] = i;
+  }
+  return { units, at, length };
+}
+
+const isWord = (c: string | undefined) => c !== undefined && WORD.test(c) && !(c in TYPOGRAPHIC_EQUIVALENTS);
+/** The character that ends right before `offset`. */
+const before = (text: string, offset: number) => {
+  const c = text.charAt(offset - 1);
+  return offset > 1 && /[\uDC00-\uDFFF]/.test(c) ? text.slice(offset - 2, offset) : c || undefined;
+};
+const after = (text: string, offset: number) => (offset < text.length ? String.fromCodePoint(text.codePointAt(offset) as number) : undefined);
+
+/** Where a term is in a text: offsets, end excluded, and the term's index. */
+interface TermMatch {
+  begin: number;
+  end: number;
+  index: number;
+}
+interface Matcher {
+  /** Every place of every term, overlapping ones included, and every literal marker prefix (index -1), by where they begin. */
+  matches(text: string): Generator<TermMatch>;
+}
+
+/**
+ * Looks for all the terms in one pass over the folded text: the terms are kept by their first two
+ * units, so the cost hardly depends on how many there are. One regular expression with every term as
+ * an alternative costs more the longer the list, and finds only the first of two overlapping
+ * terms. An edge of a term that is a letter, digit or mark must not touch another one, so
+ * «Acme» leaves «Acmetech» alone.
+ */
+function matcherOf(terms: readonly string[]): Matcher {
+  const bucketOf = (a: number, b: number) => (a * 31 + b) & 0xffff;
+  const buckets: ({ index: number; units: Uint16Array; wordStart: boolean; wordEnd: boolean }[] | undefined)[] = [];
+  const add = (index: number, term: string) => {
+    const folded = foldText(term);
+    const units = folded.units.slice(0, folded.length);
+    const entry = { index, units, wordStart: isWord(after(term, 0)), wordEnd: isWord(before(term, term.length)) };
+    (buckets[bucketOf(units[0] as number, units[1] as number)] ??= []).push(entry);
+  };
+  add(-1, MARKER_PREFIX);
+  terms.forEach((term, index) => add(index, term));
+  return {
+    *matches(text) {
+      const { units, at, length } = foldText(text);
+      for (let i = 0; i + 1 < length; i++) {
+        const bucket = buckets[bucketOf(units[i] as number, units[i + 1] as number)];
+        if (!bucket) continue;
+        for (const term of bucket) {
+          const size = term.units.length;
+          if (i + size > length) continue;
+          let k = 0;
+          while (k < size && units[i + k] === term.units[k]) k++;
+          if (k < size) continue;
+          const begin = at[i] as number;
+          const end = (at[i + size - 1] as number) + 1;
+          if (term.index < 0) {
+            // With something invisible inside it is no marker, for verification either.
+            if (end - begin === size) yield { begin, end, index: -1 };
+          } else if (!(term.wordStart && isWord(before(text, begin))) && !(term.wordEnd && isWord(after(text, end)))) {
+            yield { begin, end, index: term.index };
+          }
+        }
+      }
+    },
+  };
+}
+
+/**
+ * What `forward` replaces in a text, in order and without overlaps: where terms overlap, all that any
+ * of them covers, named by the first in marker order (the longest); and each literal marker prefix
+ * no term touches (index -1).
+ */
+function replacements(matcher: Matcher, text: string): TermMatch[] {
+  const covered: TermMatch[] = [];
+  const prefixes: TermMatch[] = [];
+  for (const m of matcher.matches(text)) {
+    if (m.index < 0) {
+      prefixes.push(m);
+      continue;
+    }
+    const last = covered.at(-1);
+    if (last && m.begin < last.end) {
+      last.end = Math.max(last.end, m.end);
+      last.index = Math.min(last.index, m.index);
+    } else {
+      covered.push(m);
+    }
+  }
+  if (prefixes.length === 0) return covered;
+  let next = 0;
+  const free = prefixes.filter((p) => {
+    while (next < covered.length && (covered[next] as TermMatch).end <= p.begin) next++;
+    const term = covered[next];
+    return !term || term.begin >= p.end;
+  });
+  return [...covered, ...free].sort((a, b) => a.begin - b.begin);
 }
 
 /**
  * The index (0-based) of the first of `terms` that `text` names, as the pseudonymizer matches them
- * (any case, any run of white space, typographic equivalents, word boundaries), or -1. It looks for
- * the terms themselves, with no marker escaping in between: a term written inside a literal marker
- * (`[[TERM-210]]` for the term `TERM-210`) is found too. Text that must never carry a term, such
- * as an audited reason, is checked with it.
+ * (any case, any run of white space, typographic equivalents, invisible characters, word boundaries),
+ * or -1. It looks for the terms themselves: a term written inside a literal marker (`[[TERM-210]]`
+ * for the term `TERM-210`) is found too. Text that must never carry a term, such as an audited
+ * reason, is checked with it.
  */
 export function firstTermIn(terms: readonly string[], text: string): number {
-  const normalized = text.normalize('NFC');
-  return terms.findIndex((term) => new RegExp(patternOf(term.normalize('NFC')), 'iu').test(normalized));
+  let first = -1;
+  for (const { index } of matcherOf(terms.map((term) => term.normalize('NFC'))).matches(text.normalize('NFC'))) {
+    if (index >= 0 && (first < 0 || index < first)) first = index;
+  }
+  return first;
 }
 
 /**
  * The pseudonymizer of a valid term list (it throws on an invalid one). Terms are ordered longest
  * first (code points), then by their case-folded form, then as written; that order gives each its
- * marker, `[[TERM-001]]` for the first, and makes the longest match win where terms overlap («Acme
- * Pharma» before «Acme»). Matching ignores case.
+ * marker, `[[TERM-001]]` for the first. Matching ignores case. Where terms overlap, everything any of
+ * them covers is replaced by the marker of the longest («Acme Pharma» before «Acme»; «Laboratorios
+ * Pérez Hermanos S.A.» whole when «Laboratorios Pérez» and «Pérez Hermanos S.A.» are listed), so no
+ * piece of a name is left in clear; the restored text then has that one term only.
  *
  * Every literal marker prefix in the input, in any form verification takes for one (`[[term-`,
  * `[[TERM‑`…), gets `ESC-` inserted after it in the same pass, keeping its own form; a restorer takes
@@ -185,9 +335,7 @@ export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer
     };
   }
 
-  // Group 1 is a literal marker prefix; group i + 2 is term i. The prefix comes first, and no term
-  // contains one, so a marker-looking text is always escaped, never searched for terms.
-  const pattern = new RegExp([MARKER_PREFIX_LIKE, ...ordered.map(patternOf)].map((p) => `(${p})`).join('|'), 'giu');
+  const matcher = matcherOf(ordered);
   const markerOf = (index: number) => `[[TERM-${String(index + 1).padStart(3, '0')}]]`;
 
   const forwardSequence = (texts: readonly string[]): string[] => {
@@ -203,13 +351,10 @@ export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer
     }
     const out = parts.map(() => '');
     const cursor = parts.map(() => 0);
-    // Matches come in order and do not overlap: the first part a match can touch only moves forward.
+    // Replacements come in order and do not overlap: the first part one can touch only moves forward.
     let first = 0;
-    for (const m of joined.matchAll(pattern)) {
-      const begin = m.index;
-      const end = begin + m[0].length;
-      const termIndex = m.slice(2).findIndex((g) => g !== undefined);
-      const replacement = termIndex >= 0 ? markerOf(termIndex) : m[0] + ESCAPE;
+    for (const { begin, end, index } of replacements(matcher, joined)) {
+      const replacement = index >= 0 ? markerOf(index) : joined.slice(begin, end) + ESCAPE;
       while (first < parts.length - 1 && (starts[first] as number) + (parts[first] as string).length <= begin) first++;
       for (let i = first; i < parts.length && (starts[i] as number) < end; i++) {
         const part = parts[i] as string;

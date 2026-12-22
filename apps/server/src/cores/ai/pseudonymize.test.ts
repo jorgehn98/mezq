@@ -35,8 +35,35 @@ describe('createPseudonymizer', () => {
 
   it('respects word boundaries, also around accented letters', () => {
     const p = createPseudonymizer(['Acme', 'Lía']);
-    expect(p.forward('Acmetech, SuperAcme, Acme_2 y Acme.')).toBe('Acmetech, SuperAcme, Acme_2 y [[TERM-001]].');
+    expect(p.forward('Acmetech, SuperAcme, Acme2 y Acme.')).toBe('Acmetech, SuperAcme, Acme2 y [[TERM-001]].');
     expect(p.forward('Lía, Líar, Dalía')).toBe('[[TERM-002]], Líar, Dalía');
+  });
+
+  it('takes an underscore for a boundary: file names, user names and fill-in lines', () => {
+    const p = createPseudonymizer(['García']);
+    expect(p.forward('Registro_García_2026-12.pdf, QA_García, ____García____ y García_2')).toBe('Registro_[[TERM-001]]_2026-12.pdf, QA_[[TERM-001]], ____[[TERM-001]]____ y [[TERM-001]]_2');
+    expect(roundTrip(p, 'x_García_y').back).toBe('x_García_y');
+  });
+
+  it('replaces everything any of several overlapping terms covers, named by the longest', () => {
+    // By length: Pérez Hermanos S.A. (19), Laboratorios Pérez (18), García López (12), Ana García (10).
+    const p = createPseudonymizer(['Laboratorios Pérez', 'Pérez Hermanos S.A.', 'Ana García', 'García López']);
+    expect(p.forward('fabricado por Laboratorios Pérez Hermanos S.A. en 2026')).toBe('fabricado por [[TERM-001]] en 2026');
+    expect(p.forward('Firma: Ana García López.')).toBe('Firma: [[TERM-003]].');
+    // A chain: each overlaps the next, the first and the last do not touch.
+    expect(createPseudonymizer(['uno dos', 'dos tres cuatro', 'cuatro cinco']).forward('cero uno dos tres cuatro cinco seis')).toBe('cero [[TERM-001]] seis');
+    // Side by side is not overlapping: each keeps its marker.
+    expect(p.forward('Ana García, García López')).toBe('[[TERM-004]], [[TERM-003]]');
+    // Cut by a chunk boundary, each piece is covered whole.
+    expect(p.forwardSequence(['por Laboratorios', 'Pérez Hermanos', 'S.A. hoy'])).toEqual(['por [[TERM-001]]', '[[TERM-001]]', '[[TERM-001]] hoy']);
+  });
+
+  it('matches a term with an invisible character inside it, and leaves the ones outside', () => {
+    const p = createPseudonymizer(['García', 'Acme Pharma']);
+    // Soft hyphen, zero width space, word joiner and a bidirectional mark.
+    expect(p.forward('Gar\u00adcía, G\u200barcía, Garcí\u2060a y García\u200e.')).toBe('[[TERM-002]], [[TERM-002]], [[TERM-002]] y [[TERM-002]]\u200e.');
+    expect(p.forward('Acme\u200b Pharma y Acme \u200b Pharma')).toBe('[[TERM-001]] y [[TERM-001]]');
+    expect(p.forward('sin\u00ad términos')).toBe('sin\u00ad términos');
   });
 
   it('matches a term broken by a line break or a double space', () => {
@@ -61,6 +88,41 @@ describe('createPseudonymizer', () => {
     expect(p.forward('Lab «Norte», Lab “Norte” y Lab "Norte"')).toBe('[[TERM-001]], [[TERM-001]] y [[TERM-001]]');
     expect(p.forward('PF–210, PF—210, PF‑210 y PF-210')).toBe('[[TERM-003]], [[TERM-003]], [[TERM-003]] y [[TERM-003]]');
     expect(createPseudonymizer(['O’Brien']).forward("O'Brien")).toBe('[[TERM-001]]');
+  });
+
+  it.each([
+    ['hyphen', '\u2010'],
+    ['non-breaking hyphen', '\u2011'],
+    ['figure dash', '\u2012'],
+    ['horizontal bar', '\u2015'],
+    ['minus sign', '\u2212'],
+  ])('takes the %s for a dash, in the text and in the list', (_name, dash) => {
+    expect(createPseudonymizer(['PF210-26-117']).forward(`Lote PF210${dash}26${dash}117.`)).toBe('Lote [[TERM-001]].');
+    expect(createPseudonymizer([`PF210${dash}26${dash}117`]).forward('Lote PF210-26-117.')).toBe('Lote [[TERM-001]].');
+    // As a marker's dash it is escaped too: verification takes both for the same text.
+    expect(createPseudonymizer(['Acme']).forward(`[[TERM${dash}001]]`)).toBe(`[[TERM${dash}ESC-001]]`);
+  });
+
+  it.each([
+    ['reversed quotation mark', '\u201b'],
+    ['acute accent', '\u00b4'],
+    ['modifier letter apostrophe', '\u02bc'],
+    ['prime', '\u2032'],
+  ])('takes the %s for an apostrophe, also right after a term', (_name, apostrophe) => {
+    expect(createPseudonymizer(["O'Brien"]).forward(`Firma O${apostrophe}Brien.`)).toBe('Firma [[TERM-001]].');
+    expect(createPseudonymizer(['Acme']).forward(`Acme${apostrophe}s site`)).toBe(`[[TERM-001]]${apostrophe}s site`);
+  });
+
+  it('protects a term written inside a literal marker, and still gives the text back exactly', () => {
+    const p = createPseudonymizer(['TERM-210']);
+    const { sent, back } = roundTrip(p, 'ver [[TERM-210]] y [[TERM-001]]');
+    expect(sent).toBe('ver [[[[TERM-001]]]] y [[TERM-ESC-001]]');
+    expect(back).toBe('ver [[TERM-210]] y [[TERM-001]]');
+  });
+
+  it('ignores case as Unicode folds it one character to one', () => {
+    expect(createPseudonymizer(['ΟΔΥΣΣΕΥΣ', 'Straße', 'Işık']).forward('οδυσσευς, STRAẞE, STRASSE, Işık, Isik')).toBe('[[TERM-001]], [[TERM-002]], STRASSE, [[TERM-003]], Isik');
+    expect(createPseudonymizer(['𐐀𐐁𐐂']).forward('x 𐐨𐐩𐐪 y')).toBe('x [[TERM-001]] y');
   });
 
   it('escapes every form of a literal marker prefix, keeps its form, and gets it back exactly', () => {
@@ -143,6 +205,9 @@ describe('firstTermIn', () => {
     expect(firstTermIn(terms, 'Cliente O’Brien')).toBe(1);
     expect(firstTermIn(terms, 'Alta de [[TERM—210]]')).toBe(2);
     expect(firstTermIn(terms, 'Acme Pharmaceuticals y TERM-2100')).toBe(-1);
+    // The forms the pseudonymizer replaces are found here too.
+    expect(firstTermIn(terms, 'Alta de QA_O\u02bcBrien')).toBe(1);
+    expect(firstTermIn(terms, 'Alta de Ac\u00adme Pharma')).toBe(0);
     expect(firstTermIn([], 'Acme Pharma')).toBe(-1);
   });
 });
@@ -154,6 +219,9 @@ describe('validatePseudonymTerms', () => {
     ['surrounding spaces', [' Acme'], 'untrimmed'],
     ['a control character', ['Ac\u0000me'], 'control'],
     ['a line break', ['Acme\nPharma'], 'control'],
+    ['a zero width space, which nobody sees', ['Acme\u200b Pharma'], 'control'],
+    ['a trailing soft hyphen', ['Acme\u00ad'], 'control'],
+    ['a bidirectional control', ['\u202aAcme'], 'control'],
     ['the marker pattern', ['[[TERM-001]]'], 'marker'],
     ['the marker pattern in lowercase', ['x [[term-'], 'marker'],
     ['the marker pattern with a non-breaking hyphen', ['x [[TERM‑1'], 'marker'],
