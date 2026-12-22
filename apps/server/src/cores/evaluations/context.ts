@@ -5,7 +5,7 @@ import { canonicalJson } from '../../kernel/hash.ts';
 import { forwardSequence, type Message, type Protector } from '../ai/index.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
-import { buildMessages, PASSAGE_SEPARATOR, passageBlock, requestBytes, ruleLines, type BlockPassage } from './prompt.ts';
+import { buildMessages, byVersion, documentLines, PASSAGE_SEPARATOR, passageBlock, promptDocuments, requestBytes, ROLE_ORDER, ruleLines, type BlockPassage, type PromptDocument } from './prompt.ts';
 import { QUERY_DIMENSIONS } from './queries.ts';
 
 /** Tokens are estimated at 4 characters each, as KNW-D4, over the text the model receives (pseudonymized). */
@@ -48,6 +48,8 @@ export type QueryHits<H> = { queryId: string; hits: readonly H[] };
 
 export type ContextInput = {
   content: CaseContentV1;
+  /** The calendar day the case was submitted (Europe/Brussels), sent as the fact `submittedOn`: what is overdue or in the future is judged by it. */
+  submittedOn: string | null;
   /** The submission's rule run; only failed results enter the prompt. */
   ruleResults: readonly RuleResult[];
   documents: readonly LinkedDocument[];
@@ -105,7 +107,8 @@ export type Context = {
   passages: ContextPassage[];
   /**
    * The case's content in clear with each text field replaced by the handle of its passage
-   * (`@P003`): the dates, values and structure the model reads besides the citable text.
+   * (`@P003`): the dates, values and structure the model reads besides the citable text, and the
+   * day it was submitted (`submittedOn`).
    */
   caseFacts: unknown;
   /** caseFacts as sent: canonical JSON (the order of keys never changes the request), every value but the handles pseudonymized. */
@@ -121,6 +124,8 @@ export type Context = {
   partialDocuments: string[];
   /** Linked versions that did not fit whole and none of whose chunks entered; in fill order. */
   omittedDocuments: string[];
+  /** Every linked document as the messages list it, with its number and how much of it entered. */
+  documents: PromptDocument[];
   tokens: { instructions: number; case: number; documents: number; sop: number; corpus: number; total: number };
   /** The request body's size: the serialized messages plus the gateway's wrapper (prompt.ts). */
   requestBytes: number;
@@ -138,7 +143,6 @@ export function sentTexts(context: Pick<Context, 'factsText' | 'rulesText'> & { 
   return [context.factsText, context.rulesText, ...context.passages.map((p) => p.sent)];
 }
 
-const ROLE_ORDER: Record<CaseDocumentRole, number> = { deviation_report: 0, investigation_report: 1, capa_plan: 2, sop: 3, evidence: 4 };
 const KIND_ORDER: Record<PassageKind, number> = { case_field: 0, case_document: 1, sop: 2, corpus: 3 };
 
 const tokensOf = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
@@ -181,9 +185,9 @@ function caseFields(content: CaseContentV1): { path: string; text: string }[] {
   return fields;
 }
 
-/** The content with the text at each path replaced by `@<handle>`. */
-function factsOf(content: CaseContentV1, handles: ReadonlyMap<string, string>): unknown {
-  const facts = structuredClone(content) as unknown as Record<string, unknown>;
+/** The content with the text at each path replaced by `@<handle>`, and the day it was submitted. */
+function factsOf(content: CaseContentV1, submittedOn: string | null, handles: ReadonlyMap<string, string>): unknown {
+  const facts: Record<string, unknown> = { ...structuredClone(content), submittedOn };
   for (const [path, handle] of handles) {
     const keys = path.replace(/\[(\d+)\]/g, '.$1').split('.');
     const last = keys.pop() as string;
@@ -274,7 +278,7 @@ type Caps = { tokens: number; bytes: number; passages: number };
 
 /**
  * Builds the context of one evaluation (stage E4, «Recuperación» and «Presupuesto de contexto y
- * coste»), a pure function of its input:
+ * coste»), a pure function of its input (an evaluation runs it off the event loop, context-isolated.ts):
  *
  * 1. The case's content, every text field a passage, and its failed rules: always whole, or
  *    case_too_large above 40k tokens.
@@ -284,7 +288,8 @@ type Caps = { tokens: number; bytes: number; passages: number };
  * 3. Current SOPs not linked to the case: up to 20 passages and 10k tokens, queries taking turns.
  * 4. The corpus, `current` items only: up to 24 passages and 12k tokens, queries taking turns.
  *
- * Every step respects tokens and bytes at once: CONTEXT_TOKEN_BUDGET, and REQUEST_BYTE_BUDGET for the
+ * The list of linked documents the model reads is reserved before any of them enters. Every step
+ * respects tokens and bytes at once: CONTEXT_TOKEN_BUDGET, and REQUEST_BYTE_BUDGET for the
  * serialized request, so text of two bytes per character is cut instead of failing whole. Sizes are
  * those of the blocks as sent (pseudonymized, with delimiters). A chunk found twice is one passage
  * with every provenance. Handles follow kind, source and ordinal, so they do not depend on the
@@ -293,9 +298,10 @@ type Caps = { tokens: number; bytes: number; passages: number };
 export function buildContext(input: ContextInput): ContextResult {
   const p = input.pseudonymizer;
   const language = input.content.header.language;
-  const block = (d: Pick<Draft, 'kind' | 'path' | 'role' | 'corpus' | 'sent'>) => passageBlock({ ...d, handle: 'P000' }, language);
-  const sizeOf = (d: Pick<Draft, 'kind' | 'path' | 'role' | 'corpus' | 'sent'>) => {
-    const text = block(d);
+  // Numbered once and for all: what enters of each is only known at the end, and changes no number.
+  const numbered = byVersion(promptDocuments(input.documents, [], []));
+  const sizeOf = (d: Omit<BlockPassage, 'handle'>) => {
+    const text = passageBlock({ ...d, handle: 'P000' }, language, numbered);
     return { tokens: tokensOf(text), bytes: jsonBytes(text) + jsonBytes(PASSAGE_SEPARATOR) };
   };
 
@@ -315,18 +321,24 @@ export function buildContext(input: ContextInput): ContextResult {
   const failedRules = input.ruleResults.filter((r) => r.outcome === 'failed');
   const rulesText = failedRules.length > 0 ? p.forward(ruleLines(failedRules)) : '';
   // Placeholder handles have the length of the real ones, so the facts' size is final.
-  const placeholderFacts = canonicalJson(protectFacts(factsOf(input.content, new Map([...drafts.values()].map((d) => [d.path as string, 'P000']))), p));
+  const placeholderFacts = canonicalJson(protectFacts(factsOf(input.content, input.submittedOn, new Map([...drafts.values()].map((d) => [d.path as string, 'P000']))), p));
   caseTokens += tokensOf(placeholderFacts) + tokensOf(rulesText);
   caseBytes += jsonBytes(placeholderFacts) + jsonBytes(rulesText);
   if (caseTokens > CONTEXT_LIMITS.caseTokens) return { ok: false, code: 'case_too_large' };
-  const fixedBytes = requestBytes(buildMessages({ language, factsText: '', rulesText: '', passages: [] }));
+  const fixedBytes = requestBytes(buildMessages({ language, factsText: '', rulesText: '', documents: [], passages: [] }));
   if (fixedBytes + caseBytes > MAX_REQUEST_BYTES) return { ok: false, code: 'context_too_large' };
 
   const sopCaps: Caps = { tokens: CONTEXT_LIMITS.sopTokens, bytes: CONTEXT_LIMITS.sopTokens * CHARS_PER_TOKEN, passages: CONTEXT_LIMITS.sopPassages };
   const corpusCaps: Caps = { tokens: CONTEXT_LIMITS.corpusTokens, bytes: CONTEXT_LIMITS.corpusTokens * CHARS_PER_TOKEN, passages: CONTEXT_LIMITS.corpusPassages };
+  // The list of linked documents takes its longest form, whatever enters of each.
+  const listed = [...numbered.values()].flatMap((d) => {
+    const lines = (['whole', 'partial', 'omitted'] as const).map((entered) => `${documentLines([{ ...d, entered }], language)}\n`);
+    return lines.reduce((a, b) => (jsonBytes(b) > jsonBytes(a) ? b : a));
+  }).join('');
+  const listTokens = tokensOf(listed);
   const left: Caps = {
-    tokens: CONTEXT_TOKEN_BUDGET - CONTEXT_LIMITS.instructionsTokens - caseTokens - sopCaps.tokens - corpusCaps.tokens,
-    bytes: Math.max(REQUEST_BYTE_BUDGET - fixedBytes - caseBytes - sopCaps.bytes - corpusCaps.bytes, 0),
+    tokens: CONTEXT_TOKEN_BUDGET - CONTEXT_LIMITS.instructionsTokens - caseTokens - sopCaps.tokens - corpusCaps.tokens - listTokens,
+    bytes: Math.max(REQUEST_BYTE_BUDGET - fixedBytes - caseBytes - sopCaps.bytes - corpusCaps.bytes - jsonBytes(listed), 0),
     passages: CONTEXT_LIMITS.maxPassages - drafts.size - sopCaps.passages - corpusCaps.passages,
   };
   if (left.passages < 0) return { ok: false, code: 'case_too_large' };
@@ -345,13 +357,13 @@ export function buildContext(input: ContextInput): ContextResult {
   // 2. Linked documents, whole while each fits.
   const ordered = [...input.documents]
     .map((d) => {
-      const sizes = d.chunks.map((c) => sizeOf({ kind: 'case_document', path: null, role: d.role, corpus: null, sent: sentOf(c.chunkId) }));
+      const sizes = d.chunks.map((c) => sizeOf({ kind: 'case_document', path: null, role: d.role, sourceId: d.versionId, corpus: null, sent: sentOf(c.chunkId) }));
       return { d, sizes, tokens: sizes.reduce((n, s) => n + s.tokens, 0), bytes: sizes.reduce((n, s) => n + s.bytes, 0) };
     })
     .sort((a, b) => ROLE_ORDER[a.d.role] - ROLE_ORDER[b.d.role] || (a.d.role === 'evidence' ? a.tokens - b.tokens : 0) || compare(a.d.versionId, b.d.versionId));
   const notWhole: string[] = [];
   const roleOf = new Map<string, CaseDocumentRole>();
-  let documentTokens = 0;
+  let documentTokens = listTokens;
   for (const { d, sizes, tokens, bytes } of ordered) {
     roleOf.set(d.versionId, d.role);
     if (tokens > left.tokens || bytes > left.bytes || d.chunks.length > left.passages) {
@@ -431,13 +443,16 @@ export function buildContext(input: ContextInput): ContextResult {
       return { handle: `P${String(i + 1).padStart(3, '0')}`, ...passage };
     });
   const fieldHandles = new Map(passages.filter((x) => x.kind === 'case_field').map((x) => [x.path as string, x.handle]));
-  const caseFacts = factsOf(input.content, fieldHandles);
+  const caseFacts = factsOf(input.content, input.submittedOn, fieldHandles);
   const factsText = canonicalJson(protectFacts(caseFacts, p));
-  const messages = buildMessages({ language, factsText, rulesText, passages: passages satisfies BlockPassage[] });
+  const entered = new Set(passages.map((x) => x.sourceId));
+  const partialDocuments = notWhole.filter((v) => entered.has(v));
+  const omittedDocuments = notWhole.filter((v) => !entered.has(v));
+  const documents = promptDocuments(input.documents, partialDocuments, omittedDocuments);
+  const messages = buildMessages({ language, factsText, rulesText, documents, passages: passages satisfies BlockPassage[] });
   const bodyBytes = requestBytes(messages);
   if (bodyBytes > MAX_REQUEST_BYTES) return { ok: false, code: 'context_too_large' };
 
-  const entered = new Set(passages.map((x) => x.sourceId));
   const tokens = {
     instructions: CONTEXT_LIMITS.instructionsTokens,
     case: caseTokens,
@@ -457,8 +472,9 @@ export function buildContext(input: ContextInput): ContextResult {
       rulesText,
       messages,
       contextTruncated: notWhole.length > 0,
-      partialDocuments: notWhole.filter((v) => entered.has(v)),
-      omittedDocuments: notWhole.filter((v) => !entered.has(v)),
+      partialDocuments,
+      omittedDocuments,
+      documents,
       tokens,
       requestBytes: bodyBytes,
     },

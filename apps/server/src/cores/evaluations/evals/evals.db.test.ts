@@ -103,7 +103,7 @@ const share = (numerator: number, denominator: number, value: number | null) => 
  *   3 the label reclassifies (gv1-03 down, gv1-07 and gv1-30 up) 2 agree.
  * - Costs (in thousands of µUSD, plus the embeddings) of the 28 runs with a known cost: p50 is the
  *   14th (155), p95 the 27th (210). Completion tokens: p95 is the 27th of 28 (3 900; the truncated
- *   answer's 8 192 is the 28th).
+ *   answer's 16 384 is the 28th).
  */
 const EXPECTED = {
   cases: 30,
@@ -177,8 +177,8 @@ describe('pnpm evals', () => {
       modelEvidence: false,
       dataset: { id: 'golden-v1', version: '1.0.0', cases: 30, labelStatus: 'provisional_pending_qa' },
       rubric: { version: 'rubric-v1', thresholdStatus: 'provisional_pending_qa' },
-      profile: { id: 'completion-sonnet-5-5', called: false },
-      pseudonymization: { enabled: true, termCount: 3, schemeVersion: 'pseudonym-1' },
+      profile: { id: 'completion-sonnet-5-5-medium', called: false },
+      pseudonymization: { enabled: true, termCount: 3, schemeVersion: 'pseudonym-2' },
       repetitions: 1,
       replayOf: null,
     });

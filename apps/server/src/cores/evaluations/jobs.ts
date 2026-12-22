@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { CaseContentV1 } from '@mezq/contracts/cases';
 import type { EvaluationErrorCode, RunCounts } from '@mezq/contracts/evaluations';
 import type { Selectable } from 'kysely';
 import { now } from '../../kernel/clock.ts';
@@ -7,14 +8,13 @@ import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { enqueue, holdsClaim, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler, type JobKind } from '../../kernel/jobs/worker.ts';
 import { withTenant } from '../../kernel/tenant.ts';
-import { abandonDispatched, AiError, createPseudonymizer, pseudonymTerms, requestCalls, type Ai } from '../ai/index.ts';
+import { abandonDispatched, AiError, createPseudonymizer, PROFILES, profileHash, pseudonymTerms, requestCalls, type Ai } from '../ai/index.ts';
 import { record } from '../audit/index.ts';
 import { endEvaluation, revisionSnapshot, type EvaluationOutcome } from '../cases/index.ts';
 import { actions, AI_FAILURE, ATTEMPT_IN_FLIGHT_MS, COMPLETION_PROFILE, CONSUMER, RECONCILE_AFTER_MS, RECONCILE_JOB, RUN_JOB, runCodeOf, SYSTEM, type EvaluationsDb, type Trx } from './actions.ts';
-import { sentTexts } from './context.ts';
-import { MAX_REQUEST_BYTES } from './context.ts';
-import { EvaluationOutputError, OUTPUT_FORMAT, parseEvaluationOutput } from './output.ts';
-import { buildMessages, PROMPT_VERSION, requestBytes } from './prompt.ts';
+import { MAX_REQUEST_BYTES, sentTexts } from './context.ts';
+import { EvaluationOutputError, OUTPUT_FORMAT, OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION, parseEvaluationOutput } from './output.ts';
+import { buildMessages, PROMPT_SHA256, PROMPT_VERSION, requestBytes } from './prompt.ts';
 import { embedQueries, freeze, prepare, storedSnapshot, type CorpusReader, type Prepared } from './snapshot.ts';
 import { applyVerification } from './verify.ts';
 
@@ -27,6 +27,20 @@ type EvaluationRow = Selectable<Evaluations>;
 type Locked = { run: RunRow; evaluation: EvaluationRow };
 
 const TERMINAL = ['completed', 'failed', 'outcome_unknown'];
+
+/**
+ * The profile, prompt and output schema of this process, with their hashes. A run gets them when it
+ * is queued and again at its dispatch, in the fence's update, from the constants its call uses: a
+ * release in between leaves it saying what was sent, not what was current when it was asked for.
+ */
+export const runVersions = () => ({
+  profile_id: COMPLETION_PROFILE,
+  profile_hash: profileHash(PROFILES[COMPLETION_PROFILE]),
+  prompt_version: PROMPT_VERSION,
+  prompt_sha256: PROMPT_SHA256,
+  output_schema_version: OUTPUT_SCHEMA_VERSION,
+  output_schema_sha256: OUTPUT_SCHEMA_SHA256,
+});
 
 /**
  * Only the claim that owns the run's job writes on the run (EVL-D8): checked first in each of the
@@ -47,7 +61,7 @@ async function lockRun(trx: Trx, runId: string): Promise<Locked | undefined> {
   return { run, evaluation };
 }
 
-async function setState(trx: Trx, { run, evaluation }: Locked, state: 'retrieving' | 'dispatched', extra: { dispatch_token?: string; dispatched_at?: Date; input_sha256?: string } = {}) {
+async function setState(trx: Trx, { run, evaluation }: Locked, state: 'retrieving' | 'dispatched', extra: Partial<{ dispatch_token: string; dispatched_at: Date; input_sha256: string } & ReturnType<typeof runVersions>> = {}) {
   await trx.updateTable('runs').set({ state, ...extra }).where('id', '=', run.id).execute();
   await trx.updateTable('evaluations').set({ state, updated_at: now() }).where('id', '=', evaluation.id).execute();
 }
@@ -148,13 +162,15 @@ export interface RunOptions {
   corpus: CorpusReader;
   /** For tests: when every job the core queues is due (EvaluationsOptions.jobsRunAfter). */
   jobsRunAfter?: Date;
+  /** For tests: the day a case counts as submitted on (EvaluationsOptions.submittedOn). */
+  submittedOn?: (content: CaseContentV1) => string;
 }
 
 /**
  * The jobs of the evaluations core, for their own worker lane (main.ts): an evaluation can hold its
  * worker for minutes, and the library's and the mail's jobs never wait behind it.
  */
-export function evaluationJobs({ db, ai, corpus, jobsRunAfter }: RunOptions): { [RUN_JOB]: JobKind; [RECONCILE_JOB]: JobHandler } {
+export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: RunOptions): { [RUN_JOB]: JobKind; [RECONCILE_JOB]: JobHandler } {
   /** Steps 3 to 7 of the cycle for one claim of the run's job. */
   async function run(job: ClaimedJob, signal: AbortSignal): Promise<void> {
     const organizationId = job.organizationId as string;
@@ -212,8 +228,8 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter }: RunOptions): { 
         }
         if (locked.run.state !== 'retrieving') return 'done';
         if (await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst()) return 'frozen';
-        const pseudonymizer = createPseudonymizer(await pseudonymTerms(trx, organizationId));
-        const result = await freeze(trx, { organizationId, evaluationId: locked.evaluation.id, prepared: start, vectors, pseudonymizer, corpus });
+        const terms = await pseudonymTerms(trx, organizationId);
+        const result = await freeze(trx, { organizationId, evaluationId: locked.evaluation.id, prepared: start, vectors, terms, corpus, signal, ...(submittedOn ? { submittedOn } : {}) });
         if (!result.ok) {
           // Another release since prepare: freeze again from the start.
           if (result.code === 'corpus_unavailable') throw new JobError('corpus_unavailable', true);
@@ -241,18 +257,20 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter }: RunOptions): { 
       const snapshot = await storedSnapshot(trx, locked.evaluation.id);
       if (!snapshot) throw new JobError('unavailable', true);
       const pseudonymizer = createPseudonymizer(await pseudonymTerms(trx, organizationId));
-      // The snapshot's markers belong to the list it was frozen with (EVL-D8).
-      if (pseudonymizer.termsSha256 !== snapshot.termsSha256) {
+      // The snapshot's markers belong to the list it was frozen with, and what they cover to its scheme:
+      // under another, a form it left in clear would be sent again (EVL-D8).
+      const frozenWith = snapshot.pseudonymization;
+      if (pseudonymizer.termsSha256 !== frozenWith.termsSha256 || (pseudonymizer.enabled && pseudonymizer.schemeVersion !== frozenWith.schemeVersion)) {
         await endRun(trx, locked, { state: 'failed', code: 'pseudonym_terms_changed' }, jobsRunAfter);
         return null;
       }
-      const messages = buildMessages({ language: snapshot.language, factsText: snapshot.factsText, rulesText: snapshot.rulesText, passages: snapshot.passages });
+      const messages = buildMessages({ language: snapshot.language, factsText: snapshot.factsText, rulesText: snapshot.rulesText, documents: snapshot.documents, passages: snapshot.passages });
       if (requestBytes(messages) > MAX_REQUEST_BYTES) {
         await endRun(trx, locked, { state: 'failed', code: 'context_too_large' }, jobsRunAfter);
         return null;
       }
       const token = randomUUID();
-      await setState(trx, locked, 'dispatched', { dispatch_token: token, dispatched_at: now(), input_sha256: snapshot.inputSha256 });
+      await setState(trx, locked, 'dispatched', { dispatch_token: token, dispatched_at: now(), ...runVersions(), input_sha256: sha256Hex(canonicalJson(messages)) });
       return { token, locked, messages, snapshot, pseudonymizer };
     });
     if (!dispatch) return;

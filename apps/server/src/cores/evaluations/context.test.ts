@@ -5,6 +5,7 @@ import { createPseudonymizer, identityPseudonymizer, type Protector } from '../a
 import { requestBytes } from './prompt.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
+import { buildContextIsolated } from './context-isolated.ts';
 import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, REQUEST_BYTE_BUDGET, sentTexts, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -53,6 +54,7 @@ const content = caseContentV1.parse({
 const failedRule = ruleResult.parse({ ruleId: 'market_action', outcome: 'failed', blocking: false, severity: 'high', findingType: 'gap', target: 'product.batches[0].status', messageKey: 'cases.rules.market_action.failed', params: { status: 'released' } });
 const input = (over: Partial<ContextInput> = {}): ContextInput => ({
   content,
+  submittedOn: '2026-09-01',
   ruleResults: [failedRule],
   documents: [],
   documentHits: [],
@@ -88,7 +90,7 @@ describe('buildContext', () => {
     expect(ctx.partialDocuments).toEqual([]);
     expect(ctx.failedRules).toEqual([failedRule]);
     // Dates and values stay in the facts; text fields point at their passages.
-    expect(ctx.caseFacts).toMatchObject({ header: { title: '@P001', language: 'es' }, event: { occurredOn: '2026-08-14', description: '@P002' }, product: { batches: [{ lot: '@P004', status: 'released' }] } });
+    expect(ctx.caseFacts).toMatchObject({ submittedOn: '2026-09-01', header: { title: '@P001', language: 'es' }, event: { occurredOn: '2026-08-14', description: '@P002' }, product: { batches: [{ lot: '@P004', status: 'released' }] } });
     expect(ctx.tokens.total).toBe(ctx.tokens.instructions + ctx.tokens.case + ctx.tokens.documents + ctx.tokens.sop + ctx.tokens.corpus);
   });
 
@@ -244,6 +246,49 @@ describe('buildContext', () => {
     expect(ctx.passages.filter((p) => p.kind === 'case_document')).toHaveLength(expected);
     expect(ctx.requestBytes).toBeLessThanOrEqual(REQUEST_BYTE_BUDGET);
   });
+  it('numbers the linked documents by role and version, says how much of each entered, and labels their passages with the number', () => {
+    const big = (n: number) => doc(n, 'evidence', Array.from({ length: 40 }, (_, i) => chunk(n * 1_000 + i, i, 4_000)));
+    const report = doc(9, 'deviation_report', [chunk(1, 0)]);
+    const lab: LinkedDocument = { ...doc(4, 'evidence', [chunk(2, 0)]), evidenceKind: 'laboratory_result' };
+    const ctx = build({ documents: [big(3), lab, big(2), report], documentHits: [{ queryId: 'event', hits: [hit(big(3).chunks[0]!, uuid(3), 0.5)] }] });
+    expect(ctx.documents.map((d) => [d.number, d.versionId, d.entered])).toEqual([
+      [1, uuid(9), 'whole'],
+      [2, uuid(2), 'omitted'],
+      [3, uuid(3), 'partial'],
+      [4, uuid(4), 'whole'],
+    ]);
+    const user = ctx.messages[1]!.content;
+    expect(user).toContain(
+      [
+        'Documentos vinculados al expediente:',
+        '- 1: deviation_report, entero',
+        '- 2: evidence (batch_record), omitido (sin texto)',
+        '- 3: evidence (batch_record), parcial (solo fragmentos)',
+        '- 4: evidence (laboratory_result), entero',
+        '',
+      ].join('\n'),
+    );
+    for (const label of ['documento del expediente 1: deviation_report>>>', 'documento del expediente 3: evidence (batch_record)>>>', 'documento del expediente 4: evidence (laboratory_result)>>>']) expect(user).toContain(label);
+  });
+
+  it('reserves the list of linked documents: two hundred of them still fit the budget', () => {
+    const many = Array.from({ length: 200 }, (_, n) => doc(n, 'evidence', [chunk(5_000 + n, 0, 1_000)]));
+    const ctx = build({ documents: many });
+    expect(ctx.documents).toHaveLength(200);
+    expect(ctx.omittedDocuments.length).toBeGreaterThan(50);
+    expect(Math.ceil(ctx.messages[1]!.content.length / 4) + CONTEXT_LIMITS.sopTokens + CONTEXT_LIMITS.corpusTokens).toBeLessThanOrEqual(CONTEXT_TOKEN_BUDGET);
+    expect(ctx.tokens.total).toBeLessThanOrEqual(CONTEXT_TOKEN_BUDGET);
+  });
+
+  it('gives the same context in its worker thread as here (context-isolated.ts)', async () => {
+    const terms = ['Acme Pharma', 'texto'];
+    const report = doc(1, 'deviation_report', [{ ...chunk(1, 0), content: 'Informe de Acme' }, { ...chunk(2, 1), content: 'Pharma sobre la cámara.' }]);
+    const documents = [report, doc(2, 'evidence', Array.from({ length: 40 }, (_, i) => chunk(100 + i, i, 4_000)))];
+    const isolated = await buildContextIsolated({ content, submittedOn: '2026-09-01', ruleResults: [failedRule], documents, documentHits: [], sopHits: [], corpusHits: [], terms });
+    expect(isolated).toEqual(buildContext(input({ documents, pseudonymizer: createPseudonymizer(terms) })));
+    expect(isolated).toMatchObject({ ok: true, context: { omittedDocuments: [uuid(2)] } });
+  });
+
   it('measures the request it builds: the serialized messages and the wrapper', () => {
     const ctx = build({ documents: [doc(1, 'deviation_report', [chunk(1, 0), chunk(2, 1)])] });
     expect(ctx.requestBytes).toBe(requestBytes(ctx.messages));

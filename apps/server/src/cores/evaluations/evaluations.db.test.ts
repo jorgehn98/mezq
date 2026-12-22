@@ -15,7 +15,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { claimJob, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
-import { setPseudonymTerms } from '../ai/index.ts';
+import { PROFILES, profileHash, setPseudonymTerms } from '../ai/index.ts';
 import { ageDispatched, budget, callsOf, fakeAi, platformBudget } from '../ai/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
@@ -29,8 +29,11 @@ import { extractTxt } from '../knowledge/extract/txt.ts';
 import { chunksOf, DIMENSIONS, ingest, search, storeEmbeddings } from '../knowledge/index.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { addMember, addOrganization } from '../organizations/testing.ts';
-import { ATTEMPT_IN_FLIGHT_MS, RECONCILE_AFTER_MS } from './actions.ts';
+import { ATTEMPT_IN_FLIGHT_MS, COMPLETION_PROFILE, RECONCILE_AFTER_MS } from './actions.ts';
+import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
+import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
 import { queriesFor } from './queries.ts';
+import { frozenUnderAnotherScheme, queuedByAnotherRelease } from './testing.ts';
 import {
   createEvaluations,
   evaluationForReview,
@@ -316,7 +319,7 @@ const generations = async (org: string) => (await callsOf(owner, org)).filter((c
 const evaluationEvents = async (org: string) => (await streamEvents(org)).filter((e) => e.object_type === 'evaluation');
 
 async function passagesOf(evaluationId: string) {
-  const { rows } = await owner.query<{ id: string; handle: string; kind: string; content: string; sent: string; source_id: string | null; provenance: { source: string }[] }>(
+  const { rows } = await owner.query<{ id: string; handle: string; kind: string; content: string; sent: string; source_id: string | null; provenance: { source: string; textRank?: number | null }[] }>(
     'select p.id, p.handle, p.kind, p.content, p.sent, p.source_id, p.provenance from evaluations.passages p join evaluations.snapshots s on s.id = p.snapshot_id where s.evaluation_id = $1 order by p.handle',
     [evaluationId],
   );
@@ -350,7 +353,10 @@ describe('an evaluation', () => {
       expect(passages.find((p) => p.handle === 'P004')?.content).toContain(DESCRIPTION_QUOTE);
       expect(report.source_id).toBe(w.report.versionId);
       expect(report.provenance).toEqual([{ source: 'full_document' }]);
-      expect(passages.some((p) => p.kind === 'sop' && p.source_id === w.sop.versionId)).toBe(true);
+      const sop = passages.filter((p) => p.kind === 'sop' && p.source_id === w.sop.versionId);
+      expect(sop.length).toBeGreaterThan(0);
+      // Found by its words too, not only by its vector: no passage holds every word of a query (KNW-D5).
+      expect(sop.some((p) => p.provenance.some((x) => typeof x.textRank === 'number'))).toBe(true);
       // Only current corpus items were asked for, and only they entered.
       expect(asked.every((s) => JSON.stringify(s) === '["current"]')).toBe(true);
       expect(passages.filter((p) => p.kind === 'corpus').map((p) => p.content)).toEqual([CORPUS_TEXT]);
@@ -359,7 +365,7 @@ describe('an evaluation', () => {
           'es',
           {
             classification: [{ statement: 'La clasificación menor se apoya en que las cajas no salieron.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }],
-            rootCause: [{ statement: 'El informe atribuye la causa a la limpieza del cabezal.', citations: [{ ref: report.handle, quote: 'no se limpió el cabezal de impresión' }], ruleRef: 'human_root_cause' }],
+            rootCause: [{ statement: 'El informe atribuye la causa a la limpieza del cabezal.', citations: [{ ref: report.handle, quote: 'no se limpió el cabezal de impresión' }], severity: 'high', ruleRef: 'human_root_cause' }],
             capa: [{ statement: 'La guía pide análisis de causa raíz.', citations: [{ ref: corpus.handle, quote: 'root cause analysis is applied during the investigation' }] }],
             recommendation: [{ statement: 'Lista para que QA decida.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }],
           },
@@ -392,6 +398,8 @@ describe('an evaluation', () => {
       }
     }
     expect(review?.sections.find((s) => s.section === 'recommendation')).toEqual({ section: 'recommendation', status: 'assessed', value: 'complete_for_qa_decision' });
+    // It proposes the case is complete beside a claim of its own of high severity: kept, and said.
+    expect(review?.recommendationConflict).toBe(true);
     expect(review?.questions).toEqual(['¿Se revisó el cabezal de las otras líneas?']);
     expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
 
@@ -782,7 +790,8 @@ describe('an evaluation', () => {
   });
 
   it('marks context_truncated when a linked document is larger than the budget, its passages found by search within it even when a whole document ranks above them', async () => {
-    const paragraph = 'Registro de lote con la desviación de etiquetado, el cabezal de impresión y la limpieza del cambio de formato en la línea 2. ';
+    // No word of the case, nor a digit: only its vectors find it, and the report's are nearer.
+    const paragraph = 'Humidity logger reading within limits, warehouse aisle walked by the night guard, nothing unusual written down. ';
     // The report goes whole, in a dozen chunks or more, each stored nearest to every query.
     const sections = Array.from({ length: 14 }, (_, i) => `${i + 1}. Sección del informe sobre el cabezal y el cambio de formato. ${'El operario revisó la etiquetadora y anotó el lote afectado. '.repeat(30)}`);
     let large = '';
@@ -790,7 +799,7 @@ describe('an evaluation', () => {
       report: { text: [REPORT, ...sections].join('\n\n'), vector: QUERY_DIRECTION },
       prepare: async (org) => {
         const version = await addVersion(org, { state: 'indexed', name: 'registro.txt' });
-        await indexText(org, version.versionId, Array.from({ length: 1400 }, (_, i) => `${i + 1}. ${paragraph.repeat(3)}`).join('\n\n'));
+        await indexText(org, version.versionId, Array.from({ length: 1400 }, () => paragraph.repeat(4)).join('\n\n'));
         large = version.versionId;
         return [{ role: 'evidence', evidenceKind: 'other', versionId: version.versionId }];
       },
@@ -798,7 +807,7 @@ describe('an evaluation', () => {
     // Searched together with the evaluation's own queries, the report takes all ten best places.
     for (const query of queriesFor(CONTENT)) {
       const together = await withTenant(db, w.org, null, (trx) =>
-        search(trx, { scope: { organizationId: w.org }, query: query.text, vector: { profile: PROFILE, values: QUERY_DIRECTION }, sourceIds: [w.report.versionId, large], limit: 10 }),
+        search(trx, { scope: { organizationId: w.org }, query: query.words, vector: { profile: PROFILE, values: QUERY_DIRECTION }, sourceIds: [w.report.versionId, large], limit: 10 }),
       );
       expect(together.map((h) => h.sourceId)).toEqual(Array.from({ length: 10 }, () => w.report.versionId));
     }
@@ -821,6 +830,9 @@ describe('an evaluation', () => {
     expect(report.length).toBeGreaterThan(10);
     expect(report.every((p) => p.provenance.every((x) => x.source === 'full_document'))).toBe(true);
     expect(Buffer.byteLength(chats(fake)[0]?.text ?? '', 'utf8')).toBeLessThanOrEqual(720_000);
+    // The model is told: both documents are attached, and of one it reads excerpts only.
+    const user = (chats(fake)[0]?.body as { messages: { content: string }[] }).messages[1]?.content;
+    expect(user).toContain('- 1: deviation_report, entero\n- 2: evidence (other), parcial (solo fragmentos)\n');
     const listed = await evaluations.listEvaluations(w.org, w.reviewer, w.caseId);
     expect(listed[0]).toMatchObject({ contextTruncated: true, partialDocumentVersionIds: [large] });
   });
@@ -841,7 +853,7 @@ describe('an evaluation', () => {
     expect(review?.findings.find((f) => f.origin === 'model')?.statement).toBe('El producto Producto ficticio PF-210 no salió de la planta.');
     const { rows } = await owner.query<{ pseudonymization: Record<string, unknown> }>('select pseudonymization from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId]);
     const { termsSha256, ...rest } = rows[0]?.pseudonymization ?? {};
-    expect(rest).toEqual({ enabled: true, termCount: 2, schemeVersion: 'pseudonym-1' });
+    expect(rest).toEqual({ enabled: true, termCount: 2, schemeVersion: 'pseudonym-2' });
     // The same hash the change of the list recorded in the audit trail (AI-D8).
     const changed = (await streamEvents(w.org)).find((e) => e.action === 'ai.pseudonym_terms.changed');
     expect(termsSha256).toBe((changed?.new_values as { sha256: string } | null)?.sha256);
@@ -879,7 +891,8 @@ describe('a rerun', () => {
     expect(fake.inferences().filter((r) => r.url.endsWith('/embeddings'))).toHaveLength(1);
     const [one, two] = chats(fake).map((r) => JSON.stringify((r.body as { messages: unknown }).messages));
     expect(two).toBe(one);
-    expect((await runRow(second.runId))?.input_sha256).toBe((await runRow(requested.runId))?.input_sha256);
+    const sent = sha256Hex(canonicalJson((chats(fake)[0]?.body as { messages: unknown }).messages));
+    expect([(await runRow(requested.runId))?.input_sha256, (await runRow(second.runId))?.input_sha256]).toEqual([sent, sent]);
     expect(await rerun('Otra vez')).toBe('not_rerunnable');
     expect((await evaluationEvents(w.org)).map((e) => [e.action, e.reason])).toEqual([
       ['evaluations.evaluation.requested', null],
@@ -947,6 +960,21 @@ describe('a rerun', () => {
     expect(fake.inferences()).toHaveLength(0);
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
   });
+  it('of a snapshot frozen under an earlier pseudonymization scheme sends nothing: that scheme may have left a term in clear', async () => {
+    const w = await world();
+    const terms = (list: string[]) =>
+      withTenant(db, w.org, w.admin, (trx) => setPseudonymTerms(trx, { organizationId: w.org, terms: list, actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }));
+    await terms(['Acondicionamiento']);
+    const { requested } = await unknownEvaluation(w);
+    await frozenUnderAnotherScheme(requested.evaluationId);
+    const { fake, evaluations } = setup();
+    const rerun = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    if (typeof rerun === 'string') throw new Error(rerun);
+    await settle(evaluations, w.org, requested.evaluationId);
+    expect(await runRow(rerun.runId)).toMatchObject({ state: 'failed', error_code: 'pseudonym_terms_changed', dispatch_token: null });
+    expect(fake.inferences()).toHaveLength(0);
+  });
+
   it('of an evaluated revision needs a reason and makes another evaluation with another snapshot; both are listed', async () => {
     const w = await world();
     const { fake, evaluations } = setup();
@@ -1008,6 +1036,62 @@ describe('isolation and immutability', () => {
     // The application may not even try.
     await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('passages').set({ content: 'otro' }).where('organization_id', '=', w.org).execute())).rejects.toThrow(/permission denied/);
     await expect(withTenant(db, w.org, null, (trx) => trx.deleteFrom('findings').where('organization_id', '=', w.org).execute())).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('what a run says it sent (EVL-D8)', () => {
+  const versionsOf = async (runId: string) =>
+    (await owner.query<Record<string, string | null>>('select profile_id, profile_hash, prompt_version, prompt_sha256, output_schema_version, output_schema_sha256, input_sha256 from evaluations.runs where id = $1', [runId])).rows[0];
+
+  it('is what its dispatch sent, whatever release queued it: versions, their hashes and the hash of the messages, also in the manifest', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    await queuedByAnotherRelease(requested.runId);
+    expect(await versionsOf(requested.runId)).toMatchObject({ prompt_version: 'evaluation-0.9.0', input_sha256: null });
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+    const input = sha256Hex(canonicalJson((chats(fake)[0]?.body as { messages: unknown }).messages));
+    expect(await versionsOf(requested.runId)).toEqual({
+      profile_id: COMPLETION_PROFILE,
+      profile_hash: profileHash(PROFILES[COMPLETION_PROFILE]),
+      prompt_version: PROMPT_VERSION,
+      prompt_sha256: PROMPT_SHA256,
+      output_schema_version: OUTPUT_SCHEMA_VERSION,
+      output_schema_sha256: OUTPUT_SCHEMA_SHA256,
+      input_sha256: input,
+    });
+    expect((await generations(w.org)).map((c) => c.prompt_version)).toEqual([PROMPT_VERSION]);
+    const manifest = await withTenant(db, w.org, w.reviewer, (trx) => evaluationManifest(trx, w.org, requested.evaluationId));
+    expect(manifest?.runs[0]).toMatchObject({ profile: { id: COMPLETION_PROFILE }, prompt: { version: PROMPT_VERSION, sha256: PROMPT_SHA256 }, inputSha256: input });
+  });
+
+  it('changes only in the move to dispatched, also for the tables’ owner', async () => {
+    const w = await world();
+    const { evaluations } = setup();
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const { runId } = requested;
+    const kept = /only when it is dispatched/;
+    await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set({ prompt_version: 'otra' }).where('id', '=', runId).execute())).rejects.toThrow(kept);
+    await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set({ state: 'retrieving', input_sha256: sha256Hex('x') }).where('id', '=', runId).execute())).rejects.toThrow(kept);
+    await expect(owner.query("update evaluations.runs set profile_id = 'otro' where id = $1", [runId])).rejects.toThrow(kept);
+    // Dispatched, they are settled: not even a second write in the same state.
+    await owner.query("update evaluations.runs set state = 'dispatched', dispatch_token = gen_random_uuid(), prompt_version = 'al-despachar' where id = $1", [runId]);
+    await expect(owner.query("update evaluations.runs set prompt_version = 'después' where id = $1", [runId])).rejects.toThrow(kept);
+    expect(await versionsOf(runId)).toMatchObject({ prompt_version: 'al-despachar' });
+  });
+
+  it('fails as invalid_output, not as an unknown outcome, when the answer has text that cannot be stored', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Desviaci\u0000f3n apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'failed', error_code: 'invalid_output' });
+    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['failed', 'schema_mismatch']]);
   });
 });
 

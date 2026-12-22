@@ -170,3 +170,16 @@ export function anchorHolds(anchor: Anchor, passage: PassageRef): boolean {
   if ('corpus' in anchor) return passage.corpus !== null && passage.corpus.code === anchor.corpus && passage.corpus.number === anchor.number;
   return false;
 }
+
+/**
+ * The day a case of the dataset counts as submitted on (EVL-D10): the last one it says something was
+ * done on. The real day would change what the model reads, and with it a replay's input, every day; and
+ * one day for all would make overdue the open actions of the older cases, a gap no label expects.
+ */
+export function submissionDay(content: CaseContentV1): string {
+  const { event, investigation, capa } = content;
+  const done = [event.occurredOn, event.detectedOn, event.recordedOn, ...event.immediateActions.map((a) => a.takenOn), investigation.closedOn, ...capa.actions.map((a) => a.completedOn)];
+  const last = done.filter((d): d is string => d !== null).sort().at(-1);
+  if (last === undefined) throw new Error('a case without dates has no submission day');
+  return last;
+}

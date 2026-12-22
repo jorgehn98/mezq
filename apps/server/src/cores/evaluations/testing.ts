@@ -7,7 +7,7 @@ import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { now } from '../../kernel/clock.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
-import { PROFILES, profileHash } from '../ai/index.ts';
+import { PROFILES, profileHash, PSEUDONYM_SCHEME_VERSION } from '../ai/index.ts';
 import { beginEvaluation, endEvaluation } from '../cases/index.ts';
 import { currentSops } from '../documents/index.ts';
 import { COMPLETION_PROFILE } from './actions.ts';
@@ -241,7 +241,7 @@ export async function seedEvaluation(
           }),
           queries: '[]',
           embedding_call_ids: [],
-          pseudonymization: JSON.stringify({ enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: 'pseudonym-1' }),
+          pseudonymization: JSON.stringify({ enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: PSEUDONYM_SCHEME_VERSION }),
           language,
           facts_sent: '{}',
           rules_sent: '',
@@ -385,4 +385,27 @@ export const tamperPassageContent = (passageId: string, content: string) =>
     ['alter table evaluations.passages disable trigger passages_immutable', []],
     ['update evaluations.passages set content = $2 where id = $1', [passageId, content]],
     ['alter table evaluations.passages enable trigger passages_immutable', []],
+  ]);
+
+/**
+ * Leaves a run as a server of an earlier release queued it: other versions than this one's, written
+ * behind the trigger that keeps them.
+ */
+export const queuedByAnotherRelease = (runId: string) =>
+  asOwner([
+    ['alter table evaluations.runs disable trigger runs_versions', []],
+    [
+      `update evaluations.runs set profile_id = 'completion-earlier', profile_hash = repeat('1', 64), prompt_version = 'evaluation-0.9.0', prompt_sha256 = repeat('2', 64),
+         output_schema_version = 'mezq.evaluation.v0', output_schema_sha256 = repeat('3', 64) where id = $1`,
+      [runId],
+    ],
+    ['alter table evaluations.runs enable trigger runs_versions', []],
+  ]);
+
+/** Leaves an evaluation's snapshot as one frozen under an earlier pseudonymization scheme, with the same terms. */
+export const frozenUnderAnotherScheme = (evaluationId: string) =>
+  asOwner([
+    ['alter table evaluations.snapshots disable trigger snapshots_immutable', []],
+    [`update evaluations.snapshots set pseudonymization = jsonb_set(pseudonymization, '{schemeVersion}', '"pseudonym-1"') where evaluation_id = $1`, [evaluationId]],
+    ['alter table evaluations.snapshots enable trigger snapshots_immutable', []],
   ]);

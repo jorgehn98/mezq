@@ -27,7 +27,7 @@ import { PROMPT_SHA256, PROMPT_VERSION } from '../prompt.ts';
 import { RETRIEVAL_VERSION } from '../queries.ts';
 import { RETRIEVAL_PARAMS } from '../snapshot.ts';
 import { normalize } from '../verify.ts';
-import { anchorHolds, contentSha256, documentBytes, type CaseSpec, type Dataset, type DocumentSpec, type FakeScript, type PassageRef, type ScriptCitation } from './dataset.ts';
+import { anchorHolds, contentSha256, documentBytes, submissionDay, type CaseSpec, type Dataset, type DocumentSpec, type FakeScript, type PassageRef, type ScriptCitation } from './dataset.ts';
 import { GOLDEN_V1, GOLDEN_V1_CONSERVATIVE, GOLDEN_V1_FAKE } from './golden-v1/index.ts';
 import { manifestFor, RECORDING_FORMAT, referenceName, replayRefusals, reportName, serializeRecording, writeReport, type ManifestCore, type Mode, type RecordedReply, type RecordedRun, type Recording, type Report } from './report.ts';
 import { compare, metricsOf, parseAdjudication, scoreCase, type Observation, type Rubric } from './score.ts';
@@ -99,8 +99,8 @@ const words = (text: string) =>
 
 /**
  * The synthetic corpus as an evaluation reads it: one active release whose manifest is the corpus'
- * hash, searched lexically (shared words between the query and the passage, ties by code and
- * number), only in the states asked for.
+ * hash, searched lexically (the query's words a passage has, each by its rarity among the passages as
+ * knowledge ranks full text, KNW-D5; ties by code and number), only in the states asked for.
  */
 export function syntheticCorpus(corpus: Dataset['corpus']): { reader: CorpusReader; release: ActiveRelease; sha256: string } {
   const sha256 = contentSha256(corpus);
@@ -110,13 +110,17 @@ export function syntheticCorpus(corpus: Dataset['corpus']): { reader: CorpusRead
     activeRelease: () => Promise.resolve(release),
     searchActiveRelease: (_trx, request) => {
       const query = words(request.query);
-      const scored = passages
-        .filter(({ p }) => !request.states || request.states.includes(p.state))
-        .map(({ p, words: w }) => ({ p, shared: [...w].filter((x) => query.has(x)).length }))
-        .filter((x) => x.shared > 0)
-        .sort((a, b) => b.shared - a.shared || (a.p.code < b.p.code ? -1 : a.p.code > b.p.code ? 1 : a.p.number - b.p.number))
+      const searched = passages.filter(({ p }) => !request.states || request.states.includes(p.state));
+      const rarity = new Map([...query].map((word) => {
+        const having = searched.filter((x) => x.words.has(word)).length;
+        return [word, Math.log(1 + (searched.length - having + 0.5) / (having + 0.5))];
+      }));
+      const scored = searched
+        .map(({ p, words: w }) => ({ p, relevance: [...w].reduce((n, x) => n + (rarity.get(x) ?? 0), 0) }))
+        .filter((x) => x.relevance > 0)
+        .sort((a, b) => b.relevance - a.relevance || (a.p.code < b.p.code ? -1 : a.p.code > b.p.code ? 1 : a.p.number - b.p.number))
         .slice(0, request.limit ?? 10);
-      const hits = scored.map(({ p, shared }, i): CorpusHit => ({
+      const hits = scored.map(({ p, relevance }, i): CorpusHit => ({
         chunkId: uuidOf(`evals-corpus:${p.code}:${p.number}`),
         sourceKind: 'corpus_version',
         sourceId: uuidOf(`evals-corpus:${p.code}`),
@@ -131,7 +135,7 @@ export function syntheticCorpus(corpus: Dataset['corpus']): { reader: CorpusRead
         paragraphEnd: null,
         charStart: 0,
         charEnd: p.text.length,
-        score: shared / Math.max(query.size, 1),
+        score: relevance,
         textRank: i + 1,
         vectorRank: null,
         sourceCode: p.code,
@@ -271,9 +275,10 @@ const STALE_PARKED_MS = 60 * 60 * 1000;
 /**
  * The evaluations core as the harness runs it: every job it queues (runs, reconciliations) parked in
  * the transaction that queues it (kernel/testing/jobs.ts, decision 0004), so no ordinary worker ever
- * takes one, not even after the harness was interrupted (EVL-D10).
+ * takes one, not even after the harness was interrupted, and each case submitted on its fixed day
+ * (submissionDay), so its input is the same on any day (EVL-D10).
  */
-export const harnessEvaluations = (pool: pg.Pool, ai: Pick<Ai, 'embed' | 'complete'>, corpus: CorpusReader) => createEvaluations({ pool, ai, corpus, jobsRunAfter: PARKED_UNTIL });
+export const harnessEvaluations = (pool: pg.Pool, ai: Pick<Ai, 'embed' | 'complete'>, corpus: CorpusReader) => createEvaluations({ pool, ai, corpus, jobsRunAfter: PARKED_UNTIL, submittedOn: submissionDay });
 
 /**
  * Runs one parked run job of the harness by id, as a worker would run it once: claimed with its lease
