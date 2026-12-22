@@ -38,6 +38,10 @@ export interface PdfPage {
   footer?: string;
   /** Draws a one-pixel image in the body, as a scanned page has. */
   image?: boolean;
+  /** Content operators drawn after the lines (font /F1), for text of other sizes and places. */
+  content?: string;
+  /** Keys added to this page, as its /Annots. */
+  extra?: string;
 }
 
 /**
@@ -67,9 +71,10 @@ export function textPdf(
     });
     if (page.header) ops.unshift(text(page.header, 800));
     if (page.footer) ops.push(text(page.footer, 40));
+    if (page.content) ops.push(page.content);
     if (page.image) ops.push('q 200 0 0 200 72 300 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n');
     const content = Buffer.from(ops.join(''), 'latin1');
-    objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R ${pageExtra}>>` });
+    objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R ${pageExtra}${page.extra ?? ''}>>` });
     objects.push({ body: `<< /Length ${content.length} >>`, stream: content });
   });
   if (outline.length > 0) {
