@@ -197,9 +197,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
 
     await page.getByRole('button', { name: c.buildRelease }).click();
     await page.getByRole('dialog').getByRole('checkbox', { name: title }).check();
+    const built = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/corpus/releases'));
     await page.getByRole('dialog').getByRole('button', { name: c.buildRelease }).click();
+    const { id: releaseId } = (await (await built).json()) as { id: string };
     await expect(page.getByText(c.releaseCreated)).toBeVisible();
-    await page.locator('section', { has: page.getByRole('heading', { name: c.releasesTitle }) }).getByRole('link').first().click();
+    // By its id: until the list is read again, its first release is one the database already held.
+    await page.locator(`a[href="/app/corpus/releases/${releaseId}"]`).click();
     await expect(page.getByText(c.blockers.regression_missing)).toBeVisible();
     await expect(page.getByText(c.blockers.embeddings_missing)).toBeVisible();
     await expect(page.getByRole('button', { name: c.activate })).toBeDisabled();

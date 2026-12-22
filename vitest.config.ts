@@ -20,6 +20,9 @@ export default defineConfig({
           // taken by its own services: on a machine with many cores, one file per core ran out of them.
           // Six files at a time stays under the limit (CI's runner gives about three).
           maxWorkers: 6,
+          // These tests sign in through the real Auth, which hashes passwords, several times each. On CI's
+          // runner many take 3 to 5 s with nothing wrong, so vitest's 5 s cut some of them at random.
+          testTimeout: 20_000,
         },
       },
       {

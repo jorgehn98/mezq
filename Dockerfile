@@ -34,6 +34,8 @@ COPY --from=prod-deps /app/package.json ./
 COPY --from=prod-deps /app/node_modules node_modules
 COPY --from=prod-deps /app/apps/server/node_modules apps/server/node_modules
 COPY --from=prod-deps /app/packages/contracts/package.json packages/contracts/
+# pnpm links each package's own dependencies in its folder: without this one, contracts has no zod.
+COPY --from=prod-deps /app/packages/contracts/node_modules packages/contracts/node_modules
 COPY packages/contracts/src packages/contracts/src
 COPY apps/server/package.json apps/server/
 COPY apps/server/src apps/server/src
