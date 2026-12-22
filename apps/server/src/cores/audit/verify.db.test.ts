@@ -4,16 +4,25 @@ import { fileURLToPath } from 'node:url';
 import { sql, type Transaction } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DB as AuditDB } from '../../kernel/db/types/audit.ts';
-import { urls } from '../../kernel/testing/db.ts';
-import { assertLocalDatabaseUrl } from '../../kernel/testing/local-db.ts';
 import { chainedFields, chainHash } from './chain.ts';
 import { record } from './record.ts';
 import type { AuditEvent } from './record.ts';
-import { actor, changed, pools, Rollback, write } from './testing.ts';
+import { actor, auditDatabase, changed, pools, Rollback, write } from './testing.ts';
 import { assertReadsEveryStream, listStreams, verifyStream, type StreamReport } from './verify.ts';
 
-const { app, owner, end } = pools();
-afterAll(end);
+// Verifying means reading whole streams, and --all every one: a database of its own holds only this suite's.
+let database: Awaited<ReturnType<typeof auditDatabase>>;
+let app: ReturnType<typeof pools>['app'];
+let owner: ReturnType<typeof pools>['owner'];
+beforeAll(async () => {
+  database = await auditDatabase();
+  const opened = pools(database.app, database.admin);
+  ({ app, owner } = opened);
+  return async () => {
+    await opened.end();
+    await database.drop();
+  };
+});
 
 /** A stream of `n` intact events. */
 async function stream(n: number, extra: Partial<AuditEvent> = {}): Promise<string> {
@@ -159,10 +168,9 @@ describe('pnpm audit:verify', () => {
   const script = fileURLToPath(new URL('../../../../../scripts/audit-verify.mjs', import.meta.url));
   // The child gets this environment only, never the suite's: an inherited verification URL could
   // point at a real database.
-  const env = { MEZQ_AUDIT_VERIFY_DATABASE_URL: assertLocalDatabaseUrl(urls.admin) };
+  const env = () => ({ MEZQ_AUDIT_VERIFY_DATABASE_URL: database.admin });
   const run = (...args: string[]) => {
-    // The local database keeps every stream earlier runs wrote, so --all grows past spawnSync's 1 MiB default.
-    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024 });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: env() });
     return { status, stdout, stderr };
   };
 
@@ -188,7 +196,7 @@ describe('pnpm audit:verify', () => {
     expect(all.status).toBe(0);
     expect(all.stdout).toContain(`${org} ok events=2`);
     expect(all.stdout).toMatch(/^platform ok /m);
-  }, 60_000); // --all verifies every stream the local database kept from earlier runs
+  });
 
   it('prints every stream when the report outgrows a pipe buffer', async () => {
     // A pipe holds 64 KiB and each line takes about 120 bytes, so 1000 streams overflow it.
@@ -205,14 +213,13 @@ describe('pnpm audit:verify', () => {
     const slowReader = 'set -o pipefail; "$0" "$1" --all | { IFS= read -r first; sleep 2; printf "%s\\n" "$first"; cat; }';
     const { status, stdout } = spawnSync('bash', ['-c', slowReader, process.execPath, script], {
       encoding: 'utf8',
-      env: { ...env, PATH: process.env.PATH },
-      maxBuffer: 256 * 1024 * 1024,
+      env: { ...env(), PATH: process.env.PATH },
     });
     expect(status).toBe(0);
     expect(stdout.length).toBeGreaterThan(64 * 1024);
     // platform sorts after every organization id: the last line.
     expect(stdout).toMatch(/\nplatform ok events=\d+ head=[0-9a-f]{64}\n$/);
-  }, 60_000); // on a fresh database it first writes the 1000 streams
+  }, 60_000); // it first writes the 1000 streams
 
   it('exits 1 with the first broken event', async () => {
     const org = await stream(3);
