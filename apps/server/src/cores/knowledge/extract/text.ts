@@ -85,22 +85,47 @@ const ACTIVE_CONTENT = new Set(['pdf_encrypted', 'pdf_javascript', 'pdf_launch',
 export const MAX_PAGES = 2_000;
 export const MAX_CHARS = 5_000_000;
 
-// Soft hyphen, zero-width characters and the byte order mark: invisible, and they split words.
-const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
+// Characters nobody sees: the soft hyphen, zero-width characters, direction marks, variation
+// selectors, the byte order mark, and the tags that can hide a whole sentence from the reader.
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
+// Private use: a character only its own font can show, so on the page and unreadable here.
+const PRIVATE = /\p{Co}/gu;
 // C0 and C1 controls other than tab and line feed.
 // eslint-disable-next-line no-control-regex -- removing control characters is the point
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
-/** One block's text as stored: NFC, controls and invisible characters out, spaces collapsed, lines trimmed. */
+/**
+ * One block's text as stored: NFC, controls and invisible characters out, U+FFFD where a character
+ * cannot be read, spaces collapsed, lines trimmed.
+ */
 export function clean(raw: string): string {
   return raw
-    .normalize('NFC')
     .replace(INVISIBLE, '')
+    .normalize('NFC')
+    .replace(PRIVATE, '\ufffd')
     .replace(CONTROL, ' ')
     .split('\n')
     .map((line) => line.replace(/[\t \u00a0\u2000-\u200a\u202f\u205f\u3000]+/g, ' ').trim())
     .filter((line) => line !== '')
     .join('\n');
+}
+
+/** The signs an exponent is written with, and their superscript characters. */
+const SUPERSCRIPTS = new Map([...'0123456789+-−–'].map((c, i): [string, string] => [c, '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻'.charAt(i)]));
+
+/**
+ * Raised text as it is written after `before` (KNW-D2), so that 10⁶ never reads 106: digits and
+ * signs as superscript characters; anything else as it is, after a `^` when it holds a digit and
+ * follows a letter or a digit directly (`10^2n`, but `1er`).
+ */
+export function superscript(before: string, raised: string): string {
+  const core = raised.trim();
+  if (core === '') return raised;
+  const at = raised.indexOf(core);
+  // A sign may be set apart from its number, as formulas do.
+  const exponent = /^(?:[\d+\-−–]+|[+\-−–]\s+\d+)$/.test(core);
+  const written = exponent ? Array.from(core, (c) => SUPERSCRIPTS.get(c) ?? '').join('') : at === 0 && /\d/.test(core) && /[\p{L}\p{N}]$/u.test(before.slice(-2)) ? `^${core}` : core;
+  return raised.slice(0, at) + written + raised.slice(at + core.length);
 }
 
 /** Builds the canonical text block by block, keeping each block's offsets and the caps. */
