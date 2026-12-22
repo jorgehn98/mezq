@@ -16,6 +16,7 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
 - `pnpm guardians`: the boundary checks described below.
 - `pnpm audit:verify --stream <org id|platform> | --all`: verifies the audit hash chains and prints the first broken event (`docs/decisions/audit.md`, AUD-D7). It needs a role that bypasses RLS: `MEZQ_AUDIT_VERIFY_DATABASE_URL`, or the local stack.
 - `pnpm evals --fake` or `--replay <report.json>`: the E4 evals harness on the local stack (`docs/decisions/evaluations.md`, EVL-D10); `pnpm evals --fake --write-reference` alone replaces the committed reference; `--live` belongs to T25.
+- `pnpm test:image` builds the production image and checks that it starts, serves and stops; `pnpm test:e2e` runs Playwright on the build. Both need the local stack; run the first after changing `Dockerfile`, `.dockerignore`, dependencies or `main.ts`.
 - `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests, build and the build checks. It must pass before a PR is marked Ready.
 
 Pin dependency versions exactly. Do not add dependencies without the owner's approval.
@@ -24,7 +25,7 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 
 - Railway services `app` (`Dockerfile`, `railway.json`) and `clamav` (`infra/clamav/`); read [docs/guides/deploy.md](docs/guides/deploy.md) before changing them. Base images and GitHub Actions are pinned by digest or SHA; update the pin and its version comment together.
 - Migrations are an explicit `supabase db push` before deploying, never applied at app start.
-- `.github/workflows/ci.yml` runs `pnpm check` in one job without secrets; do not add jobs or triggers without the owner's approval.
+- `.github/workflows/ci.yml` runs `pnpm check`, `pnpm test:image` and `pnpm test:e2e` in one job without secrets; do not add jobs or triggers without the owner's approval.
 
 ## Code
 
