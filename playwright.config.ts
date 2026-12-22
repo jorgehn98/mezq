@@ -20,6 +20,8 @@ export default defineConfig({
   // One flow over shared accounts, in order; TOTP steps wait for fresh 30-second codes.
   workers: 1,
   fullyParallel: false,
+  // A forgotten test.only would pass CI with a single test.
+  forbidOnly: Boolean(process.env.CI),
   retries: 0,
   timeout: 10 * 60_000,
   expect: { timeout: 15_000 },

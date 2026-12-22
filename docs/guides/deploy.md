@@ -143,36 +143,7 @@ Para actualizar ClamAV:
 
 ## Verificación local
 
-Con el Supabase local en marcha (`pnpm db:start`). La imagen corre en modo producción, así que necesita todas las variables obligatorias; van en un fichero fuera del repositorio (`/tmp/mezq-app.env`), con los valores locales de `.env.example` y credenciales de correo inventadas:
-
-```sh
-PORT=3000
-MEZQ_APP_DATABASE_URL=postgresql://mezq_app:mezq_app_local@127.0.0.1:54322/postgres
-MEZQ_OPERATOR_DATABASE_URL=postgresql://mezq_operator:mezq_operator_local@127.0.0.1:54322/postgres
-MEZQ_PUBLIC_ORIGIN=http://localhost:3000
-MEZQ_CLIENT_IP_HEADER=x-real-ip
-SUPABASE_URL=http://127.0.0.1:54321
-SUPABASE_SECRET_KEY=<SECRET_KEY de `supabase status`>
-MEZQ_S3_ENDPOINT=http://127.0.0.1:54321/storage/v1/s3
-MEZQ_S3_REGION=local
-MEZQ_S3_ACCESS_KEY_ID=<S3_PROTOCOL_ACCESS_KEY_ID de `supabase status`>
-MEZQ_S3_SECRET_ACCESS_KEY=<S3_PROTOCOL_ACCESS_KEY_SECRET de `supabase status`>
-MEZQ_CLAMD_HOST=127.0.0.1
-MEZQ_CLAMD_PORT=3310
-MEZQ_MAIL_FROM=no-reply@mezq.example
-SCW_SECRET_KEY=local
-SCW_PROJECT_ID=local
-```
-
-```sh
-docker build -t mezq-app .
-docker run --rm --name mezq-app --network host --add-host api.scaleway.com:127.0.0.1 \
-  --env-file /tmp/mezq-app.env mezq-app
-curl -i localhost:3000/api/health/ready   # 200 con la base arriba
-docker stop mezq-app                       # el log termina en "stopped" y el código de salida es 0
-```
-
-El contenedor arranca también el worker, que toma los jobs que haya en la cola de la base local. `--add-host` impide que sus correos salgan del equipo: fallan contra una dirección local. Nunca se usan aquí credenciales reales de Scaleway ni una clave de OpenRouter.
+Con el Supabase local en marcha (`pnpm db:start`), `pnpm test:image` construye la imagen, la arranca en modo producción con las variables obligatorias (valores locales e inventados, en `scripts/image.mjs`), comprueba la readiness, la web y la API, la detiene y exige que salga con código 0. Usa una base vacía propia, que borra al terminar, para que su worker no tome los jobs de la base local, y ningún correo sale del equipo.
 
 ClamAV, con el mismo protocolo TCP que usará la app: `INSTREAM` recibe el contenido en trozos precedidos de su longitud (4 bytes, big-endian) y termina con un trozo de longitud cero. El fichero de prueba EICAR mide 68 bytes (`\x44`):
 
@@ -191,4 +162,4 @@ Verificado el 17-12-2026 con la imagen fijada (`clamav/clamav:1.5.5`), bash y nc
 
 ## CI
 
-`.github/workflows/ci.yml` tiene un único job sin secretos y con permiso `contents: read`. Se dispara al abrir, reabrir o marcar como listo un PR, con cada commit nuevo de un PR que no sea borrador y con cada push a `main`. Instala con `pnpm install --frozen-lockfile`, arranca el Supabase local con la CLI 3.6.0 y ejecuta `pnpm check`. Las acciones van fijadas por SHA; para actualizarlas hay que cambiar el SHA y el comentario con la versión a la vez.
+`.github/workflows/ci.yml` tiene un único job sin secretos y con permiso `contents: read`. Se dispara al abrir, reabrir o marcar como listo un PR, con cada commit nuevo de un PR que no sea borrador y con cada push a `main`. Instala con `pnpm install --frozen-lockfile`, arranca el Supabase local con la CLI 3.6.0 y ejecuta `pnpm check`, `pnpm test:image` y, con el Chromium de Playwright, `pnpm test:e2e`. Las acciones van fijadas por SHA; para actualizarlas hay que cambiar el SHA y el comentario con la versión a la vez.
