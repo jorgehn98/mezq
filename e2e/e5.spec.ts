@@ -341,7 +341,8 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await weak.getByRole('button', { name: r.showStatement }).click();
     await expect(weak.getByText(SEEDED.downgraded)).toBeVisible();
     await decideOn(weak, r.downgradedOptions.rejected, r.downgradedDecisions.rejected, { comment: 'Sin evidencia en el expediente' });
-    await expect(page.getByText(fill(r.progress, { decided: 7, total: 7 }))).toBeVisible();
+    // Exact: the live region repeats the count after «decision saved».
+    await expect(page.getByText(fill(r.progress, { decided: 7, total: 7 }), { exact: true })).toBeVisible();
   });
 
   await test.step('a manual finding with a verified quote; an invented one is refused', async () => {
