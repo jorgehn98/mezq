@@ -1,4 +1,5 @@
 import type { ZipArchive } from '../../../kernel/files.ts';
+import { wordParts } from '../../../kernel/ooxml.ts';
 import { XmlError, xmlEvents, type XmlEvent } from '../../../kernel/xml.ts';
 import { ExtractionError, TextBuilder, type Extraction } from './text.ts';
 
@@ -86,9 +87,10 @@ interface Paragraph {
 
 /** Reads the main document part of a verified DOCX archive into the canonical text. */
 export function extractDocx(archive: ZipArchive): Extraction {
-  const xml = part(archive, 'word/document.xml');
-  if (xml === undefined) throw new ExtractionError('docx_unreadable');
-  const headings = headingStyles(part(archive, 'word/styles.xml'));
+  const parts = wordParts(archive);
+  const xml = parts && part(archive, parts.main);
+  if (!parts || xml === undefined) throw new ExtractionError('docx_unreadable');
+  const headings = headingStyles(part(archive, parts.styles));
   const builder = new TextBuilder();
   let number = 0;
   const emit = (text: string, kind: 'heading' | 'paragraph' | 'row', level?: number) => {

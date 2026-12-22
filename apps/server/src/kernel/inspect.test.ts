@@ -2,7 +2,7 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
 import { inspectDocx, inspectPdf, inspectText, InspectionError } from './inspect.ts';
-import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels } from './testing/uploads.ts';
+import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels, wordml } from './testing/uploads.ts';
 
 const codeOf = (run: () => void): string | undefined => {
   try {
@@ -181,6 +181,67 @@ describe('inspectDocx', () => {
   it('refuses an archive that is not a Word document', () => {
     const notWord = docx().toString('latin1').replaceAll('word/document.xml', 'word/documenx.xml');
     expect(docxCode(Buffer.from(notWord, 'latin1'))).toBe('docx_not_word');
+  });
+
+  const DDE = '<w:p><w:r><w:instrText>DDEAUTO c:\\\\x.exe</w:instrText></w:r></w:p>';
+  const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const root = (...targets: string[]) => rels(targets.map((target, i) => `<Relationship Id="rId${i}" Type="${OFFICE}/officeDocument" Target="${target}"/>`).join(''));
+
+  it('judges the part the package names as its main one, whatever its name or folder', () => {
+    // The name public reports attribute to files from Word Online.
+    expect(docxCode(docx({ mainPart: 'word/document2.xml' }))).toBeUndefined();
+    expect(docxCode(docx({ mainPart: 'word/document2.xml', rootRels: root('/word/document2.xml') }))).toBeUndefined();
+    expect(docxCode(docx({ mainPart: 'word/document2.xml', documentBody: DDE }))).toBe('docx_dde');
+    // A harmless word/document.xml nobody opens does not stand in for the main part.
+    const decoy = { name: 'word/document.xml', data: wordml('document', '<w:body/>') };
+    for (const mainPart of ['doc/main.xml', 'word/main.dat', 'main.rels']) {
+      expect(docxCode(docx({ mainPart, documentBody: DDE, extra: [decoy] })), mainPart).toBe('docx_dde');
+    }
+  });
+
+  it('finds a DDE field in any part that is XML by its content, not only in .xml parts of word/', () => {
+    for (const name of ['other/header1.xml', 'word/header1.dat', 'word/header1.svg']) {
+      const header = rels(`<Relationship Id="rId7" Type="${OFFICE}/header" Target="/${name}"/>`);
+      expect(docxCode(docx({ documentRels: header, extra: [{ name, data: wordml('hdr', DDE) }] })), name).toBe('docx_dde');
+    }
+  });
+
+  it('leaves alone an SVG image, also with a DOCTYPE, as drawing programs export it', () => {
+    const image = rels(`<Relationship Id="rId7" Type="${OFFICE}/image" Target="media/image1.svg"/>`);
+    const svg = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>';
+    expect(docxCode(docx({ documentRels: image, extra: [{ name: 'word/media/image1.svg', data: svg }] }))).toBeUndefined();
+  });
+
+  it('refuses a package whose main part is not one Word document: none, several, missing, outside or of another kind', () => {
+    const none = rels('');
+    const outside = rels(`<Relationship Id="rId1" Type="${OFFICE}/officeDocument" Target="https://x.example/d.xml" TargetMode="External"/>`);
+    const several = [root('word/document.xml', 'word/document.xml'), rels(`<Relationship Id="rId1" Type="${OFFICE}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="urn:other/OfficeDocument" Target="x.xml"/>`)];
+    for (const rootRels of [none, ...several, root('word/missing.xml'), root('word/%64ocument.xml'), root('../word/document.xml')]) {
+      expect(docxCode(docx({ rootRels })), rootRels).toBe('docx_not_word');
+    }
+    expect(docxCode(docx({ rootRels: outside }))).toBe('docx_external_link');
+    // A workbook renamed to .docx.
+    expect(docxCode(docx({ rootRels: root('xl/workbook.xml'), extra: [{ name: 'xl/workbook.xml', data: '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>' }] }))).toBe('docx_not_word');
+  });
+
+  it('accepts a package in the strict namespaces', () => {
+    const strict = rels('<Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="word/document.xml"/>');
+    expect(docxCode(docx({ rootRels: strict }))).toBeUndefined();
+  });
+
+  it('refuses content imported with altChunk, by its relationship and by its element', () => {
+    for (const type of [`${OFFICE}/aFChunk`, 'http://purl.oclc.org/ooxml/officeDocument/relationships/afChunk']) {
+      const chunk = rels(`<Relationship Id="rId1" Type="${type}" Target="chunk.docx"/>`);
+      expect(docxCode(docx({ documentRels: chunk, extra: [{ name: 'word/chunk.docx', data: docx({ documentBody: DDE }) }] })), type).toBe('docx_alt_chunk');
+    }
+    expect(docxCode(docx({ documentBody: '<w:altChunk xmlns:r="urn:r" r:id="rId1"/>' }))).toBe('docx_alt_chunk');
+  });
+
+  it('passes custom XML with accented names, and one whose namespace prefixes only look like Word’s', () => {
+    const item = (xml: string) => docxCode(docx({ extra: [{ name: 'customXml/item1.xml', data: xml }] }));
+    expect(item('<Código año="2026">1</Código>')).toBeUndefined();
+    // The prefix «w» + U+FEFF is another prefix: the field is still Word's.
+    expect(docxCode(docx({ documentBody: DDE.replace('<w:p>', '<w:p xmlns:w\ufeff="urn:decoy">') }))).toBe('docx_dde');
   });
 });
 

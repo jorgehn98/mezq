@@ -155,7 +155,7 @@ function isObfuscatedFont(data: Buffer, name: string, fontKeys: readonly string[
 }
 
 /** Text a parser reads as XML: UTF-8 throughout, without the control characters sniff refuses. */
-function isXml(data: Buffer): boolean {
+export function isXml(data: Buffer): boolean {
   if (!/^(?:\xef\xbb\xbf)?[ \t\r\n]*</.test(data.subarray(0, 64).toString('latin1'))) return false;
   try {
     return !CONTROL.test(utf8.decode(data));

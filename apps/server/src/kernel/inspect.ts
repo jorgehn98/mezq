@@ -1,6 +1,7 @@
 import { inflateSync } from 'node:zlib';
-import type { ZipArchive } from './files.ts';
+import { isXml, type ZipArchive } from './files.ts';
 import { IsolateError, runIsolated } from './isolate.ts';
+import { relationshipsOf, wordParts, type Relationship } from './ooxml.ts';
 import { attributeOf, XmlError, xmlEvents, type XmlEvent } from './xml.ts';
 
 /**
@@ -296,44 +297,59 @@ export function inspectPdf(bytes: Uint8Array): void {
 
 // ----- DOCX -----
 
-/** The events of an XML part; a part the tokenizer cannot read whole refuses the file. */
+/** A part the tokenizer cannot read whole refuses the file. */
+const unreadable = (error: unknown) => (error instanceof XmlError ? new InspectionError('docx_xml_invalid') : error);
+
+/** The events of an XML part. */
 function* partEvents(xml: string): Generator<XmlEvent> {
   try {
     yield* xmlEvents(xml);
   } catch (error) {
-    if (error instanceof XmlError) throw new InspectionError('docx_xml_invalid');
-    throw error;
+    throw unreadable(error);
+  }
+}
+
+/** The relationships of a .rels part. */
+function partRelationships(xml: string): Relationship[] {
+  try {
+    return relationshipsOf(xml);
+  } catch (error) {
+    throw unreadable(error);
   }
 }
 
 const DDE = /\bDDE(?:AUTO)?\b/i;
 
-/** WordprocessingML in its transitional and strict namespaces; the package's relationships and content types. */
+/** WordprocessingML in its transitional and strict namespaces; the package's content types. */
 const WORDML = new Set(['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main']);
-const RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CONTENT_TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types';
 /** A WordprocessingML element named `local`, and the value of its WordprocessingML attribute `attr`. */
 const isWord = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.local === local && event.uri !== null && WORDML.has(event.uri);
 const wordAttr = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.attributes.find((a) => a.local === local && a.uri !== null && WORDML.has(a.uri))?.value;
 
 /**
- * Whether a WordprocessingML part holds a DDE field, which runs a program when Word updates it. Field
- * codes are read as Word assembles them: the text of every instrText between a field's begin and its
- * separate (or end), joined, nested fields included, and each fldSimple's instr; and, in case the
- * field markers are off, the text of all instrText of the part joined too.
+ * Refuses a WordprocessingML part that imports another file into the text (altChunk), or that holds a
+ * DDE field, which runs a program when Word updates it. Field codes are read as Word assembles them:
+ * the text of every instrText between a field's begin and its separate (or end), joined, nested fields
+ * included, and each fldSimple's instr; and, in case the field markers are off, the text of all
+ * instrText of the part joined too.
  */
-function hasDdeField(xml: string): boolean {
+function refuseActiveWord(xml: string): void {
+  const judge = (code: string) => {
+    if (DDE.test(code)) throw new InspectionError('docx_dde');
+  };
   const fields: string[] = [];
   let all = '';
   let inInstr = 0;
   for (const event of partEvents(xml)) {
     if (event.type === 'open') {
-      if (isWord(event, 'fldSimple') && DDE.test(wordAttr(event, 'instr') ?? '')) return true;
+      if (isWord(event, 'altChunk')) throw new InspectionError('docx_alt_chunk');
+      if (isWord(event, 'fldSimple')) judge(wordAttr(event, 'instr') ?? '');
       if (isWord(event, 'fldChar')) {
         const kind = wordAttr(event, 'fldCharType');
         if (kind === 'begin') fields.push('');
         else if ((kind === 'separate' || kind === 'end') && fields.length > 0) {
-          if (DDE.test(fields.pop() as string)) return true;
+          judge(fields.pop() as string);
           // A field's code ends at separate; its end then has nothing left to close.
           if (kind === 'separate') fields.push('\0');
         }
@@ -348,44 +364,55 @@ function hasDdeField(xml: string): boolean {
       if (top >= 0 && fields[top] !== '\0') fields[top] += event.text;
     }
   }
-  return DDE.test(all) || fields.some((code) => DDE.test(code));
+  judge(all);
+  fields.forEach(judge);
+}
+
+/** Whether an XML part is a Word document: its root element is WordprocessingML's `document`. */
+function isWordDocument(xml: string): boolean {
+  for (const event of partEvents(xml)) if (event.type === 'open') return isWord(event, 'document');
+  return false;
 }
 
 /**
- * Refuses a DOCX (already verified whole by openZip) that is not a Word document, or that carries
- * macros, ActiveX controls, DDE fields or relationships to outside targets other than hyperlinks
- * (a remote template or image runs or loads something when the original is opened in Word). Every
- * XML part is read with the kernel's tokenizer (no DOCTYPE, entities decoded, quoted attributes, any
- * namespace prefix), and a part it cannot read refuses the file: what is judged is what Word reads.
- * Charts and embedded OLE objects stay allowed (decision 0014): clamd scans them whole.
+ * Refuses a DOCX (already verified whole by openZip) that is not one Word document, or that carries
+ * macros, ActiveX controls, DDE fields, content imported from another file (altChunk) or relationships
+ * to outside targets other than hyperlinks (a remote template or image runs or loads something when the
+ * original is opened in Word). The main part is the one the package names (ooxml.ts), as readers open
+ * it. Every part that is XML by its content, whatever its name, is read with the kernel's tokenizer (no
+ * DOCTYPE, entities decoded, quoted attributes, any namespace prefix), and one it cannot read refuses
+ * the file: what is judged is what Word reads. Charts and embedded OLE objects stay allowed (decision
+ * 0014): clamd scans them whole.
  */
 export function inspectDocx(archive: ZipArchive): void {
-  const names = archive.entries.map((e) => e.name);
-  const lower = names.map((n) => n.toLowerCase());
-  if (!lower.includes('[content_types].xml') || !lower.includes('word/document.xml')) throw new InspectionError('docx_not_word');
-  if (lower.some((n) => /(?:^|\/)vba(?:project\.bin|data\.xml)$/.test(n))) throw new InspectionError('docx_macros');
-  if (lower.some((n) => /(?:^|\/)activex\//.test(n))) throw new InspectionError('docx_activex');
-  for (const [i, name] of names.entries()) {
-    const part = lower[i] as string;
-    if (!part.endsWith('.xml') && !part.endsWith('.rels')) continue;
-    const xml = archive.read(name).toString('utf8');
+  const parts = archive.entries.map((e) => ({ name: e.name, part: e.name.toLowerCase() }));
+  if (!parts.some((p) => p.part === '[content_types].xml')) throw new InspectionError('docx_not_word');
+  if (parts.some((p) => /(?:^|\/)vba(?:project\.bin|data\.xml)$/.test(p.part))) throw new InspectionError('docx_macros');
+  if (parts.some((p) => /(?:^|\/)activex\//.test(p.part))) throw new InspectionError('docx_activex');
+
+  // An SVG no other kind of relationship may target is an image, which may carry a DOCTYPE.
+  let svgAreImages = true;
+  for (const { name } of parts.filter((p) => p.part.endsWith('.rels'))) {
+    for (const { type, target, external } of partRelationships(archive.read(name).toString('utf8'))) {
+      if (/\/afchunk$/i.test(type)) throw new InspectionError('docx_alt_chunk');
+      if (external && !/\/hyperlink$/.test(type)) throw new InspectionError('docx_external_link');
+      if (!external && !/\/image$/.test(type) && /\.svg|%/i.test(target)) svgAreImages = false;
+    }
+  }
+  const main = wordParts(archive)?.main;
+  if (main === undefined) throw new InspectionError('docx_not_word');
+  for (const { name, part } of parts) {
+    if (part.endsWith('.svg') && svgAreImages) continue;
+    const data = archive.read(name);
+    if (!/\.(?:xml|rels)$/.test(part) && part !== main && !isXml(data)) continue;
+    const xml = data.toString('utf8');
+    if (part === main && !isWordDocument(xml)) throw new InspectionError('docx_not_word');
     if (part === '[content_types].xml') {
       for (const event of partEvents(xml)) {
         const type = event.type === 'open' && event.uri === CONTENT_TYPES ? (attributeOf(event, null, 'ContentType') ?? '') : '';
         if (/macroenabled|vbaproject/i.test(type)) throw new InspectionError('docx_macros');
       }
-    } else if (part.endsWith('.rels')) {
-      for (const event of partEvents(xml)) {
-        // The package reads the unprefixed TargetMode and Type of a Relationship in its namespace.
-        if (event.type !== 'open' || event.uri !== RELATIONSHIPS || event.local !== 'Relationship') continue;
-        const mode = attributeOf(event, null, 'TargetMode')?.trim();
-        if (mode === 'External' && !/\/hyperlink$/.test(attributeOf(event, null, 'Type')?.trim() ?? '')) throw new InspectionError('docx_external_link');
-      }
-    } else if (part.startsWith('word/')) {
-      if (hasDdeField(xml)) throw new InspectionError('docx_dde');
-    } else {
-      // Every other XML part (charts, properties, themes) must still be readable.
-      for (const event of partEvents(xml)) void event;
     }
+    refuseActiveWord(xml);
   }
 }
