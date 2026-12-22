@@ -3,6 +3,7 @@ import type { TestProject } from 'vitest/node';
 import { TENANT_PREDICATE } from '../tenant.ts';
 import { startClamd } from './clamd.ts';
 import { urls } from './db.ts';
+import { ASSERT_MEZQ_DATABASE } from './local-db.ts';
 
 // `probe` is a minimal tenant table with the standard policy. It exists only while the database
 // tests run, so it never enters the migrations or the generated types.
@@ -23,16 +24,6 @@ const PROBE = `
   grant select, insert, update, delete on probe.items to mezq_app;
 `;
 
-// The local ports are the same for every Supabase project: another one's stack may be answering there,
-// and the tests would write to its database. Only Mezq's has the job queue of the kernel.
-const OURS = `
-  do $$ begin
-    if to_regclass('kernel.jobs') is null then
-      raise exception 'the database on the local port is not Mezq''s, or has no migrations: run pnpm db:start';
-    end if;
-  end $$;
-`;
-
 async function run(sql: string): Promise<void> {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
@@ -44,7 +35,7 @@ async function run(sql: string): Promise<void> {
 }
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
-  await run(OURS);
+  await run(ASSERT_MEZQ_DATABASE);
   const clamd = await startClamd();
   try {
     await run(PROBE);

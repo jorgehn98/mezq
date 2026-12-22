@@ -6,11 +6,12 @@
 // The container gets an empty database of its own, dropped at the end: its job worker runs in
 // production mode, and on the shared database it would take the jobs left there. Every value is
 // the local stack's or made up, and the mail provider's host resolves to this machine.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createPool } from '../apps/server/src/kernel/db.ts';
-import { assertLocalDatabaseUrl, localAuth, localStorageConfig, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
+import { ASSERT_MEZQ_DATABASE, assertLocalDatabaseUrl, localAuth, localStorageConfig, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 const PORT = 3199;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -19,11 +20,17 @@ const image = `mezq-image-test:${id}`;
 const container = `mezq-image-test-${id}`;
 const database = `mezq_image_${id}`;
 
-/** Runs docker; its output is shown only when `show` is set or it fails. */
-function docker(args, { show = false, allowFailure = false } = {}) {
-  const result = spawnSync('docker', args, { encoding: 'utf8', stdio: show ? 'inherit' : 'pipe' });
-  if (result.status !== 0 && !allowFailure) throw new Error(`docker ${args[0]} failed${show ? '' : `: ${result.stderr?.trim()}`}`);
-  return (result.stdout ?? '').trim();
+/** Runs docker and returns its output; a failure throws with its message. */
+function docker(args) {
+  const result = spawnSync('docker', args, { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`docker ${args[0]} failed: ${result.stderr?.trim()}`);
+  return result.stdout.trim();
+}
+
+/** Builds the image. Not synchronous: it takes minutes, and an interruption must still clean up. */
+async function build() {
+  const [code] = await once(spawn('docker', ['build', '--tag', image, '.'], { stdio: 'inherit' }), 'close');
+  if (code !== 0) throw new Error('docker build failed');
 }
 
 const on = (url) => {
@@ -71,16 +78,37 @@ async function untilReady() {
 }
 
 const pool = createPool(urls.admin);
-let started = false;
+let databaseCreated = false;
+let containerCreated = false;
+
+/** Removes what this run created, once. A leftover container would hold the port of the next run. */
+let cleaning;
+const cleanUp = () =>
+  (cleaning ??= (async () => {
+    const leftovers = [];
+    if (containerCreated && spawnSync('docker', ['rm', '--force', container]).status !== 0) leftovers.push(container);
+    // The image does not exist when its build failed: `rmi --force` then answers 0 or 1.
+    spawnSync('docker', ['rmi', '--force', image]);
+    if (databaseCreated) await pool.query(`drop database if exists ${database} with (force)`).catch(() => leftovers.push(database));
+    await pool.end();
+    if (leftovers.length > 0) {
+      console.error(`test:image: could not remove ${leftovers.join(', ')}`);
+      process.exitCode = 1;
+    }
+  })());
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void cleanUp().finally(() => process.exit(1)));
+
 try {
-  docker(['build', '--tag', image, '.'], { show: true });
+  await pool.query(ASSERT_MEZQ_DATABASE);
+  await build();
+  databaseCreated = true;
   await pool.query(`create database ${database}`);
+  containerCreated = true;
   docker([
     'run', '--detach', '--name', container, '--network', 'host', '--add-host', 'api.scaleway.com:127.0.0.1',
     ...Object.entries(env).flatMap(([name, value]) => ['--env', `${name}=${value}`]),
     image,
   ]);
-  started = true;
   await untilReady();
   await expectStatus('/api/health/ready', 200);
   await expectStatus('/es', 200);
@@ -92,11 +120,8 @@ try {
   console.log('ok stopped with exit code 0');
 } catch (error) {
   console.error(`test:image: ${error.message}`);
-  if (started) spawnSync('docker', ['logs', '--tail', '50', container], { stdio: 'inherit' });
+  if (containerCreated) spawnSync('docker', ['logs', '--tail', '50', container], { stdio: 'inherit' });
   process.exitCode = 1;
 } finally {
-  docker(['rm', '--force', container], { allowFailure: true });
-  docker(['rmi', '--force', image], { allowFailure: true });
-  await pool.query(`drop database if exists ${database} with (force)`).catch(() => console.error(`test:image: could not drop ${database}`));
-  await pool.end();
+  await cleanUp();
 }
