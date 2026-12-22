@@ -1,4 +1,5 @@
-# The single CI job: the same `pnpm check` that runs locally, against a local Supabase stack.
+# The single CI job, with the commands that run locally, against a local Supabase stack: `pnpm check`,
+# the production image and the end-to-end suite.
 # Actions are pinned by commit SHA (the comment names the release). No secrets are used.
 name: CI
 
@@ -20,7 +21,7 @@ jobs:
     # New commits on a draft PR do not run CI; opening it, reopening it or marking it ready does.
     if: github.event_name == 'push' || github.event.action != 'synchronize' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,3 +42,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:start
       - run: pnpm check
+      - run: pnpm test:image
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      # Against the build `pnpm check` left.
+      - run: pnpm test:e2e

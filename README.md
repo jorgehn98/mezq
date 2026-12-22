@@ -34,6 +34,7 @@ pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en a
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
 pnpm check           # lint + typecheck + test + guardians + db:types:check + test:db + build + test:dist
+pnpm test:image      # construye la imagen de producción y comprueba que arranca, sirve y se detiene (necesita pnpm db:start)
 pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnpm build y pnpm db:start)
 ```
 
@@ -45,7 +46,7 @@ Tras cambiar un perfil de IA (`apps/server/src/cores/ai/profiles.ts`), una base 
 
 ## Despliegue
 
-Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La configuración está en `Dockerfile`, `railway.json` e `infra/clamav/`; el procedimiento, las variables, las migraciones y la parada ordenada, en [docs/guides/deploy.md](docs/guides/deploy.md). La CI (`.github/workflows/ci.yml`) ejecuta `pnpm check` contra un Supabase local.
+Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La configuración está en `Dockerfile`, `railway.json` e `infra/clamav/`; el procedimiento, las variables, las migraciones y la parada ordenada, en [docs/guides/deploy.md](docs/guides/deploy.md). La CI (`.github/workflows/ci.yml`) ejecuta `pnpm check`, `pnpm test:image` y `pnpm test:e2e` contra un Supabase local.
 
 ## Propietarios y guardianes
 
