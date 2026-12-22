@@ -23,11 +23,11 @@ pnpm guardians       # límites entre propietarios (owners.json, ratchet.json)
 pnpm db:types        # regenera los tipos de Kysely por esquema
 pnpm db:types:check  # falla si los tipos versionados no coinciden con la base
 pnpm db:reset        # reconstruye solo la base local desde las migraciones (borra sus datos)
-pnpm audit:verify --stream <org|platform> | --all   # verifica las cadenas de auditoría (decisión AUD-D7)
+pnpm audit:verify --stream <org|platform> | --all [--local]   # verifica las cadenas de auditoría de MEZQ_AUDIT_VERIFY_DATABASE_URL o, con --local, del stack local (AUD-D7)
 pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
 pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/guardrail.json (manual, clave de gestión; AI-D7)
 pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
-pnpm ai:stale-calls        # reservas de IA que siguen en vuelo más de una hora (AI-D4)
+pnpm ai:stale-calls [--local]   # reservas de IA que siguen en vuelo más de una hora, en MEZQ_AI_OPS_DATABASE_URL o, con --local, en el stack local (AI-D4)
 pnpm knowledge:benchmark --fake | --live   # recall de embeddings, preguntas en español contra pasajes en inglés (en vivo, con --live y una clave de medición, solo con autorización; KNW-D6)
 pnpm knowledge:measure     # búsqueda combinada organización + corpus con ~300 000 fragmentos sintéticos en el stack local: planes y p95 (manual; KNW-D5)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
