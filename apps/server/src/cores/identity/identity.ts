@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { now } from '../../kernel/clock.ts';
 import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
 import { schemaDb } from '../../kernel/db.ts';
+import { errorCode } from '../../kernel/error-code.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler } from '../../kernel/jobs/worker.ts';
@@ -131,9 +132,9 @@ const userView = (u: UserRow): UserView => ({ id: u.id, email: u.email, displayN
 const actorOf = (u: UserRow | undefined): AuditActor =>
   u ? { userId: u.id, name: u.display_name, email: u.email, role: 'user' } : ANONYMOUS;
 
-/** Logs an identity incident with identifiers only: never an email, a token or an answer from Auth. */
+/** Logs an identity incident with identifiers and codes only: never an email, a token or an answer from Auth. */
 function warn(event: string, ctx: RequestContext, userId: string | null, error?: unknown): void {
-  const code = error instanceof IdentityError ? error.code : error === undefined ? null : 'unexpected';
+  const code = error === undefined ? null : errorCode(error);
   console.warn(`identity ${event} request=${ctx.requestId ?? '-'} user=${userId ?? '-'}${code ? ` code=${code}` : ''}`);
 }
 
@@ -210,17 +211,24 @@ export function createIdentity(options: IdentityOptions) {
 
   /**
    * Records a refused login step that no settled outcome recorded: a busy account, an Auth incident,
-   * a fenced outcome, an inactive or unknown account (IDN-D5). Its own transaction.
+   * a fenced outcome, an inactive or unknown account (IDN-D5). Its own transaction. A database that
+   * cannot record it (the platform head is locked for too long) never changes the answer, which stays
+   * the refusal, equal for known and unknown accounts and counted by the throttle: the failure is logged.
    */
-  const recordRefusal = (user: UserRow | undefined, email: string, ctx: RequestContext, stage: string, action = actions.loginFailed) =>
-    db.transaction().execute((trx) =>
-      audit(trx, ctx, {
-        actor: actorOf(user),
-        action,
-        object: { type: 'user', id: user?.id ?? null },
-        newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
-      }),
-    );
+  const recordRefusal = async (user: UserRow | undefined, email: string, ctx: RequestContext, stage: string, action = actions.loginFailed): Promise<void> => {
+    try {
+      await db.transaction().execute((trx) =>
+        audit(trx, ctx, {
+          actor: actorOf(user),
+          action,
+          object: { type: 'user', id: user?.id ?? null },
+          newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
+        }),
+      );
+    } catch (error) {
+      warn('refusal_not_recorded', ctx, user?.id ?? null, error);
+    }
+  };
 
   /** The throttle's answer when the email or the network must still wait, uncounted. */
   async function throttled(started: number, email: string, ctx: RequestContext): Promise<Refusal | undefined> {
@@ -249,7 +257,14 @@ export function createIdentity(options: IdentityOptions) {
     try {
       return await operation({ token, user: taken, generation: taken.credential_generation });
     } finally {
-      await db.updateTable('users').set({ lease_token: null, lease_until: null }).where('id', '=', userId).where('lease_token', '=', token).execute();
+      // Best effort: the operation's outcome stands, and a lease that could not be released expires.
+      await db
+        .updateTable('users')
+        .set({ lease_token: null, lease_until: null })
+        .where('id', '=', userId)
+        .where('lease_token', '=', token)
+        .execute()
+        .catch((error: unknown) => console.warn(`identity lease_not_released user=${userId} code=${errorCode(error)}`));
     }
   }
 
@@ -339,9 +354,20 @@ export function createIdentity(options: IdentityOptions) {
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
    * a new credential generation that revokes every session, mail and ban jobs), once, because only
    * the lease holder can settle. When fenced nothing is applied and the refusal is recorded as such.
+   * When the count cannot be written (a lock held for longer than lock_timeout, a lost database), the
+   * failure is logged and the caller still refuses: the throttle, on a table of its own, counts it.
    */
   async function confirmWrongSecret(lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<void> {
-    const applied = await settle(
+    const applied = await countWrongSecret(lease, ctx, failed, stage).catch((error: unknown) => {
+      warn('wrong_secret_not_counted', ctx, lease.user.id, error);
+      return true;
+    });
+    if (!applied) await recordRefusal(lease.user, lease.user.email, ctx, 'fenced', failed);
+  }
+
+  /** The transaction of confirmWrongSecret; false when fenced. */
+  const countWrongSecret = (lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<boolean> =>
+    settle(
       lease,
       async (trx, user) => {
         const at = now();
@@ -363,8 +389,6 @@ export function createIdentity(options: IdentityOptions) {
       },
       false,
     );
-    if (!applied) await recordRefusal(lease.user, lease.user.email, ctx, 'fenced', failed);
-  }
 
   /** Records a TOTP code as spent; false when the user already spent it in the last two minutes (IDN-D7). */
   const spendCode = (userId: string, code: string) =>

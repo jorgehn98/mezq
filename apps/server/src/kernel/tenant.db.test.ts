@@ -113,6 +113,21 @@ describe('roles', () => {
     ]);
   });
 
+  it.each([
+    ['mezq_app', urls.app],
+    ['mezq_app through the transaction pooler', urls.appPooler],
+    ['mezq_operator', urls.operator],
+  ])('bounds a lock wait and an idle transaction of %s', async (_name, connectionString) => {
+    const client = new pg.Client({ connectionString });
+    await client.connect();
+    try {
+      const { rows } = await client.query("select current_setting('lock_timeout') as lock, current_setting('idle_in_transaction_session_timeout') as idle");
+      expect(rows).toEqual([{ lock: '10s', idle: '1min' }]);
+    } finally {
+      await client.end();
+    }
+  });
+
   it('gives the Data API roles and the operator no access to the kernel schema', async () => {
     const { rows } = await admin.query<{ role: string; usage: boolean }>(
       "select r as role, has_schema_privilege(r, 'kernel', 'usage') as usage from unnest(array['anon', 'authenticated', 'mezq_operator']) r order by r",

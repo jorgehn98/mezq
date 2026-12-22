@@ -11,7 +11,15 @@ export interface StorageConfig {
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
+  /** Longest a deletion may take (default DELETE_TIMEOUT_MS). */
+  deleteTimeoutMs?: number;
 }
+
+/**
+ * A deletion's own deadline: a job's failure handler deletes while the queue holds the job's row in an
+ * idle transaction, which the database ends after 60 s (kernel__role_limits, reconcileFailures).
+ */
+const DELETE_TIMEOUT_MS = 30_000;
 
 /** A failure talking to storage. Carries the HTTP status only: S3 error bodies can quote keys. */
 export class StorageError extends Error {
@@ -41,7 +49,7 @@ export interface ObjectStore {
   get(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<StoredObject | null>;
   /** Copies inside storage, without the bytes passing through the server. */
   copy(from: { bucket: string; key: string }, to: { bucket: string; key: string }, options?: { signal?: AbortSignal }): Promise<void>;
-  /** Removes the object; removing one that does not exist succeeds. */
+  /** Removes the object; removing one that does not exist succeeds. Fails after 30 s without an answer. */
   delete(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<void>;
 }
 
@@ -59,7 +67,7 @@ function path(bucket: string, key: string): string {
 export function createObjectStore(config: StorageConfig): ObjectStore {
   const endpoint = config.endpoint.replace(/\/+$/, '');
   // No retries here: a streamed body cannot be sent twice, and the jobs that call storage retry.
-  const client = new AwsClient({ ...config, service: 's3', retries: 0 });
+  const client = new AwsClient({ accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey, region: config.region, service: 's3', retries: 0 });
   const send = async (target: string, init: RequestInit): Promise<Response> => {
     // Signed without the signal, which goes to fetch itself: a signal given to `new Request()` (what
     // aws4fetch's own fetch does) is followed only weakly, so an AbortSignal.timeout() that nothing
@@ -143,9 +151,19 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
     },
 
     async delete(bucket, key, options = {}) {
-      const res = await send(path(bucket, key), { method: 'DELETE', signal: options.signal });
-      await drop(res);
-      if (!res.ok && res.status !== 404) throw new StorageError(res.status);
+      const target = path(bucket, key);
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), config.deleteTimeoutMs ?? DELETE_TIMEOUT_MS);
+      try {
+        const res = await send(target, { method: 'DELETE', signal: AbortSignal.any([deadline.signal, ...(options.signal ? [options.signal] : [])]) });
+        await drop(res);
+        if (!res.ok && res.status !== 404) throw new StorageError(res.status);
+      } catch (error) {
+        if (deadline.signal.aborted) throw new StorageError(null);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

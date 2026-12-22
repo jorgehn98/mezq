@@ -88,10 +88,12 @@ interface HarnessOptions {
    * hold about 70, so a file that opens several harnesses at once keeps each one small.
    */
   poolMax?: number;
+  /** A shorter `lock_timeout` for the app's connections than the role's 10 s. */
+  lockTimeoutMs?: number;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
-  const pool = new pg.Pool({ connectionString: urls.app, max: options.poolMax ?? 8 });
+  const pool = new pg.Pool({ connectionString: urls.app, max: options.poolMax ?? 8, options: options.lockTimeoutMs === undefined ? undefined : `-c lock_timeout=${options.lockTimeoutMs}` });
   const operatorPool = new pg.Pool({ connectionString: urls.operator, max: 2 });
   let calls = 0;
   const counting: typeof fetch = async (input, init) => {

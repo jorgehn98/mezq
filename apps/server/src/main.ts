@@ -15,7 +15,8 @@ import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { jobHandlers } from './http/jobs.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
-import { createPool } from './kernel/db.ts';
+import { assertVerifiedTls, createPool, DatabaseRoleError, type ExpectedRole } from './kernel/db.ts';
+import { errorCode } from './kernel/error-code.ts';
 import { startJobWorker } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { createObjectStore } from './kernel/storage.ts';
@@ -40,27 +41,46 @@ if (!existsSync(webRoot)) {
 }
 const web = existsSync(webRoot) ? loadWebBuild(webRoot) : undefined;
 
-// The production connection for the `mezq_app` role. Tests use their own local URLs.
-const databaseUrl = process.env.MEZQ_APP_DATABASE_URL;
-if (!databaseUrl) {
-  if (production) throw new Error('MEZQ_APP_DATABASE_URL is required in production');
-  console.warn('MEZQ_APP_DATABASE_URL not set: no job worker, and readiness reports the database as unavailable');
+/**
+ * The pool of one role, or undefined without its variable. In production the URL must verify the
+ * server's certificate, and the pool gives no connection until it proved its role (kernel/db.ts).
+ */
+function rolePool(expected: ExpectedRole) {
+  const url = process.env[expected.variable];
+  if (!url) {
+    if (production) throw new Error(`${expected.variable} is required in production`);
+    return undefined;
+  }
+  if (production) assertVerifiedTls(url, expected.variable);
+  const created = createPool(url, production ? { expected } : {});
+  // An idle client that loses its connection emits 'error' on the pool; unhandled, it would end the
+  // process.
+  created.on('error', (error) => console.error(`${expected.role} pool error code=${errorCode(error)}`));
+  return created;
 }
-const pool = databaseUrl ? createPool(databaseUrl) : undefined;
-// An idle client that loses its connection emits 'error' on the pool; unhandled, it would end the
-// process. Log the code only: driver messages can quote values.
-pool?.on('error', (error) => {
-  console.error(`database pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
-});
+
+// The server's connection. Tests use their own local URLs.
+const pool = rolePool({ role: 'mezq_app', variable: 'MEZQ_APP_DATABASE_URL' });
+if (!pool) console.warn('MEZQ_APP_DATABASE_URL not set: no job worker, and readiness reports the database as unavailable');
 
 // The operator console's reads use the mezq_operator role, which sees organizations' metadata and
 // users' names and emails only (ORG-D8). Without it the console and the organization routes are off.
-const operatorUrl = process.env.MEZQ_OPERATOR_DATABASE_URL;
-if (production && !operatorUrl) throw new Error('MEZQ_OPERATOR_DATABASE_URL is required in production');
-const operatorPool = operatorUrl ? createPool(operatorUrl) : undefined;
-operatorPool?.on('error', (error) => {
-  console.error(`operator pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
-});
+const operatorPool = rolePool({ role: 'mezq_operator', variable: 'MEZQ_OPERATOR_DATABASE_URL' });
+
+// In production a wrong role ends the start here. A database that does not answer does not: the pools
+// check the role on their first connection that works, and readiness stays 503 until both have.
+if (production) {
+  await Promise.all(
+    [pool, operatorPool].map(async (p) => {
+      try {
+        await p?.query('select 1');
+      } catch (error) {
+        if (error instanceof DatabaseRoleError) throw error;
+        console.error(`the database does not answer at start code=${errorCode(error)}: not ready until it does`);
+      }
+    }),
+  );
+}
 
 // The origins Mezq is served on (comma-separated); state-changing requests must come from one of
 // them, and recovery links point at the first.
@@ -148,7 +168,7 @@ const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations
 // extraction and the mail never wait behind it.
 const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 

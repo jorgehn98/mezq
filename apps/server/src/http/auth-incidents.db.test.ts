@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
-import { afterAll, describe, expect, it } from 'vitest';
-import { platformEventsAbout } from '../cores/audit/testing.ts';
-import { accountFailures, openSessions, refusals, supabaseSessions } from '../cores/identity/testing.ts';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { holdHead, platformEventsAbout } from '../cores/audit/testing.ts';
+import { accountFailures, holdAccount, openSessions, refusals, supabaseSessions } from '../cores/identity/testing.ts';
 import { auth } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, newUser } from './auth-testing.ts';
 
@@ -143,6 +143,58 @@ describe('a TOTP challenge that Auth fails unexpectedly (IDN-D18)', () => {
       await h.end();
     }
   }, 30_000);
+});
+
+describe('when a lock is held for longer than lock_timeout', () => {
+  it('refuses a wrong secret it cannot count or record, known account or not, counts it on the throttle and logs it', async () => {
+    const h = harness({ lockTimeoutMs: 300 });
+    const user = await newUser(healthy);
+    const nobody = `nobody-${user.email}`;
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    // A transaction stalled while it holds the head every access event goes through.
+    const head = await holdHead('platform');
+    try {
+      const answers = [];
+      for (const email of [user.email, nobody]) answers.push(await browser(h.app).call('POST', '/api/auth/login', { email, password: 'no es la contraseña' }));
+      expect(answers.map((a) => [a.status, a.body])).toEqual(Array(2).fill([401, { error: 'invalid_credentials' }]));
+    } finally {
+      await head.end();
+      await h.end();
+    }
+    const lines = logged.mock.calls.map(String);
+    logged.mockRestore();
+    expect(await accountFailures(user.email)).toBe(0);
+    expect([await refusals(user.email), await refusals(nobody)]).toEqual([1, 1]);
+    expect(lines).toEqual([
+      expect.stringMatching(new RegExp(`^identity wrong_secret_not_counted request=\\S+ user=${user.id} code=55P03$`)),
+      expect.stringMatching(/^identity refusal_not_recorded request=\S+ user=- code=55P03$/),
+    ]);
+  });
+
+  it('keeps the outcome of an operation whose lease it cannot release', async () => {
+    const user = await newUser(healthy);
+    const held: Awaited<ReturnType<typeof holdAccount>>[] = [];
+    // The row is taken while Auth answers, so neither the count nor the release gets it.
+    const h = harness({
+      lockTimeoutMs: 300,
+      fault: async (path) => {
+        if (path.endsWith('/token')) held.push(await holdAccount(user.id));
+        return undefined;
+      },
+    });
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const answer = await browser(h.app).call('POST', '/api/auth/login', { email: user.email, password: 'no es la contraseña' });
+      expect([answer.status, answer.body]).toEqual([401, { error: 'invalid_credentials' }]);
+    } finally {
+      for (const row of held) await row.end();
+      await h.end();
+    }
+    const lines = logged.mock.calls.map(String);
+    logged.mockRestore();
+    expect(lines).toContain(`identity lease_not_released user=${user.id} code=55P03`);
+    expect(await refusals(user.email)).toBe(1);
+  });
 });
 
 describe('the throttle', () => {
