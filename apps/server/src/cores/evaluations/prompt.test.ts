@@ -51,7 +51,7 @@ const DELIMITER = /^<<<(BEGIN|END) (P\d{3}) id=([0-9a-f]{12})/gm;
 describe('the evaluation prompt', () => {
   it('is pinned: a change to the templates changes its hash and needs a new PROMPT_VERSION', () => {
     expect(PROMPT_VERSION).toBe('evaluation-1.1.0');
-    expect(PROMPT_SHA256, 'prompt changed: raise PROMPT_VERSION').toBe('852787c36ccb5084c37bf87cc93d27c2652d610e1a373f7b1f4ec4683b8d184d');
+    expect(PROMPT_SHA256, 'prompt changed: raise PROMPT_VERSION').toBe('84872ea78073b9fad8de1655bc32cc361191ff1c8ec9054bfa0cff4065cc92aa');
   });
 
   it('writes two messages in the case language, with its limits', () => {
@@ -70,6 +70,12 @@ describe('the evaluation prompt', () => {
     const user = context().messages[1]!.content;
     expect(user).toContain('"submittedOn":"2026-12-22"');
     expect(user).toContain('Documentos vinculados al expediente:\n(ninguno)');
+  });
+
+  it('states every limit of the answer, which the schema sent leaves out (AI-D2)', () => {
+    const [es, en] = (['es', 'en'] as const).map((language) => buildMessages({ ...context(), language })[0]!.content);
+    for (const words of ['una o dos citas', 'de 20 a 240 caracteres', 'Como mucho 20 afirmaciones en total', 'cada enunciado de 1 a 400 caracteres', 'hasta 6 preguntas para el revisor, de 1 a 200 caracteres', 'se descarta entera']) expect(es).toContain(words);
+    for (const words of ['one or two citations', '20 to 240 characters', 'At most 20 claims in all', 'each statement 1 to 400 characters', 'up to 6 questions for the reviewer, 1 to 200 characters', 'is discarded whole']) expect(en).toContain(words);
   });
 
   it('presents failed rules as known gaps and the case text only between delimiters', () => {

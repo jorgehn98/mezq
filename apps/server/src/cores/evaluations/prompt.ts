@@ -43,8 +43,9 @@ Huecos conocidos:
 Salida:
 - Responde solo con JSON del esquema ${EVALUATION_OUTPUT_SCHEMA_VERSION}, en español, con language "es".
 - Secciones: classification (¿es correcta la clasificación propuesta? proposed: minor, major o critical), impact, missingEvidence, contradictions, rootCause (strength: supported, weak o unsupported), capa (adequacy: adequate, partially_adequate o inadequate), effectiveness y recommendation (proposal).
-- Como mucho ${L.claims} afirmaciones en total, con ids c01, c02…; cada enunciado de hasta ${L.statement} caracteres. kind: gap, contradiction, missing_evidence, observation o risk; severity: high, medium o low.
-- questions: hasta ${L.questions} preguntas para el revisor, de hasta ${L.question} caracteres, sin citas.`,
+- Como mucho ${L.claims} afirmaciones en total, con ids c01, c02…; cada enunciado de 1 a ${L.statement} caracteres. kind: gap, contradiction, missing_evidence, observation o risk; severity: high, medium o low.
+- questions: hasta ${L.questions} preguntas para el revisor, de 1 a ${L.question} caracteres, sin citas.
+- Una respuesta que pase de cualquiera de estos límites de número o de longitud se descarta entera.`,
     user: `Datos estructurados del expediente (JSON). Los textos están en los pasajes que indica cada @P###:
 {{facts}}
 
@@ -88,8 +89,9 @@ Known gaps:
 Output:
 - Answer only with JSON of schema ${EVALUATION_OUTPUT_SCHEMA_VERSION}, in English, with language "en".
 - Sections: classification (is the proposed classification right? proposed: minor, major or critical), impact, missingEvidence, contradictions, rootCause (strength: supported, weak or unsupported), capa (adequacy: adequate, partially_adequate or inadequate), effectiveness and recommendation (proposal).
-- At most ${L.claims} claims in all, with ids c01, c02…; each statement up to ${L.statement} characters. kind: gap, contradiction, missing_evidence, observation or risk; severity: high, medium or low.
-- questions: up to ${L.questions} questions for the reviewer, up to ${L.question} characters each, without citations.`,
+- At most ${L.claims} claims in all, with ids c01, c02…; each statement 1 to ${L.statement} characters. kind: gap, contradiction, missing_evidence, observation or risk; severity: high, medium or low.
+- questions: up to ${L.questions} questions for the reviewer, 1 to ${L.question} characters each, without citations.
+- An answer that passes any of these limits of number or length is discarded whole.`,
     user: `Structured case data (JSON). The texts are in the passages each @P### names:
 {{facts}}
 

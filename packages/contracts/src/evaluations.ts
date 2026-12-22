@@ -126,7 +126,8 @@ const sectionJson = (value?: readonly [string, object]) => ({
 const claimsOnlyJson = { type: 'object', additionalProperties: false, required: ['claims'], properties: { claims: claimsJson } } as const;
 
 /**
- * mezq.evaluation.v1 as strict JSON Schema, for `response_format` (AI-D5): every property required,
+ * mezq.evaluation.v1 as strict JSON Schema, for `response_format` (AI-D5), which the evaluations core
+ * sends without the limits the provider refuses (AI-D2, output.ts): every property required,
  * no other property at any level. Written by hand, not generated, so what the provider receives does
  * not move with a zod release; a test checks that it accepts and refuses the same answers as
  * `evaluationOutputV1`, and another pins its SHA-256.

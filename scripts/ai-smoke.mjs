@@ -1,6 +1,6 @@
 // Live check of the AI gateway against OpenRouter's EU API (stage E2, risk 1): first, that the
 // generation's endpoint accepts the strict JSON schema evaluations send (AI-D2: its metadata does not
-// list structured_outputs, and its provider's documentation refuses some of the schema's keywords); that the routing
+// list structured_outputs); that the routing
 // fields are accepted, that `dimensions` reaches the embeddings provider (1024-long vectors) and
 // that every answer's route (provider, model, region) can be verified through /generation.
 //
