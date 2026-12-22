@@ -118,6 +118,15 @@ describe('mezq.evaluation.v1', () => {
     expect(evaluationOutputV1.safeParse(variant((o) => { o.questions = [question]; })).success).toBe(accepted);
   });
 
+  // JSON Schema has no word for these: a string Postgres cannot store as jsonb. The provider may pass one.
+  it.each([
+    ['a NUL in a statement', (o) => { o.sections.impact!.claims = [claim(4, { statement: 'Desviaci\u0000f3n sin investigar.' })]; }],
+    ['a lone surrogate in a quote', (o) => { o.sections.impact!.claims = [claim(4, { citations: [{ ref: 'P001', quote: `no se evaluó el lote \ud83d` }] })]; }],
+    ['a NUL in a question', (o) => { o.questions = ['¿Qué lote\u0000?']; }],
+  ] as [string, Parameters<typeof variant>[0]][])('refuses %s', (_name, change) => {
+    expect(evaluationOutputV1.safeParse(variant(change)).success).toBe(false);
+  });
+
   it('is strict at every level: every object closes its properties and requires all of them', () => {
     const objects: Json[] = [];
     const walk = (node: unknown) => {

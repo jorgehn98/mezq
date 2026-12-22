@@ -278,7 +278,8 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
       corpusRelease: { id: snapshot.corpusRelease.id, number: snapshot.corpusRelease.number, manifestSha256: snapshot.corpusRelease.manifestSha256 },
       ruleset: { version: manifest.ruleset.version, sha256: manifest.ruleset.sha256 },
       snapshotSha256: snapshot.sha256,
-      inputSha256: snapshot.inputSha256,
+      // What this run sent; the snapshot's is of the messages in clear, under the prompt it was frozen with.
+      inputSha256: run.inputSha256 ?? fail(`run ${run.runId} has no input hash`),
       outputSha256: record.evaluation.outputSha256,
       pseudonymization: { enabled: snapshot.pseudonymization.enabled, termCount: snapshot.pseudonymization.termCount, schemeVersion: snapshot.pseudonymization.schemeVersion },
       contextTruncated: evaluation.contextTruncated,

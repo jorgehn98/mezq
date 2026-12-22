@@ -2,7 +2,7 @@ import { ruleResult, type RuleResult } from '@mezq/contracts/cases';
 import { evaluationOutputV1, type EvaluationOutputV1 } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
 import { createPseudonymizer, identityPseudonymizer, type Protector } from '../ai/index.ts';
-import { applyVerification, normalize, verifyCitation, type CitablePassage } from './verify.ts';
+import { applyVerification, normalize, recommendationConflict, verifyCitation, type CitablePassage } from './verify.ts';
 
 /** Passages as the context sends them: `sent` is the content through `forward`. */
 const citable = (contents: string[], p: Protector = identityPseudonymizer): CitablePassage[] =>
@@ -42,6 +42,35 @@ describe('verifyCitation', () => {
     ['a paraphrase', 'P001', 'No se evaluó el impacto sobre los demás lotes.', 'not_found'],
   ])('refuses %s', (_name, ref, quote, reason) => {
     expect(verifyCitation(PASSAGES, ref, quote, identityPseudonymizer)).toEqual({ verified: false, match: null, reason });
+  });
+
+  it.each([
+    ['its first word cut', 'The cleaning was inadequate for the equipment in line 2.', 'adequate for the equipment in line 2'],
+    ['its last word cut', 'No impact on the other batches was demonstrated.', 'No impact on the other batch'],
+    ['a figure cut at its first digit', 'Se midieron 125 mg de impureza en el lote 7.', '25 mg de impureza en el lote 7'],
+    ['a figure cut at its decimals', 'Se midieron 1,25 mg de impureza en el lote 7.', '25 mg de impureza en el lote 7'],
+    ['a figure cut before its decimals', 'La temperatura máxima registrada fue 8.5 °C.', 'La temperatura máxima registrada fue 8'],
+  ])('refuses a quote with %s', (_name, content, quote) => {
+    expect(verifyCitation(citable([content]), 'P001', quote, identityPseudonymizer)).toEqual({ verified: false, match: null, reason: 'not_found' });
+  });
+
+  it('takes a later whole occurrence when an earlier one is inside a word, and points at it', () => {
+    const content = 'Es inaceptable para el lote 7. Resulta aceptable para el lote 7.';
+    const { verified, match } = verifyCitation(citable([content]), 'P001', 'aceptable para el lote 7', identityPseudonymizer);
+    expect(verified).toBe(true);
+    expect(match).toEqual({ start: 39, end: 63 });
+  });
+
+  it.each([
+    ['punctuation and an underscore', 'Nota (QA_revisado por el turno de noche): correcto.', 'revisado por el turno de noche'],
+    ['a sentence that ends in a figure', 'Se retuvieron las cajas del lote 7. Nada más.', 'Se retuvieron las cajas del lote 7'],
+    ['the start and the end of the passage', 'la limpieza no se registró', 'la limpieza no se registró'],
+  ])('takes for a boundary %s', (_name, content, quote) => {
+    expect(verifyCitation(citable([content]), 'P001', quote, identityPseudonymizer).verified).toBe(true);
+  });
+
+  it('takes a minus sign for a hyphen, as the terms do', () => {
+    expect(verifyCitation(citable(['La cámara bajó a −5 °C durante la noche.']), 'P001', 'bajó a -5 °C durante la noche', identityPseudonymizer).verified).toBe(true);
   });
 
   it('compares where the model read, and locates the restored quote in clear', () => {
@@ -179,6 +208,19 @@ describe('applyVerification', () => {
       ['impact', 'c02'],
       ['capa', 'c03'],
     ]);
+  });
+
+  it.each([
+    ['a failed rule of high severity', 'complete_for_qa_decision', [failed({ ruleId: 'market_action', target: 'product.batches[0].status', params: { status: 'released' } })], [], true],
+    ['its own supported claim of high severity', 'complete_for_qa_decision', [], [claim('c02', [GOOD])], true],
+    ['only a high claim without a verified quote', 'complete_for_qa_decision', [], [claim('c02', [BAD])], false],
+    ['nothing of high severity', 'complete_for_qa_decision', [failed({ ruleId: 'investigation_duration', severity: 'low', target: null, params: { from: '2026-08-14', to: '2026-09-30', days: 47, maxDays: 30 } } as never)], [], false],
+    ['a failed rule, but a proposal that asks for more', 'needs_more_information', [failed({ ruleId: 'market_action', target: 'product.batches[0].status', params: { status: 'released' } })], [], false],
+  ] as const)('says whether the recommendation conflicts with %s, and keeps its value', (_name, proposal, rules, impact, conflict) => {
+    const low = { ...claim('c01', [GOOD]), severity: 'low' as const };
+    const v = verify(output({ recommendation: { status: 'assessed', proposal, claims: [low] }, impact: { status: 'assessed', claims: [...impact] } }), [...rules]);
+    expect(v.sections.find((s) => s.section === 'recommendation')!.value).toBe(proposal);
+    expect(recommendationConflict(v.sections, v.findings)).toBe(conflict);
   });
 
   it('refuses an answer in another language than the case', () => {

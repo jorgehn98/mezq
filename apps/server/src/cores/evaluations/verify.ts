@@ -108,6 +108,30 @@ const fold = (text: string) =>
 /** Words of a normalized text: the pieces between spaces with a letter or a digit, so «—» or «...» is none and a marker is one. */
 const wordsOf = (text: string) => text.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
+const WORD = /[\p{L}\p{N}\p{M}]/u;
+const DIGIT = /\p{N}/u;
+/** Whether `at` splits a word or a figure of `text`: between two letters or digits, or beside the point or comma of a decimal. */
+function insideWord(text: string, at: number): boolean {
+  const left = [...text.slice(Math.max(at - 4, 0), at)];
+  const right = [...text.slice(at, at + 4)];
+  const [a, b, c, d] = [left.at(-2) ?? '', left.at(-1) ?? '', right[0] ?? '', right[1] ?? ''];
+  if (WORD.test(b) && WORD.test(c)) return true;
+  const separator = (x: string) => x === '.' || x === ',';
+  return (DIGIT.test(a) && separator(b) && DIGIT.test(c)) || (DIGIT.test(b) && separator(c) && DIGIT.test(d));
+}
+
+/**
+ * Where a quote is in a text, both folded and normalized: the first occurrence that starts and ends
+ * at word boundaries, or -1. «adequate» is not in «inadequate», nor «25 mg» in «125 mg» or «1,25 mg»:
+ * a cut word can say the opposite of what the passage says.
+ */
+function wholeWordsAt(text: string, quote: string): number {
+  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
+    if (!insideWord(text, at) && !insideWord(text, at + quote.length)) return at;
+  }
+  return -1;
+}
+
 /**
  * Where a restored quote is in a passage's content as stored, compared as verification compares
  * (normalized, case ignored): the first occurrence, as offsets in the raw content. Null when it is not
@@ -117,7 +141,7 @@ function locate(content: string, quote: string): QuoteMatch | null {
   const needle = normalize(quote);
   if (needle === '') return null;
   const map = normalized(content);
-  const start = fold(map.text).indexOf(fold(needle));
+  const start = wholeWordsAt(fold(map.text), fold(needle));
   if (start < 0) return null;
   return { start: map.from[start] as number, end: map.to[start + needle.length - 1] as number };
 }
@@ -125,7 +149,7 @@ function locate(content: string, quote: string): QuoteMatch | null {
 /**
  * Whether a citation holds (stage E4, «Salida estructurada y citas»): its handle is a passage of the
  * snapshot, the quote has at least 20 characters (code points) and 4 words, and it is literally in
- * that passage. The comparison happens where the model read: the quote, restored by the gateway,
+ * that passage, no word or figure cut at its ends. The comparison happens where the model read: the quote, restored by the gateway,
  * goes through `forward` again and is compared with the text the passage was sent as, both
  * normalized and ignoring case. A verified quote's `match` is then looked for in the passage's
  * clear content with the same equivalence (`locate`).
@@ -135,7 +159,7 @@ export function verifyCitation(passages: readonly CitablePassage[], ref: string,
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
   const needle = normalize(pseudonymizer.forward(quote));
   if ([...needle].length < QUOTE_MIN_CHARS || wordsOf(needle) < QUOTE_MIN_WORDS) return { verified: false, match: null, reason: 'too_short' };
-  if (!fold(normalize(passage.sent)).includes(fold(needle))) return { verified: false, match: null, reason: 'not_found' };
+  if (wholeWordsAt(fold(normalize(passage.sent)), fold(needle)) < 0) return { verified: false, match: null, reason: 'not_found' };
   return { verified: true, match: locate(passage.content, quote), reason: null };
 }
 
@@ -242,4 +266,16 @@ export function applyVerification(
     sections.push({ section: SECTION_OF_OUTPUT[key], status, value: status === 'assessed' ? value : null });
   }
   return { findings, sections, counts };
+}
+
+/**
+ * Whether the model's proposal contradicts what the same evaluation shows: complete for the QA
+ * decision, while a finding of high severity stands, a failed rule's or a supported claim's. The value
+ * is never changed: whoever reviews sees both and decides (EVL-D5).
+ */
+export function recommendationConflict(sections: readonly SectionView[], findings: readonly Pick<FindingDraft, 'severity' | 'support'>[]): boolean {
+  return (
+    sections.some((s) => s.section === 'recommendation' && s.value === 'complete_for_qa_decision') &&
+    findings.some((f) => f.severity === 'high' && f.support === 'supported')
+  );
 }

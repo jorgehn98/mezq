@@ -32,7 +32,7 @@ import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
-import { normalize, verifyCitation, type CitationCheck } from './verify.ts';
+import { normalize, recommendationConflict, verifyCitation, type CitationCheck } from './verify.ts';
 
 // The evaluations core's reads, inside the caller's transaction under the organization's tenant
 // scope: for the web (T23) and, as channels, for E5. Every query also names the organization.
@@ -193,9 +193,11 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
   }));
   const passageViews = await citedPassageViews(trx, organizationId, passages);
   const output = run.output as { questions?: string[] } | null;
+  const sections = (run.sections as SectionView[] | null) ?? [];
   return {
     evaluation: evaluation as EvaluationView,
-    sections: (run.sections as SectionView[] | null) ?? [],
+    sections,
+    recommendationConflict: recommendationConflict(sections, findingViews),
     findings: findingViews,
     passages: passageViews,
     questions: output?.questions ?? [],
@@ -247,7 +249,7 @@ export async function evaluationDetail<DB>(trx: Transaction<DB>, organizationId:
 /**
  * What an evaluation ran with, for E5's PDF (SC-15): the revision, ruleset, snapshot (release,
  * retrieval, embeddings, pseudonymization without its terms, input hash), each run's profile, prompt
- * and schema with their hashes, its ai.calls and the known cost. Undefined when it is not there.
+ * and schema with their hashes and the hash of what it sent, its ai.calls and the known cost. Undefined when it is not there.
  */
 export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationManifest | undefined> {
   const row = await evaluationRow(trx, organizationId, evaluationId);
@@ -265,6 +267,7 @@ export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationI
       profile: { id: run.profile_id, hash: run.profile_hash },
       prompt: { version: run.prompt_version, sha256: run.prompt_sha256 },
       outputSchema: { version: run.output_schema_version, sha256: run.output_schema_sha256 },
+      inputSha256: run.input_sha256,
       aiRequestId: run.ai_request_id,
       outputSha256: run.output_sha256,
       calls: calls.map((c) => ({ callId: c.callId, attempt: c.attempt, status: c.status, errorCode: c.errorCode, costMicroUsd: c.costMicroUsd, reservedMicroUsd: c.reservedMicroUsd, provider: c.provider, model: c.model })),
