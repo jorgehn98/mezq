@@ -42,4 +42,30 @@ describe('xmlEvents', () => {
   it('refuses what is not well formed, namespaces included', () => {
     for (const xml of ['<r><a></r>', '<r>', '<r a=b/>', '<r a="1" a="2"/>', '<r a="1"b="2"/>', '<r/><s/>', 'text<r/>', '<r a="x', '<r a="<"/>', '', '<p:r/>', '<r q:a="1"/>', '<r xmlns:p=""/>', '<r xmlns:a="urn:x" xmlns:b="urn:x" a:k="1" b:k="2"/>']) fails(xml);
   });
+
+  it('reads names in any alphabet, as XML 1.0 defines them, and refuses what is not a name', () => {
+    const [root, child] = opened('<Código año="2026"><ñ:名前 xmlns:ñ="urn:ñ" a·b="1"/></Código>');
+    expect([root?.local, attributeOf(root as Extract<XmlEvent, { type: 'open' }>, null, 'año')]).toEqual(['Código', '2026']);
+    expect([child?.uri, child?.local]).toEqual(['urn:ñ', '名前']);
+    // The accent as a combining character of its own, and a letter outside the basic plane.
+    expect(opened('<Co\u0301digo/>')[0]?.local).toBe('Co\u0301digo');
+    expect(opened('<\u{20000}/>')[0]?.local).toBe('\u{20000}');
+    for (const xml of ['<1a/>', '<×a/>', '<·a/>', '<\u0301a/>', '<a÷/>', '<r ×="1"/>', '<\ud840/>']) fails(xml);
+  });
+
+  it('separates with XML’s white space only: any other space is part of a name or malformed', () => {
+    // U+FEFF may be in a name: this binds the prefix «w\ufeff», not «w».
+    expect(opened('<w:r xmlns:w="urn:w"><w:p xmlns:w\ufeff="urn:decoy"/></w:r>')[1]?.uri).toBe('urn:w');
+    for (const xml of ['<r\u00a0a="1"/>', '<r a\u00a0="1"/>', '<r a="1"\u2028b="2"/>', '\u00a0<r/>', '<r></r\u3000>']) fails(xml);
+    expect(opened('\ufeff\r\n<r\ta = "1"\n/>\n')[0]?.attributes[0]?.value).toBe('1');
+  });
+
+  it('refuses a declared encoding under which a reader would find other text in the same bytes', () => {
+    for (const declared of ['encoding="UTF-7"', "encoding='shift_jis'", 'encoding = "utf-7" standalone="yes"', 'encoding=""']) fails(`<?xml version="1.0" ${declared}?><r/>`);
+    fails(`<?xml version=" encoding='UTF-7'" encoding="UTF-8"?><r/>`);
+    for (const declared of ['', ' encoding="utf-8"', ` encoding='UTF-8' standalone='no' `, '\n encoding="ISO-8859-1"', ' encoding="Windows-1252"', ' encoding="utf-16"', ' standalone="yes"']) {
+      expect(opened(`<?xml version="1.0"${declared}?>\r\n<r/>`), declared).toHaveLength(1);
+    }
+    expect(opened('<?xml-stylesheet href="a.xsl"?><r/>')).toHaveLength(1);
+  });
 });
