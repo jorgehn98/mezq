@@ -50,7 +50,7 @@ export function known(value: string | null, accepted: readonly string[]): string
 
 /**
  * What became of one attempt, as far as the client can tell (AI-D5):
- * - `not_sent`: it never reached OpenRouter (connection refused, DNS) or OpenRouter turned it away
+ * - `not_sent`: it never reached OpenRouter (the connection did not open, DNS) or OpenRouter turned it away
  *   with 429 before routing it; nothing ran and nothing was charged.
  * - `refused`: OpenRouter answered with another 4xx, or with 503 (no provider meets the routing
  *   requirements): it reached no provider.
@@ -68,9 +68,20 @@ export type Outcome =
 // Errors undici raises before any byte of the request is written.
 const CONNECT_ERRORS = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 
-function causeCode(error: unknown): string | undefined {
-  const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
-  return typeof cause?.code === 'string' ? cause.code : undefined;
+const failedConnecting = (error: unknown) => (error as { syscall?: unknown } | null)?.syscall === 'connect';
+
+/**
+ * Whether the connection never opened, so nothing of the request left: undici's codes above, or an
+ * error of the connect syscall. A host with several addresses fails with an AggregateError of one
+ * error per address and a code of its own (ETIMEDOUT), which alone could also be an open
+ * connection's: every one of its errors must be the connect's.
+ */
+function neverConnected(error: unknown): boolean {
+  const cause = (error as { cause?: unknown } | null)?.cause;
+  const code = (cause as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === 'string' && CONNECT_ERRORS.has(code)) return true;
+  if (cause instanceof AggregateError) return cause.errors.length > 0 && cause.errors.every(failedConnecting);
+  return failedConnecting(cause);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -139,8 +150,7 @@ export function openRouterClient(options: ClientOptions): Client {
         response = await request(PATHS[operation], { method: 'POST', headers, body: payload }, timeoutMs, signal);
       } catch (error) {
         if (isTimeout(error)) return { kind: 'unknown', code: 'timeout' };
-        const code = causeCode(error);
-        return code !== undefined && CONNECT_ERRORS.has(code) ? { kind: 'not_sent', code: 'connect_failed' } : { kind: 'unknown', code: 'network' };
+        return neverConnected(error) ? { kind: 'not_sent', code: 'connect_failed' } : { kind: 'unknown', code: 'network' };
       }
       // Status codes of docs/api_reference/errors-and-debugging (AI-D5).
       if (response.status !== 200) {

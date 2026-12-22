@@ -9,7 +9,7 @@ import { reserve, settle, type Settlement } from './calls.ts';
 import { microUsdFromUsd, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
 import { known, openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
-import { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
+import { PROFILES, profileHash, type CompletionProfile, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
 import type { Restorer } from './pseudonymize.ts';
 
 /** Most texts per embeddings request. */
@@ -272,14 +272,15 @@ export function createAi(options: AiOptions): Ai {
     },
 
     async complete<T>(request: CompleteRequest<T>) {
-      const profile = PROFILES[request.profile];
+      const profile: CompletionProfile = PROFILES[request.profile];
       if (!PROMPT_VERSION.test(request.promptVersion)) throw new AiError('invalid_request', 'promptVersion is a lowercase version identifier');
       if (request.messages.length === 0) throw new AiError('invalid_request', 'at least one message');
       if (request.requestId !== undefined && !UUID.test(request.requestId)) throw new AiError('invalid_request', 'requestId is a lowercase UUID');
       const body = JSON.stringify({
         model: profile.model,
         messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
-        temperature: profile.temperatureMilli / 1000,
+        ...(profile.temperatureMilli === undefined ? {} : { temperature: profile.temperatureMilli / 1000 }),
+        ...(profile.reasoningEffort === undefined ? {} : { reasoning: { effort: profile.reasoningEffort } }),
         max_tokens: profile.maxTokens,
         response_format: { type: 'json_schema', json_schema: { name: request.output.name, strict: true, schema: request.output.schema } },
         provider: routing(profile),

@@ -40,11 +40,19 @@ export interface EmbeddingProfile extends ProfileBase {
   inputTypes: { document: string; query: string } | null;
 }
 
+/** The efforts the generation model accepts (its `supported_efforts` on OpenRouter, 2026-12-23). */
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 export interface CompletionProfile extends ProfileBase {
   kind: 'completion';
-  /** Temperature in thousandths (0 = deterministic as far as the provider allows). */
-  temperatureMilli: number;
-  /** `max_tokens`: the longest answer, and with it the worst case the budget reserves. */
+  /**
+   * Temperature in thousandths, sent only when set: under `require_parameters` an endpoint that does
+   * not list `temperature` is never routed to (AI-D2). Without it the model samples by its default.
+   */
+  temperatureMilli?: number;
+  /** `reasoning.effort`, sent only when set: a model that always reasons would otherwise take its own default, unrecorded (AI-D1). */
+  reasoningEffort?: ReasoningEffort;
+  /** `max_tokens`: reasoning and answer together, and with it the worst case the budget reserves. */
   maxTokens: number;
 }
 
@@ -70,19 +78,26 @@ export const PROFILES = {
     dimensions: 1024,
     inputTypes: null,
   },
-  'completion-sonnet-5-5': {
-    id: 'completion-sonnet-5-5',
+  // Replaces completion-sonnet-5-5, whose `temperature` no EU endpoint of the model accepts and which
+  // neither fixed nor budgeted the reasoning (AI-D1).
+  'completion-sonnet-5-5-medium': {
+    id: 'completion-sonnet-5-5-medium',
     kind: 'completion',
     model: 'anthropic/claude-sonnet-5.5',
-    // The EU endpoint listed for this model on openrouter.ai/anthropic/claude-sonnet-5.5 (2026-12-17).
+    // The EU endpoint listed for this model on openrouter.ai/anthropic/claude-sonnet-5.5 (2026-12-17). It
+    // lists reasoning, max_tokens and response_format, not temperature nor structured_outputs (2026-12-23).
     endpoint: 'amazon-bedrock/eu-west-1',
     acceptedProviders: ['Amazon Bedrock'],
-    acceptedModels: ['anthropic/claude-sonnet-5.5'],
+    // Its slug and its canonical slug: the same model under both names.
+    acceptedModels: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-sonnet-5.5-20260928'],
     // EU prices on 2026-12-17: $2.20 input and $11.00 output per million tokens.
     maxPrice: { prompt: 2_200_000, completion: 11_000_000 },
-    timeoutMs: 180_000,
-    temperatureMilli: 0,
-    maxTokens: 8_192,
+    // The answer comes whole at the end: room for 16 384 tokens and a first use of the schema, which the
+    // provider may take 90 s to compile, and below the 300 s Node's fetch waits for the headers.
+    timeoutMs: 285_000,
+    reasoningEffort: 'medium',
+    // About 7.9k tokens of the longest answer (OUTPUT_LIMITS) and as many of reasoning.
+    maxTokens: 16_384,
   },
 } as const satisfies Record<string, Profile>;
 

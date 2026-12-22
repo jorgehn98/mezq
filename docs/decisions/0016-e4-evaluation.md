@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-12-18
 decision-makers: [Propietario, orquestador]
-revisit-if: QA del piloto fija los umbrales de rubric-v1 o cambia los valores de la recomendación; T25 elige otro modelo o necesita más de 8 192 tokens de salida; el coste real por evaluación se aleja de unos 0,40 USD con contexto lleno; aparece la necesidad de seudonimizar los embeddings.
+revisit-if: QA del piloto fija los umbrales de rubric-v1 o cambia los valores de la recomendación; T25 elige otro modelo o necesita más de 16 384 tokens de salida; el coste real por evaluación se aleja de unos 0,40 USD con contexto lleno; aparece la necesidad de seudonimizar los embeddings.
 ---
 # 0016. E4: evaluación con IA de un expediente enviado
 
@@ -22,7 +22,7 @@ Elegida la primera. Una llamada es más barata, más fácil de reservar en el pr
 - **Reevaluar.** Se puede reevaluar la misma revisión con motivo auditado. Todas las evaluaciones quedan visibles y el PDF de E5 las lista todas.
 - **Recomendación de estado.** Cuatro valores, pendientes de confirmar con QA del piloto: `complete_for_qa_decision`, `needs_more_information`, `needs_reclassification` y `needs_investigation`. Ninguno cierra, aprueba ni libera.
 - **Seudonimización.** Solo en la generación. Los embeddings (la indexación de E2 y las consultas de E4) van en claro al proveedor fijado, con ZDR y en la UE; la descripción de seguridad de E7 lo dice.
-- **Contexto por evaluación.** Unos 150k tokens estimados (`CONTEXT_TOKEN_BUDGET`), con 8 192 de salida. Con 50 USD al mes caben unas 125 evaluaciones con contexto lleno y 250–300 típicas; la reserva máxima es de unos 1,67 USD.
+- **Contexto por evaluación.** Unos 150k tokens estimados (`CONTEXT_TOKEN_BUDGET`), con 16 384 de salida desde el 2026-12-23 (razonamiento y respuesta; antes 8 192, AI-D1). Con 50 USD al mes caben unas 125 evaluaciones con contexto lleno y 250–300 típicas; la reserva máxima es de unos 1,76 USD.
 
 ### Decisiones del orquestador (2026-12-18)
 - **Rúbrica.** `rubric-v1` es provisional: el harness informa las métricas y no da veredicto hasta que QA/RA del piloto fije los umbrales. La elección del modelo queda en T25.
@@ -48,8 +48,8 @@ Elegida la primera. Una llamada es más barata, más fácil de reservar en el pr
 * Good: cada conclusión mostrada se apoya en una cita literal comprobada en código sobre texto congelado; lo que no se apoya se ve como «evidencia insuficiente», sin borrarse.
 * Good: consultas, prompt, esquema y recuperación llevan versión y hash; un cambio de cualquiera es un cambio controlado (decisión 0006) que pasa por el harness.
 * Bad: la verificación es literal, no semántica: comprueba que el texto citado existe, no que sea pertinente. La interfaz lo dice y E5 lo decide por hallazgo.
-* Bad: una evaluación con contexto lleno reserva unos 1,67 USD y cuesta unos 0,40; el último tramo del presupuesto mensual no admite otra evaluación.
+* Bad: una evaluación con contexto lleno reserva unos 1,76 USD y cuesta unos 0,40 más lo que razone el modelo (sin medir, T25); el último tramo del presupuesto mensual no admite otra evaluación.
 * Bad: con la seudonimización activa se pierden las mayúsculas y las flexiones de los términos al restaurarlos.
 
 ## More information
-Diseño de partida en `work/mezq-v1/architecture/stage-04.md` (sin versionar), con una segunda opinión independiente del 2026-12-18 que se adopta salvo en el tamaño del contexto (150k tokens) y los topes de la salida. Ventanas de contexto de los candidatos leídas el 2026-12-18 en `eu.openrouter.ai/api/v1/models/{id}/endpoints`: `anthropic/claude-sonnet-5.5` (Bedrock eu-west-1, 1 000 000), `openai/gpt-6.2-sol` (Azure UE, 1 050 000) y `mistralai/mistral-large-4-0` (Mistral UE, 524 288); 150k de entrada y 8 192 de salida caben en los tres con margen.
+Diseño de partida en `work/mezq-v1/architecture/stage-04.md` (sin versionar), con una segunda opinión independiente del 2026-12-18 que se adopta salvo en el tamaño del contexto (150k tokens) y los topes de la salida. Ventanas de contexto de los candidatos leídas el 2026-12-18 en `eu.openrouter.ai/api/v1/models/{id}/endpoints`: `anthropic/claude-sonnet-5.5` (Bedrock eu-west-1, 1 000 000), `openai/gpt-6.2-sol` (Azure UE, 1 050 000) y `mistralai/mistral-large-4-0` (Mistral UE, 524 288); 150k de entrada y 16 384 de salida caben en los tres con margen.

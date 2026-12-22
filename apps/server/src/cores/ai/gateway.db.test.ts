@@ -20,7 +20,7 @@ afterAll(() => pools.end());
 /** Written out on purpose: the base must not follow the constant if someone edits it. */
 const EU_BASE = 'https://eu.openrouter.ai/api/v1/';
 const EMBED = 'embedding-titan-v2-1024' as const;
-const COMPLETE = 'completion-sonnet-5-5' as const;
+const COMPLETE = 'completion-sonnet-5-5-medium' as const;
 const GENEROUS = 10_000_000; // 10 USD
 const DEFAULT_COST_MICRO = 123; // DEFAULT_COST of the fake, 0.000123 USD
 
@@ -308,10 +308,12 @@ describe('complete()', () => {
     expect(sent?.url).toBe(`${EU_BASE}chat/completions`);
     expect(sent?.body).toMatchObject({
       model: 'anthropic/claude-sonnet-5.5',
-      temperature: 0,
-      max_tokens: 8192,
+      reasoning: { effort: 'medium' },
+      max_tokens: 16_384,
       response_format: { type: 'json_schema', json_schema: { name: 'verdict', strict: true } },
     });
+    // The pinned endpoint does not list it: with require_parameters the request would reach no provider.
+    expect(sent?.body).not.toHaveProperty('temperature');
     const [row] = await callsOf(pools.owner, id);
     expect(row).toMatchObject({ status: 'succeeded', prompt_version: 'eval-1', input_items: 2, output_hash: sha256('{"ok":true}') });
   });
