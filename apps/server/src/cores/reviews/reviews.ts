@@ -182,7 +182,7 @@ export function createReviews(options: ReviewsOptions) {
       .where('f.id', '=', request.idempotencyKey)
       .executeTakeFirst();
     if (!row) return undefined;
-    const quotes = await trx.selectFrom('manual_citations').select(['passage_handle', 'quote']).where('organization_id', '=', t.organizationId).where('manual_finding_id', '=', request.idempotencyKey).orderBy('ordinal').execute();
+    const quotes = await trx.selectFrom('manual_citations').select(['evaluation_id', 'passage_handle', 'quote']).where('organization_id', '=', t.organizationId).where('manual_finding_id', '=', request.idempotencyKey).orderBy('ordinal').execute();
     const same =
       row.case_id === t.caseId &&
       row.evaluation_id === t.evaluationId &&
@@ -192,7 +192,7 @@ export function createReviews(options: ReviewsOptions) {
       row.severity === request.severity &&
       row.statement === request.statement &&
       quotes.length === request.citations.length &&
-      request.citations.every((c, i) => c.ref === quotes[i]?.passage_handle && c.quote === quotes[i].quote);
+      request.citations.every((c, i) => c.evaluationId === quotes[i]?.evaluation_id && c.ref === quotes[i].passage_handle && c.quote === quotes[i].quote);
     return same ? { reviewId: row.review_id, manualFindingId: request.idempotencyKey } : refuse('key_reused');
   }
 

@@ -284,6 +284,8 @@ describe('the review routes', () => {
   it('opens the QA review of an evaluation with nothing to decide, which is then signed (REV-D6)', async () => {
     const w = await world({ empty: true });
     expect(await w.tab(w.reviewer)).toMatchObject({ review: null, progress: { decided: 0, total: 0 }, permissions: { decide: true, submit: false }, refusals: { submit: 'not_reviewable' } });
+    // «Cannot be sent» is no sign of another evaluation running: that is said apart, by the case's own mark.
+    expect((await w.tab(w.reviewer)).evaluationInProgress).toBe(false);
     expect((await w.auditor.browser.call('POST', `${w.url}/review/open${w.q}`, {})).status).toBe(403);
     expect((await w.admin.browser.call('POST', `${w.url}/review/open${w.q}`, {})).status).toBe(403);
     expect(await w.approver.browser.call('POST', `${w.url}/review/open${w.q}`, {})).toMatchObject({ status: 403, body: { error: 'forbidden' } });

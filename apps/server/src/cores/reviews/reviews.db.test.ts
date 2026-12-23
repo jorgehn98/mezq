@@ -9,7 +9,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { auth, queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
-import { caseHeader, createCases } from '../cases/index.ts';
+import { beginEvaluation, caseHeader, createCases, endEvaluation } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
 import { holdCase } from '../cases/testing.ts';
 import { addVersion } from '../documents/testing.ts';
@@ -356,6 +356,8 @@ describe('manual findings', () => {
     // Another finding under the same key is not taken for the first one.
     expect(await add({ statement: 'Otro enunciado.' })).toEqual({ error: 'key_reused' });
     expect(await add({ citations: [{ ...request.citations[0], ref: 'P099' }] })).toEqual({ error: 'key_reused' });
+    // The same words of another evaluation's snapshot are another quote.
+    expect(await add({ citations: [{ ...request.citations[0], evaluationId: randomUUID() }] })).toEqual({ error: 'key_reused' });
     ok(await submit(w, w.reviewer));
     expect(await add()).toEqual(ok(first));
     expect((await view(w, w.reviewer)).manualFindings).toHaveLength(1);
@@ -542,6 +544,22 @@ describe('returning and evaluating again', () => {
       { number: 1, previous: null, manual: 1 },
       { number: 2, previous: first.recordSha256, manual: 0 },
     ]);
+  });
+
+  it('the tab says that another evaluation runs, before any QA review is opened and after; when it fails, the decisions stand', async () => {
+    const w = await world();
+    const tab = () => w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId);
+    const begin = () => withTenant(db, w.org, w.reviewer.userId, (trx) => beginEvaluation(trx, w.org, w.caseId, w.revisionId, w.reviewer.userId));
+    const fail = () => withTenant(db, w.org, w.reviewer.userId, (trx) => endEvaluation(trx, w.org, w.caseId, w.revisionId, { kind: 'not_completed' }));
+    expect(await tab()).toMatchObject({ evaluationId: w.evaluationId, evaluationInProgress: false, review: null });
+    await begin();
+    expect(await tab()).toMatchObject({ evaluationId: w.evaluationId, evaluationInProgress: true, review: null, permissions: { decide: true, submit: false } });
+    expect(await fail()).toBe('done');
+    await decideAll(w, w.reviewer);
+    await begin();
+    expect(await tab()).toMatchObject({ evaluationInProgress: true, review: { state: 'open' }, permissions: { decide: true, submit: false }, refusals: { submit: 'not_reviewable' } });
+    expect(await fail()).toBe('done');
+    expect(await tab()).toMatchObject({ evaluationInProgress: false, permissions: { submit: true } });
   });
 
   it('evaluating again after a return supersedes the QA review, which refuses commands; the new one starts with no decision', async () => {
