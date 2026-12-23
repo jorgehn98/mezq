@@ -2,9 +2,10 @@ import type { ComponentProps } from 'react';
 import { cn } from '~/lib/utils';
 
 // Native text controls with the design tokens (DESIGN.md §8): the border uses `input` (≥3:1 with
-// the canvas) and focus draws the 2 px ring. An invalid control is marked with aria-invalid.
+// the canvas) and focus draws the 2 px ring (an outline under forced colours, which drop shadows).
+// An invalid control is marked with aria-invalid.
 const control =
-  'w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm text-foreground transition-colors outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive';
+  'w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm text-foreground transition-colors placeholder:text-muted-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive';
 
 function Input({ className, ...props }: ComponentProps<'input'>) {
   return <input data-slot="input" className={cn(control, 'h-9 py-1', className)} {...props} />;

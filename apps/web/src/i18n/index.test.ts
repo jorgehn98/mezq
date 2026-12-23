@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/** A fresh copy of the module (its session state included) over a fake localStorage. */
-async function withStorage(storage: Partial<Storage>) {
+/** A fresh copy of the module (its session state included) over a fake localStorage, in a browser of `languages`. */
+async function withStorage(storage: Partial<Storage>, languages: string[] = ['es-ES']) {
   vi.resetModules();
   vi.stubGlobal('localStorage', storage);
+  vi.stubGlobal('navigator', { languages });
   return import('./index.ts');
 }
+const empty = { getItem: () => null, setItem: () => undefined };
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -50,6 +52,31 @@ describe('preferred locale', () => {
     expect(i18n.readPreferredLocale()).toBe('es');
     stored = 'en'; // another tab
     expect(i18n.readPreferredLocale()).toBe('en');
+  });
+});
+
+describe('without a choice of the visitor', () => {
+  it('speaks the first language of the browser that Mezq has, and Spanish without one', async () => {
+    expect((await withStorage(empty, ['fr-FR', 'en-GB', 'es'])).readPreferredLocale()).toBe('en');
+    expect((await withStorage(empty, ['fr-FR'])).readPreferredLocale()).toBe('es');
+  });
+
+  it('opens in the language of what led here, over the browser’s', async () => {
+    const i18n = await withStorage(empty, ['es-ES']);
+    i18n.suggestLocale('en');
+    expect(i18n.readPreferredLocale()).toBe('en');
+    i18n.setPreferredLocale('es');
+  });
+
+  it('a choice always wins over what led here, made before or after', async () => {
+    const chosen = await withStorage({ getItem: () => 'es', setItem: () => undefined }, ['en-GB']);
+    chosen.suggestLocale('en');
+    expect(chosen.readPreferredLocale()).toBe('es');
+    let stored: string | null = null;
+    const later = await withStorage({ getItem: () => stored, setItem: (_key: string, value: string) => (stored = value) }, ['es-ES']);
+    later.suggestLocale('en');
+    later.setPreferredLocale('es');
+    expect(later.readPreferredLocale()).toBe('es');
   });
 });
 

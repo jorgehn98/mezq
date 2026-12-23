@@ -7,6 +7,12 @@ export function formatDateTime(locale: Locale, iso: string): string {
   return new Intl.DateTimeFormat(TAGS[locale], { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 }
 
+/** An instant as the manifestation of a signature shows it (§11.50) and the audit trail repeats it: explicit UTC, to the second. */
+export function utcInstant(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : `${date.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
 /** A calendar day (YYYY-MM-DD, a case's dates) in the interface language, without any time zone shifting it. */
 export function formatDay(locale: Locale, day: string): string {
   const date = new Date(`${day}T00:00:00Z`);
@@ -15,6 +21,17 @@ export function formatDay(locale: Locale, day: string): string {
 
 export function formatNumber(locale: Locale, value: number): string {
   return new Intl.NumberFormat(TAGS[locale]).format(value);
+}
+
+/** Page numbers as a person lists them, a run of them as a range: «2, 5–7 y 9». */
+export function formatPages(locale: Locale, pages: readonly number[]): string {
+  const ranges: [number, number][] = [];
+  for (const page of [...new Set(pages)].sort((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last && page === last[1] + 1) last[1] = page;
+    else ranges.push([page, page]);
+  }
+  return new Intl.ListFormat(TAGS[locale]).format(ranges.map(([from, to]) => (from === to ? String(from) : `${from}–${to}`)));
 }
 
 /** Whole micro-USD as dollars with cents, in the interface language. */

@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -11,22 +11,23 @@ import { fill, useLocale, useMessages, type Messages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError, download, query } from '../api.ts';
 import { errorText } from '../errors.ts';
-import { formatDateTime, shortEmail } from '../format.ts';
-import { validate } from '../forms.ts';
+import { formatDateTime, shortEmail, utcInstant } from '../format.ts';
+import { badDates, validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
-import { PageError } from './page-error.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
 import { exportRange, MAX_EXPORT } from './export-range.ts';
 
 
 type Draft = { action: string; actor: string; actorRole: string; objectType: string; objectId: string; from: string; to: string };
 const EMPTY: Draft = { action: '', actor: '', actorRole: '', objectType: '', objectId: '', from: '', to: '' };
 
-/** A datetime-local value (the browser's zone) as the ISO instant the API filters by; undefined when empty. */
-function toInstant(local: string): string | undefined {
-  if (!local) return undefined;
-  const date = new Date(local);
-  return Number.isNaN(date.getTime()) ? local : date.toISOString();
+/** A datetime-local value, read as UTC like the times of the trail, as the ISO instant the API filters by; undefined when empty. */
+function toInstant(value: string): string | undefined {
+  if (!value) return undefined;
+  const date = new Date(`${value}Z`);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString();
 }
 
 /** What QA reads for an action: its label from the catalog, or the code itself for one it does not know. */
@@ -43,7 +44,9 @@ export default function Audit() {
 
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [filters, setFilters] = useState<Record<string, string | undefined>>({});
-  const [invalid, setInvalid] = useState<{ objectId?: true; dates?: true }>({});
+  const [invalid, setInvalid] = useState<{ objectId?: true; dates?: true; bad?: readonly string[] }>({});
+  // The filters' date controls are drawn again when they are cleared: one may hold what is no date.
+  const [formKey, setFormKey] = useState(0);
   const events = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'audit', filters],
     queryFn: ({ pageParam }) => api<Page<AuditEventView>>(`${base}${query({ ...filters, cursor: pageParam, limit: 50 })}`),
@@ -81,12 +84,14 @@ export default function Audit() {
     const fields = checked.ok ? new Set<string>() : checked.fields;
     // "From" must come before "To": the error belongs to the dates, not to another field.
     if (candidate.from && candidate.to && candidate.from >= candidate.to) fields.add('from');
+    const bad = badDates(event.currentTarget).map((input) => input.name);
     const next = {
+      bad,
       ...(fields.has('objectId') ? { objectId: true as const } : {}),
       ...(fields.has('from') || fields.has('to') ? { dates: true as const } : {}),
     };
     setInvalid(next);
-    if (fields.size === 0) setFilters(candidate);
+    if (fields.size === 0 && bad.length === 0) setFilters(candidate);
     else focusFirstInvalid(event.currentTarget);
   }
 
@@ -159,12 +164,11 @@ export default function Audit() {
           <Field label={t.objectId} error={invalid.objectId ? t.invalidObjectId : undefined}>
             {(c) => <Input {...c} className="font-mono" {...text('objectId')} />}
           </Field>
-          <Field label={t.from} error={invalid.dates ? t.invalidDates : undefined}>
-            {(c) => <Input {...c} type="datetime-local" {...text('from')} />}
-          </Field>
-          <Field label={t.to} error={invalid.dates ? t.invalidDates : undefined}>
-            {(c) => <Input {...c} type="datetime-local" {...text('to')} />}
-          </Field>
+          {(['from', 'to'] as const).map((edge) => (
+            <Field key={`${edge}-${formKey}`} label={t[edge]} error={invalid.bad?.includes(edge) ? t.invalidDate : invalid.dates ? t.invalidDates : undefined}>
+              {(c) => <Input {...c} type="datetime-local" name={edge} {...text(edge)} />}
+            </Field>
+          ))}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="outline">
@@ -177,6 +181,7 @@ export default function Audit() {
               setDraft(EMPTY);
               setFilters({});
               setInvalid({});
+              setFormKey(formKey + 1);
             }}
           >
             {m.app.clearFilters}
@@ -185,10 +190,9 @@ export default function Audit() {
       </form>
 
       <div className="mt-6 grid gap-4">
-        {events.isPending ? (
-          <ContentSkeleton />
-        ) : events.error ? (
-          <PageError error={events.error} onRetry={() => void events.refetch()} />
+        <RefreshFailed query={events} />
+        {!events.data ? (
+          <ReadPending section query={events} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (
@@ -206,7 +210,7 @@ export default function Audit() {
           {t.exportTitle}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.exportText}</p>
-        <form noValidate onSubmit={submitExport} className="mt-4 grid gap-4">
+        <Form pending={exported.isPending} onSubmit={submitExport} className="mt-4 grid gap-4">
           {exported.error && <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, exported.error)}`}</FormMessage>}
           <div className="flex flex-wrap items-start gap-3">
             <Field label={t.format}>
@@ -241,12 +245,12 @@ export default function Audit() {
                 />
               )}
             </Field>
-            <Button type="submit" className="mt-7" disabled={exported.isPending}>
+            <Button type="submit" className="mt-7">
               <Download aria-hidden data-icon="inline-start" />
               {t.download}
             </Button>
           </div>
-        </form>
+        </Form>
       </section>
     </>
   );
@@ -265,9 +269,11 @@ export function AuditRow({ event, names }: { event: AuditEventView; names: Reado
     <li className="grid gap-2 px-4 py-3 text-sm">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <span className="text-xs text-muted-foreground tabular-nums">{fill(t.seq, { seq: event.seq })}</span>
-        <time dateTime={event.occurredAt} className="text-muted-foreground">
-          {formatDateTime(locale, event.occurredAt)}
+        {/* The instant as a signature's manifestation shows it (explicit UTC, to the second), with the reader's own beside. */}
+        <time dateTime={event.occurredAt} className="font-mono text-xs">
+          {utcInstant(event.occurredAt)}
         </time>
+        <span className="text-xs text-muted-foreground">{fill(t.localTime, { time: formatDateTime(locale, event.occurredAt) })}</span>
         <span className="font-medium">{actionLabel(m, event.action)}</span>
       </div>
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_1fr]">

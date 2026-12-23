@@ -13,19 +13,27 @@ import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, LOCALE_NAMES, plural, useLocale, useMessages } from '~/i18n';
 import { useAccessGuard } from '../../access.ts';
+import { isApiError } from '../../api.ts';
 import { useAccount, useAccountKey } from '../../account.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
+import { utcInstant } from '../../format.ts';
 import { say } from '../../live.ts';
-import { LoadError } from '../../load-error.tsx';
-import { PageError } from '../page-error.tsx';
-import { useCaseContext } from './data.ts';
-import { readEvaluation } from './evaluation-data.ts';
-import { AiBand, useDocumentName } from './evaluation-result.tsx';
+import { LoadError, RefreshFailed } from '../../load-error.tsx';
+import { useUnsaved } from '../../unsaved.ts';
+import { ReadPending } from '../page-error.tsx';
+import { readRevision, useCaseContext } from './data.ts';
+import { draftStore, useUnsavedDrafts } from './drafts.ts';
+import { isTerminal, listEvaluations, POLL_MS, readEvaluation, untilCompleted } from './evaluation-data.ts';
+import { AiBand, NotReadWhole, useDocumentName } from './evaluation-result.tsx';
 import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
 import { ReportPanel } from './report-panel.tsx';
-import { cardId, DecisionCard, type DecisionContext, type Draft } from './review-decision.tsx';
+import { cardId, DecisionCard, type DecisionContext } from './review-decision.tsx';
 import {
+  caseBehind,
+  closedTab,
   decisionsByTarget,
+  draftKey,
+  isOutdated,
   listReports,
   listReviewCycles,
   openReview,
@@ -40,9 +48,9 @@ import {
   returnReview,
   reviewTargets,
   segregationReason,
-  utcInstant,
   type SegregationReason,
 } from './review-data.ts';
+import { SignedRecord } from './signed-record.tsx';
 import { reviewErrorText, SignatureDialog, type SignatureTarget } from './signature-dialog.tsx';
 import { ReturnedSubmissions, SignaturesBlock } from './signature-view.tsx';
 
@@ -51,6 +59,8 @@ const STATE_VARIANT = { open: 'neutral', submitted: 'info', approved: 'success',
 const SUBMIT_REASONS: readonly ReviewErrorCode[] = ['undecided', 'approver_required', 'invalid_approver', 'same_person'];
 /** The refusals a reassignment fixes: who approves. */
 const REASSIGN_REASONS: readonly (ReviewErrorCode | undefined)[] = ['approver_required', 'invalid_approver', 'same_person'];
+/** An earlier cycle's cards take nothing. */
+const NO_DRAFTS = draftStore();
 /** Reads of the reports while they are generated, about three minutes; then the panel says so and stops. */
 const MAX_REPORT_POLLS = 60;
 
@@ -75,7 +85,21 @@ export default function CaseReview() {
   const key = [...casesKey, 'review', detail.id];
   // Orders go outside the query cache; a refusal that withdraws access reads the case's views again.
   const guard = useAccessGuard(casesKey);
-  const tab = useQuery({ queryKey: [...key, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id) });
+  // Read again each time this tab opens (staleTime 0): the evaluation tab reads it too, and what it
+  // left may be from before an evaluation ended.
+  const tab = useQuery({ queryKey: [...key, 'tab'], queryFn: () => readReviewTab(org.slug, detail.id), staleTime: 0 });
+  // What the reviewer is writing on each card, kept while cards fold or move (drafts.ts), and whether a manual finding is.
+  const [drafts] = useState(draftStore);
+  const draftKeys = useUnsavedDrafts(drafts);
+  const [adding, setAdding] = useState(false);
+  // The tab on screen: the last read, except that a read of another evaluation never takes away what
+  // is being written on this one. It stays, closed, until the reviewer moves on.
+  const [shown, setShown] = useState(tab.data);
+  const unsaved = shown ? draftKeys.filter((k) => k.startsWith(draftKey(shown.evaluationId ?? '', ''))) : [];
+  const writing = unsaved.length > 0 || adding;
+  const left = shown !== undefined && tab.data !== undefined && shown.evaluationId !== tab.data.evaluationId;
+  if (shown !== tab.data && !(left && writing)) setShown(tab.data);
+  useUnsaved('decisions', unsaved.length > 0, drafts.clear);
   const cycles = useQuery({ queryKey: [...key, 'cycles'], queryFn: () => listReviewCycles(org.slug, detail.id) });
   // The approval of the shown review, if it was approved: its reports appear once the approval's
   // notice has run (EXP-D5), so the panel reads again until both are there and none is pending, for
@@ -90,24 +114,33 @@ export default function CaseReview() {
     },
     refetchInterval: (q) => (reportsAwaited(q.state.data?.items ?? [], approvalId) && polls < MAX_REPORT_POLLS ? REPORT_POLL_MS : false),
   });
-  const evaluationId = tab.data?.evaluationId ?? null;
+  const evaluationId = shown?.evaluationId ?? null;
   const evaluation = useQuery({
     // The evaluation tab's own key: both read the same detail.
     queryKey: [...casesKey, 'evaluations', detail.id, 'detail', evaluationId],
     queryFn: () => readEvaluation(org.slug, detail.id, evaluationId as string),
     enabled: evaluationId !== null,
+    refetchInterval: (q) => untilCompleted(q.state.data),
+  });
+  const evaluated = evaluation.data?.evaluation.state === 'completed' ? evaluation.data : undefined;
+  // Another evaluation of the case is running: followed here, by polls that are not activity, to say when it ends.
+  const reevaluating = tab.data?.evaluationInProgress === true;
+  const running = useQuery({
+    queryKey: [...casesKey, 'evaluations', detail.id, 'list', detail.head.id],
+    queryFn: () => listEvaluations(org.slug, detail.id, detail.head.id),
+    enabled: reevaluating,
+    refetchInterval: POLL_MS,
   });
   // The view's one live region, held as state so announcing never reads a ref during render.
   const [live, setLive] = useState<HTMLParagraphElement | null>(null);
   const announce = (text: string) => say(live, text);
-  // What the reviewer is writing on each card, kept while cards fold or move.
-  const [drafts] = useState(() => new Map<string, Draft>());
+  const [openRefusal, setOpenRefusal] = useState<{ evaluationId: string; error: unknown }>();
   const [signing, setSigning] = useState<SignatureTarget>();
   const [returning, setReturning] = useState<{ submissionId: string; evaluationId: string }>();
   const [retracting, setRetracting] = useState<{ id: string; statement: string; evaluationId: string }>();
-  const [adding, setAdding] = useState(false);
   // After a signature or a return, the focus goes to the review's status once it is read again in the state it left.
   const status = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [focusWanted, setFocusWanted] = useState<{ state: string; at: number }>();
   const focused = useRef<number>(undefined);
   const setFocusStatus = (state: string) => setFocusWanted({ state, at: Date.now() });
@@ -145,12 +178,29 @@ export default function CaseReview() {
     handled.current = answers;
     if (readsDisagree(tabData, cycleItems, reportItems)) void queryClient.invalidateQueries({ queryKey: key });
   });
-  const documentName = useDocumentName(org.slug, detail);
+  // The case's header and menu follow what the review says (someone else sent, returned or approved
+  // it), once per answer: a case that cannot be read now does not loop.
+  const compared = useRef<ReviewTabView>(undefined);
+  useEffect(() => {
+    if (!tabData || compared.current === tabData) return;
+    compared.current = tabData;
+    if (caseBehind(tabData, detail)) void refresh();
+  });
+  // The other evaluation has ended: the case and the review are read again, once per history read.
+  const ended = useRef<unknown>(undefined);
+  const runningItems = running.data?.items;
+  useEffect(() => {
+    if (!reevaluating || !runningItems || ended.current === runningItems || runningItems.some((e) => !isTerminal(e.state))) return;
+    ended.current = runningItems;
+    void queryClient.invalidateQueries({ queryKey: casesKey });
+  });
+  const documentName = useDocumentName(org.slug, detail.head.documents);
 
-  if (tab.isPending) return <ContentSkeleton />;
-  if (!tab.data) return <PageError error={tab.error} onRetry={() => void tab.refetch()} />;
+  if (!tab.data || !shown) return <ReadPending section query={tab} resource="case" />;
 
-  const view: ReviewTabView = tab.data;
+  const view: ReviewTabView = left ? closedTab(shown) : shown;
+  // Something is written on a review that takes nothing more: said, with the way on.
+  const closed = writing && !view.permissions.decide;
   // The review decided on: the one of the case's current evaluation, if it was opened.
   const current = view.review && view.review.evaluationId === evaluationId ? view.review : null;
   const superseded = view.review?.state === 'superseded' && view.review.evaluationId !== evaluationId;
@@ -165,6 +215,19 @@ export default function CaseReview() {
     void queryClient.invalidateQueries({ queryKey: casesKey });
     void refresh();
   };
+  // After a refused command: the page is behind the case, or nobody knows whether the command was done (no answer).
+  const refused = (error: unknown) => {
+    if (isOutdated(error)) caseChanged();
+    else if (!isApiError(error) || error.status >= 500) void readAgain();
+  };
+  const orRead = async <T,>(request: Promise<T>): Promise<T> => {
+    try {
+      return await guard(request);
+    } catch (error) {
+      refused(error);
+      throw error;
+    }
+  };
   const readReports = () => {
     setPolls(0);
     void reports.refetch();
@@ -178,7 +241,7 @@ export default function CaseReview() {
     text: t.returnText,
     submit: t.returnAction,
     reason: true,
-    run: (reason) => guard(returnReview(org.slug, detail.id, returning.evaluationId, { expectedSubmissionId: returning.submissionId, reason })),
+    run: (reason) => orRead(returnReview(org.slug, detail.id, returning.evaluationId, { expectedSubmissionId: returning.submissionId, reason })),
     onDone: () => {
       announce(t.returnedDone);
       setFocusStatus('open');
@@ -192,7 +255,7 @@ export default function CaseReview() {
     submit: t.retract,
     destructive: true,
     reason: false,
-    run: () => guard(retractManualFinding(org.slug, detail.id, retracting.evaluationId, retracting.id)),
+    run: () => orRead(retractManualFinding(org.slug, detail.id, retracting.evaluationId, retracting.id)),
     onDone: () => {
       announce(t.manualRetracted);
       void readAgain();
@@ -204,12 +267,12 @@ export default function CaseReview() {
     <section aria-labelledby="review-title" className="grid gap-6">
       <p ref={setLive} role="status" className="sr-only" />
       <div>
-        <h2 id="review-title" className="text-base font-semibold">
+        <h2 id="review-title" ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
           {t.title}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
       </div>
-      {tab.error && <LoadError text={m.app.evaluation.refreshFailed} onRetry={() => void tab.refetch()} />}
+      <RefreshFailed query={tab} />
       {reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />}
       {awaited && polls >= MAX_REPORT_POLLS && !reports.isFetching && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-3 py-2 text-sm text-info">
@@ -221,15 +284,13 @@ export default function CaseReview() {
       )}
       {superseded && (
         <FormMessage tone="info" live={false}>
-          {t.supersededNotice}
+          {evaluationId === null ? t.supersededBySave : t.supersededNotice}
         </FormMessage>
       )}
       {evaluationId === null ? (
         <EmptyState icon={ClipboardCheck} title={t.emptyTitle} text={t.emptyText} />
-      ) : evaluation.error && !evaluation.data ? (
-        <PageError error={evaluation.error} onRetry={() => void evaluation.refetch()} />
-      ) : !evaluation.data ? (
-        <ContentSkeleton />
+      ) : !evaluated ? (
+        <ReadPending section query={evaluation} />
       ) : (
         // A new evaluation is a new set of cards: nothing of the previous one's carries over (drafts are by evaluation too).
         <Current
@@ -237,35 +298,54 @@ export default function CaseReview() {
           view={view}
           reading={tab.isFetching}
           review={current}
-          detail={evaluation.data}
+          detail={evaluated}
+          reevaluating={view.evaluationInProgress && view.permissions.decide}
+          unsaved={unsaved}
+          closed={
+            closed
+              ? {
+                  // Another evaluation took its place, or this one was sent, reopened or replaced by another revision.
+                  replaced: left && tab.data.evaluationId !== null,
+                  onMoveOn: () => {
+                    drafts.clear();
+                    heading.current?.focus();
+                  },
+                }
+              : undefined
+          }
+          openRefusal={openRefusal?.evaluationId === evaluationId ? openRefusal.error : undefined}
           ctxBase={{
             slug: org.slug,
             caseId: detail.id,
             evaluationId,
             canDecide: view.permissions.decide,
-            passages: new Map(evaluation.data.passages.map((p) => [p.handle, p])),
-            language: evaluation.data.evaluation.language,
+            passages: new Map(evaluated.passages.map((p) => [p.handle, p])),
+            language: evaluated.evaluation.language,
             documentName,
             drafts,
+            history: current?.decisionHistory ?? [],
+            submissions: current?.submissions ?? [],
             progress: view.progress,
             guard,
-            onSaved: () => void readAgain(),
+            onSaved: readAgain,
+            onRefused: refused,
             say: announce,
           }}
           segregation={(userId) =>
-            segregationReason(userId, { creator: detail.createdBy.userId, headAuthor: detail.head.createdBy.userId, review: current, requester: evaluation.data?.evaluation.requestedBy.userId ?? null })
+            segregationReason(userId, { creator: detail.createdBy.userId, headAuthor: detail.head.createdBy.userId, review: current, requester: evaluated.evaluation.requestedBy.userId })
           }
           me={me.id}
           approverId={detail.approver?.userId ?? null}
           reassign={reassign}
           statusRef={status}
           onOpen={async () => {
+            setOpenRefusal(undefined);
             try {
-              await guard(openReview(org.slug, detail.id, evaluationId));
+              await orRead(openReview(org.slug, detail.id, evaluationId));
               announce(t.opened);
               void readAgain();
             } catch (error) {
-              announce(reviewErrorText(m, error));
+              setOpenRefusal({ evaluationId, error });
             }
           }}
           onSign={(kind) =>
@@ -291,7 +371,7 @@ export default function CaseReview() {
             return (
               <EarlierCycle key={c.id} cycle={c}>
                 {approval && panel(reportsOf(allReports, approval), c.revisionNumber, c.historic)}
-                <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} documentName={documentName} guard={guard} say={announce} />
+                <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} guard={guard} say={announce} />
               </EarlierCycle>
             );
           })}
@@ -301,6 +381,7 @@ export default function CaseReview() {
         target={signing}
         guard={guard}
         onClose={() => setSigning(undefined)}
+        onRefused={refused}
         onSigned={() => {
           const approval = signing?.kind === 'approval';
           announce(approval ? t.approvedDone : t.submittedDone);
@@ -310,10 +391,10 @@ export default function CaseReview() {
         }}
       />
       <CommandDialog command={returnCommand ?? retractCommand} onClose={() => (setReturning(undefined), setRetracting(undefined))} />
-      {evaluationId !== null && evaluation.data && (
+      {evaluationId !== null && evaluated && (
         <ManualFindingDialog
           open={adding}
-          ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluation.data.evaluation.language, guard }}
+          ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluated.evaluation.language, closed: !view.permissions.addManualFinding, guard: orRead }}
           onClose={() => setAdding(false)}
           onAdded={() => {
             announce(t.manualAdded);
@@ -331,6 +412,10 @@ function Current({
   reading,
   review,
   detail,
+  reevaluating,
+  unsaved,
+  closed,
+  openRefusal,
   ctxBase,
   segregation,
   me,
@@ -349,6 +434,14 @@ function Current({
   reading: boolean;
   review: ReviewView | null;
   detail: EvaluationDetail;
+  /** Another evaluation of the case is running: this review still takes decisions, and cannot be sent. */
+  reevaluating: boolean;
+  /** The cards with something not saved, by draftKey: nothing is signed over them. */
+  unsaved: readonly string[];
+  /** Something is written and the review takes nothing more: why, and what moving on does. */
+  closed: { replaced: boolean; onMoveOn: () => void } | undefined;
+  /** Why «Open the QA review» was refused. */
+  openRefusal: unknown;
   ctxBase: Omit<DecisionContext, 'goToNextPending'>;
   segregation: (userId: string) => SegregationReason | undefined;
   me: string;
@@ -376,22 +469,25 @@ function Current({
   const { permissions: p, refusals, progress } = view;
   // The targets still pending, in the order they are shown; the first one takes the focus on «Next pending».
   const pendingKeys = [...proposals, ...shown, ...downgraded].map((x) => x.key).filter((k) => !decisions.has(k));
-  const firstPending = pendingKeys[0];
-  const goToNextPending =
-    firstPending === undefined
+  const goTo = (target: string | undefined) =>
+    target === undefined
       ? undefined
       : () => {
-          const id = cardId(ctxBase.evaluationId, firstPending);
+          const id = cardId(ctxBase.evaluationId, target);
           const focus = () => document.getElementById(id)?.focus();
           if (document.getElementById(id)) return focus();
           // A folded downgraded claim: unfolded first, then focused once it is there.
           setUnfolded(true);
           requestAnimationFrame(() => requestAnimationFrame(focus));
         };
+  const goToNextPending = goTo(pendingKeys[0]);
+  const goToUnsaved = goTo([...proposals, ...shown, ...downgraded].find((x) => unsaved.includes(draftKey(ctxBase.evaluationId, x.key)))?.key);
   const ctx: DecisionContext = { ...ctxBase, goToNextPending };
   const last: SubmissionView | undefined = review?.submissions.at(-1);
   const returned = review?.state === 'open' && last?.returned ? last.returned : null;
-  const submitShown = review?.state !== 'submitted' && review?.state !== 'approved' && (p.submit || (refusals.submit !== undefined && SUBMIT_REASONS.includes(refusals.submit)));
+  // Nothing to decide and no QA review yet: it is opened first, and signed then.
+  const nothingToDecide = !review && progress.total === 0 && p.decide;
+  const submitShown = !nothingToDecide && review?.state !== 'submitted' && review?.state !== 'approved' && (p.submit || reevaluating || (refusals.submit !== undefined && SUBMIT_REASONS.includes(refusals.submit)));
   // Why the user may not send or approve, in plain words: which condition of the segregation is met, when the page can tell.
   const segregationText = (userId: string | null, self: boolean) => {
     const reason = userId === null ? undefined : segregation(userId);
@@ -399,17 +495,43 @@ function Current({
   };
   const refusalText = (code: ReviewErrorCode | undefined, self: boolean) =>
     code === 'same_person' ? segregationText(self ? me : approverId, self) : code && (t.refusals as Record<string, string>)[code];
-  const submitWhy = p.submit ? undefined : refusals.submit === 'undecided' ? plural(locale, t.undecided, progress.total - progress.decided) : refusalText(refusals.submit, false);
+  // Every reason that holds, each said: a decision still to take, one not saved, another evaluation running.
+  const submitWhy = p.submit || reevaluating ? undefined : refusals.submit === 'undecided' ? plural(locale, t.undecided, progress.total - progress.decided) : refusalText(refusals.submit, false);
   const approveWhy = p.return && !p.approve ? refusalText(refusals.approve, true) : undefined;
   const offerReassign = reassign && ((submitShown && REASSIGN_REASONS.includes(refusals.submit)) || (approveWhy && REASSIGN_REASONS.includes(refusals.approve)));
   const whyId = useId();
-  const readOnly = p.return ? t.readOnlyApprover : review?.state === 'submitted' ? t.readOnlyWaiting : undefined;
-  const nothingToDecide = !review && progress.total === 0 && p.decide;
+  const blocked = [submitWhy, unsaved.length > 0 ? plural(locale, t.unsaved, unsaved.length) : undefined].filter((why) => why !== undefined);
+  const readOnly =
+    p.return ? t.readOnlyApprover
+    : review?.state === 'submitted' ? t.readOnlyWaiting
+    : review?.state !== 'approved' && refusals.decide === 'not_reviewable' ? t.readOnlyReopened
+    : undefined;
 
   return (
     <div className="grid gap-6">
       <AiBand />
-      <div ref={statusRef} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <NotReadWhole slug={ctxBase.slug} detail={detail} />
+      {closed && (
+        <div className="grid gap-3 rounded-md border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">
+          <p role="status">{closed.replaced ? t.movedOn.replaced : t.movedOn.closed}</p>
+          <span className="flex flex-wrap items-center gap-3">
+            {goToUnsaved && (
+              <Button type="button" variant="outline" size="sm" onClick={goToUnsaved}>
+                {t.goToUnsaved}
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={closed.onMoveOn}>
+              {closed.replaced ? t.movedOn.next : t.movedOn.discard}
+            </Button>
+          </span>
+        </div>
+      )}
+      {reevaluating && (
+        <FormMessage tone="info">
+          <span id={`${whyId}-running`}>{t.reevaluating}</span>
+        </FormMessage>
+      )}
+      <div ref={statusRef} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="flex flex-wrap items-center gap-2 text-sm">
             {review && <Badge variant={STATE_VARIANT[review.state]}>{t.states[review.state]}</Badge>}
@@ -438,18 +560,29 @@ function Current({
               </Button>
             )}
             {submitShown && (
-              <Button type="button" disabled={!p.submit || !review?.recordSha256 || reading} aria-describedby={submitWhy ? whyId : undefined} onClick={() => onSign('review')}>
+              <Button
+                type="button"
+                disabled={!p.submit || reevaluating || !review?.recordSha256 || reading || unsaved.length > 0}
+                aria-describedby={[reevaluating && `${whyId}-running`, blocked.length > 0 && whyId].filter(Boolean).join(' ') || undefined}
+                onClick={() => onSign('review')}
+              >
                 {t.submit}
               </Button>
             )}
           </div>
         </div>
         {nothingToDecide && <p className="text-sm text-muted-foreground">{t.nothingToDecide}</p>}
+        {openRefusal !== undefined && <FormMessage tone="error">{reviewErrorText(m, openRefusal)}</FormMessage>}
         {returned && <p className="break-words text-sm">{fill(t.returnedLine, { name: returned.returnedBy.displayName ?? m.app.evaluation.none, date: utcInstant(returned.returnedAt), reason: returned.reason })}</p>}
-        {submitShown && submitWhy && (
-          <p id={whyId} className="text-sm text-muted-foreground">
-            {submitWhy}
-          </p>
+        {submitShown && blocked.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+            <p id={whyId}>{blocked.join(' ')}</p>
+            {goToUnsaved && (
+              <Button type="button" variant="link" size="sm" onClick={goToUnsaved}>
+                {t.goToUnsaved}
+              </Button>
+            )}
+          </div>
         )}
         {approveWhy && <p className="text-sm text-danger">{approveWhy}</p>}
         {offerReassign && (
@@ -462,7 +595,12 @@ function Current({
 
       {last && !last.returned && <SignaturesBlock submission={last} headingId={signaturesId} />}
       {reports}
-      {review && <ReturnedSubmissions submissions={review.submissions} />}
+      {review && (
+        <ReturnedSubmissions
+          submissions={review.submissions}
+          signed={(s) => <SignedRecord submission={s} review={review} targets={[...proposals, ...shown, ...downgraded]} documentName={ctx.documentName} language={ctx.language} />}
+        />
+      )}
 
       {proposals.length > 0 && (
         <section aria-labelledby="review-proposals" className="grid gap-3">
@@ -556,7 +694,7 @@ function EarlierCycle({ cycle, children }: { cycle: ReviewSummary; children: Rea
     <article aria-labelledby={id} className="grid gap-4 rounded-lg border border-dashed px-5 py-4">
       <div className="grid gap-1">
         <p id={id} className="flex flex-wrap items-center gap-2 text-sm font-medium">
-          <Badge variant="outline">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
+          <Badge variant="outline" className="h-auto whitespace-normal">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
           <span>{fill(t.sign.revision, { number: cycle.revisionNumber })}</span>
         </p>
         {cycle.state === 'superseded' && <p className="text-xs text-muted-foreground">{t.supersededCycleNote}</p>}
@@ -577,7 +715,6 @@ function CycleContent({
   caseId,
   cycle,
   casesKey,
-  documentName,
   guard,
   say: announce,
 }: {
@@ -585,18 +722,19 @@ function CycleContent({
   caseId: string;
   cycle: ReviewSummary;
   casesKey: readonly unknown[];
-  documentName: (versionId: string) => string;
   guard: <T>(request: Promise<T>) => Promise<T>;
   say: (text: string) => void;
 }) {
   const m = useMessages();
   const t = m.app.review;
   const [open, setOpen] = useState(false);
-  const [drafts] = useState(() => new Map<string, Draft>());
   const id = useId();
   const view = useQuery({ queryKey: [...casesKey, 'review', caseId, 'cycle', cycle.id], queryFn: () => readCycle(slug, caseId, cycle.id), enabled: open });
   const evaluation = useQuery({ queryKey: [...casesKey, 'evaluations', caseId, 'detail', cycle.evaluationId], queryFn: () => readEvaluation(slug, caseId, cycle.evaluationId), enabled: open });
-  const failed = view.error ?? evaluation.error;
+  // Its own revision's documents (the history tab's key): the case may link others now, or other versions.
+  const revision = useQuery({ queryKey: [...casesKey, 'revision', caseId, cycle.revisionId], queryFn: () => readRevision(slug, caseId, cycle.revisionId), enabled: open });
+  const documentName = useDocumentName(slug, revision.data?.documents ?? []);
+  const failed = (!view.data && view.error) || (!evaluation.data && evaluation.error);
   let body: ReactNode = null;
   if (open && view.data && evaluation.data) {
     const review = view.data;
@@ -609,11 +747,14 @@ function CycleContent({
       passages: new Map(detail.passages.map((p) => [p.handle, p])),
       language: detail.evaluation.language,
       documentName,
-      drafts,
+      drafts: NO_DRAFTS,
+      history: review.decisionHistory,
+      submissions: review.submissions,
       progress: review.progress,
       goToNextPending: undefined,
       guard,
-      onSaved: () => undefined,
+      onSaved: () => Promise.resolve(),
+      onRefused: () => undefined,
       say: announce,
     };
     const targets = reviewTargets(detail);
@@ -623,6 +764,13 @@ function CycleContent({
     body = (
       <div className="grid gap-4">
         <AiBand />
+        <NotReadWhole slug={slug} detail={detail} />
+        {revision.error && !revision.data && <LoadError text={t.cycleNamesFailed} onRetry={() => void revision.refetch()} />}
+        {review.submissions
+          .filter((s) => s.returned)
+          .map((s) => (
+            <SignedRecord key={s.id} submission={s} review={review} targets={[...proposals, ...shown, ...downgraded]} documentName={documentName} language={detail.evaluation.language} />
+          ))}
         <p className="text-sm tabular-nums">{fill(t.progress, { decided: review.progress.decided, total: review.progress.total })}</p>
         {proposals.length > 0 && (
           <section aria-label={t.proposals} className="grid gap-2">

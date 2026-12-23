@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import { focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { useMessages } from '~/i18n';
@@ -65,13 +66,13 @@ export default function Verify() {
   const failure = verify.error && (isApiError(verify.error, 401) ? t.invalid : errorText(m, verify.error));
   return (
     <AuthPage title={t.title} text={t.text}>
-      <form noValidate onSubmit={submit} className="grid gap-5">
+      <Form pending={verify.isPending} onSubmit={submit} className="grid gap-5">
         {failure && <FormMessage tone="error">{failure}</FormMessage>}
         <TotpField label={t.code} value={code} onChange={setCode} error={invalid ? m.auth.fields.code : undefined} />
-        <Button type="submit" size="lg" disabled={verify.isPending}>
+        <Button type="submit" size="lg">
           {t.submit}
         </Button>
-      </form>
+      </Form>
     </AuthPage>
   );
 }

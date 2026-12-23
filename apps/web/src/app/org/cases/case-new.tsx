@@ -6,6 +6,7 @@ import { ArrowLeft } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -13,6 +14,7 @@ import { useLocale, useMessages } from '~/i18n';
 import { useAccount, useAccountKey } from '../../account.ts';
 import { api, ApiError } from '../../api.ts';
 import { errorText } from '../../errors.ts';
+import { LoadError } from '../../load-error.tsx';
 import { useOrganization } from '../context.ts';
 import { PageError } from '../page-error.tsx';
 import { pathOf } from './fields.ts';
@@ -66,7 +68,7 @@ export default function NewCase() {
         {t.back}
       </Link>
       <PageHeader title={t.newTitle} description={t.newDescription} />
-      <form ref={form} noValidate onSubmit={submit} className="mt-6 grid max-w-[38rem] gap-4">
+      <Form ref={form} pending={create.isPending} onSubmit={submit} className="mt-6 grid max-w-[38rem] gap-4">
         {create.error && <FormMessage tone="error">{errorText(m, create.error)}</FormMessage>}
         <Field label={t.fields['header.title']} error={invalid.has('content.header.title') ? t.invalidField : undefined}>
           {(c) => <Input {...c} value={values.title} onChange={set('title')} />}
@@ -85,9 +87,10 @@ export default function NewCase() {
             </NativeSelect>
           )}
         </Field>
+        {assignees.error && !assignees.data && <LoadError text={t.approversFailed} onRetry={() => void assignees.refetch()} />}
         <Field label={t.approver} hint={t.approverHint}>
           {(c) => (
-            <NativeSelect {...c} value={values.approverUserId} onChange={set('approverUserId')}>
+            <NativeSelect {...c} disabled={!assignees.data} value={values.approverUserId} onChange={set('approverUserId')}>
               <option value="">{t.noApprover}</option>
               {approvers.map((a) => (
                 <option key={a.userId} value={a.userId}>
@@ -98,11 +101,11 @@ export default function NewCase() {
           )}
         </Field>
         <div>
-          <Button type="submit" size="lg" disabled={create.isPending}>
+          <Button type="submit" size="lg">
             {t.create}
           </Button>
         </div>
-      </form>
+      </Form>
     </>
   );
 }

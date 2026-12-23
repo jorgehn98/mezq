@@ -30,7 +30,7 @@ export function invitationRoutes(identity: Identity, organizations: Organization
     if (!body) return failOrg(c, 'invalid_request', 400);
     const preview = await organizations.inspectInvitation(body.token);
     if (!preview) return failOrg(c, 'invalid_invitation', 404);
-    return c.json<InvitationPreview>({ organization: preview.organization, email: preview.email, roles: preview.roles, expiresAt: preview.expiresAt.toISOString(), account: preview.account });
+    return c.json<InvitationPreview>({ organization: preview.organization, email: preview.email, roles: preview.roles, locale: preview.locale, expiresAt: preview.expiresAt.toISOString(), account: preview.account });
   });
 
   routes.post('/accept', async (c) => {

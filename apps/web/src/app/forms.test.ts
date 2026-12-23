@@ -1,6 +1,6 @@
 import { loginRequest } from '@mezq/contracts/auth';
 import { describe, expect, it } from 'vitest';
-import { passwordFits, safeNext, validate } from './forms.ts';
+import { oddCharacters, passwordFits, safeNext, validate } from './forms.ts';
 
 describe('validate', () => {
   it('returns the parsed data the server would accept', () => {
@@ -29,6 +29,14 @@ describe('safeNext', () => {
       expect(safeNext(next)).toBeUndefined();
     },
   );
+});
+
+describe('oddCharacters', () => {
+  it('finds the tab a pasted cell brings inside the text, not the one around it', () => {
+    expect(oddCharacters('Lote 12\tconforme')).toBe(true);
+    expect(oddCharacters('Lote 12 conforme\t')).toBe(false);
+    expect(oddCharacters('')).toBe(false);
+  });
 });
 
 describe('passwordFits', () => {

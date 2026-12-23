@@ -334,6 +334,22 @@ export type SectionView = {
   value: string | null;
 };
 
+/**
+ * A linked document of the evaluated revision and how much of it the model received, as its snapshot
+ * was frozen: whole, only the passages a search found, or nothing because it did not fit. Its pages
+ * without text (scanned, for example) reached nobody, whatever the rest did; none are listed for a
+ * snapshot frozen before they were kept with it. The name is the library's now; null once the
+ * organization no longer holds the version.
+ */
+export type ReadDocumentView = {
+  documentId: string;
+  versionId: string;
+  name: string | null;
+  number: number | null;
+  entered: 'whole' | 'partial' | 'omitted';
+  pagesWithoutText: number[];
+};
+
 export type EvaluationReview = {
   evaluation: EvaluationView;
   sections: SectionView[];
@@ -387,6 +403,8 @@ export type EvaluationErrorCode =
   | 'outcome_unknown';
 /** What the evaluation tab shows (T23): the review of the current run, every run, the versions it ran with and what its calls cost. */
 export type EvaluationDetail = EvaluationReview & {
+  /** Every linked document of the evaluated revision; empty before the snapshot is frozen. */
+  documents: ReadDocumentView[];
   runs: RunView[];
   versions: { profileId: string; promptVersion: string; outputSchemaVersion: string; retrievalVersion: string; rulesetVersion: string | null; corpusReleaseNumber: number | null };
   /** Over every run's ai.calls: what is known of the cost, and what is still reserved while an outcome is dispatched or unknown (AI-D4). Whole micro-USD. */

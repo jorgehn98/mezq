@@ -1,8 +1,9 @@
 import { FINDING_KINDS, FINDING_SECTIONS, FINDING_SEVERITIES, type FindingKind, type FindingSection, type FindingSeverity, type SnapshotPassageView } from '@mezq/contracts/evaluations';
 import { manualFindingRequest, type ManualFindingView } from '@mezq/contracts/reviews';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
@@ -10,8 +11,13 @@ import { Input, NativeSelect, Textarea } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { isApiError } from '../../api.ts';
+import { oddCharacters } from '../../forms.ts';
+import { AskToLose } from '../../leave-guard.tsx';
+import { LoadError } from '../../load-error.tsx';
+import { useUnsaved } from '../../unsaved.ts';
 import { anchorOf, Citation, KIND_VARIANT } from './evaluation-result.tsx';
-import { addManualFinding, checkQuote, readPassages, utcInstant } from './review-data.ts';
+import { utcInstant } from '../../format.ts';
+import { addManualFinding, checkQuote, readPassages, underItsKey } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 /** A manual finding as the review lists it: «Manual», its kind and severity, the person's sentence, its verified quotes, and its retraction if it was retracted. */
@@ -59,6 +65,8 @@ interface ManualContext {
   caseId: string;
   evaluationId: string;
   language: string;
+  /** The review takes nothing more: what was written stays, to be copied. */
+  closed: boolean;
   /** An order sent outside the query cache, with its refusals handled as a read's (access.ts). */
   guard: <T>(request: Promise<T>) => Promise<T>;
 }
@@ -67,17 +75,42 @@ interface ManualContext {
  * «Add manual finding» (stage E5, «Interfaz»; REV-D2): section, kind, severity and the sentence, and a
  * quote of a passage of the evaluated snapshot, picked with a search over its passages and checked as
  * it is typed («Quote verified», or why not). The server checks it again when saving; a quote that
- * does not verify saves nothing.
+ * does not verify saves nothing. With something written, closing it asks first, as leaving the page does.
  */
 export function ManualFindingDialog({ open, ctx, onClose, onAdded }: { open: boolean; ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
+  const m = useMessages();
+  const t = m.app.review.manual;
+  const [pending, setPending] = useState(false);
+  const [written, setWritten] = useState(false);
+  const [asking, setAsking] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} />}</DialogContent>
+    <Dialog busy={pending} open={open} onOpenChange={(o) => !o && (written ? setAsking(true) : onClose())}>
+      <DialogContent className="max-w-2xl">
+        {open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} pending={pending} setPending={setPending} setWritten={setWritten} />}
+        <AskToLose
+          question={asking ? { title: m.app.unsaved.title, text: t.discardText, stay: m.app.unsaved.stay, leave: t.discard } : undefined}
+          onStay={() => setAsking(false)}
+          onLeave={() => {
+            setAsking(false);
+            onClose();
+          }}
+        />
+      </DialogContent>
     </Dialog>
   );
 }
 
-function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
+interface FormProps {
+  ctx: ManualContext;
+  onClose: () => void;
+  onAdded: () => void;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  /** Whether there is something written that closing would lose. */
+  setWritten: (written: boolean) => void;
+}
+
+function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: FormProps) {
   const m = useMessages();
   const t = m.app.review.manual;
   const e = m.app.evaluation;
@@ -91,7 +124,14 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   const [quote, setQuote] = useState('');
   const [errors, setErrors] = useState({ statement: false, passage: false, quote: false });
   const [failure, setFailure] = useState<unknown>();
-  const [pending, setPending] = useState(false);
+  // What was sent, each content with its key (underItsKey).
+  const sent = useRef(new Map<string, string>());
+  const written = statement.trim() !== '' || quote.trim() !== '' || passage !== undefined;
+  useUnsaved('decisions', written);
+  useEffect(() => {
+    setWritten(written);
+    return () => setWritten(false);
+  }, [written, setWritten]);
   const term = useSettled(search.trim(), 300);
   const typed = useSettled(quote, 400);
   const passages = useInfiniteQuery({
@@ -99,12 +139,12 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
     queryFn: ({ pageParam }) => readPassages(ctx.slug, ctx.caseId, { evaluationId: ctx.evaluationId, query: term || undefined, cursor: pageParam }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
-    enabled: passage === undefined,
+    enabled: passage === undefined && !ctx.closed,
   });
   const check = useQuery({
     queryKey: [...accountKey, 'review-quote', ctx.caseId, ctx.evaluationId, passage?.handle, typed],
     queryFn: () => checkQuote(ctx.slug, ctx.caseId, { evaluationId: ctx.evaluationId, ref: passage?.handle as string, quote: typed }),
-    enabled: passage !== undefined && typed.trim() !== '',
+    enabled: passage !== undefined && typed.trim() !== '' && !ctx.closed,
     staleTime: Infinity,
   });
   const settling = quote !== typed || check.isFetching;
@@ -113,8 +153,15 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const body = { section, kind, severity, statement, citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [] };
-    const parsed = manualFindingRequest.safeParse(body);
+    if (ctx.closed) return;
+    const parsed = manualFindingRequest.safeParse({
+      idempotencyKey: crypto.randomUUID(),
+      section,
+      kind,
+      severity,
+      statement,
+      citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [],
+    });
     const issues = parsed.success ? [] : parsed.error.issues;
     const found = { statement: issues.some((i) => i.path[0] === 'statement'), passage: !passage, quote: Boolean(passage) && issues.some((i) => i.path[0] === 'citations') };
     setErrors(found);
@@ -122,7 +169,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
     setFailure(undefined);
     setPending(true);
     try {
-      await ctx.guard(addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data));
+      await ctx.guard(addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, underItsKey(sent.current, parsed.data)));
       onAdded();
       onClose();
     } catch (refusal) {
@@ -139,14 +186,14 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   const saidAlready = reason !== undefined && verdict?.verified === false && verdict.reason === reason;
   const failureText = failure === undefined || saidAlready ? undefined : reason && reason in t.reasons ? t.reasons[reason as keyof typeof t.reasons] : reviewErrorText(m, failure);
   return (
-    <form noValidate onSubmit={(ev) => void submit(ev)} className="grid gap-4">
+    <Form pending={pending} onSubmit={(ev) => void submit(ev)} className="grid gap-4">
       <DialogTitle>{t.title}</DialogTitle>
       <DialogDescription>{t.text}</DialogDescription>
-      {failureText && <FormMessage tone="error">{failureText}</FormMessage>}
+      {ctx.closed ? <FormMessage tone="info">{t.closed}</FormMessage> : failureText && <FormMessage tone="error">{failureText}</FormMessage>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label={t.section}>
           {(control) => (
-            <NativeSelect {...control} value={section} onChange={(ev) => setSection(ev.target.value as FindingSection)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={section} onChange={(ev) => setSection(ev.target.value as FindingSection)}>
               {FINDING_SECTIONS.map((s) => (
                 <option key={s} value={s}>
                   {e.sections[s]}
@@ -157,7 +204,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
         </Field>
         <Field label={t.kind}>
           {(control) => (
-            <NativeSelect {...control} value={kind} onChange={(ev) => setKind(ev.target.value as FindingKind)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={kind} onChange={(ev) => setKind(ev.target.value as FindingKind)}>
               {FINDING_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {e.kinds[k]}
@@ -168,7 +215,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
         </Field>
         <Field label={t.severity}>
           {(control) => (
-            <NativeSelect {...control} value={severity} onChange={(ev) => setSeverity(ev.target.value as FindingSeverity)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={severity} onChange={(ev) => setSeverity(ev.target.value as FindingSeverity)}>
               {FINDING_SEVERITIES.map((s) => (
                 <option key={s} value={s}>
                   {e.severities[s]}
@@ -178,8 +225,8 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
           )}
         </Field>
       </div>
-      <Field label={t.statement} hint={t.statementHint} error={errors.statement ? t.statementRequired : undefined}>
-        {(control) => <Input {...control} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
+      <Field label={t.statement} hint={t.statementHint} error={errors.statement ? (oddCharacters(statement) ? m.auth.fields.characters : t.statementRequired) : undefined}>
+        {(control) => <Input {...control} readOnly={ctx.closed} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
       </Field>
       {passage ? (
         <section aria-label={t.chosen} className="grid gap-2">
@@ -188,33 +235,35 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
           <div lang={passage.corpus?.language ?? ctx.language} className="max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
             {passage.content}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="justify-self-start"
-            onClick={() => {
-              setPassage(undefined);
-              setQuote('');
-              setFailure(undefined);
-            }}
-          >
-            {t.change}
-          </Button>
+          {!ctx.closed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="justify-self-start"
+              onClick={() => {
+                setPassage(undefined);
+                setQuote('');
+                setFailure(undefined);
+              }}
+            >
+              {t.change}
+            </Button>
+          )}
           <Field label={t.quote} hint={t.quoteHint} error={errors.quote ? t.quoteRequired : undefined}>
-            {(control) => <Textarea {...control} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => (setQuote(ev.target.value), setFailure(undefined))} />}
+            {(control) => <Textarea {...control} readOnly={ctx.closed} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => (setQuote(ev.target.value), setFailure(undefined))} />}
           </Field>
           {/* Said as it settles, in this dialog's own words; the page's live region is outside the modal. */}
           <p role="status" className="text-sm">
-            {quote.trim() === '' ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : ''}
+            {quote.trim() === '' || ctx.closed ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : check.error ? <span className="text-muted-foreground">{t.checkFailed}</span> : ''}
           </p>
         </section>
-      ) : (
+      ) : ctx.closed ? null : (
         <section aria-label={t.passages} className="grid gap-2" data-invalid={errors.passage ? 'true' : undefined} tabIndex={errors.passage ? -1 : undefined}>
           <Field label={t.search} hint={t.searchHint} error={errors.passage ? t.passageRequired : undefined}>
-            {(control) => <Input {...control} type="search" value={search} onChange={(ev) => setSearch(ev.target.value)} />}
+            {(control) => <Input {...control} type="search" maxLength={200} value={search} onChange={(ev) => setSearch(ev.target.value)} />}
           </Field>
-          {passages.error && <FormMessage tone="error">{t.loadFailed}</FormMessage>}
+          {passages.error && <LoadError text={t.loadFailed} onRetry={() => void (passages.isFetchNextPageError ? passages.fetchNextPage() : passages.refetch())} />}
           {passages.data && items.length === 0 && <p className="text-sm text-muted-foreground">{t.noPassages}</p>}
           <ul aria-label={t.passages} className="grid max-h-72 gap-2 overflow-y-auto">
             {items.map((p) => (
@@ -237,11 +286,9 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
         </section>
       )}
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" type="button" />}>{m.app.cancel}</DialogClose>
-        <Button type="submit" disabled={pending}>
-          {t.submit}
-        </Button>
+        <DialogClose render={<Button variant="outline" type="button" />}>{ctx.closed ? m.app.close : m.app.cancel}</DialogClose>
+        {!ctx.closed && <Button type="submit">{t.submit}</Button>}
       </DialogFooter>
-    </form>
+    </Form>
   );
 }

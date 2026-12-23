@@ -40,7 +40,7 @@ Log del core `documents` (nivel 5, decisión 0012). Desarrolla las decisiones [0
 - Como mucho 20 versiones por organización avanzando por el pipeline (`uploading` sin caducar, `receiving`, `scanning`, `clean`, `extracting`, `indexing`). La intención número 21, o el «Reintentar» que no cabe, recibe 429 `uploads_busy`.
 - La cuenta y la inserción se serializan por organización con un bloqueo consultivo de la transacción (`pg_advisory_xact_lock`), el mismo para las intenciones y los reintentos, así que peticiones concurrentes no pasan juntas del límite (tests con 25 intenciones y con dos reintentos a la vez).
 - Las versiones `clean` cuentan y hacen que la web siga consultando desde T13, que ejecuta su extracción (antes no contaban: nada la ejecutaba, decisión del orquestador del 2026-12-18).
-- La web consulta la biblioteca solo mientras alguna versión mostrada avanza, con espera creciente (2 s, el doble tras cada consulta sin cambios, hasta 30 s), y siempre como sondeo (`POLL_HEADER`): dejar la biblioteca abierta no alarga la sesión.
+- La web consulta la biblioteca solo mientras alguna versión mostrada avanza, con espera creciente (2 s, el doble tras cada consulta sin cambios, hasta 30 s; cada consulta cuenta una vez, no cada vez que se dibuja la página), y siempre como sondeo (`POLL_HEADER`): dejar la biblioteca abierta no alarga la sesión.
 
 ## DOC-D6. Lecturas y aislamiento
 
