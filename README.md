@@ -6,7 +6,7 @@ El contexto del producto y las decisiones técnicas están en [docs/decisions/](
 
 ## Requisitos
 
-- Node 24.x (`.nvmrc`) y pnpm 10.33.0 (`packageManager`).
+- Node 24.x (`.nvmrc`) y pnpm 10.34.10 (`packageManager`).
 - Docker y Supabase CLI 3.6 para la base de datos local.
 
 ## Comandos

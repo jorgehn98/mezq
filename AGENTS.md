@@ -6,7 +6,7 @@ Mezq is a multi-tenant decision-support SaaS for EU pharmaceutical QA. It review
 
 ## Commands
 
-Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.33.0).
+Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.34.10).
 
 - `pnpm dev`: web (Vite) on http://localhost:5173 with `/api` forwarded to the server on port 3000 (`PORT` overrides it).
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
