@@ -227,11 +227,31 @@ describe('automatic numbering', () => {
     expect(await labels(abstract(0, level(0, 'decimal', '%1.'), level(1, 'decimal', 'Art. %2', '<w:lvlRestart w:val="0"/>')) + list(1, 0), [[1, 0], [1, 1], [1, 0], [1, 1]])).toEqual(['1.', 'Art. 1', '2.', 'Art. 2']);
   });
 
-  it('gives no label rather than a doubtful one, until the list starts again', async () => {
-    // A level above never counted: Word and LibreOffice do not agree on what follows.
-    const lists = outline + list(1, 0) + list(2, 0, restart(0, 1)) + list(3, 0, restart(1, 1));
-    expect(await labels(lists, [[1, 1], [1, 0], [1, 1]])).toEqual(['·', '·', '·']);
-    expect(await labels(lists, [[1, 0], [1, 2], [1, 1], [1, 0], [3, 1], [2, 0], [2, 1], [1, 0]])).toEqual(['1.', '·', '·', '·', '·', '1.', '1.1', '2.']);
+  it('leaves out the labels with a level that was skipped, until one above goes on, and no others', async () => {
+    const legal = abstract(0, level(0, 'decimal', '%1'), level(1, 'decimal', '%1.%2'), level(2, 'decimal', '%1.%2.%3'));
+    const lists = legal + list(1, 0) + list(2, 0, restart(0, 1));
+    // After 1 and x.x.1, LibreOffice numbers the next second level 1.2 and others 1.1.
+    expect(await labels(lists, [[1, 0], [1, 2], [1, 2], [1, 1], [1, 1], [1, 0], [1, 1], [1, 2]])).toEqual(['1', '·', '·', '·', '·', '2', '2.1', '2.1.1']);
+    // A label that does not show the skipped level is certain.
+    expect(await labels(outline + list(1, 0), [[1, 0], [1, 2], [1, 2], [1, 0]])).toEqual(['1.', 'a)', 'b)', '2.']);
+    // The top level has none above: only a list that starts it again settles it.
+    expect(await labels(lists, [[1, 1], [1, 0], [1, 1], [2, 0], [2, 1], [1, 0]])).toEqual(['·', '·', '·', '1', '1.1', '2']);
+  });
+
+  it('after a paragraph that may not count, leaves out its level and those below it until one above goes on', async () => {
+    const numbering = outline + list(1, 0) + list(2, 0, restart(1, 1));
+    // The third one's mark is hidden: Word may not count it.
+    const withDoubt = async (items: [number, number][]) => (await read(items.map(([id, n], i) => p(run('x'), numPr(id, n) + (i === 2 ? '<w:rPr><w:vanish/></w:rPr>' : ''))).join(''), { numbering })).map((b) => b.replace('paragraph ', '').replace(/ ?x$/, '') || '·');
+    expect(await withDoubt([[1, 0], [1, 1], [1, 1], [1, 1], [1, 2], [1, 0], [1, 1], [1, 2]])).toEqual(['1.', '1.1', '·', '·', '·', '2.', '2.1', 'a)']);
+    expect(await withDoubt([[1, 0], [1, 1], [1, 0], [1, 0], [1, 1], [1, 2]])).toEqual(['1.', '1.1', '·', '·', '·', '·']);
+    // A list that starts that level again settles it.
+    expect(await withDoubt([[1, 0], [1, 1], [1, 1], [1, 1], [2, 1], [2, 2]])).toEqual(['1.', '1.1', '·', '·', '1.1', 'a)']);
+    // A format not read here: its level and below, not above.
+    const odd = abstract(0, level(0, 'decimal', '%1.'), level(1, 'ordinalText', '%2'), level(2, 'lowerLetter', '%3)')) + list(1, 0);
+    expect(await labels(odd, [[1, 0], [1, 1], [1, 2], [1, 0]])).toEqual(['1.', '·', '·', '2.']);
+  });
+
+  it('gives no label for a format it does not read, a bullet or a letter it is not sure of', async () => {
     // Formats not read, bullets, and letters after «n», which may be «ñ» or «o».
     expect(await labels(abstract(0, level(0, 'ordinalText', '%1')) + list(1, 0), [[1, 0]])).toEqual(['·']);
     expect(await labels(abstract(0, level(0, 'bullet', '\uf0b7')) + list(1, 0), [[1, 0]])).toEqual(['·']);
