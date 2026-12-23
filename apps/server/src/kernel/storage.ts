@@ -17,9 +17,10 @@ export interface StorageConfig {
 
 /**
  * A deletion's own deadline: a job's failure handler deletes while the queue holds the job's row in an
- * idle transaction, which the database ends after 60 s (kernel__role_limits, reconcileFailures).
+ * idle transaction, which the database ends after 60 s (kernel__role_limits, reconcileFailures). A
+ * third of it, so the handler's own queries fit too; one that deletes twice does both at once.
  */
-const DELETE_TIMEOUT_MS = 30_000;
+const DELETE_TIMEOUT_MS = 20_000;
 
 /** A failure talking to storage. Carries the HTTP status only: S3 error bodies can quote keys. */
 export class StorageError extends Error {
@@ -49,7 +50,7 @@ export interface ObjectStore {
   get(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<StoredObject | null>;
   /** Copies inside storage, without the bytes passing through the server. */
   copy(from: { bucket: string; key: string }, to: { bucket: string; key: string }, options?: { signal?: AbortSignal }): Promise<void>;
-  /** Removes the object; removing one that does not exist succeeds. Fails after 30 s without an answer. */
+  /** Removes the object; removing one that does not exist succeeds. Fails after 20 s without an answer. */
   delete(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<void>;
 }
 

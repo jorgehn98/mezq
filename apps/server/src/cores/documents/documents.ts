@@ -290,10 +290,14 @@ export function createDocuments(options: DocumentsOptions) {
     const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').select(['state', 'failed_stage', 'failure_code', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
     const key = objectKey(organizationId, versionId);
-    // Rejected is final: no job or retry ever moves the version on, so nothing can still need the copy.
-    if (version.state === 'rejected') await store.delete(DOCUMENTS_BUCKET, key, { signal });
     const failedForGood = version.state === 'failed' && (version.failed_stage === 'upload' || (version.failed_stage === 'scan' && isFinal('scan', version.failure_code)));
-    if (version.promoted_at !== null || version.state === 'rejected' || failedForGood) await store.delete(QUARANTINE_BUCKET, key, { signal });
+    const buckets = [
+      // Rejected is final: no job or retry ever moves the version on, so nothing can still need the copy.
+      ...(version.state === 'rejected' ? [DOCUMENTS_BUCKET] : []),
+      ...(version.promoted_at !== null || version.state === 'rejected' || failedForGood ? [QUARANTINE_BUCKET] : []),
+    ];
+    // At once, so both share one deadline: a failure handler has 60 s for everything (kernel/storage.ts).
+    await Promise.all(buckets.map((bucket) => store.delete(bucket, key, { signal })));
   }
 
   /** Reads a quarantined upload whole (at most its declared size, which is at most 50 MiB). */

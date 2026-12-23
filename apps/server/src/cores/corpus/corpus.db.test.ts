@@ -9,6 +9,7 @@ import { deleteCorpusText, setCorpusTextPipeline, storedCorpusChunks, storedCorp
 import { canonicalJson, type CanonicalJson } from '../../kernel/hash.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { startJobWorker } from '../../kernel/jobs/worker.ts';
+import { jobsOf } from '../../kernel/testing/jobs.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withPlatform, withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
@@ -42,6 +43,16 @@ const store: ObjectStore = {
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
+/** Deletions that end only once two are under way at the same time: one after another would never end. */
+function together(): ObjectStore['delete'] {
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  return async () => {
+    if (++started === 2) release();
+    await both;
+  };
+}
 const { ai } = fakeAi(app, {}, { embeddingRecords: true });
 beforeAll(() => platformBudget(owner));
 
@@ -54,7 +65,7 @@ const QUERIES: RegressionQuery[] = [
   { source: CODES.q9, query: 'identification of hazards and evaluation of risks', anchor: '4.3' },
   { source: CODES.dir, query: 'qualified person ensures each batch was manufactured and checked', anchor: 'Article 51' },
 ];
-const services = { pool: app, store, clamd: localClamd(), today: () => day, scanAttempts: 1 };
+const services = { pool: app, store, clamd: localClamd(), today: () => day };
 const corpus = createCorpus({ ...services, ai, regression: QUERIES });
 const ctx = { ip: '192.0.2.1', requestId: 'req-corpus' };
 const operator = (): Actor => ({ userId: randomUUID(), name: 'Olga Operadora', email: 'olga@example.test', role: 'operator' });
@@ -72,9 +83,9 @@ async function versionOf(c: Corpus, actor: Actor, versionId: string): Promise<Co
   }
 }
 
-/** Runs the corpus' jobs until `done` holds for the version (by default, until it stops moving). */
+/** Runs the version's jobs, and no other's, until `done` holds for it (by default, until it stops moving). */
 async function settle(c: Corpus, actor: Actor, versionId: string, done = (v: CorpusVersionView) => !['receiving', 'scanning', 'extracting', 'indexing'].includes(v.state)) {
-  const worker = startJobWorker(app, c.jobKinds(), { idleMs: 50 });
+  const worker = startJobWorker(app, c.jobKinds(), { idleMs: 50, subjectId: versionId });
   try {
     let last: CorpusVersionView | undefined;
     for (let tries = 0; tries < 600; tries++) {
@@ -341,16 +352,24 @@ describe('a source version', () => {
     expect(version).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' }, sha256: sha(guidelinePdf()) });
     // settle() stops its worker as soon as the version is rejected, which may hand the job back before it
     // removed the PDF, as a shutdown would: the next worker finishes.
-    const worker = startJobWorker(app, refusing.jobKinds(), { idleMs: 50 });
+    const worker = startJobWorker(app, refusing.jobKinds(), { idleMs: 50, subjectId: versionId });
     try {
       await expect.poll(() => real.get(CORPUS_BUCKET, versionId), { timeout: 20_000 }).toBeNull();
     } finally {
       await worker.stop();
     }
     // Left behind by a Storage that failed: the failure handler removes it.
+    const cleanUp = () => refusing.jobKinds()[EXTRACT_JOB]?.onFailure({ id: randomUUID(), kind: EXTRACT_JOB, organizationId: null, subjectId: versionId, state: 'dead', code: 'storage_failed' });
     await real.put(CORPUS_BUCKET, versionId, Buffer.from('restos'));
-    await refusing.jobKinds()[EXTRACT_JOB]?.onFailure({ id: randomUUID(), kind: EXTRACT_JOB, organizationId: null, subjectId: versionId, state: 'dead', code: 'storage_failed' });
+    await cleanUp();
     expect(await real.get(CORPUS_BUCKET, versionId)).toBeNull();
+    // Both copies at once, so they share one deadline inside the handler's 60 s.
+    faults.delete = together();
+    try {
+      await cleanUp();
+    } finally {
+      delete faults.delete;
+    }
   });
 
   it('fails visibly when the stored PDF is gone, and «Retry» extracts it once it is restored', async () => {
@@ -366,6 +385,8 @@ describe('a source version', () => {
     }
     expect(await corpus.retryVersion(actor, versionId, ctx)).toBe('done');
     expect(await settle(corpus, actor, versionId)).toMatchObject({ state: 'indexed' });
+    const attempts = async (kind: string) => (await jobsOf(owner, kind, versionId)).map((j) => j.maxAttempts);
+    expect([await attempts(SCAN_JOB), await attempts(EXTRACT_JOB)]).toEqual([[13], [13, 13]]);
   });
 
   it('without the AI gateway, fails indexing visibly; the regression waits for every vector; «Retry» finishes it once there', async () => {

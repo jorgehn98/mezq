@@ -429,10 +429,12 @@ export function createCorpus(options: CorpusOptions) {
   async function cleanUpIfDone(versionId: string, signal?: AbortSignal): Promise<void> {
     const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'failed_stage', 'failure_code', 'promoted_at', 'upload_token']).where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    // Rejected is final: nothing can still need the copy.
-    if (version.state === 'rejected') await store.delete(CORPUS_BUCKET, versionId, { signal });
     const failedForGood = version.state === 'failed' && version.failed_stage === 'scan' && isFinal('scan', version.failure_code);
-    if (version.upload_token && (version.promoted_at !== null || version.state === 'rejected' || failedForGood)) await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token), { signal });
+    // At once, so both share one deadline, as documents does. Rejected is final: nothing can still need the clean PDF.
+    await Promise.all([
+      version.state === 'rejected' && store.delete(CORPUS_BUCKET, versionId, { signal }),
+      version.upload_token && (version.promoted_at !== null || version.state === 'rejected' || failedForGood) && store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token), { signal }),
+    ]);
   }
 
   /** The version this job may work on (it still owns it), or undefined. */
