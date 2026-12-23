@@ -155,7 +155,7 @@ function isObfuscatedFont(data: Buffer, name: string, fontKeys: readonly string[
 }
 
 /** Text a parser reads as XML: UTF-8 throughout, without the control characters sniff refuses. */
-function isXml(data: Buffer): boolean {
+export function isXml(data: Buffer): boolean {
   if (!/^(?:\xef\xbb\xbf)?[ \t\r\n]*</.test(data.subarray(0, 64).toString('latin1'))) return false;
   try {
     return !CONTROL.test(utf8.decode(data));
@@ -200,7 +200,7 @@ interface Budget {
  * must be able to scan every byte whole.
  *
  * Inflation is synchronous and can take seconds on a large archive: call it only inside a task of
- * runIsolated() (isolate.ts), never on the server's event loop.
+ * runInProcess() (isolate.ts), never in the server's process.
  */
 export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
   if (limits.maxEntryBytes > MAX_ZIP_ENTRY_BYTES || limits.maxTotalBytes > MAX_ZIP_TOTAL_BYTES || limits.maxEntries > MAX_ZIP_ENTRIES) {

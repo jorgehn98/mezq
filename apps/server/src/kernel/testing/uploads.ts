@@ -71,25 +71,31 @@ export function objectStream(inner: string, dictExtra = ''): Buffer {
   ]);
 }
 
-const CONTENT_TYPES = (main = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml') =>
-  `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="${main}"/></Types>`;
-const RELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
-const DOCUMENT = (body = '<w:p><w:r><w:t>Desviación 2026-041: temperatura fuera de rango.</w:t></w:r></w:p>') =>
-  `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
+const CONTENT_TYPES = (part: string, main = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml') =>
+  `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/${part}" ContentType="${main}"/></Types>`;
+const RELS = (part: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${part}"/></Relationships>`;
+/** A WordprocessingML part whose root element is `root` (`document`, `hdr`…). */
+export const wordml = (root: string, inner: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><w:${root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:${root}>`;
+const BODY = '<w:p><w:r><w:t>Desviación 2026-041: temperatura fuera de rango.</w:t></w:r></w:p>';
 /** An OLE2 header: what vbaProject.bin and embedded objects start with. */
 export const OLE2 = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)]);
 
-/** A minimal DOCX; `extra` adds parts, `contentTypes`, `documentBody` and `documentRels` change the defaults. */
-export function docx({ extra = [], main, documentBody, documentRels }: { extra?: ZipEntry[]; main?: string; documentBody?: string; documentRels?: string } = {}): Buffer {
+/**
+ * A minimal DOCX; `extra` adds parts, `main` (the main part's content type), `mainPart` (its name),
+ * `documentBody`, `documentRels` and `rootRels` change the defaults.
+ */
+export function docx({ extra = [], main, mainPart = 'word/document.xml', documentBody = BODY, documentRels, rootRels }: { extra?: ZipEntry[]; main?: string; mainPart?: string; documentBody?: string; documentRels?: string; rootRels?: string } = {}): Buffer {
   return buildZip([
-    { name: '[Content_Types].xml', data: CONTENT_TYPES(main) },
-    { name: '_rels/.rels', data: RELS },
-    { name: 'word/document.xml', data: DOCUMENT(documentBody) },
-    ...(documentRels ? [{ name: 'word/_rels/document.xml.rels', data: documentRels }] : []),
+    { name: '[Content_Types].xml', data: CONTENT_TYPES(mainPart, main) },
+    { name: '_rels/.rels', data: rootRels ?? RELS(mainPart) },
+    { name: mainPart, data: wordml('document', `<w:body>${documentBody}</w:body>`) },
+    ...(documentRels ? [{ name: mainPart.replace(/([^/]*)$/, '_rels/$1.rels'), data: documentRels }] : []),
     ...extra,
   ]);
 }
 
-/** A document.xml.rels holding one relationship. */
+/** A .rels part holding the given relationships. */
 export const rels = (relationship: string) =>
   `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship}</Relationships>`;

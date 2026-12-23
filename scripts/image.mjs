@@ -77,6 +77,21 @@ async function untilReady() {
   throw new Error('the container was not ready within 60 s');
 }
 
+/** Runs the structural check of an upload inside the container: its child process needs prlimit and the sources of the image. */
+function expectInspection() {
+  const script = `
+    const { structuralCheck } = await import('/app/apps/server/src/kernel/inspect.ts');
+    const times = [];
+    for (let i = 0; i < 5; i++) {
+      const started = performance.now();
+      if ((await structuralCheck('txt', Buffer.from('Desviación'))) !== undefined) throw new Error('a clean file was refused');
+      times.push(Math.round(performance.now() - started));
+    }
+    if ((await structuralCheck('pdf', Buffer.from('%PDF-1.7 /JavaScript '))) !== 'pdf_javascript') throw new Error('active content was not refused');
+    console.log(times.sort((a, b) => a - b)[2] + ' ms');`;
+  console.log(`ok structural check in its child process, ${docker(['exec', container, 'node', '--input-type=module', '--eval', script])}`);
+}
+
 const pool = createPool(urls.admin);
 let databaseCreated = false;
 let containerCreated = false;
@@ -114,6 +129,7 @@ try {
   await expectStatus('/es', 200);
   await expectStatus('/app', 200);
   await expectStatus('/api/auth/session', 401);
+  expectInspection();
   docker(['stop', '--time', '30', container]);
   const code = docker(['inspect', '--format', '{{.State.ExitCode}}', container]);
   if (code !== '0') throw new Error(`the container stopped with exit code ${code}`);
