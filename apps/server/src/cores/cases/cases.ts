@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { reasonText } from '@mezq/contracts/auth';
+import { hasVisibleText, reasonText } from '@mezq/contracts/auth';
 import {
   CASE_CONTENT_SCHEMA_VERSION,
   CASE_WRITERS,
@@ -11,7 +11,9 @@ import {
   type CasePermissions,
   type CaseState,
   type CaseSummary,
+  type CaseTransitionRequest,
   type LinkedDocumentView,
+  type ReassignCaseRequest,
   type RevisionSummary,
   type RevisionView,
   type RuleRunView,
@@ -29,7 +31,7 @@ import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
 import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
 import { actions } from './actions.ts';
-import { caseAuthors, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { caseAuthors, caseHeader, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
@@ -51,6 +53,8 @@ export type CaseRefusal =
   | 'forbidden'
   /** `expectedHeadRevisionId` is no longer the head: someone saved in between (CAS-D3). */
   | 'stale'
+  /** Its state or its assignment is not what the user saw: someone acted in between (CAS-D3, CAS-D8). */
+  | 'case_changed'
   | 'withdrawn'
   | 'evaluation_in_progress'
   | 'invalid_reason'
@@ -89,9 +93,9 @@ const inApproval = (row: CaseRow): row is CaseRow & { state: 'in_approval' | 're
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const linkKeys = (links: readonly LinkKey[]): CanonicalJson[] => links.map((l) => ({ role: l.role, evidence_kind: l.evidenceKind, version_id: l.versionId }));
 
-/** A reason given to a command: blank is none (null), anything else must be a valid reason (one line, 1 to 500 characters) or it is invalid. */
+/** A reason given to a command: blank, or with nothing to see, is none (null), anything else must be a valid reason (one line, 1 to 500 characters) or it is invalid. */
 function parseReason(reason: string | null | undefined): { valid: true; reason: string | null } | { valid: false } {
-  if (reason === null || reason === undefined || reason.trim() === '') return { valid: true, reason: null };
+  if (reason === null || reason === undefined || !hasVisibleText(reason)) return { valid: true, reason: null };
   const parsed = reasonText.safeParse(reason);
   return parsed.success ? { valid: true, reason: parsed.data } : { valid: false };
 }
@@ -167,8 +171,9 @@ export function createCases(options: CasesOptions) {
     trx: Trx,
     organizationId: string,
     caseId: string,
-    // A reopening of an approved review copies the head's content as stored (Selectable<Revisions>['content']), so its hash stays the head's.
-    revision: { id: string; number: number; parentId: string | null; content: CaseContentV1 | Selectable<Revisions>['content']; links: RevisionLink[]; hash: string; reason: string | null; userId: string },
+    // A reopening of an approved review copies the head's content as stored (Selectable<Revisions>['content']), so its hash stays the head's,
+    // with the version of the schema it was written with (CAS-D2).
+    revision: { id: string; number: number; parentId: string | null; schemaVersion: number; content: CaseContentV1 | Selectable<Revisions>['content']; links: RevisionLink[]; hash: string; reason: string | null; userId: string },
   ): Promise<void> {
     await trx
       .insertInto('revisions')
@@ -178,7 +183,7 @@ export function createCases(options: CasesOptions) {
         case_id: caseId,
         number: revision.number,
         content: JSON.stringify(revision.content),
-        content_schema_version: CASE_CONTENT_SCHEMA_VERSION,
+        content_schema_version: revision.schemaVersion,
         content_sha256: revision.hash,
         parent_revision_id: revision.parentId,
         change_reason: revision.reason,
@@ -362,7 +367,7 @@ export function createCases(options: CasesOptions) {
           })
           .returning('reference')
           .executeTakeFirstOrThrow();
-        await insertRevision(trx, organizationId, caseId, { id: revisionId, number: 1, parentId: null, content: content.data, links, hash, reason: null, userId: actor.userId });
+        await insertRevision(trx, organizationId, caseId, { id: revisionId, number: 1, parentId: null, schemaVersion: CASE_CONTENT_SCHEMA_VERSION, content: content.data, links, hash, reason: null, userId: actor.userId });
         await audit(trx, organizationId, ctx, { ...actor, role }, actions.created, caseId, {
           new: { reference: created.reference, revision_id: revisionId, number: 1, content_sha256: hash, reviewer_user_id: actor.userId, approver_user_id: approver, documents: linkKeys(links) },
         });
@@ -393,10 +398,11 @@ export function createCases(options: CasesOptions) {
         if (!row) return 'not_found';
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
+        // Whoever edits on an older head learns that first, whatever happened since (CAS-D3).
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (inApproval(row)) return row.state;
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
-        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
         if (reason === null && (await everSubmitted(trx, row))) return 'reason_required';
         const links = await resolveLinks(trx, organizationId, input.documents);
         if (typeof links === 'string') return links;
@@ -405,7 +411,7 @@ export function createCases(options: CasesOptions) {
         if (hash === head.row.content_sha256) return 'unchanged';
         const revisionId = randomUUID();
         const number = head.row.number + 1;
-        await insertRevision(trx, organizationId, caseId, { id: revisionId, number, parentId: head.row.id, content: content.data, links, hash, reason, userId: actor.userId });
+        await insertRevision(trx, organizationId, caseId, { id: revisionId, number, parentId: head.row.id, schemaVersion: CASE_CONTENT_SCHEMA_VERSION, content: content.data, links, hash, reason, userId: actor.userId });
         await trx
           .updateTable('cases')
           .set({ head_revision_id: revisionId, title: content.data.header.title, state: 'draft', submitted_revision_id: null, submitted_at: null, evaluation_id: null, updated_at: sql<Date>`now()` })
@@ -512,9 +518,10 @@ export function createCases(options: CasesOptions) {
      * From review_approved (CAS-D12) it saves the head again as revision n + 1, content and links
      * unchanged (the same hash), with the reason: the approved revision n and all E5 signed for it
      * stay as they are, and the new cycle needs its own submission, evaluation and approval. Never
-     * from in_approval: the approver returns it.
+     * from in_approval: the approver returns it. As its effect depends on the state, it only runs on
+     * the head (`stale`) and in the state (`case_changed`) the user saw.
      */
-    async reopen(actor: Actor, organizationId: string, caseId: string, input: { reason: string }, ctx: RequestContext): Promise<'done' | CaseRefusal> {
+    async reopen(actor: Actor, organizationId: string, caseId: string, input: CaseTransitionRequest, ctx: RequestContext): Promise<'done' | CaseRefusal> {
       const given = parseReason(input.reason);
       if (!given.valid) return 'invalid_reason';
       if (given.reason === null) return 'reason_required';
@@ -524,6 +531,8 @@ export function createCases(options: CasesOptions) {
         if (!row) return 'not_found';
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
+        if (row.state !== input.expectedState) return 'case_changed';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (row.state === 'in_approval') return 'in_approval';
         if (row.state === 'review_approved') {
@@ -534,6 +543,7 @@ export function createCases(options: CasesOptions) {
             id: revisionId,
             number,
             parentId: head.row.id,
+            schemaVersion: head.row.content_schema_version,
             content: head.row.content,
             links: head.links,
             hash: head.row.content_sha256,
@@ -557,7 +567,7 @@ export function createCases(options: CasesOptions) {
           );
           return 'done';
         }
-        if (!SUBMITTED_STATES.includes(row.state as CaseState)) return 'not_submitted';
+        if (!SUBMITTED_STATES.includes(row.state)) return 'not_submitted';
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
         await trx.updateTable('cases').set({ state: 'draft', submitted_revision_id: null, submitted_at: null, updated_at: sql<Date>`now()` }).where('id', '=', caseId).execute();
         await audit(trx, organizationId, ctx, { ...actor, role }, actions.reopened, caseId, { old: { state: row.state, revision_id: row.head_revision_id }, new: { state: 'draft' } }, reason);
@@ -565,8 +575,8 @@ export function createCases(options: CasesOptions) {
       });
     },
 
-    /** Withdraws a case, with a reason: it is kept, read-only, and leaves the work lists. */
-    async withdraw(actor: Actor, organizationId: string, caseId: string, input: { reason: string }, ctx: RequestContext): Promise<'done' | CaseRefusal> {
+    /** Withdraws a case for good, with a reason, on the head and in the state the user saw (as reopen): it is kept, read-only, and leaves the work lists. */
+    async withdraw(actor: Actor, organizationId: string, caseId: string, input: CaseTransitionRequest, ctx: RequestContext): Promise<'done' | CaseRefusal> {
       const given = parseReason(input.reason);
       if (!given.valid || given.reason === null) return 'invalid_reason';
       const reason = given.reason;
@@ -575,6 +585,8 @@ export function createCases(options: CasesOptions) {
         if (!row) return 'not_found';
         const role = await editsAs(trx, organizationId, row, actor.userId);
         if (!role) return 'forbidden';
+        if (row.head_revision_id !== input.expectedHeadRevisionId) return 'stale';
+        if (row.state !== input.expectedState) return 'case_changed';
         if (row.state === 'withdrawn') return 'withdrawn';
         if (inApproval(row)) return row.state;
         if (row.evaluation_started_at !== null) return 'evaluation_in_progress';
@@ -586,38 +598,46 @@ export function createCases(options: CasesOptions) {
 
     /**
      * Assigns the reviewer and the approver (CAS-D8), with a reason: an approver (qa_approver) or the
-     * case's own reviewer may. The reviewer is an active member with a writing role, the approver one
-     * with qa_approver (or nobody yet), and never the same person.
+     * case's own reviewer may. Only what `input` names changes, and only while it is still who the user
+     * saw (`expected`, as the reads show them: null for «sin asignar», `case_changed` otherwise), so
+     * nobody undoes another's assignment without knowing. The reviewer is an active member with a
+     * writing role, the approver one with qa_approver (or nobody yet), and never the same person.
      */
     async reassign(
       actor: Actor,
       organizationId: string,
       caseId: string,
-      input: { reviewerUserId: string; approverUserId: string | null; reason: string },
+      input: ReassignCaseRequest,
       ctx: RequestContext,
     ): Promise<'done' | 'unchanged' | CaseRefusal> {
       const given = parseReason(input.reason);
       if (!given.valid || given.reason === null) return 'invalid_reason';
       const reason = given.reason;
-      if (!UUID.test(input.reviewerUserId)) return 'invalid_reviewer';
-      if (input.approverUserId !== null && !UUID.test(input.approverUserId)) return 'invalid_approver';
+      if (input.reviewer && !UUID.test(input.reviewer.userId)) return 'invalid_reviewer';
+      if (input.approver && input.approver.userId !== null && !UUID.test(input.approver.userId)) return 'invalid_approver';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
         const row = await lockCase(trx, organizationId, caseId);
         if (!row) return 'not_found';
         const role = reassignsAs(row, actor.userId, (await rolesForWrite(trx, organizationId, actor.userId)) ?? []);
         if (!role) return 'forbidden';
         if (row.state === 'withdrawn') return 'withdrawn';
-        if (input.reviewerUserId === input.approverUserId) return 'same_person';
+        const members = await membersOf(trx, organizationId, [row.reviewer_user_id, row.approver_user_id]);
+        const seen = (id: string | null, as: 'reviewer' | 'approver') => members.assignee(id, as)?.userId ?? null;
+        if (input.reviewer && input.reviewer.expected !== seen(row.reviewer_user_id, 'reviewer')) return 'case_changed';
+        if (input.approver && input.approver.expected !== seen(row.approver_user_id, 'approver')) return 'case_changed';
+        const reviewer = input.reviewer ? input.reviewer.userId : row.reviewer_user_id;
+        const approver = input.approver ? input.approver.userId : row.approver_user_id;
+        if (reviewer === approver) return 'same_person';
         // In approval the case waits for its approver (CAS-D12): another may take the place, nobody may leave it empty.
-        if (row.state === 'in_approval' && input.approverUserId === null) return 'approver_required';
-        if (input.reviewerUserId === row.reviewer_user_id && input.approverUserId === row.approver_user_id) return 'unchanged';
+        if (row.state === 'in_approval' && approver === null) return 'approver_required';
+        if (reviewer === row.reviewer_user_id && approver === row.approver_user_id) return 'unchanged';
         // Who created the case or saved any revision of it never approves it.
-        if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && (await isAuthor(trx, row, input.approverUserId))) return 'same_person';
-        if (input.reviewerUserId !== row.reviewer_user_id && !(await isWriter(trx, organizationId, input.reviewerUserId))) return 'invalid_reviewer';
-        if (input.approverUserId !== null && input.approverUserId !== row.approver_user_id && !(await isApprover(trx, organizationId, input.approverUserId))) return 'invalid_approver';
+        if (approver !== null && approver !== row.approver_user_id && (await isAuthor(trx, row, approver))) return 'same_person';
+        if (reviewer !== row.reviewer_user_id && !(await isWriter(trx, organizationId, reviewer))) return 'invalid_reviewer';
+        if (approver !== null && approver !== row.approver_user_id && !(await isApprover(trx, organizationId, approver))) return 'invalid_approver';
         await trx
           .updateTable('cases')
-          .set({ reviewer_user_id: input.reviewerUserId, approver_user_id: input.approverUserId, updated_at: sql<Date>`now()` })
+          .set({ reviewer_user_id: reviewer, approver_user_id: approver, updated_at: sql<Date>`now()` })
           .where('id', '=', caseId)
           .execute();
         await audit(
@@ -629,7 +649,7 @@ export function createCases(options: CasesOptions) {
           caseId,
           {
             old: { reviewer_user_id: row.reviewer_user_id, approver_user_id: row.approver_user_id },
-            new: { reviewer_user_id: input.reviewerUserId, approver_user_id: input.approverUserId },
+            new: { reviewer_user_id: reviewer, approver_user_id: approver },
           },
           reason,
         );
@@ -666,6 +686,14 @@ export function createCases(options: CasesOptions) {
         const last = shown.at(-1);
         return { items: shown.map((r) => summaryOf(r, members)), total: Number(total), nextCursor: found.length > limit && last ? cursorOf(last) : null };
       });
+    },
+
+    /**
+     * Whether the organization has the case, from its row alone: for a read about the case that must
+     * answer also when a revision of it no longer verifies (its audit trail, CAS-D10).
+     */
+    async caseExists(organizationId: string, userId: string, caseId: string): Promise<boolean> {
+      return withTenant(db, organizationId, userId, async (trx) => (await caseHeader(trx, organizationId, caseId)) !== undefined);
     },
 
     /** One case with its head revision, its linked documents as they stand now and the latest run of its head; undefined when it is not this organization's. */

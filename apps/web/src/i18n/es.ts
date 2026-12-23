@@ -1217,6 +1217,11 @@ export const es = {
           failed: '{earlier} ({earlierDate}) no puede ser posterior a {later} ({laterDate}).',
           not_applicable: 'No hay fechas que comparar.',
         },
+        date_range: {
+          passed: 'Las fechas están en un rango admisible.',
+          failed: '{target} ({date}) está fuera del rango admitido, del {min} al {max}: comprueba el año.',
+          not_applicable: 'No hay fechas que comprobar.',
+        },
         capa_action_complete: { passed: 'Las acciones CAPA están completas.', failed: 'Falta {target}.', not_applicable: 'No hay acciones CAPA.' },
         capa_effectiveness: {
           passed: 'El control de efectividad está definido o justificado.',

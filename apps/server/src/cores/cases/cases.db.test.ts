@@ -27,7 +27,7 @@ import {
   type EvaluationOutcome,
 } from './index.ts';
 import { SYNTHETIC_CASES } from './rules/fixtures.ts';
-import { holdCase } from './testing.ts';
+import { assignment, holdCase, transition } from './testing.ts';
 import { runRules } from './rules/rules.ts';
 
 // The cases core on Postgres as mezq_app (CAS-D1..D8): commands, revisions that never change,
@@ -233,7 +233,7 @@ describe('saving a revision', () => {
     const c = await newCase(w);
     const other = w.as(w.ids.other);
     expect(await cases.saveRevision(other, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Otro') }, ctx)).toBe('forbidden');
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.other, null, 'Vacaciones'), ctx)).toBe('done');
     expect(typeof (await cases.saveRevision(other, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Otro') }, ctx))).toBe('object');
   });
 });
@@ -353,11 +353,11 @@ describe('after a submission', () => {
 
   it('reopening needs a reason; withdrawing needs one and ends the case', async () => {
     const { w, c } = await submitted();
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: '  ' }, ctx)).toBe('reason_required');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Falta un lote' }, ctx)).toBe('done');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Otra vez' }, ctx)).toBe('not_submitted');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, '  '), ctx)).toBe('reason_required');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Falta un lote'), ctx)).toBe('done');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Otra vez'), ctx)).toBe('not_submitted');
     expect((await cases.caseDetail(w.org, w.ids.reviewer, c.caseId))?.state).toBe('draft');
-    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Duplicado de DEV-0002' }, ctx)).toBe('done');
+    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Duplicado de DEV-0002'), ctx)).toBe('done');
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('x') }, ctx)).toBe('withdrawn');
     expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx)).toBe('withdrawn');
     const events = (await streamEvents(w.org)).filter((e) => e.action === 'cases.case.reopened' || e.action === 'cases.case.withdrawn');
@@ -386,7 +386,7 @@ describe('what a reader may do (permissions)', () => {
     expect(typeof outcome === 'object' && outcome.outcome).toBe('submitted');
     expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual({ ...none, edit: true, saveNeedsReason: true, reopen: true, withdraw: true, reassign: true, evaluate: true });
     expect(await permissions(w, created.caseId, w.ids.approver)).toEqual({ ...none, reassign: true });
-    expect(await cases.withdraw(w.reviewer, w.org, created.caseId, { reason: 'Duplicado' }, ctx)).toBe('done');
+    expect(await cases.withdraw(w.reviewer, w.org, created.caseId, await transition(cases, w.org, created.caseId, 'Duplicado'), ctx)).toBe('done');
     expect(await permissions(w, created.caseId, w.ids.reviewer)).toEqual(none);
   });
 
@@ -404,7 +404,7 @@ describe('the role the audit trail records (CAS-D8)', () => {
     const own = await cases.create(w.as(w.ids.both), w.org, { content: draft() }, ctx);
     const theirs = await newCase(w);
     if (typeof own === 'string') throw new Error(own);
-    expect(await cases.reassign(w.as(w.ids.both), w.org, theirs.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Reparto' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.as(w.ids.both), w.org, theirs.caseId, await assignment(cases, w.org, theirs.caseId, w.ids.other, null, 'Reparto'), ctx)).toBe('done');
     const byApprover = await cases.create(w.as(w.ids.approver), w.org, { content: draft() }, ctx);
     if (typeof byApprover === 'string') throw new Error(byApprover);
     const events = await streamEvents(w.org);
@@ -423,8 +423,8 @@ describe('assignment', () => {
     const gone = randomUUID();
     await addMember(w.org, gone, ['qa_reviewer']);
     await deactivateMember(w.org, gone);
-    const reassign = (actor: Actor, reviewerUserId: string, approverUserId: string | null, reason = 'Reparto de carga') =>
-      cases.reassign(actor, w.org, c.caseId, { reviewerUserId, approverUserId, reason }, ctx);
+    const reassign = async (actor: Actor, reviewerUserId: string, approverUserId: string | null, reason = 'Reparto de carga') =>
+      cases.reassign(actor, w.org, c.caseId, await assignment(cases, w.org, c.caseId, reviewerUserId, approverUserId, reason), ctx);
     expect(await reassign(w.as(w.ids.other), w.ids.other, null)).toBe('forbidden');
     expect(await reassign(w.as(w.ids.admin), w.ids.other, null)).toBe('forbidden');
     expect(await reassign(w.reviewer, w.ids.reviewer, w.ids.approver, '')).toBe('invalid_reason');
@@ -450,14 +450,14 @@ describe('assignment', () => {
     const w = await world();
     const mine = await newCase(w);
     const withdrawn = await newCase(w);
-    await cases.withdraw(w.reviewer, w.org, withdrawn.caseId, { reason: 'Duplicado' }, ctx);
+    await cases.withdraw(w.reviewer, w.org, withdrawn.caseId, await transition(cases, w.org, withdrawn.caseId, 'Duplicado'), ctx);
     const handed = await newCase(w);
-    await cases.reassign(w.reviewer, w.org, handed.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx);
+    await cases.reassign(w.reviewer, w.org, handed.caseId, await assignment(cases, w.org, handed.caseId, w.ids.other, null, 'Vacaciones'), ctx);
     const page = await cases.listCases(w.org, w.ids.reviewer, { mine: true });
     expect(page !== 'invalid' && page.items.map((i) => i.id)).toEqual([mine.caseId]);
     // The assigned approver follows the case in «Mi trabajo» too, while it is open.
-    await cases.reassign(w.reviewer, w.org, mine.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.approver, reason: 'Aprobará' }, ctx);
-    await cases.reassign(w.reviewer, w.org, withdrawn.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.approver, reason: 'Aprobará' }, ctx);
+    await cases.reassign(w.reviewer, w.org, mine.caseId, await assignment(cases, w.org, mine.caseId, w.ids.reviewer, w.ids.approver, 'Aprobará'), ctx);
+    await cases.reassign(w.reviewer, w.org, withdrawn.caseId, await assignment(cases, w.org, withdrawn.caseId, w.ids.reviewer, w.ids.approver, 'Aprobará'), ctx);
     const approving = await cases.listCases(w.org, w.ids.approver, { mine: true });
     expect(approving !== 'invalid' && approving.items.map((i) => i.id)).toEqual([mine.caseId]);
     await deactivateMember(w.org, w.ids.other);
@@ -528,8 +528,8 @@ describe('beginEvaluation (E4)', () => {
     expect(snapshot).toMatchObject({ caseId: c.caseId, revisionId: c.revisionId, contentSha256: c.contentSha256, ruleRun: { passed: true }, previouslyEvaluated: false, actorRole: 'qa_reviewer' });
     expect(await begin(c.revisionId)).toBe('in_progress');
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft(), reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
-    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('evaluation_in_progress');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Cambio'), ctx)).toBe('evaluation_in_progress');
+    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Cambio'), ctx)).toBe('evaluation_in_progress');
     expect((await cases.caseDetail(w.org, w.ids.reviewer, c.caseId))?.evaluationInProgress).toBe(true);
   });
 
@@ -647,7 +647,7 @@ describe('endEvaluation and the evaluated state (E4, CAS-D11)', () => {
   it('from evaluated, reopening keeps the evaluation for that head: submitted again, it knows it was evaluated', async () => {
     const w = await world();
     const { c, evaluationId } = await evaluatedCase(w);
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Falta un dato' }, ctx)).toBe('done');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Falta un dato'), ctx)).toBe('done');
     expect(await row(c.caseId)).toEqual({ state: 'draft', evaluation_id: evaluationId, marked: false });
     expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx)).toMatchObject({ outcome: 'submitted' });
     expect(await begin(w, c.caseId, c.revisionId)).toMatchObject({ previouslyEvaluated: true });
@@ -656,9 +656,9 @@ describe('endEvaluation and the evaluated state (E4, CAS-D11)', () => {
   it('from evaluated, withdrawing and reassigning work as from ready for evaluation', async () => {
     const w = await world();
     const first = await evaluatedCase(w);
-    expect(await cases.reassign(w.reviewer, w.org, first.c.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.approver, reason: 'Vacaciones' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, first.c.caseId, await assignment(cases, w.org, first.c.caseId, w.ids.other, w.ids.approver, 'Vacaciones'), ctx)).toBe('done');
     const second = await evaluatedCase(w);
-    expect(await cases.withdraw(w.reviewer, w.org, second.c.caseId, { reason: 'Duplicado' }, ctx)).toBe('done');
+    expect(await cases.withdraw(w.reviewer, w.org, second.c.caseId, await transition(cases, w.org, second.c.caseId, 'Duplicado'), ctx)).toBe('done');
     expect(await row(second.c.caseId)).toMatchObject({ state: 'withdrawn', marked: false });
     expect(await begin(w, second.c.caseId, second.c.revisionId)).toBe('not_ready');
   });
@@ -687,7 +687,7 @@ describe('a reason for every save once a submission passed', () => {
   it('also after reopening, and for each save in a row', async () => {
     const w = await world();
     const { c, documents } = await submittedCase(w);
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Falta un lote' }, ctx)).toBe('done');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Falta un lote'), ctx)).toBe('done');
     const save = (expected: string, title: string, reason?: string) =>
       cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: expected, content: retitled(title), documents, reason }, ctx);
     expect(await save(c.revisionId, 'Uno')).toBe('reason_required');
@@ -710,24 +710,24 @@ describe('who approves never authored (CAS-D8)', () => {
     const w = await world();
     const created = await cases.create(w.as(w.ids.both), w.org, { content: draft() }, ctx);
     if (typeof created === 'string') throw new Error(created);
-    const outcome = await cases.reassign(w.as(w.ids.both), w.org, created.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx);
+    const outcome = await cases.reassign(w.as(w.ids.both), w.org, created.caseId, await assignment(cases, w.org, created.caseId, w.ids.other, w.ids.both, 'Aprobará'), ctx);
     expect(outcome).toBe('same_person');
   });
 
   it('nor anyone who saved a revision of the case', async () => {
     const w = await world();
     const c = await newCase(w);
-    await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.both, approverUserId: null, reason: 'Ayuda' }, ctx);
+    await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.both, null, 'Ayuda'), ctx);
     const saved = await cases.saveRevision(w.as(w.ids.both), w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Revisado') }, ctx);
     expect(typeof saved).toBe('object');
-    const outcome = await cases.reassign(w.as(w.ids.both), w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx);
+    const outcome = await cases.reassign(w.as(w.ids.both), w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.reviewer, w.ids.both, 'Aprobará'), ctx);
     expect(outcome).toBe('same_person');
   });
 
   it('and the assigned approver never edits, even as the creator', async () => {
     const w = await world();
     const c = await newCase(w);
-    await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx);
+    await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.other, null, 'Vacaciones'), ctx);
     // A state no command reaches (reassign refuses it), written directly: the edit is still refused.
     await ownerQuery('update cases.cases set approver_user_id = created_by where id = $1', [c.caseId]);
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Mío') }, ctx)).toBe('forbidden');
@@ -752,7 +752,7 @@ describe('revocation while a write runs', () => {
     const w = await world();
     const c = await newCase(w);
     const held = await holdMembershipEnd(w.org, w.ids.other);
-    const pending = cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx);
+    const pending = cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.other, null, 'Vacaciones'), ctx);
     try {
       await blockedBy(held.pid, 1);
     } finally {
@@ -779,7 +779,7 @@ describe('revocation while a write runs', () => {
     const w = await world();
     const c = await newCase(w);
     await setAccountStatus(w.ids.other, 'deactivated');
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: null, reason: 'Vacaciones' }, ctx)).toBe('invalid_reviewer');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.other, null, 'Vacaciones'), ctx)).toBe('invalid_reviewer');
     await setAccountStatus(w.ids.reviewer, 'deactivated');
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('x') }, ctx)).toBe('forbidden');
   });
@@ -820,6 +820,17 @@ describe('reads', () => {
     expect(await cases.listCases(w.org, w.ids.reviewer, {}, { cursor: `1.${'-'.repeat(36)}` })).toBe('invalid');
   });
 
+  it('whether the case exists is answered without verifying its revisions, which its audit trail needs (CAS-D10)', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    await tamper(c.revisionId, `jsonb_set(content, '{header,title}', '"Cambiado"')`);
+    await expect(cases.caseDetail(w.org, w.ids.auditor, c.caseId)).rejects.toThrow(CaseIntegrityError);
+    expect(await cases.caseExists(w.org, w.ids.auditor, c.caseId)).toBe(true);
+    const another = await world();
+    expect(await cases.caseExists(another.org, another.ids.auditor, c.caseId)).toBe(false);
+    expect(await cases.caseExists(w.org, w.ids.auditor, 'not-a-uuid')).toBe(false);
+  });
+
   it('a linked version that is gone fails the read instead of showing a state', async () => {
     const w = await world();
     const report = await addVersion(w.org, { state: 'indexed' });
@@ -834,6 +845,48 @@ describe('submission order and concurrency', () => {
     const w = await world();
     const { c } = await submittedCase(w);
     expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: randomUUID() }, ctx)).toBe('stale');
+  });
+
+  it('a save on an older head is stale even while the newer one is being evaluated, or once withdrawn', async () => {
+    const w = await world();
+    const { c } = await submittedCase(w);
+    const save = (head: string) => cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: head, content: draft('Otro'), reason: 'Cambio' }, ctx);
+    await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId, w.ids.reviewer));
+    expect(await save(randomUUID())).toBe('stale');
+    expect(await save(c.revisionId)).toBe('evaluation_in_progress');
+    await withTenant(app, w.org, null, (trx) => endEvaluation(trx, w.org, c.caseId, c.revisionId, { kind: 'not_completed' }));
+    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Duplicado'), ctx)).toBe('done');
+    expect(await save(randomUUID())).toBe('stale');
+    expect(await save(c.revisionId)).toBe('withdrawn');
+  });
+
+  it('of two people who loaded the same assignment, the second never undoes the first', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    const reassign = (actor: Actor, change: Omit<Parameters<typeof cases.reassign>[3], 'reason'>) => cases.reassign(actor, w.org, c.caseId, { ...change, reason: 'Reparto' }, ctx);
+    const assigned = async () => {
+      const d = await cases.caseDetail(w.org, w.ids.reviewer, c.caseId);
+      return [d?.reviewer?.userId ?? null, d?.approver?.userId ?? null];
+    };
+    // Both saw the reviewer and nobody to approve. One assigns the approver; the other, only the reviewer.
+    expect(await reassign(w.as(w.ids.both), { approver: { expected: null, userId: w.ids.approver } })).toBe('done');
+    expect(await reassign(w.reviewer, { reviewer: { expected: w.ids.reviewer, userId: w.ids.other } })).toBe('done');
+    expect(await assigned()).toEqual([w.ids.other, w.ids.approver]);
+    // On the same field, or with a field that is no longer what the page showed, nothing changes.
+    expect(await reassign(w.as(w.ids.both), { approver: { expected: null, userId: w.ids.both } })).toBe('case_changed');
+    expect(await reassign(w.as(w.ids.both), { reviewer: { expected: w.ids.reviewer, userId: w.ids.reviewer }, approver: { expected: w.ids.approver, userId: null } })).toBe('case_changed');
+    expect(await assigned()).toEqual([w.ids.other, w.ids.approver]);
+    const events = (await streamEvents(w.org)).filter((e) => e.action === 'cases.case.assignment.changed');
+    expect(events.map((e) => e.new_values)).toEqual([
+      { reviewer_user_id: w.ids.reviewer, approver_user_id: w.ids.approver },
+      { reviewer_user_id: w.ids.other, approver_user_id: w.ids.approver },
+    ]);
+    // Someone who can no longer act shows as nobody, and is replaced from there.
+    await deactivateMember(w.org, w.ids.approver);
+    expect(await assigned()).toEqual([w.ids.other, null]);
+    expect(await reassign(w.as(w.ids.both), { approver: { expected: w.ids.approver, userId: w.ids.both } })).toBe('case_changed');
+    expect(await reassign(w.as(w.ids.both), { approver: { expected: null, userId: w.ids.both } })).toBe('done');
+    expect(await assigned()).toEqual([w.ids.other, w.ids.both]);
   });
 
   it("the rules' now is taken after the case's lock, not when the transaction began", { timeout: 20_000 }, async () => {
@@ -901,7 +954,7 @@ describe('submission order and concurrency', () => {
     const w = await world();
     const { c } = await submittedCase(w);
     expect(typeof (await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId, w.ids.reviewer)))).toBe('object');
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.other, approverUserId: w.ids.approver, reason: 'Vacaciones' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.other, w.ids.approver, 'Vacaciones'), ctx)).toBe('done');
   });
 });
 
@@ -996,8 +1049,8 @@ describe('the approval states (E5, CAS-D12)', () => {
     const w = await world();
     const c = await inApproval(w);
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Otro'), reason: 'Cambio' }, ctx)).toBe('in_approval');
-    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Duplicado' }, ctx)).toBe('in_approval');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Cambio' }, ctx)).toBe('in_approval');
+    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Duplicado'), ctx)).toBe('in_approval');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Cambio'), ctx)).toBe('in_approval');
     expect(await cases.submit(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId }, ctx)).toBe('already_submitted');
     expect(await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId, w.ids.reviewer))).toBe('not_ready');
     expect(await permissions(w, c.caseId, w.ids.reviewer)).toEqual({ ...none, reassign: true });
@@ -1007,9 +1060,9 @@ describe('the approval states (E5, CAS-D12)', () => {
       expect(mine !== 'invalid' && mine.items.map((i) => [i.id, i.state])).toEqual([[c.caseId, 'in_approval']]);
     }
     // Nobody may leave it without an approver while it waits for one.
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: null, reason: 'Sin aprobador' }, ctx)).toBe('approver_required');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.reviewer, null, 'Sin aprobador'), ctx)).toBe('approver_required');
     // Reassigning the approver while it waits works (REV-D5); the case stays in approval.
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Vacaciones' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.reviewer, w.ids.both, 'Vacaciones'), ctx)).toBe('done');
     expect(await row(c.caseId)).toMatchObject({ state: 'in_approval', approver_user_id: w.ids.both });
   });
 
@@ -1018,7 +1071,7 @@ describe('the approval states (E5, CAS-D12)', () => {
     const c = await inApproval(w);
     expect(await end(w, c.caseId, c.revisionId, 'approved')).toBe('done');
     expect(await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: draft('Otro'), reason: 'Cambio' }, ctx)).toBe('review_approved');
-    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, { reason: 'Duplicado' }, ctx)).toBe('review_approved');
+    expect(await cases.withdraw(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Duplicado'), ctx)).toBe('review_approved');
     expect(await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, c.revisionId, w.ids.reviewer))).toBe('not_ready');
     expect(await permissions(w, c.caseId, w.ids.reviewer)).toEqual({ ...none, reopenApproved: true, reassign: true });
     expect(await permissions(w, c.caseId, w.ids.approver)).toEqual({ ...none, reassign: true });
@@ -1027,9 +1080,9 @@ describe('the approval states (E5, CAS-D12)', () => {
     const listed = await cases.listCases(w.org, w.ids.reviewer, { state: 'review_approved' });
     expect(listed !== 'invalid' && listed.items.map((i) => i.id)).toEqual([c.caseId]);
 
-    expect(await cases.reopen(w.as(w.ids.approver), w.org, c.caseId, { reason: 'Corregir' }, ctx)).toBe('forbidden');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: '  ' }, ctx)).toBe('reason_required');
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Nuevo lote afectado' }, ctx)).toBe('done');
+    expect(await cases.reopen(w.as(w.ids.approver), w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Corregir'), ctx)).toBe('forbidden');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, '  '), ctx)).toBe('reason_required');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Nuevo lote afectado'), ctx)).toBe('done');
     const after = await row(c.caseId);
     expect(after).toMatchObject({ state: 'draft', evaluation_id: null, submitted_revision_id: null });
     const history = await cases.listRevisions(w.org, w.ids.reviewer, c.caseId);
@@ -1052,6 +1105,22 @@ describe('the approval states (E5, CAS-D12)', () => {
     expect(await withTenant(app, w.org, w.ids.reviewer, (trx) => beginEvaluation(trx, w.org, c.caseId, after?.head_revision_id as string, w.ids.reviewer))).toMatchObject({ number: 2, previouslyEvaluated: false });
   });
 
+  it('a page that still shows the case evaluated reopens nothing once it was approved, and withdraws nothing it did not show (CAS-D3)', async () => {
+    const w = await world();
+    const c = await evaluated(w);
+    const seen = await transition(cases, w.org, c.caseId, 'Falta un registro');
+    expect(await begin(w, c.caseId, c)).toBe('done');
+    expect(await end(w, c.caseId, c.revisionId, 'approved')).toBe('done');
+    for (const command of ['reopen', 'withdraw'] as const) expect(await cases[command](w.reviewer, w.org, c.caseId, seen, ctx)).toBe('case_changed');
+    expect(await row(c.caseId)).toMatchObject({ state: 'review_approved', head_revision_id: c.revisionId, evaluation_id: c.evaluationId });
+    expect((await streamEvents(w.org)).filter((e) => e.action === 'cases.case.reopened' || e.action === 'cases.case.withdrawn')).toEqual([]);
+
+    // The user reads what it means now and asks for it: revision 2. The page of before is on an older head.
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Falta un registro'), ctx)).toBe('done');
+    for (const command of ['reopen', 'withdraw'] as const) expect(await cases[command](w.reviewer, w.org, c.caseId, { ...seen, expectedState: 'draft' }, ctx)).toBe('stale');
+    expect((await row(c.caseId))?.state).toBe('draft');
+  });
+
   it('the database refuses an approval state without its evaluation, or not submitted', async () => {
     const w = await world();
     const c = await evaluated(w);
@@ -1066,7 +1135,7 @@ describe('the approval states (E5, CAS-D12)', () => {
     const w = await world();
     const c = await evaluated(w);
     // The creator hands the review to a member who reviews and approves.
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.both, approverUserId: w.ids.approver, reason: 'Reparto' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.both, w.ids.approver, 'Reparto'), ctx)).toBe('done');
     const expected = {
       [w.ids.reviewer]: { isEditor: true, editsAs: 'qa_reviewer', isAssignedApprover: false, roles: ['qa_reviewer'] },
       [w.ids.both]: { isEditor: true, editsAs: 'qa_reviewer', isAssignedApprover: false, roles: ['qa_approver', 'qa_reviewer'] },
@@ -1104,16 +1173,16 @@ describe('the approval states (E5, CAS-D12)', () => {
   it('caseAuthors, caseHeader and ruleRun read the case as stored, nothing of another organization', async () => {
     const w = await world();
     const c = await evaluated(w);
-    expect(await cases.reopen(w.reviewer, w.org, c.caseId, { reason: 'Reparto' }, ctx)).toBe('done');
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.both, approverUserId: w.ids.approver, reason: 'Reparto' }, ctx)).toBe('done');
+    expect(await cases.reopen(w.reviewer, w.org, c.caseId, await transition(cases, w.org, c.caseId, 'Reparto'), ctx)).toBe('done');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.both, w.ids.approver, 'Reparto'), ctx)).toBe('done');
     const saved = await cases.saveRevision(w.as(w.ids.both), w.org, c.caseId, { expectedHeadRevisionId: c.revisionId, content: retitled('Revisado'), documents: [], reason: 'Título' }, ctx);
     if (typeof saved === 'string') throw new Error(saved);
     // The creator takes the review back and saves revision 3: who saved revision 2 is still an author, and never approves.
-    expect(await cases.reassign(w.as(w.ids.approver), w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.approver, reason: 'Vuelve' }, ctx)).toBe('done');
+    expect(await cases.reassign(w.as(w.ids.approver), w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.reviewer, w.ids.approver, 'Vuelve'), ctx)).toBe('done');
     const third = await cases.saveRevision(w.reviewer, w.org, c.caseId, { expectedHeadRevisionId: saved.revisionId, content: retitled('Revisado de nuevo'), documents: [], reason: 'Título' }, ctx);
     if (typeof third === 'string') throw new Error(third);
     expect(third.number).toBe(3);
-    expect(await cases.reassign(w.reviewer, w.org, c.caseId, { reviewerUserId: w.ids.reviewer, approverUserId: w.ids.both, reason: 'Aprobará' }, ctx)).toBe('same_person');
+    expect(await cases.reassign(w.reviewer, w.org, c.caseId, await assignment(cases, w.org, c.caseId, w.ids.reviewer, w.ids.both, 'Aprobará'), ctx)).toBe('same_person');
     const read = <T>(fn: (trx: Transaction<CasesDB>) => Promise<T>) => withTenant(app, w.org, w.ids.reviewer, fn);
     expect((await read((trx) => caseAuthors(trx, w.org, c.caseId))).sort()).toEqual([w.ids.reviewer, w.ids.both].sort());
     expect(await read((trx) => caseHeader(trx, w.org, c.caseId))).toEqual({

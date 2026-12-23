@@ -1,5 +1,27 @@
+import { randomUUID } from 'node:crypto';
+import type { CaseTransitionRequest, ReassignCaseRequest } from '@mezq/contracts/cases';
 import pg from 'pg';
 import { urls } from '../../kernel/testing/db.ts';
+import type { Cases } from './cases.ts';
+
+/** The case as a page loading it now shows it. */
+async function shown(cases: Pick<Cases, 'caseDetail'>, organizationId: string, caseId: string) {
+  const detail = await cases.caseDetail(organizationId, randomUUID(), caseId);
+  if (!detail) throw new Error('no such case');
+  return detail;
+}
+
+/** What a page showing the case now sends to reopen or withdraw it. */
+export async function transition(cases: Pick<Cases, 'caseDetail'>, organizationId: string, caseId: string, reason: string): Promise<CaseTransitionRequest> {
+  const { head, state } = await shown(cases, organizationId, caseId);
+  return { expectedHeadRevisionId: head.id, expectedState: state, reason };
+}
+
+/** What a page showing the case now sends to assign these two, each with who it shows. */
+export async function assignment(cases: Pick<Cases, 'caseDetail'>, organizationId: string, caseId: string, reviewerUserId: string, approverUserId: string | null, reason: string): Promise<ReassignCaseRequest> {
+  const { reviewer, approver } = await shown(cases, organizationId, caseId);
+  return { reviewer: { expected: reviewer?.userId ?? null, userId: reviewerUserId }, approver: { expected: approver?.userId ?? null, userId: approverUserId }, reason };
+}
 
 /**
  * Test support of the cases core for the tests of the cores above it: holds a case's row locked, as

@@ -1,3 +1,4 @@
+import { hasVisibleText } from '@mezq/contracts/auth';
 import {
   CASE_CONTENT_SCHEMA_VERSION,
   RULE_IDS,
@@ -17,7 +18,7 @@ import { canonicalJson, sha256Hex } from '../../../kernel/hash.ts';
  * RULESET_VERSION changes with it: a rule run records the version and the ruleset's hash, and E4 and
  * the exported report name them.
  */
-export const RULESET_VERSION = '1.0.0';
+export const RULESET_VERSION = '1.1.0';
 
 /** The ruleset's parameters; the investigation limit is the owner's (2026-12-18), until the pilot confirms its own. */
 export const RULESET_PARAMETERS = {
@@ -26,6 +27,9 @@ export const RULESET_PARAMETERS = {
   investigationDayTimeZone: 'Europe/Brussels',
   /** The day date_order compares with (CAS-D7): the latest calendar day on Earth, so no true date blocks. */
   dateOrderUtcOffsetHours: 14,
+  /** The dates date_range takes (CAS-D6): from this day to this many years after the submission's. Outside them a year was mistyped (0026 for 2026). */
+  earliestDate: '2000-01-01',
+  latestYearsAhead: 10,
 } as const;
 
 const canonicalRuleset = canonicalJson({
@@ -94,6 +98,19 @@ const submissionDay = (at: Date) => new Date(at.getTime() + RULESET_PARAMETERS.d
 /** The submission's calendar day in Brussels (CET/CEST), where an open investigation's duration ends (CAS-D7). */
 const BRUSSELS_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: RULESET_PARAMETERS.investigationDayTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
 
+/** The same day `years` later (29 February becomes 28), as text. */
+const yearsAfter = (day: string, years: number) => {
+  const at = `${String(Number(day.slice(0, 4)) + years).padStart(4, '0')}${day.slice(4)}`;
+  return at.endsWith('-02-29') && new Date(`${at}T00:00:00Z`).getUTCMonth() !== 1 ? `${at.slice(0, 8)}28` : at;
+};
+
+/** The content as the rules read it: a text with nothing to see (hasVisibleText) is a field left blank. */
+const visible = <T>(value: T): T => {
+  if (typeof value === 'string') return (hasVisibleText(value) ? value : null) as T;
+  if (Array.isArray(value)) return value.map(visible) as T;
+  return value !== null && typeof value === 'object' ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, visible(v)])) as T) : value;
+};
+
 const CHECKS: Record<RuleId, Check> = {
   // The case's minimum, then every row a draft left half filled.
   required_fields: ({ content: c }) =>
@@ -149,6 +166,24 @@ const CHECKS: Record<RuleId, Check> = {
       else if (date > submittedOn) failures.push({ target: field, params: { earlier: field, earlierDate: date, later: 'submittedOn', laterDate: submittedOn } });
     }
     return failures;
+  },
+
+  // Every date of the case within a plausible range: a native date field stores «26» as the year 0026,
+  // and date_order says nothing of the first date of the chain nor of the ones that look forward.
+  date_range: ({ content: c }, submittedOn) => {
+    const dates = knownDates([
+      ['event.occurredOn', c.event.occurredOn],
+      ['event.detectedOn', c.event.detectedOn],
+      ['event.recordedOn', c.event.recordedOn],
+      ...c.event.immediateActions.map((action, i): [string, string | null] => [`event.immediateActions[${i}].takenOn`, action.takenOn]),
+      ['investigation.closedOn', c.investigation.closedOn],
+      ...c.capa.actions.flatMap((action, i): [string, string | null][] => [[`capa.actions[${i}].dueOn`, action.dueOn], [`capa.actions[${i}].completedOn`, action.completedOn]]),
+      ['capa.effectiveness.plannedOn', c.capa.effectiveness.plannedOn],
+    ]);
+    if (dates.length === 0) return null;
+    const min = RULESET_PARAMETERS.earliestDate;
+    const max = yearsAfter(submittedOn, RULESET_PARAMETERS.latestYearsAhead);
+    return dates.filter(([, date]) => date < min || date > max).map(([target, date]) => ({ target, params: { date, min, max } }));
   },
 
   capa_action_complete: ({ content: { capa } }) =>
@@ -247,11 +282,12 @@ function resultOf(ruleId: RuleId, outcome: RuleOutcome, failure: Failure = { tar
 /**
  * Every rule, in RULE_IDS order, on one submission: a rule that passes or does not apply gives one
  * result; one that fails gives one per thing it found. Linked versions are taken in version id
- * order, so the run and its input hash do not depend on the order the caller listed them.
+ * order, so the run and its input hash do not depend on the order the caller listed them. The hash is
+ * of the content as given.
  */
 export function runRules(input: RuleInput): RuleRun {
   const documents = [...input.documents].sort((a, b) => (a.versionId < b.versionId ? -1 : a.versionId > b.versionId ? 1 : 0));
-  const sorted: RuleInput = { ...input, documents };
+  const sorted: RuleInput = { ...input, documents, content: visible(input.content) };
   const submittedOn = submissionDay(input.submittedAt);
   const results = RULE_IDS.flatMap((ruleId) => {
     const failures = CHECKS[ruleId](sorted, submittedOn);

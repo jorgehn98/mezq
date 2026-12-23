@@ -4,7 +4,8 @@ import type { Cases as CasesTable, DB as CasesDB, RevisionDocuments, Revisions, 
 import type { CaseState } from '@mezq/contracts/cases';
 import type { Role } from '@mezq/contracts/orgs';
 import { editorRole, editsAs, isEditor, rolesForWrite } from './access.ts';
-import type { LinkedVersion } from './rules/rules.ts';
+import { canonicalJson } from '../../kernel/hash.ts';
+import { RULESET_VERSION, runRules, type LinkedVersion } from './rules/rules.ts';
 import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
 
 /**
@@ -236,6 +237,19 @@ export async function ruleRun<DB>(trx: Transaction<DB>, organizationId: string, 
   if (!UUID.test(ruleRunId)) return undefined;
   const row = await casesView(trx).selectFrom('rule_runs').selectAll().where('organization_id', '=', organizationId).where('id', '=', ruleRunId).executeTakeFirst();
   return row ? ruleRunOf(row) : undefined;
+}
+
+/**
+ * Whether a stored run still is what the rules gave on `revision` (CAS-D6): its input hash, which a QA
+ * review's record signs, from the content, what the rules saw of each linked version and its instant;
+ * and, under the ruleset this server runs, its results, by running them again. An earlier ruleset's
+ * code is gone: its results are only covered by the evaluation's snapshot.
+ */
+export function ruleRunStands(run: StoredRuleRun, revision: Pick<RevisionSnapshot, 'revisionId' | 'content'>): boolean {
+  if (run.revisionId !== revision.revisionId) return false;
+  const again = runRules({ content: revision.content, documents: run.documents, submittedAt: run.submittedAt });
+  if (again.inputSha256 !== run.inputSha256) return false;
+  return run.rulesetVersion !== RULESET_VERSION || (run.passed === again.passed && canonicalJson(run.results) === canonicalJson(again.results));
 }
 
 /** What E5 shows and checks of a case (CAS-D12): its reference, title, state, revisions, evaluation and assignment, as stored now. */

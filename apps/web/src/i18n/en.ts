@@ -1218,6 +1218,11 @@ export const en: Messages = {
           failed: '{earlier} ({earlierDate}) cannot be later than {later} ({laterDate}).',
           not_applicable: 'There are no dates to compare.',
         },
+        date_range: {
+          passed: 'The dates are within an acceptable range.',
+          failed: '{target} ({date}) is outside the accepted range, {min} to {max}: check the year.',
+          not_applicable: 'There are no dates to check.',
+        },
         capa_action_complete: { passed: 'The CAPA actions are complete.', failed: '{target} is missing.', not_applicable: 'There are no CAPA actions.' },
         capa_effectiveness: {
           passed: 'The effectiveness check is defined or justified.',

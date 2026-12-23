@@ -51,9 +51,18 @@ export const passwordChangeRequest = z.strictObject({ currentPassword: anyPasswo
 export type PasswordChangeRequest = z.infer<typeof passwordChangeRequest>;
 
 /**
- * An audited reason (Annex 11): NFC-normalized, trimmed, 1 to 500 characters, one line of text. No
- * control characters (Postgres refuses \u0000) and no lone surrogates (the audit hash cannot cover
- * them), so the audit event can always be written once the command has run.
+ * Whether a text shows anything: some character that is not white space, a control or format
+ * character, one Unicode says to ignore when it is not supported (fillers, joiners, variation
+ * selectors) or the blank braille pattern. A mandatory text made only of those would be stored, and
+ * signed, looking empty.
+ */
+export const hasVisibleText = (text: string): boolean => /[^\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u.test(text);
+
+/**
+ * An audited reason (Annex 11): NFC-normalized, trimmed, 1 to 500 characters, one line of text with
+ * something to see (hasVisibleText). No control characters (Postgres refuses \u0000) and no lone
+ * surrogates (the audit hash cannot cover them), so the audit event can always be written once the
+ * command has run.
  */
 export const reasonText = z
   .string()
@@ -61,7 +70,8 @@ export const reasonText = z
   .trim()
   .min(1)
   .max(500)
-  .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates');
+  .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates')
+  .refine(hasVisibleText, 'nothing visible');
 
 /** Body of the operator's unlock and MFA reset commands: the reason is mandatory and audited. */
 export const reasonRequest = z.strictObject({ reason: reasonText });

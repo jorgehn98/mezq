@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { anyPassword, reasonText, totpCode } from './auth.ts';
+import { anyPassword, hasVisibleText, reasonText, totpCode } from './auth.ts';
 import { CLASSIFICATIONS, type CaseMember } from './cases.ts';
 import {
   CAPA_ADEQUACIES,
@@ -32,7 +32,8 @@ export const REVIEW_STATES = ['open', 'submitted', 'approved'] as const;
 export type ReviewState = (typeof REVIEW_STATES)[number];
 /**
  * As a QA review is read: an `open` one whose evaluation is no longer the case's, or whose revision
- * is no longer the head, is `superseded`, derived and never written. An approved one never is.
+ * is no longer the head, or whose case was reopened, is `superseded`, derived and never written. An
+ * approved one never is.
  */
 export const REVIEW_VIEW_STATES = [...REVIEW_STATES, 'superseded'] as const;
 export type ReviewViewState = (typeof REVIEW_VIEW_STATES)[number];
@@ -115,7 +116,8 @@ const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
 /**
  * One line of human text: NFC, trimmed, 1 to `max` code points (as the model's statements count,
- * EVL-D4), no control characters or lone surrogates. `message` names the refusal it stands for.
+ * EVL-D4), with something to see, no control characters or lone surrogates. `message` names the
+ * refusal it stands for.
  */
 const statementText = (max: number, message = `1 to ${max} characters of one line`) =>
   z
@@ -124,11 +126,11 @@ const statementText = (max: number, message = `1 to ${max} characters of one lin
     .trim()
     .refine((text) => {
       const n = [...text].length;
-      return n >= 1 && n <= max && text.isWellFormed() && !/\p{Cc}/u.test(text);
+      return n <= max && hasVisibleText(text) && text.isWellFormed() && !/\p{Cc}/u.test(text);
     }, message);
 
-/** A blank text is no text: an empty or white-space-only field is read as absent. */
-const blankAsAbsent = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+/** A blank text is no text: a field with nothing to see (hasVisibleText) is read as absent. */
+const blankAsAbsent = (value: unknown) => (typeof value === 'string' && !hasVisibleText(value) ? undefined : value);
 
 /**
  * A quote as the reviewer copies it from the passage: 20 to 240 code points, like the model's
@@ -153,8 +155,9 @@ export type DecisionTargetRef = z.infer<typeof decisionTarget>;
  * message, the refusal it stands for (REV-D2): a missing or blank comment where one is required is
  * `comment_required`; a missing, blank, too long or multi-line statement, an unknown severity or a
  * value outside the section's list is `invalid_correction`. Any other issue (a comment over 500
- * characters, a malformed target) is an invalid request. Whether the value differs from the model's,
- * and whether the finding is downgraded, only the core knows.
+ * characters, a malformed target) is an invalid request. Whether the correction changes anything,
+ * whether the finding is downgraded and whether the decision replaces one a signed submission
+ * covered (which needs a comment whatever it decides) only the core knows.
  */
 export const decisionRequest = z
   .strictObject({
@@ -196,6 +199,10 @@ export const manualFindingRequest = z.strictObject({
     .max(OUTPUT_LIMITS.citationsPerClaim),
 });
 export type ManualFindingRequest = z.infer<typeof manualFindingRequest>;
+
+/** Why a manual finding is retracted: optional until a signed submission covered it, then required (REV-D2). A blank reason is read as absent. */
+export const retractionRequest = z.strictObject({ reason: z.preprocess(blankAsAbsent, reasonText.optional()) });
+export type RetractionRequest = z.infer<typeof retractionRequest>;
 
 /**
  * Submit (the reviewer's signature) or approve (the approver's), the same body: the record hash the
@@ -409,19 +416,22 @@ export type ManualFindingView = {
   createdBy: CaseMember;
   createdRole: Role;
   createdAt: string;
-  /** Retracted before submission: kept and shown as such, out of the record. */
-  retracted: { by: CaseMember; at: string } | null;
+  /** Retracted: kept and shown as such, out of the records signed after it. Its reason is null when none was needed or given. */
+  retracted: { by: CaseMember; at: string; reason: string | null } | null;
   citations: ManualCitationView[];
 };
 
 /**
- * The manifestation of a signature (§11.50): name (copied when signing), role, meaning as shown,
- * instant in UTC, method and hashes. Never the signer's email or session.
+ * The manifestation of a signature (§11.50): name and account email (copied when signing, and both
+ * covered by the manifest), role, meaning as shown, instant in UTC, method and hashes. The email
+ * tells two people of the same name apart. Never the signer's session.
  */
 export type SignatureView = {
   id: string;
   kind: SignatureKind;
   signerName: string;
+  /** Null only in a signature made before the email was part of it (manifest v1). */
+  signerEmail: string | null;
   signerRole: Role;
   meaningCode: SignatureMeaningCode;
   meaningVersion: number;
@@ -486,6 +496,8 @@ export type ReviewView = {
   submissions: SubmissionView[];
   /** Targets to decide: every finding of the reviewed run and every proposal that kept a value. */
   progress: { decided: number; total: number };
+  /** The sections of the reviewed evaluation left as insufficient evidence: they propose nothing, so nothing of them is decided. */
+  insufficientSections: FindingSection[];
   /**
    * The SHA-256 of the record the next signature signs: of the record a submission would store
    * while open with every target decided, of the pending submission's while submitted; null otherwise.
@@ -527,4 +539,6 @@ export type ReviewTabView = {
   permissions: ReviewPermissions;
   refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;
   progress: { decided: number; total: number };
+  /** The sections of the case's current evaluation left as insufficient evidence; empty without one. */
+  insufficientSections: FindingSection[];
 };

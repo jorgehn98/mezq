@@ -85,6 +85,12 @@ export const OUTPUT_LIMITS = {
 export const PASSAGE_HANDLE = /^P\d{3}$/;
 const CLAIM_ID = /^c\d{2}$/;
 
+/**
+ * The rules a claim may name (`ruleRef`): the ones mezq.evaluation.v1 was published with. `date_range`
+ * came later and blocks the submission, so no evaluation ever receives it as failed; naming it here
+ * would change the schema the provider gets and its hash.
+ */
+const CITABLE_RULES = RULE_IDS.filter((id): id is Exclude<RuleId, 'date_range'> => id !== 'date_range');
 const nullableEnum = (values: readonly string[]) => ({ anyOf: [{ type: 'string', enum: values }, { type: 'null' }] });
 const claimJson = {
   type: 'object',
@@ -109,7 +115,7 @@ const claimJson = {
         },
       },
     },
-    ruleRef: nullableEnum(RULE_IDS),
+    ruleRef: nullableEnum(CITABLE_RULES),
   },
 } as const;
 // JSON Schema cannot cap the claims of all sections together, so each list takes up to the total and
@@ -182,7 +188,7 @@ const claim = z.strictObject({
   severity: z.enum(FINDING_SEVERITIES),
   statement: text(1, OUTPUT_LIMITS.statement),
   citations: z.array(citation).min(1).max(OUTPUT_LIMITS.citationsPerClaim),
-  ruleRef: z.enum(RULE_IDS).nullable(),
+  ruleRef: z.enum(CITABLE_RULES).nullable(),
 });
 export type OutputClaim = z.infer<typeof claim>;
 const claims = z.array(claim).max(OUTPUT_LIMITS.claims);
@@ -231,6 +237,9 @@ export type RunView = {
   id: string;
   number: number;
   state: RunState;
+  /** Who asked for this run (the first one's is the evaluation's) and when. */
+  requestedBy: CaseMember;
+  requestedAt: string;
   /** The reason of a rerun; null for the first run. */
   reason: string | null;
   profileId: string | null;
@@ -415,6 +424,11 @@ export type EvaluationManifest = {
     libraryEmbeddingProfile: string;
     corpusRelease: { id: string; number: number; manifestSha256: string; embeddingProfile: string };
     embeddingCallIds: string[];
+    /**
+     * The linked documents and the pages of each whose text could not be read (from 1), which the
+     * model never received; null when the snapshot was frozen before that was recorded.
+     */
+    linkedDocuments: { versionId: string; pagesWithoutText: number[] | null }[];
     pseudonymization: { enabled: boolean; termCount: number; termsSha256: string; schemeVersion: string };
     /** SHA-256 of the messages in clear, with the prompt it was frozen under; each run has the hash of what it sent. */
     inputSha256: string;

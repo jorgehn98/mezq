@@ -37,6 +37,11 @@ const POSSIBLE: Record<RuleId, { outcome: RuleOutcome; target?: string; params?:
     { outcome: 'failed', target: 'event.recordedOn', params: { earlier: 'event.detectedOn', earlierDate: '2026-12-10', later: 'event.recordedOn', laterDate: '2026-12-02' }, when: 'one is out of order' },
     { outcome: 'not_applicable', when: 'there is no date at all' },
   ],
+  date_range: [
+    { outcome: 'passed', when: 'every year is plausible' },
+    { outcome: 'failed', target: 'event.occurredOn', params: { date: '0026-08-14', min: '2000-01-01', max: '2036-08-21' }, when: 'a year was mistyped' },
+    { outcome: 'not_applicable', when: 'there is no date at all' },
+  ],
   capa_action_complete: [
     { outcome: 'passed', when: 'every action is complete' },
     { outcome: 'failed', target: 'capa.actions[0].status', when: 'an action lacks a field' },
