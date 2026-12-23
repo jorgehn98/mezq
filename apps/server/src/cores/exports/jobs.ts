@@ -40,8 +40,18 @@ async function owns(trx: Trx, job: ClaimedJob): Promise<void> {
 /** A record, signature, revision or model that does not verify: never a report (EXP-D5). */
 const isIntegrityError = (error: unknown) => error instanceof ReviewIntegrityError || error instanceof ReportModelError || error instanceof CaseIntegrityError;
 
-/** The stored model of an approval, checked against its hash and against the approval reviews verified now. */
+/** The stored model of an approval, checked (checkedModel). One that is no JSON, or holds what none does, is no model either. */
 function storedModel(stored: Selectable<Models>, review: ReviewReport): ReportModelV1 {
+  try {
+    return checkedModel(stored, review);
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) throw new ReportModelError(`the model of signature ${stored.signature_id} cannot be read`);
+    throw error;
+  }
+}
+
+/** The stored model against its hash and against the approval reviews verified now. */
+function checkedModel(stored: Selectable<Models>, review: ReviewReport): ReportModelV1 {
   if (sha256Hex(stored.model) !== stored.content_sha256) throw new ReportModelError(`the model of signature ${stored.signature_id} does not match its hash`);
   const model = JSON.parse(stored.model) as ReportModelV1;
   const { review: signed, approval } = review.signatures;

@@ -172,6 +172,16 @@ const COLUMNS = [
   'hash',
 ] as const;
 
+/** An object as the CSV prints it: canonical, or as it is when it holds a value no hash can cover, which verifying the chain reports (AUD-D7). */
+function jsonText(value: object): string {
+  try {
+    return canonicalJson(value);
+  } catch (error) {
+    if (error instanceof TypeError) return JSON.stringify(value);
+    throw error;
+  }
+}
+
 /**
  * The events `fromSeq`..`toSeq` of an organization's stream (inclusive) with its head, as JSON or CSV. The
  * head is read first and the range clamped to it, so the export is a consistent prefix even while
@@ -216,7 +226,7 @@ export async function exportEvents<DB>(
   const rows = events.map((e) =>
     COLUMNS.map((column) => {
       const value = e[column];
-      return typeof value === 'object' && value !== null ? canonicalJson(value) : value;
+      return typeof value === 'object' && value !== null ? jsonText(value) : value;
     }),
   );
   return { ...meta, contentType: 'text/csv; charset=utf-8', body: csvDocument([COLUMNS, ...rows]) };

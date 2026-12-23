@@ -2,6 +2,7 @@ import { RULE_IDS } from '@mezq/contracts/cases';
 import { FINDING_SECTIONS, SECTION_STATUSES, type SectionView } from '@mezq/contracts/evaluations';
 import type { Selectable } from 'kysely';
 import type { Findings, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
+import { UUID } from './actions.ts';
 
 // The shape of what this core stores as JSON, checked before anything reads it (EVL-D12): the columns
 // take any object or array, so a change behind the triggers or a bad restore may leave `[null]` where
@@ -45,9 +46,11 @@ export function checkFinding(evaluationId: string, f: Pick<Selectable<Findings>,
 }
 
 type LinkedDocument = { documentId: string; versionId: string; pagesWithoutText?: number[] };
+/** The ids are asked for as UUIDs: any other text would fail the query. */
+const isId = (value: unknown): value is string => isText(value) && UUID.test(value);
 const isPage = (value: unknown): value is number => Number.isSafeInteger(value);
 const isLinked = (value: unknown): value is LinkedDocument =>
-  isObject(value) && isText(value.documentId) && isText(value.versionId) && (value.pagesWithoutText === undefined || isListOf(value.pagesWithoutText, isPage));
+  isObject(value) && isId(value.documentId) && isId(value.versionId) && (value.pagesWithoutText === undefined || isListOf(value.pagesWithoutText, isPage));
 
 /** The linked documents a snapshot froze, with the pages of each without text when it kept them. */
 export function linkedDocumentsOf(evaluationId: string, snapshot: Pick<Selectable<Snapshots>, 'sources'>): LinkedDocument[] {

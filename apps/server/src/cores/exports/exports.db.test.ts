@@ -274,6 +274,13 @@ describe('rendering', () => {
     for (const r of await settle(w)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
   });
 
+  it.each(['{"a":1.5}', '{}', '{'])('nor from a stored model that agrees with its hash and cannot be one: %s', async (model) => {
+    const w = await world();
+    await runOnce(w, REVIEW_APPROVED_JOB);
+    await owner.query('insert into exports.models (signature_id, organization_id, review_id, content_sha256, model) values ($1, $2, $3, $4, $5)', [w.signatureId, w.org, w.reviewId, createHash('sha256').update(model).digest('hex'), model]);
+    for (const r of await settle(w)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
+  });
+
   it('nor with a finding that is not the one evaluated, nor with a signature its audit event does not recognize', async () => {
     const altered = await world();
     await runOnce(altered, REVIEW_APPROVED_JOB);

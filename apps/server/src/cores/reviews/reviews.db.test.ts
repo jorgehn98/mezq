@@ -15,7 +15,7 @@ import { record as recordEvent } from '../audit/index.ts';
 import { holdHead, streamEvents } from '../audit/testing.ts';
 import { beginEvaluation, caseHeader, createCases, endEvaluation, ruleRun } from '../cases/index.ts';
 import { WITHOUT_EFFECTIVENESS } from '../cases/rules/fixtures.ts';
-import { assignment, holdCase, transition } from '../cases/testing.ts';
+import { assignment, holdCase, tamperCase, transition } from '../cases/testing.ts';
 import { addVersion } from '../documents/testing.ts';
 import { evaluationForReview, evaluationManifest, evaluationProblem, snapshotPassages } from '../evaluations/index.ts';
 import { addFailedRerun, completedBeforeItsHash, seedEvaluation, tamperEvaluation, tamperPassageContent } from '../evaluations/testing.ts';
@@ -698,6 +698,7 @@ describe('returning and evaluating again', () => {
     ['a finding’s parameters', 'findings', `params = '{"n": null}'`],
     ['a finding’s rule', 'findings', "rule_id = 'no_such_rule'"],
     ['the snapshot’s sources', 'snapshots', "sources = '{}'"],
+    ['a linked document whose version is no id', 'snapshots', `sources = jsonb_set(sources, '{documents,0,versionId}', '"x"')`],
     ['the snapshot’s failed rules', 'snapshots', "failed_rules = '[null]'"],
   ])('damaged rows are a cycle that does not verify, never a failure of the tab or the list: %s', async (_, table, damage) => {
     const w = await world();
@@ -716,6 +717,33 @@ describe('returning and evaluating again', () => {
     expect(await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).toMatchObject({ review: null, verifiable: false, permissions: { decide: false }, refusals: { decide: 'not_verifiable' } });
     // Whoever only reads is told too: their refusal is another.
     expect(await w.reviews.reviewTab(w.org, w.approver.userId, w.caseId)).toMatchObject({ verifiable: false, refusals: { decide: 'forbidden' } });
+  });
+
+  it.each<[string, 'revisions' | 'rule_runs', string]>([
+    ['the results of its rule run', 'rule_runs', `results = '[{"params": {"days": 1.5}}]'`],
+    ['what its rule run saw of a document', 'rule_runs', `documents = '[{"versionId": 1.5}]'`],
+    ['its revision', 'revisions', "content = jsonb_set(content, '{header,title}', '1.5')"],
+  ])('a value no hash can cover in %s is a cycle that does not verify, and hides no other', async (_, table, damage) => {
+    const w = await world();
+    ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: finding((await reviewed(w)).findings[0]?.id as string), expectedDecisionId: null, decision: 'accepted' } }));
+    const run = await withTenant(db, w.org, null, async (trx) => (await evaluationManifest(trx, w.org, w.evaluationId))?.ruleset.runId);
+    // The next cycle is of another revision, with its own rule run.
+    expect(await cases.reopen(w.reviewer, w.org, w.caseId, await transition(cases, w.org, w.caseId, 'Falta precisar el título'), w.ctx)).toBe('done');
+    const head = (await cases.caseDetail(w.org, w.reviewer.userId, w.caseId))?.head;
+    const content = { ...WITHOUT_EFFECTIVENESS, header: { ...WITHOUT_EFFECTIVENESS.header, title: 'Etiqueta de caja con el lote mal impreso, precisado' } };
+    const saved = await cases.saveRevision(w.reviewer, w.org, w.caseId, { expectedHeadRevisionId: head?.id as string, content, documents: [{ role: 'deviation_report', versionId: w.reportVersionId }], reason: 'Título precisado' }, w.ctx);
+    if (typeof saved === 'string') throw new Error(saved);
+    const again = await cases.submit(w.reviewer, w.org, w.caseId, { expectedHeadRevisionId: saved.revisionId }, w.ctx);
+    if (typeof again === 'string' || again.outcome !== 'submitted') throw new Error('not submitted');
+    const { evaluationId } = await seedEvaluation(urls.app, { organizationId: w.org, caseId: w.caseId, revisionId: saved.revisionId, userId: w.reviewer.userId, state: 'completed' });
+    ok(await w.reviews.open(w.as(w.reviewer, evaluationId)));
+    await tamperCase(table, table === 'revisions' ? w.revisionId : (run as string), damage);
+    expect((await w.reviews.listReviews(w.org, w.reviewer.userId, w.caseId))?.map((r) => [r.evaluationId, r.verifiable])).toEqual([
+      [w.evaluationId, false],
+      [evaluationId, true],
+    ]);
+    expect(await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).toMatchObject({ evaluationId, verifiable: true, permissions: { decide: true } });
+    await expect(w.reviews.cycleView(w.org, w.reviewer.userId, w.caseId, (await w.reviews.listReviews(w.org, w.reviewer.userId, w.caseId))?.[0]?.id as string)).rejects.toBeInstanceOf(ReviewIntegrityError);
   });
 
   it('an evaluation completed before results had a hash is not reviewed: not_verifiable, until the case is evaluated again', async () => {

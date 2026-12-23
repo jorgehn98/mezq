@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { runProblem } from './integrity.ts';
 import { resultRows, resultSha256, type StoredResult } from './result.ts';
-import { EvaluationIntegrityError, storedResultOf } from './stored.ts';
+import { EvaluationIntegrityError, linkedDocumentsOf, storedResultOf } from './stored.ts';
 import { applyVerification } from './verify.ts';
 
 // What people read of an evaluation against its hashes (EVL-D12): the rows the run itself writes, and
@@ -96,5 +96,11 @@ describe('a completed run against its hashes', () => {
   ])('cannot be read with %s', (_, sections, output) => {
     expect(() => storedResultOf('e1', { state: 'completed', sections, output } as never)).toThrow(EvaluationIntegrityError);
     expect(storedResultOf('e1', { state: 'failed', sections: null, output: null })).toEqual({ sections: [], questions: [] });
+  });
+
+  it.each(['documentId', 'versionId'])('cannot be read with a linked document whose %s is no id: it would reach a query as one', (field) => {
+    const linked = { documentId: '0b2a4b1c-6a0e-4c36-9d3e-2f1f5f3f7a10', versionId: '0b2a4b1c-6a0e-4c36-9d3e-2f1f5f3f7a11' };
+    expect(linkedDocumentsOf('e1', { sources: { documents: [linked] } })).toEqual([linked]);
+    expect(() => linkedDocumentsOf('e1', { sources: { documents: [{ ...linked, [field]: 'x' }] } })).toThrow(EvaluationIntegrityError);
   });
 });

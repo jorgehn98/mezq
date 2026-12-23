@@ -23,6 +23,22 @@ export async function assignment(cases: Pick<Cases, 'caseDetail'>, organizationI
   return { reviewer: { expected: reviewer?.userId ?? null, userId: reviewerUserId }, approver: { expected: approver?.userId ?? null, userId: approverUserId }, reason };
 }
 
+/** Changes a stored revision or rule run by its id, behind its trigger, as a tampering or a bad restore would. */
+export async function tamperCase(table: 'revisions' | 'rule_runs', id: string, set: string): Promise<void> {
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  try {
+    await client.query('begin');
+    await client.query(`alter table cases.${table} disable trigger user`);
+    const changed = await client.query(`update cases.${table} set ${set} where id = $1`, [id]);
+    if (changed.rowCount !== 1) throw new Error(`no ${table} row to change`);
+    await client.query(`alter table cases.${table} enable trigger user`);
+    await client.query('commit');
+  } finally {
+    await client.end();
+  }
+}
+
 /**
  * Test support of the cases core for the tests of the cores above it: holds a case's row locked, as
  * a concurrent command would, until `end()` commits; with `approverUserId`, the holding transaction

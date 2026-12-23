@@ -33,6 +33,16 @@ export interface StoredRevision {
   links: RevisionLink[];
 }
 
+/** A stored revision's hash; null when its content holds a value no hash can cover (canonicalJson), which only a change outside this core writes. */
+function hashOfStored(content: unknown, links: readonly RevisionLink[]): string | null {
+  try {
+    return revisionHash(content, links);
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+}
+
 /**
  * Verifies stored revisions against their hashes (CAS-D4, CAS-D9) and gives each with its links and
  * its content parsed by the schema of its version. The hash is recomputed over the content and the
@@ -53,7 +63,7 @@ export function verifyRevisions(rows: readonly Selectable<Revisions>[], linkRows
           sha256: l.version_sha256,
         })),
     );
-    if (revisionHash(row.content, links) !== row.content_sha256) throw new CaseIntegrityError(row.id);
+    if (hashOfStored(row.content, links) !== row.content_sha256) throw new CaseIntegrityError(row.id);
     // v1 is the only schema so far; a v2 adds its parser here and v1 revisions keep this one (CAS-D2).
     if (row.content_schema_version !== CASE_CONTENT_SCHEMA_VERSION) throw new CaseIntegrityError(row.id);
     const parsed = caseContentV1.safeParse(row.content);
@@ -250,9 +260,15 @@ export function ruleRunStands(run: StoredRuleRun, revision: Pick<RevisionSnapsho
   // Stored as JSON: a row that lost its shape is not what the rules gave either.
   const whole = (list: readonly unknown[]) => Array.isArray(list) && list.every((item) => typeof item === 'object' && item !== null);
   if (!whole(run.documents) || !whole(run.results)) return false;
-  const again = runRules({ content: revision.content, documents: run.documents, submittedAt: run.submittedAt });
-  if (again.inputSha256 !== run.inputSha256) return false;
-  return run.rulesetVersion !== RULESET_VERSION || (run.passed === again.passed && canonicalJson(run.results) === canonicalJson(again.results));
+  try {
+    const again = runRules({ content: revision.content, documents: run.documents, submittedAt: run.submittedAt });
+    if (again.inputSha256 !== run.inputSha256) return false;
+    return run.rulesetVersion !== RULESET_VERSION || (run.passed === again.passed && canonicalJson(run.results) === canonicalJson(again.results));
+  } catch (error) {
+    // Nor is one with a value no hash can cover (canonicalJson).
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
 }
 
 /** What E5 shows and checks of a case (CAS-D12): its reference, title, state, revisions, evaluation and assignment, as stored now. */
