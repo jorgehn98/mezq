@@ -1268,4 +1268,50 @@ describe('second review of PR #24', () => {
     expect((await owner.query("select id from reviews.signatures where submission_id = $1 and kind = 'approval'", [submitted.submissionId])).rows).toEqual([]);
     expect(await queuedJobs(REVIEW_APPROVED_JOB, submitted.reviewId)).toEqual([]);
   });
+
+  it('a signature cut by lock_timeout, at its first lock or at its last, leaves nothing half done and can be signed again', async () => {
+    const w = await world();
+    await decideAll(w, w.reviewer);
+    // The role's limit, shortened: every connection of this pool gives up on a lock after 300 ms.
+    const impatient = new pg.Pool({ connectionString: urls.app, max: 2, options: '-c lock_timeout=300' });
+    const cut = createReviews({ pool: impatient, identity: acceptingIdentity });
+    /** Signs while another transaction holds the case (the first lock), and then the head of the audit chain (the last one, after every write). */
+    const cutTwice = async (sign: () => Promise<unknown>) => {
+      const held = await holdCase(w.caseId);
+      try {
+        await expect(sign()).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        await held.end();
+      }
+      const holder = await owner.connect();
+      try {
+        await holder.query('begin');
+        expect((await holder.query('select seq from audit.chain_heads where stream_id = $1 for update', [w.org])).rowCount).toBe(1);
+        await expect(sign()).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        await holder.query('rollback');
+        holder.release();
+      }
+    };
+    try {
+      const before = await reviewEvents(w.org);
+      await cutTwice(() => submit(w, w.reviewer, cut));
+      expect(await caseState(w)).toBe('evaluated');
+      expect(await view(w, w.reviewer)).toMatchObject({ state: 'open', submissions: [] });
+      expect(await reviewEvents(w.org)).toEqual(before);
+      const submitted = ok(await submit(w, w.reviewer, cut));
+
+      const pending = await reviewEvents(w.org);
+      await cutTwice(() => approve(w, w.approver, cut));
+      expect(await caseState(w)).toBe('in_approval');
+      expect((await owner.query('select kind from reviews.signatures where submission_id = $1', [submitted.submissionId])).rows).toEqual([{ kind: 'review' }]);
+      expect(await queuedJobs(REVIEW_APPROVED_JOB, submitted.reviewId)).toEqual([]);
+      expect(await reviewEvents(w.org)).toEqual(pending);
+      ok(await approve(w, w.approver, cut));
+      expect(await caseState(w)).toBe('review_approved');
+      expect(await queuedJobs(REVIEW_APPROVED_JOB, submitted.reviewId)).toHaveLength(1);
+    } finally {
+      await impatient.end();
+    }
+  });
 });
