@@ -12,10 +12,10 @@ import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/id
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createReviews } from './cores/reviews/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
-import { accountJobs, documentJobs } from './http/jobs.ts';
+import { jobLanes } from './http/jobs.ts';
 import { drainHttp, SERVER_LIMITS } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
-import { assertVerifiedTls, createPool, DatabaseRoleError, type ExpectedRole } from './kernel/db.ts';
+import { assertVerifiedTls, createPool, openPools, type ExpectedRole } from './kernel/db.ts';
 import { errorCode } from './kernel/error-code.ts';
 import { jobPurge } from './kernel/jobs/purge.ts';
 import { startJobWorker, type JobHandler, type JobKind } from './kernel/jobs/worker.ts';
@@ -70,18 +70,7 @@ const operatorPool = rolePool({ role: 'mezq_operator', variable: 'MEZQ_OPERATOR_
 
 // In production a wrong role ends the start here. A database that does not answer does not: the pools
 // check the role on their first connection that works, and readiness stays 503 until both have.
-if (production) {
-  await Promise.all(
-    [pool, operatorPool].map(async (p) => {
-      try {
-        await p?.query('select 1');
-      } catch (error) {
-        if (error instanceof DatabaseRoleError) throw error;
-        console.error(`the database does not answer at start code=${errorCode(error)}: not ready until it does`);
-      }
-    }),
-  );
-}
+if (production) await openPools([pool, operatorPool].filter((p) => p !== undefined));
 
 // The origins Mezq is served on (comma-separated); state-changing requests must come from one of
 // them, and recovery links point at the first.
@@ -163,25 +152,20 @@ function createMailer(): Mailer | undefined {
 const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
-// The job workers, a lane each (http/jobs.ts): security mail never waits behind a document, nor a
-// document behind an evaluation, which holds its worker for minutes (AI-D1).
-const purge = pool && jobPurge(pool);
-const lanes: Record<string, Record<string, JobHandler | JobKind>> = {
-  accounts: accountJobs({ identity, organizations, mailer }),
-  documents: { ...documentJobs({ documents, corpus, reports }), ...purge?.kinds },
-  ...(evaluations?.aiAvailable ? { evaluations: evaluations.jobKinds() } : {}),
-};
-const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, kinds) })) : [];
-purge?.start().catch((error: unknown) => console.error(`the purge of finished jobs was not queued code=${errorCode(error)}`));
+// The job workers, one per lane (http/jobs.ts). The purge of finished jobs runs beside the documents.
+const lanes = jobLanes({ identity, organizations, mailer, documents, corpus, reports, evaluations });
+const purge = pool && jobPurge(pool, Object.assign({}, ...Object.values(lanes)) as Record<string, JobHandler | JobKind>);
+const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, lane === 'documents' ? { ...kinds, ...purge?.kinds } : kinds) })) : [];
+const stopping = new AbortController();
+void purge?.start(stopping.signal);
 
 const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port, serverOptions: SERVER_LIMITS }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 
-let stopping = false;
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (stopping) return;
-  stopping = true;
+  if (stopping.signal.aborted) return;
+  stopping.abort();
   console.log(`${signal} received: draining`);
   setTimeout(() => {
     console.error('shutdown deadline passed: exiting');

@@ -39,6 +39,16 @@ const store: ObjectStore = {
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
+/** Deletions that end only once two are under way at the same time: one after another would never end. */
+function together(): ObjectStore['delete'] {
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  return async () => {
+    if (++started === 2) release();
+    await both;
+  };
+}
 // Every test here uploads, scans with the real clamd and runs the worker: under the full suite's load
 // that takes longer than the default 5 s.
 vi.setConfig({ testTimeout: 60_000 });
@@ -427,6 +437,13 @@ describe('quarantine', () => {
     for (const { versionId, kind } of cases) {
       await kinds?.[kind]?.onFailure({ id: randomUUID(), kind, organizationId: orgId, subjectId: versionId, state: 'dead', code: 'storage_failed' });
       expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${versionId}`)).toBeNull();
+    }
+    // A refused version loses both copies at once, so they share one deadline inside the handler's 60 s.
+    faults.delete = together();
+    try {
+      await kinds?.[SCAN_JOB]?.onFailure({ id: randomUUID(), kind: SCAN_JOB, organizationId: orgId, subjectId: rejected.versionId, state: 'dead', code: 'storage_failed' });
+    } finally {
+      delete faults.delete;
     }
     // A scan job delivered again after the version moved on removes leftover bytes too.
     await real.put(QUARANTINE_BUCKET, `${orgId}/${unreadable.versionId}`, Buffer.from('restos'));
@@ -883,6 +900,7 @@ describe('the knowledge pipeline (SC-08)', () => {
       const { slug, reviewer } = await lab(bare);
       const up = await upload(reviewer, slug, clean(), undefined, bare);
       expect(await until(reviewer, slug, up.documentId, up.versionId, undefined, bare)).toMatchObject({ state: 'failed', failure: { stage: 'index', code: 'indexing_unavailable' }, retryable: true });
+      expect((await jobsOf(ownerPool, SCAN_JOB, up.versionId)).map((j) => j.maxAttempts)).toEqual([13]);
     } finally {
       await bare.end();
     }

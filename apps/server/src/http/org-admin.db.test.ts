@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { INVITATION_MAIL_JOB } from '../cores/organizations/index.ts';
+import { INVITATION_MAIL_JOB, LOCK_NOTICE_JOB } from '../cores/organizations/index.ts';
 import { openPool, urls } from '../kernel/testing/db.ts';
 import { jobsOf } from '../kernel/testing/jobs.ts';
 import { streamEvents } from '../cores/audit/testing.ts';
@@ -262,6 +262,7 @@ describe('access events and locked accounts', () => {
     }
     expect(await userStatus(member.id)).toBe('locked');
     const notice = await waitForMail(h, admin.email, /Cuenta bloqueada/);
+    expect((await jobsOf(owner, LOCK_NOTICE_JOB, member.id)).map((j) => j.maxAttempts)).toEqual([13]);
     expect(notice.text).toContain('Bruno Bloqueado');
     expect(notice.text).toContain(member.email);
     // The member is not told twice, nor is anyone outside the organization.

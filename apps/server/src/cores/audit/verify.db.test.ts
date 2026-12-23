@@ -198,7 +198,7 @@ describe('pnpm audit:verify', () => {
     const one = run('--stream', org);
     expect(one).toMatchObject({ status: 0, stderr: '' });
     // The database it read first, without its password: what tells a local report from production's.
-    expect(one.stdout).toMatch(new RegExp(`^database=postgres@127\\.0\\.0\\.1:54322/mezq_audit_[0-9a-f]+\\n${org} ok events=2 head=[0-9a-f]{64}\\n$`));
+    expect(one.stdout).toMatch(new RegExp(`^database=postgres@127\\.0\\.0\\.1:54322/mezq_test_[0-9a-f]+\\n${org} ok events=2 head=[0-9a-f]{64}\\n$`));
     const all = run('--all');
     expect(all.status).toBe(0);
     expect(all.stdout).toContain(`${org} ok events=2`);

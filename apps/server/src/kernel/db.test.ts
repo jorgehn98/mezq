@@ -3,7 +3,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { sql, type Kysely } from 'kysely';
 import type pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertVerifiedTls, createPool, DatabaseRoleError, schemaDb } from './db.ts';
+import { assertVerifiedTls, createPool, DatabaseRoleError, openPools, schemaDb } from './db.ts';
 import { withTenant } from './tenant.ts';
 
 const ORG = '00000000-0000-4000-8000-000000000001';
@@ -220,6 +220,25 @@ describe('a pool with an expected role', () => {
     const client = await pool.connect();
     client.release(true);
     expect(back.opened()).toBe(1);
+  });
+
+  it('opens before the server listens without waiting for a database that goes silent after the check, or is down', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const silent = await databaseAs('mezq_app', false);
+    const gone = await fakeDatabase(() => false);
+    gone.close();
+    const pools = [createPool(silent.url, { expected }), createPool(gone.url, { expected })];
+    cleanup.push(silent.close, () => Promise.all(pools.map((p) => p.end())));
+    await openPools(pools); // any other statement would wait 60 s, past this test's 5
+    expect(logged.mock.calls).toEqual([['the database does not answer at start code=ECONNREFUSED: not ready until it does']]);
+  });
+
+  it('ends the start on a wrong role', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const db = await databaseAs('postgres', true);
+    const pool = createPool(db.url, { expected });
+    cleanup.push(db.close, () => pool.end());
+    await expect(openPools([pool])).rejects.toBeInstanceOf(DatabaseRoleError);
   });
 });
 

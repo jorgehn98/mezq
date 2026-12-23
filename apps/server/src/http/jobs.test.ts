@@ -6,7 +6,11 @@ import { createExports, RENDER_JOB } from '../cores/exports/index.ts';
 import { createOrganizations, INVITATION_MAIL_JOB, LOCK_NOTICE_JOB } from '../cores/organizations/index.ts';
 import { REVIEW_APPROVED_JOB } from '../cores/reviews/index.ts';
 import { createObjectStore } from '../kernel/storage.ts';
-import { accountJobs, documentJobs } from './jobs.ts';
+import { createEvaluations, RECONCILE_JOB, RUN_JOB } from '../cores/evaluations/index.ts';
+import { jobLanes } from './jobs.ts';
+
+const accountJobs = (cores: Parameters<typeof jobLanes>[0]) => jobLanes(cores).accounts as object;
+const documentJobs = (cores: Parameters<typeof jobLanes>[0]) => jobLanes(cores).documents as object;
 
 // Which job kinds each lane of the server runs (main.ts). Nothing here connects: pools are lazy.
 const pool = new pg.Pool({ connectionString: 'postgresql://nobody@127.0.0.1:1/none' });
@@ -45,4 +49,19 @@ describe('the documents’ lane', () => {
     expect(Object.keys(kinds).sort()).toEqual([REVIEW_APPROVED_JOB, RENDER_JOB].sort());
     for (const kind of Object.values(kinds)) expect(kind).toHaveProperty('onFailure');
   });
+});
+
+it('no mail, ban or access event shares a lane with a document, a report or an evaluation', () => {
+  const store = createObjectStore({ endpoint: 'http://127.0.0.1:1', region: 'local', accessKeyId: 'x', secretAccessKey: 'x' });
+  const lanes = jobLanes({
+    identity,
+    organizations,
+    mailer,
+    documents: createDocuments({ pool, store, clamd: { host: '127.0.0.1', port: 1 } }),
+    reports: createExports({ pool, store }),
+    evaluations: createEvaluations({ pool, ai: { embed: () => Promise.reject(new Error()), complete: () => Promise.reject(new Error()) } }),
+  });
+  const kinds = Object.fromEntries(Object.entries(lanes).map(([lane, handlers]) => [lane, new Set(Object.keys(handlers).map((k) => k.split('.')[0]))]));
+  expect(kinds).toEqual({ accounts: new Set(['identity', 'organizations']), documents: new Set(['documents', 'reviews', 'exports']), evaluations: new Set(['evaluations']) });
+  expect(Object.keys(lanes.evaluations ?? {}).sort()).toEqual([RECONCILE_JOB, RUN_JOB].sort());
 });

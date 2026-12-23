@@ -1,10 +1,12 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'kysely';
 import type pg from 'pg';
 import { now } from '../clock.ts';
 import { schemaDb } from '../db.ts';
+import { errorCode } from '../error-code.ts';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
-import { enqueue, type ClaimScope, type KernelDb } from './queue.ts';
-import type { JobKind } from './worker.ts';
+import { enqueue, type KernelDb } from './queue.ts';
+import type { JobHandler, JobKind } from './worker.ts';
 
 /** Deletes the jobs that ended long ago, once a day (decision 0004). */
 export const PURGE_JOB = 'kernel.purge_jobs';
@@ -15,11 +17,11 @@ const BATCH = 5_000;
 
 /**
  * Deletes the jobs that succeeded over 30 days ago and those that ended failed or dead over 180 days
- * ago, and returns how many. A failure its core is still being handed (a handler that keeps failing)
- * stays, whatever its age. Deleting a job frees its idempotency key: decision 0004 says, kind by kind,
+ * ago, and returns how many. A failure that was never handed to its core stays, whatever its age,
+ * unless its kind is one of `withoutHandler`: nobody will ever mark those. Deleting a job frees its idempotency key: decision 0004 says, kind by kind,
  * why none is ever queued again after that long.
  */
-export async function purgeJobs(db: KernelDb, signal?: AbortSignal, scope: ClaimScope = {}): Promise<number> {
+export async function purgeJobs(db: KernelDb, withoutHandler: readonly string[], signal?: AbortSignal): Promise<number> {
   let deleted = 0;
   for (;;) {
     signal?.throwIfAborted();
@@ -35,11 +37,10 @@ export async function purgeJobs(db: KernelDb, signal?: AbortSignal, scope: Claim
               w.and([
                 w('state', 'in', ['failed', 'dead']),
                 w('updated_at', '<', sql<Date>`now() - interval '180 days'`),
-                w.or([w('failure_handled_at', 'is not', null), w('failure_attempts', '=', 0)]),
+                w.or([w('failure_handled_at', 'is not', null), w('kind', '=', sql<string>`any(${withoutHandler}::text[])`)]),
               ]),
             ]),
           )
-          .$if(scope.organizationId !== undefined, (q) => q.where('organization_id', '=', scope.organizationId as string))
           .limit(BATCH)
           .forUpdate()
           .skipLocked(),
@@ -57,21 +58,34 @@ const schedulePurge = (db: KernelDb, at: Date) =>
 
 /**
  * The purge's job kind: each one queues the next day's, whether it worked or not. `start()` queues
- * today's, which only matters until there is a first one.
+ * today's, trying again for as long as the database does not take it and `signal` does not abort:
+ * without a first one there would never be a next. `handlers` are the kinds this server runs: those
+ * without a failure handler are known from it, and a kind of a lane that is off is not one of them.
  */
-export function jobPurge(pool: pg.Pool): { kinds: Record<string, JobKind>; start: () => Promise<unknown> } {
+export function jobPurge(pool: pg.Pool, handlers: Record<string, JobHandler | JobKind>): { kinds: Record<string, JobKind>; start: (signal: AbortSignal) => Promise<void> } {
+  const withoutHandler = Object.keys(handlers).filter((kind) => typeof handlers[kind] === 'function');
   const db = schemaDb<KernelDB>(pool, 'kernel');
   const tomorrow = async () => void (await schedulePurge(db, new Date(now().getTime() + DAY_MS)));
   return {
     kinds: {
       [PURGE_JOB]: {
         async run(_job, signal) {
-          await purgeJobs(db, signal);
+          await purgeJobs(db, withoutHandler, signal);
           await tomorrow();
         },
         onFailure: tomorrow,
       },
     },
-    start: () => schedulePurge(db, now()),
+    async start(signal) {
+      for (let wait = 1_000; !signal.aborted; wait = Math.min(wait * 2, 60_000)) {
+        try {
+          await schedulePurge(db, now());
+          return;
+        } catch (error) {
+          console.error(`the purge of finished jobs is not queued yet code=${errorCode(error)}`);
+          await sleep(wait, undefined, { signal }).catch(() => undefined);
+        }
+      }
+    },
   };
 }

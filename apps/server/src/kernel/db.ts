@@ -1,5 +1,6 @@
 import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
+import { errorCode } from './error-code.ts';
 
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|::1)$/;
 
@@ -95,6 +96,24 @@ export function createPool(
     if (!(client as pg.PoolClient & { readyForQuery: boolean }).readyForQuery) void (client as unknown as pg.Client).end();
   });
   return pool;
+}
+
+/**
+ * Opens the first connection of each pool, for its role check, before the server listens. A wrong role
+ * throws; a database that does not answer is logged and left for later. It sends nothing else, so it
+ * ends in 10 s at most (5 to connect, 5 for the check), however silent the database.
+ */
+export async function openPools(pools: readonly pg.Pool[]): Promise<void> {
+  await Promise.all(
+    pools.map(async (pool) => {
+      try {
+        (await pool.connect()).release();
+      } catch (error) {
+        if (error instanceof DatabaseRoleError) throw error;
+        console.error(`the database does not answer at start code=${errorCode(error)}: not ready until it does`);
+      }
+    }),
+  );
 }
 
 /**
