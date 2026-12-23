@@ -26,12 +26,19 @@ export async function locate<DB>(trx: Transaction<DB>, organizationId: string, c
   return { access, review: await reviewOf(trx, organizationId, caseId, evaluationId, lock) };
 }
 
-/**
- * Derived, never written (REV-D1): an open QA review whose evaluation is no longer the case's, or
- * whose revision is no longer the head, is superseded. A submitted or approved one never is.
- */
-export const isSuperseded = (header: Pick<CaseHeader, 'evaluationId' | 'headRevisionId'>, review: Pick<ReviewRow, 'state' | 'evaluation_id' | 'revision_id'>) =>
+/** An open QA review whose evaluation is no longer the case's, or whose revision is no longer the head. */
+const isReplaced = (header: Pick<CaseHeader, 'evaluationId' | 'headRevisionId'>, review: Pick<ReviewRow, 'state' | 'evaluation_id' | 'revision_id'>) =>
   review.state === 'open' && (header.evaluationId !== review.evaluation_id || header.headRevisionId !== review.revision_id);
+
+/**
+ * Derived, never written (REV-D1): an open QA review that was replaced (isReplaced), or whose case was
+ * reopened from `evaluated` or withdrawn, is superseded: the case only gets back there with another
+ * evaluation, or never.
+ * A submitted or approved one never is. The commands tell the two apart: on such a case they
+ * answer `not_reviewable`, because no new evaluation took its place yet.
+ */
+export const isSuperseded = (header: Pick<CaseHeader, 'evaluationId' | 'headRevisionId' | 'state'>, review: Pick<ReviewRow, 'state' | 'evaluation_id' | 'revision_id'>) =>
+  isReplaced(header, review) || (review.state === 'open' && ['draft', 'ready_for_evaluation', 'withdrawn'].includes(header.state));
 
 /**
  * Whether the user may decide, write or retract on the QA review of `evaluationId` now: an editor of
@@ -41,7 +48,7 @@ export const isSuperseded = (header: Pick<CaseHeader, 'evaluationId' | 'headRevi
 export function editRefusal(access: ReviewAccess, review: ReviewRow | undefined, evaluationId: string): Code | null {
   if (access.editsAs === null) return 'forbidden';
   if (review && review.state !== 'open') return 'already_submitted';
-  if (access.case.evaluationId !== evaluationId || (review && isSuperseded(access.case, review))) return 'superseded';
+  if (access.case.evaluationId !== evaluationId || (review && isReplaced(access.case, review))) return 'superseded';
   if (access.case.state !== 'evaluated') return 'not_reviewable';
   return null;
 }

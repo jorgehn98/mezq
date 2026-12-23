@@ -52,6 +52,7 @@ describe('a complete case', () => {
       'deviation_report:passed',
       'documents_ready:passed',
       'date_order:passed',
+      'date_range:passed',
       'capa_action_complete:passed',
       'capa_effectiveness:passed',
       'capa_present:passed',
@@ -181,6 +182,41 @@ describe('blocking rules', () => {
     const run = runRules(input((c) => (Object.assign(c.event, event), (c.event.immediateActions[0]!.takenOn = takenOn))));
     expect(run.results.filter((r) => r.ruleId === 'date_order' && r.outcome === 'failed').map((r) => [r.target, r.params.earlier])).toEqual(expected);
     expect(run.passed).toBe(expected.length === 0);
+  });
+
+  it.each<[string, (c: Content) => void, string]>([
+    ['the occurrence', (c) => Object.assign(c.event, { occurredOn: '0026-08-14' }), 'event.occurredOn'],
+    ['a due date', (c) => Object.assign(c.capa.actions[0]!, { dueOn: '0026-09-30' }), 'capa.actions[0].dueOn'],
+    ['the effectiveness check', (c) => Object.assign(c.capa.effectiveness, { plannedOn: '0026-10-30' }), 'capa.effectiveness.plannedOn'],
+    ['a due date in the year 9026', (c) => Object.assign(c.capa.actions[0]!, { dueOn: '9026-09-30' }), 'capa.actions[0].dueOn'],
+  ])('date_range: a mistyped year in %s blocks the submission', (_, change, target) => {
+    const run = runRules(input(change));
+    expect(run.passed).toBe(false);
+    expect(run.results.filter((r) => r.blocking && r.outcome === 'failed').map((r) => [r.ruleId, r.target])).toEqual([['date_range', target]]);
+  });
+
+  it.each([
+    ['1999-12-31', ['event.occurredOn']],
+    ['2000-01-01', []],
+  ])('date_range: an occurrence on %s', (occurredOn, targets) => {
+    expect(failed(input((c) => Object.assign(c.event, { occurredOn })), 'date_range')).toEqual(targets);
+  });
+
+  it.each([
+    // Submitted on 2026-08-21: ten years ahead to the day.
+    ['2026-08-21T08:00:00Z', '2036-08-21', []],
+    ['2026-08-21T08:00:00Z', '2036-08-22', ['capa.actions[0].dueOn']],
+    // Submitted on 29 February: that day ten years later does not exist.
+    ['2028-02-29T08:00:00Z', '2038-02-28', []],
+    ['2028-02-29T08:00:00Z', '2038-03-01', ['capa.actions[0].dueOn']],
+  ])('date_range: submitted at %s, an action due on %s', (submittedAt, dueOn, targets) => {
+    expect(failed(input((c) => Object.assign(c.capa.actions[0]!, { dueOn }), [report], submittedAt), 'date_range')).toEqual(targets);
+  });
+
+  it('a mandatory text with nothing to see is missing', () => {
+    expect(failed(input((c) => Object.assign(c.event, { description: '\u200B\u2060' })), 'required_fields')).toEqual(['event.description']);
+    expect(failed(input((c) => Object.assign(c.classification, { justification: '\u3164' })), 'classification_justified')).toEqual(['classification.justification']);
+    expect(failed(input((c) => Object.assign(c.event, { immediateActions: [], immediateActionsNotApplicable: '\u00AD' })), 'required_fields')).toEqual(['event.immediateActions']);
   });
 
   it('date_order: names the dates it compares, never the text around them', () => {
@@ -458,7 +494,7 @@ describe('a run', () => {
     expect(RULESET.sha256).toBe(createHash('sha256').update(RULESET.canonical, 'utf8').digest('hex'));
     expect(
       RULESET.canonical.startsWith(
-        `{"contentSchemaVersion":1,"parameters":{"dateOrderUtcOffsetHours":14,"investigationDayTimeZone":"Europe/Brussels","investigationMaxDays":30},"rules":[{"blocking":true,"findingType":"gap","id":"required_fields","severity":"high"}`,
+        `{"contentSchemaVersion":1,"parameters":{"dateOrderUtcOffsetHours":14,"earliestDate":"2000-01-01","investigationDayTimeZone":"Europe/Brussels","investigationMaxDays":30,"latestYearsAhead":10},"rules":[{"blocking":true,"findingType":"gap","id":"required_fields","severity":"high"}`,
       ),
     ).toBe(true);
     expect(RULESET.canonical.endsWith(`"version":"${RULESET_VERSION}"}`)).toBe(true);

@@ -15,6 +15,7 @@ Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.34.10).
 - `pnpm db:types` regenerates the committed per-schema Kysely types after a migration.
 - `pnpm guardians`: the boundary checks described below.
 - `pnpm audit:verify --stream <org id|platform> | --all`: verifies the audit hash chains and prints the database it read and the first broken event (`docs/decisions/audit.md`, AUD-D7). It needs a role that bypasses RLS: `MEZQ_AUDIT_VERIFY_DATABASE_URL`, or the local stack with `--local`. `pnpm ai:stale-calls` works the same way (`MEZQ_AI_OPS_DATABASE_URL` or `--local`).
+- `pnpm signatures:verify --org <org id> | --all`: verifies every signed QA review whole and against the audit event of each signature and return (`docs/decisions/reviews.md`, REV-D8), with the same connection. Run it beside `audit:verify`.
 - `pnpm evals --fake` or `--replay <report.json>`: the E4 evals harness on the local stack (`docs/decisions/evaluations.md`, EVL-D10); `pnpm evals --fake --write-reference` alone replaces the committed reference; `--live` belongs to T25.
 - `pnpm test:image` builds the production image and checks that it starts, serves and stops; `pnpm test:e2e` runs Playwright on the build. Both need the local stack; run the first after changing `Dockerfile`, `.dockerignore`, dependencies or `main.ts`.
 - `pnpm check`: lint, typecheck, unit tests, guardians, type drift, database tests, build and the build checks. It must pass before a PR is marked Ready.

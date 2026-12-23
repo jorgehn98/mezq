@@ -1,5 +1,6 @@
 import type { CitedPassageView, FindingSeverity } from '@mezq/contracts/evaluations';
 import { FINDING_SEVERITIES } from '@mezq/contracts/evaluations';
+import { hasVisibleText } from '@mezq/contracts/auth';
 import { decisionRequest, DECISIONS, DOWNGRADED_DECISIONS, PROPOSAL_VALUES, type Decision, type DecisionView, type SubmissionView } from '@mezq/contracts/reviews';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
@@ -12,7 +13,7 @@ import { FindingContent, RecommendationConflict } from './evaluation-result.tsx'
 import { utcInstant } from '../../format.ts';
 import { oddCharacters } from '../../forms.ts';
 import { useDraft, type DraftStore } from './drafts.ts';
-import { decide, draftKey, draftOf, isUnsaved, signedIn, targetKey, type Draft, type ReviewTarget } from './review-data.ts';
+import { decide, draftKey, isUnsaved, resumed, signedIn, targetKey, targetSigned, type Draft, type ReviewTarget } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 const DECISION_VARIANT: Record<Decision, 'success' | 'neutral' | 'info'> = { accepted: 'success', rejected: 'neutral', corrected: 'info' };
@@ -247,10 +248,12 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const options = downgraded ? DOWNGRADED_DECISIONS : DECISIONS;
   // The page's draft of this target, or a new one on the decision the card shows now.
   const kept = useDraft(ctx.drafts, key);
-  const draft = kept && (kept.unsaved || kept.base === (current?.id ?? null)) ? kept : draftOf(current);
+  // Once a submission was signed with a decision of this target, changing it says why, whatever is decided.
+  const signed = targetSigned(target.key, ctx.history, ctx.submissions);
+  const draft = resumed(kept, current, signed);
   const setDraft = (patch: Partial<Draft>) => {
-    const next = { ...draft, ...patch };
-    ctx.drafts.set(key, { ...next, unsaved: isUnsaved(next, current) });
+    const next = { ...draft, ...patch, signed };
+    ctx.drafts.set(key, { ...next, unsaved: isUnsaved(next, current, signed) });
   };
   const [errors, setErrors] = useState<Errors>({});
   // With the draft and not of this form: folding it and unfolding it while it is saved unlocks nothing.
@@ -279,15 +282,19 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
     const parsed = decisionRequest.safeParse(body);
     const issues = parsed.success ? [] : parsed.error.issues;
     const sameValue = corrected && target.kind === 'proposal' && value === target.aiValue;
+    // A finding of the model corrected to its own words and severity (a rule's text is the catalog's).
+    const sameFinding =
+      corrected && target.kind === 'finding' && target.finding.statement !== null && target.finding.statement.normalize('NFC').trim() === statement.normalize('NFC').trim() && (severity === '' || severity === target.finding.severity);
+    const why = signed && !hasVisibleText(comment);
     const failed = (field: string) => issues.some((i) => i.path[0] === field);
     // A text that is there and is refused says what is wrong with it, not that it is missing.
     const said = (text: string, missing: string) => (oddCharacters(text) ? m.auth.fields.characters : missing);
     setErrors({
-      ...(failed('comment') ? { comment: said(comment, t.commentRequired) } : {}),
-      ...(failed('correctedStatement') ? { statement: said(statement, t.correctedStatementRequired) } : {}),
+      ...(failed('comment') || why ? { comment: said(comment, signed ? t.commentRequiredSigned : t.commentRequired) } : {}),
+      ...(failed('correctedStatement') ? { statement: said(statement, t.correctedStatementRequired) } : sameFinding ? { statement: t.correctedNothing } : {}),
       ...(sameValue || failed('correctedValue') ? { value: t.correctedValueRequired } : {}),
     });
-    if (!parsed.success || sameValue) return focusFirstInvalid(form);
+    if (!parsed.success || sameValue || sameFinding || why) return focusFirstInvalid(form);
     // From here on, in the page's store only: this form may be folded away before the answer comes.
     setDraft({ failure: undefined, saving: true });
     try {
@@ -368,7 +375,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
         </Field>
       )}
       {draft.decision && (
-        <Field label={t.comment} hint={t.commentHint} error={errors.comment}>
+        <Field label={t.comment} hint={signed ? t.commentHintSigned : t.commentHint} error={errors.comment}>
           {(control) => <Input {...control} readOnly={closed} maxLength={500} value={draft.comment} onChange={(ev) => setDraft({ comment: ev.target.value })} />}
         </Field>
       )}

@@ -95,6 +95,7 @@ describe('every result', () => {
  */
 const RESULTS_BY_VERSION: Record<string, string> = {
   '1.0.0': '3edbcc538a74f13ff4e4b10b45d110b80b4391e759a14f80d65b44d2558a6431',
+  '1.1.0': '8fd27f860462bf1dc5c96ec4786651b81341c52b7a4832abeef71ff117307709',
 };
 
 describe('the ruleset version', () => {

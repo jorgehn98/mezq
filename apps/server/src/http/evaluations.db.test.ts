@@ -107,6 +107,13 @@ describe('the evaluation routes', () => {
     // The request is audited with identifiers only (minimised for review, as the case's trail).
     const trail = await l.auditor.browser.call('GET', `/api/orgs/${l.slug}/audit?objectType=evaluation&objectId=${evaluationId}`);
     expect((trail.body as Page<AuditEventView>).items.map((e) => e.action)).toEqual(['evaluations.evaluation.requested']);
+    // The case's own trail has it too (CAS-D10): whole for the auditor, without what it may cost for the rest.
+    const requested = async (who: typeof l.auditor) =>
+      ((await who.browser.call('GET', `${l.base}/${caseId}/audit`)).body as Page<AuditEventView>).items.find((e) => e.action === 'evaluations.evaluation.requested');
+    expect(await requested(l.auditor)).toMatchObject({ object: { type: 'evaluation', id: evaluationId }, actor: { email: l.reviewer.email }, newValues: { max_reservation_micro_usd: MAX_RESERVATION_MICRO_USD } });
+    const minimised = await requested(l.approver);
+    expect(minimised).toMatchObject({ actor: { name: 'Rita Revisora', email: null }, newValues: { revision_id: revisionId, state: 'queued' } });
+    expect(Object.keys(minimised?.newValues ?? {}).filter((k) => k.includes('usd'))).toEqual([]);
   });
 
   it('no evaluation is reached through another case or organization; a spent budget is 409, a server without the key 503', async () => {

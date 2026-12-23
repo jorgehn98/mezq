@@ -192,7 +192,7 @@ export const caseDocumentLinks = z
   .refine((links) => SINGLE_DOCUMENT_ROLES.every((role) => links.filter((l) => l.role === role).length <= 1), 'a single role linked twice');
 
 /**
- * The readiness rules (CAS-D6). The first five block a submission when they fail; the others are
+ * The readiness rules (CAS-D6). The first six block a submission when they fail; the others are
  * findings E4 receives as known gaps (`origin: 'rule'`).
  */
 export const RULE_IDS = [
@@ -200,6 +200,7 @@ export const RULE_IDS = [
   'deviation_report',
   'documents_ready',
   'date_order',
+  'date_range',
   'capa_action_complete',
   'capa_effectiveness',
   'capa_present',
@@ -226,6 +227,7 @@ export const RULE_META: Record<RuleId, { blocking: boolean; severity: RuleSeveri
   deviation_report: { blocking: true, severity: 'high', findingType: 'missing_evidence' },
   documents_ready: { blocking: true, severity: 'high', findingType: 'missing_evidence' },
   date_order: { blocking: true, severity: 'high', findingType: 'contradiction' },
+  date_range: { blocking: true, severity: 'high', findingType: 'contradiction' },
   capa_action_complete: { blocking: true, severity: 'high', findingType: 'gap' },
   capa_effectiveness: { blocking: false, severity: 'medium', findingType: 'gap' },
   capa_present: { blocking: false, severity: 'high', findingType: 'gap' },
@@ -314,6 +316,7 @@ export const RULE_PARAMS: Record<RuleId, z.ZodType<Record<string, string | numbe
   deviation_report: none,
   documents_ready: z.strictObject({ role: z.enum(CASE_DOCUMENT_ROLES), state: z.enum(VERSION_STATES) }),
   date_order: z.strictObject({ earlier: dateField, earlierDate: isoDate, later: dateField, laterDate: isoDate }),
+  date_range: z.strictObject({ date: isoDate, min: isoDate, max: isoDate }),
   capa_action_complete: none,
   capa_effectiveness: none,
   capa_present: z.strictObject({ classification: z.enum(['major', 'critical']) }),
@@ -485,8 +488,27 @@ export type SaveRevisionRequest = z.input<typeof saveRevisionRequest>;
 /** Submits the head the user saw (CAS-D3). */
 export const submitCaseRequest = z.strictObject({ expectedHeadRevisionId: uuid });
 
-/** Reviewer and approver of a case, with a reason; the approver may be left unassigned. */
-export const reassignCaseRequest = z.strictObject({ reviewerUserId: uuid, approverUserId: uuid.nullable(), reason: reasonText });
+/**
+ * Reopens or withdraws the case the page showed, with a reason: the head and the state it was in.
+ * What a reopening does depends on the state (a submitted case goes back to draft; an approved one
+ * gets a new revision and needs its cycle again), so on another head it is `stale` and in another
+ * state `case_changed`, and nothing happens that the user did not read (CAS-D3).
+ */
+export const caseTransitionRequest = z.strictObject({ expectedHeadRevisionId: uuid, expectedState: z.enum(CASE_STATES), reason: reasonText });
+export type CaseTransitionRequest = z.infer<typeof caseTransitionRequest>;
+
+/**
+ * A new reviewer, a new approver (null: nobody yet) or both, with a reason. Only what changes, each
+ * with who the page showed (`expected`, null for «sin asignar»): when someone else changed it since,
+ * it is `case_changed`, never undone in silence (CAS-D8).
+ */
+export const reassignCaseRequest = z
+  .strictObject({
+    reviewer: z.strictObject({ expected: uuid.nullable(), userId: uuid }).optional(),
+    approver: z.strictObject({ expected: uuid.nullable(), userId: uuid.nullable() }).optional(),
+    reason: reasonText,
+  })
+  .refine((r) => r.reviewer !== undefined || r.approver !== undefined, 'nothing to assign');
 export type ReassignCaseRequest = z.infer<typeof reassignCaseRequest>;
 
 export type CaseCreatedResponse = { caseId: string; reference: string; revisionId: string };
@@ -505,6 +527,8 @@ export type CaseErrorCode =
   | OrgErrorCode
   /** Someone saved a newer revision since the editor loaded the case: reload it. */
   | 'stale'
+  /** The case moved on since the page loaded it (its state or its assignment is another): reload it. */
+  | 'case_changed'
   | 'withdrawn'
   | 'evaluation_in_progress'
   | 'reason_required'

@@ -1,4 +1,4 @@
-import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
+import type { EvaluationState, EvaluationView, RunView } from '@mezq/contracts/evaluations';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScanSearch } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -197,7 +197,7 @@ export default function CaseEvaluation() {
   );
 }
 
-type RunLine = { id: string; number: number; state: EvaluationState; reason: string | null; errorCode: Parameters<typeof runErrorText>[1] };
+type RunLine = Pick<RunView, 'id' | 'number' | 'requestedBy' | 'requestedAt' | 'reason'> & { state: EvaluationState; errorCode: Parameters<typeof runErrorText>[1] };
 
 /** Every evaluation of the revision, newest first, with the runs of the one shown (stage E4: all of them stay visible). */
 function History({ items, shownId, currentId, runs, number, onShow }: { items: EvaluationView[]; shownId: string | undefined; /** The one the case is on. */ currentId: string | undefined; runs: RunLine[] | undefined; number: number; onShow: (id: string) => void }) {
@@ -238,6 +238,8 @@ function History({ items, shownId, currentId, runs, number, onShow }: { items: E
                     <li key={r.id} className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{fill(t.run, { number: r.number })}</span>
                       <span>{t.states[r.state]}</span>
+                      {/* The first run is the request's own, said above. */}
+                      {r.number > 1 && <span className="text-muted-foreground">{fill(t.rerunBy, { name: r.requestedBy.displayName ?? t.none, date: formatDateTime(locale, r.requestedAt) })}</span>}
                       {(r.state === 'failed' || r.state === 'outcome_unknown') && <span className="text-muted-foreground">{runErrorText(m, r.errorCode)}</span>}
                       {r.reason && <span className="break-words text-muted-foreground">{fill(t.reasonLine, { reason: r.reason })}</span>}
                     </li>

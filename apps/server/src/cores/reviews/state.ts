@@ -17,14 +17,15 @@ import type { SignatureMeaningCode } from '@mezq/contracts/signatures';
 import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Decisions, ManualCitations, ManualFindingRetractions, ManualFindings, Returns, Reviews, Signatures, Submissions } from '../../kernel/db/types/reviews.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { revisionSnapshot, ruleRun, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
+import { CaseIntegrityError, revisionSnapshot, ruleRun, ruleRunStands, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
+import { EvaluationIntegrityError, evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
 import { ReviewIntegrityError, reviewsView } from './actions.ts';
 import { buildReviewRecord, proposalsOf, ReviewRecordError, reviewRecordSha256, type RecordDecision, type RecordManualFinding } from './record.ts';
 
 // The rows of a QA review and what the cores below give about its evaluation, read in the caller's
 // transaction, and the checks every read of a submission makes (REV-D3, REV-D4): the record rebuilt
-// from the rows with its own instant, and each signature's manifest.
+// from the rows with its own instant, each signature's manifest, and the evaluation's findings,
+// citations and snapshot against the hashes the record signs.
 
 export type ReviewRow = Selectable<Reviews>;
 
@@ -87,19 +88,46 @@ export interface Evaluated {
   requesters: string[];
 }
 
-/** The reviewed evaluation and its context; ReviewIntegrityError when a core below no longer has a piece of it. */
-export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string, review: Pick<ReviewRow, 'id' | 'case_id' | 'revision_id' | 'evaluation_id'>): Promise<Evaluated> {
-  const [evaluation, manifest, revision, evaluationsOfRevision, requesters] = await Promise.all([
-    evaluationForReview(trx, organizationId, review.evaluation_id),
-    evaluationManifest(trx, organizationId, review.evaluation_id),
-    revisionSnapshot(trx, organizationId, review.revision_id),
+/** An evaluation checked whole, with the revision and the rule run it evaluated. */
+export type VerifiedEvaluation = Pick<Evaluated, 'evaluation' | 'manifest' | 'revision' | 'ruleRun'>;
+
+/**
+ * An evaluation with what it evaluated, checked: the revision against its hash, the rule run against
+ * what the rules gave (ruleRunStands), and what people read of the evaluation against its hashes and
+ * that run (evaluationProblem). What does not match otherwise, by its ids. `snapshot: false` leaves
+ * out the snapshot's own hash, the one check whose cost grows with the documents, for a list that
+ * shows nothing of the evaluation.
+ */
+export async function verifiedEvaluation<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string, options: { snapshot: boolean } = { snapshot: true }): Promise<VerifiedEvaluation | string> {
+  let evaluation: EvaluationReview | undefined;
+  let manifest: EvaluationManifest | undefined;
+  let revision: RevisionSnapshot | undefined;
+  try {
+    evaluation = await evaluationForReview(trx, organizationId, evaluationId);
+    manifest = await evaluationManifest(trx, organizationId, evaluationId);
+    revision = manifest && (await revisionSnapshot(trx, organizationId, manifest.revisionId));
+  } catch (error) {
+    if (!(error instanceof EvaluationIntegrityError || error instanceof CaseIntegrityError)) throw error;
+    return error.message;
+  }
+  if (!evaluation || !manifest) return `evaluation ${evaluationId} is missing`;
+  const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
+  if (!revision || !run) return `the revision or the rule run of evaluation ${evaluationId} is missing`;
+  if (!ruleRunStands(run, revision)) return `rule run ${run.id} is not what the rules gave`;
+  const problem = await evaluationProblem(trx, organizationId, evaluationId, { ...options, ruleResults: run.results });
+  return problem === null ? { evaluation, manifest, revision, ruleRun: run } : `evaluation ${evaluationId}: ${problem}`;
+}
+
+/** The evaluation a QA review reviews (verifiedEvaluation) and the others of its revision. ReviewIntegrityError when it does not verify. */
+export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string, review: Pick<ReviewRow, 'id' | 'case_id' | 'revision_id' | 'evaluation_id'>, options?: { snapshot: boolean }): Promise<Evaluated> {
+  const checked = await verifiedEvaluation(trx, organizationId, review.evaluation_id, options);
+  if (typeof checked === 'string') throw new ReviewIntegrityError(review.id, checked);
+  if (checked.revision.revisionId !== review.revision_id) throw new ReviewIntegrityError(review.id, `evaluation ${review.evaluation_id} is of another revision`);
+  const [evaluationsOfRevision, requesters] = await Promise.all([
     listEvaluations(trx, organizationId, review.case_id, review.revision_id),
     evaluationRequesters(trx, organizationId, review.case_id, review.revision_id),
   ]);
-  if (!evaluation || !manifest || !revision) throw new ReviewIntegrityError(review.id, 'its evaluation or revision is missing');
-  const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
-  if (!run) throw new ReviewIntegrityError(review.id, `the rule run of evaluation ${review.evaluation_id} is missing`);
-  return { revision, ruleRun: run, evaluation, manifest, evaluationsOfRevision, requesters };
+  return { ...checked, evaluationsOfRevision, requesters };
 }
 
 /**
@@ -121,6 +149,12 @@ export async function verifiedManualPassages<DB>(trx: Transaction<DB>, organizat
   return byId;
 }
 
+/** Whether an evaluation of the case ended with a result to review, by its state alone: nothing of the result is read. */
+export async function isCompleted<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, evaluationId: string): Promise<boolean> {
+  const evaluation = (await listEvaluations(trx, organizationId, caseId)).find((e) => e.id === evaluationId);
+  return evaluation?.state === 'completed' && evaluation.currentRun.state === 'completed';
+}
+
 /** What a reviewer decides: every finding of the reviewed run and every proposal that kept a value (REV-D2). */
 export function targetsOf(evaluation: EvaluationReview): { key: string; target: DecisionTargetRef; downgraded: boolean; aiValue: string | null }[] {
   return [
@@ -138,6 +172,16 @@ export function currentDecisions(decisions: readonly Selectable<Decisions>[]): M
   const superseded = new Set(decisions.flatMap((d) => (d.supersedes_id === null ? [] : [d.supersedes_id])));
   return new Map(decisions.filter((d) => !superseded.has(d.id)).map((d) => [targetKey(targetOfRow(d)), d]));
 }
+
+/**
+ * Whether a signed submission covered a row written at `at` (REV-D2): it was there when one was
+ * signed. Undoing it then needs its reason. Rows written after a submission always carry a later
+ * instant (REV-D6).
+ */
+export const covered = (submissions: readonly Pick<Selectable<Submissions>, 'submitted_at'>[], at: Date) => submissions.some((s) => at <= s.submitted_at);
+
+/** The sections the evaluation left as insufficient evidence: they propose nothing to decide. */
+export const insufficientSections = (evaluation: Pick<EvaluationReview, 'sections'>): FindingSection[] => evaluation.sections.filter((s) => s.status === 'insufficient_evidence').map((s) => s.section);
 
 /** Targets without a current decision. */
 export function undecided(evaluation: EvaluationReview, decisions: readonly Selectable<Decisions>[]): number {
@@ -223,6 +267,8 @@ export type SignatureFields = {
   kind: SignatureKind;
   signerUserId: string;
   signerName: string;
+  /** The account's email when signing; null in a signature of before it was part of the manifest (v1). */
+  signerEmail: string | null;
   signerRole: Role;
   meaningCode: SignatureMeaningCode;
   meaningVersion: number;
@@ -236,16 +282,19 @@ export type SignatureFields = {
   previousSignatureSha256: string | null;
 };
 
-export const SIGNATURE_MANIFEST_SCHEMA = 'mezq.signature-manifest.v1';
+/** v2 is v1 with the signer's email. */
+export const SIGNATURE_MANIFEST_SCHEMA = 'mezq.signature-manifest.v2';
+const SIGNATURE_MANIFEST_SCHEMA_V1 = 'mezq.signature-manifest.v1';
 
-/** A signature's manifest (REV-D3): the RFC 8785 SHA-256 of every column but itself, under its schema's name. */
-export function signatureManifestSha256(fields: SignatureFields): string {
-  return sha256Hex(canonicalJson({ schema: SIGNATURE_MANIFEST_SCHEMA, ...fields }));
+/** A signature's manifest (REV-D3): the RFC 8785 SHA-256 of every column but itself, under its schema's name. One without an email is of v1, which had none. */
+export function signatureManifestSha256({ signerEmail, ...v1 }: SignatureFields): string {
+  return sha256Hex(canonicalJson(signerEmail === null ? { schema: SIGNATURE_MANIFEST_SCHEMA_V1, ...v1 } : { schema: SIGNATURE_MANIFEST_SCHEMA, ...v1, signerEmail }));
 }
 
 const signedAtOf = (s: Selectable<Signatures>) => instantText(s.signed_at) as string;
 
-function signatureFields(s: Selectable<Signatures>): SignatureFields {
+/** A stored signature's columns as its manifest covers them. */
+export function signatureFields(s: Selectable<Signatures>): SignatureFields {
   return {
     id: s.id,
     organizationId: s.organization_id,
@@ -253,6 +302,7 @@ function signatureFields(s: Selectable<Signatures>): SignatureFields {
     kind: s.kind as SignatureKind,
     signerUserId: s.signer_user_id,
     signerName: s.signer_name,
+    signerEmail: s.signer_email,
     signerRole: s.signer_role as Role,
     meaningCode: s.meaning_code as SignatureMeaningCode,
     meaningVersion: s.meaning_version,
@@ -272,6 +322,7 @@ export function signatureView(s: Selectable<Signatures>): SignatureView {
     id: f.id,
     kind: f.kind,
     signerName: f.signerName,
+    signerEmail: f.signerEmail,
     signerRole: f.signerRole,
     meaningCode: f.meaningCode,
     meaningVersion: f.meaningVersion,
@@ -300,7 +351,7 @@ export interface VerifiedSubmission {
  * Every submission of the QA review, verified (REV-D3): each one's record is rebuilt from the rows
  * with its own instant, number and previous record, and must give the stored record and hash; each
  * one but the last was returned; each has its review signature, whose signer, role and instant are
- * the submission's, and an approval only on the last;
+ * the submission's, and an approval only on the last and of another person;
  * every signature's manifest is recomputed and must be the stored one, sign the submission's record
  * and, for an approval, chain the review signature; and the QA review's state is the one its last
  * submission leaves (none or returned: open; pending: submitted; approved). Throws
@@ -340,6 +391,7 @@ export function verifySubmissions(organizationId: string, caseReference: string,
     }
     const approvalSignature = signatures.find((s) => s.kind === 'approval') ?? null;
     if (approvalSignature && approvalSignature.previous_signature_sha256 !== reviewSignature.manifest_sha256) broken(`signature ${approvalSignature.id} does not chain the review signature`);
+    if (approvalSignature?.signer_user_id === reviewSignature.signer_user_id) broken(`${where} was reviewed and approved by one person`);
     const returned = rows.returns.find((r) => r.submission_id === row.id) ?? null;
     const last = i === rows.submissions.length - 1;
     if ((!last && returned === null) || (returned !== null && approvalSignature !== null) || (!last && approvalSignature !== null)) broken(`${where} does not end as its place in the chain says`);

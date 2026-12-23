@@ -10,7 +10,9 @@ import { EmptyState } from '~/components/empty-state';
 import { FormMessage } from '~/components/field';
 import { ContentSkeleton } from '~/components/page-skeleton';
 import { Badge } from '~/components/ui/badge';
-import { Button } from '~/components/ui/button';
+import { Button, buttonVariants } from '~/components/ui/button';
+import { Link } from 'react-router';
+import { cn } from '~/lib/utils';
 import { fill, LOCALE_NAMES, plural, useLocale, useMessages } from '~/i18n';
 import { useAccessGuard } from '../../access.ts';
 import { isApiError } from '../../api.ts';
@@ -23,8 +25,9 @@ import { useUnsaved } from '../../unsaved.ts';
 import { ReadPending } from '../page-error.tsx';
 import { readRevision, useCaseContext } from './data.ts';
 import { draftStore, useUnsavedDrafts } from './drafts.ts';
+import { WrittenDrafts } from './written-drafts.tsx';
 import { isTerminal, listEvaluations, POLL_MS, readEvaluation, untilCompleted } from './evaluation-data.ts';
-import { AiBand, NotReadWhole, useDocumentName } from './evaluation-result.tsx';
+import { AiBand, InsufficientSections, NotReadWhole, useDocumentName } from './evaluation-result.tsx';
 import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
 import { ReportPanel } from './report-panel.tsx';
 import { cardId, DecisionCard, type DecisionContext } from './review-decision.tsx';
@@ -33,6 +36,7 @@ import {
   closedTab,
   decisionsByTarget,
   draftKey,
+  isNotVerifiable,
   isOutdated,
   listReports,
   listReviewCycles,
@@ -48,6 +52,7 @@ import {
   returnReview,
   reviewTargets,
   segregationReason,
+  submittedSince,
   type SegregationReason,
 } from './review-data.ts';
 import { SignedRecord } from './signed-record.tsx';
@@ -100,6 +105,15 @@ export default function CaseReview() {
   const left = shown !== undefined && tab.data !== undefined && shown.evaluationId !== tab.data.evaluationId;
   if (shown !== tab.data && !(left && writing)) setShown(tab.data);
   useUnsaved('decisions', unsaved.length > 0, drafts.clear);
+  // What was evaluated, decided or signed no longer matches what was recorded (REV-D8): nothing of it is
+  // shown, and the earlier cycles are. Its evaluation stays refused while its drafts are on screen, also
+  // once another one has taken its place.
+  const broken = isNotVerifiable(tab.error) || tab.data?.verifiable === false;
+  const shownId = shown?.evaluationId ?? null;
+  const [refusedId, setRefusedId] = useState<string | null>(null);
+  if (broken && refusedId !== shownId) setRefusedId(shownId);
+  if (!broken && refusedId !== null && refusedId === tab.data?.evaluationId) setRefusedId(null);
+  const hidden = broken || (shownId !== null && shownId === refusedId);
   const cycles = useQuery({ queryKey: [...key, 'cycles'], queryFn: () => listReviewCycles(org.slug, detail.id) });
   // The approval of the shown review, if it was approved: its reports appear once the approval's
   // notice has run (EXP-D5), so the panel reads again until both are there and none is pending, for
@@ -114,7 +128,7 @@ export default function CaseReview() {
     },
     refetchInterval: (q) => (reportsAwaited(q.state.data?.items ?? [], approvalId) && polls < MAX_REPORT_POLLS ? REPORT_POLL_MS : false),
   });
-  const evaluationId = shown?.evaluationId ?? null;
+  const evaluationId = shownId;
   const evaluation = useQuery({
     // The evaluation tab's own key: both read the same detail.
     queryKey: [...casesKey, 'evaluations', detail.id, 'detail', evaluationId],
@@ -137,7 +151,8 @@ export default function CaseReview() {
   const [openRefusal, setOpenRefusal] = useState<{ evaluationId: string; error: unknown }>();
   const [signing, setSigning] = useState<SignatureTarget>();
   const [returning, setReturning] = useState<{ submissionId: string; evaluationId: string }>();
-  const [retracting, setRetracting] = useState<{ id: string; statement: string; evaluationId: string }>();
+  /** `signed`: the submissions signed with it, after which its retraction says why (REV-D2). */
+  const [retracting, setRetracting] = useState<{ id: string; statement: string; signed: number[]; evaluationId: string }>();
   // After a signature or a return, the focus goes to the review's status once it is read again in the state it left.
   const status = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -151,6 +166,12 @@ export default function CaseReview() {
       focused.current = focusWanted.at;
     }
   }, [focusWanted, state]);
+
+  // The card being written on gives way to its text: the focus it had goes to the review's title, never to nothing.
+  const textOnly = hidden && unsaved.length > 0;
+  useEffect(() => {
+    if (textOnly && document.activeElement === document.body) heading.current?.focus();
+  }, [textOnly]);
 
   // A report that was generating and has ended is announced, in its language's name.
   const seen = useRef<Map<string, ReportView['state']>>(undefined);
@@ -196,14 +217,14 @@ export default function CaseReview() {
   });
   const documentName = useDocumentName(org.slug, detail.head.documents);
 
-  if (!tab.data || !shown) return <ReadPending section query={tab} resource="case" />;
+  if (!broken && (!tab.data || !shown)) return <ReadPending section query={tab} resource="case" />;
 
-  const view: ReviewTabView = left ? closedTab(shown) : shown;
+  const view: ReviewTabView | undefined = shown && (left || hidden) ? closedTab(shown) : shown;
   // Something is written on a review that takes nothing more: said, with the way on.
-  const closed = writing && !view.permissions.decide;
+  const closed = writing && !view?.permissions.decide;
   // The review decided on: the one of the case's current evaluation, if it was opened.
-  const current = view.review && view.review.evaluationId === evaluationId ? view.review : null;
-  const superseded = view.review?.state === 'superseded' && view.review.evaluationId !== evaluationId;
+  const current = !hidden && view?.review && view.review.evaluationId === evaluationId ? view.review : null;
+  const superseded = view?.review?.state === 'superseded' && view.review.evaluationId !== evaluationId;
   const allReports = reports.data?.items ?? [];
   const earlier = [...(cycles.data?.items ?? [])].filter((c) => c.id !== current?.id && (c.historic || c.state === 'superseded')).reverse();
   const awaited = reportsAwaited(allReports, approvalId);
@@ -247,15 +268,15 @@ export default function CaseReview() {
       setFocusStatus('open');
       caseChanged();
     },
-    errorText: (error) => reviewErrorText(m, error),
+    errorText: (error) => reviewErrorText(m, error, true),
   };
   const retractCommand: Command | undefined = retracting && {
     title: fill(t.retractLabel, { statement: retracting.statement }),
-    text: t.retractText,
+    text: retracting.signed.length > 0 ? `${t.retractText} ${fill(t.retractSigned, { numbers: retracting.signed.join(', ') })}` : t.retractText,
     submit: t.retract,
     destructive: true,
-    reason: false,
-    run: () => orRead(retractManualFinding(org.slug, detail.id, retracting.evaluationId, retracting.id)),
+    reason: retracting.signed.length > 0 ? true : 'optional',
+    run: (reason) => orRead(retractManualFinding(org.slug, detail.id, retracting.evaluationId, retracting.id, reason)),
     onDone: () => {
       announce(t.manualRetracted);
       void readAgain();
@@ -263,8 +284,8 @@ export default function CaseReview() {
     errorText: (error) => reviewErrorText(m, error),
   };
 
-  return (
-    <section aria-labelledby="review-title" className="grid gap-6">
+  const title = (
+    <>
       <p ref={setLive} role="status" className="sr-only" />
       <div>
         <h2 id="review-title" ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
@@ -272,8 +293,81 @@ export default function CaseReview() {
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.description}</p>
       </div>
+    </>
+  );
+  // Signed and waiting, or approved, it cannot be evaluated again: only the operator can look into it.
+  const sent = detail.state === 'in_approval' || detail.state === 'review_approved';
+  const notVerifiable = (
+    <div className="grid gap-3 rounded-lg border border-danger-border bg-danger-surface px-5 py-4 text-sm text-danger">
+      <p className="font-medium">{t.notVerifiable.title}</p>
+      <p>{sent ? t.notVerifiable.signed : t.refusals.not_verifiable}</p>
+      {!sent && detail.permissions.evaluate && (
+        <Link to={`/app/o/${org.slug}/cases/${detail.id}/evaluation`} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'justify-self-start')}>
+          {t.notVerifiable.evaluate}
+        </Link>
+      )}
+    </div>
+  );
+  const earlierCycles = (earlier.length > 0 || cycles.error) && (
+    <section aria-labelledby="review-history" className="grid gap-4">
+      <div>
+        <h3 id="review-history" className="text-sm font-semibold">
+          {t.history}
+        </h3>
+        <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.historyNote}</p>
+      </div>
+      {cycles.error && <LoadError text={t.cyclesFailed} onRetry={() => void cycles.refetch()} />}
+      {earlier.map((c) => {
+        const approval = c.state === 'approved' ? c.submissions.at(-1)?.approvalSignature?.id : undefined;
+        // One that does not verify names no signature: its reports, generated when it did, are found by the review.
+        const itsReports = c.verifiable ? reportsOf(allReports, approval) : allReports.filter((r) => r.reviewId === c.id);
+        return (
+          <EarlierCycle key={c.id} cycle={c}>
+            {(approval || itsReports.length > 0) && panel(itsReports, c.revisionNumber, c.historic)}
+            {c.verifiable && <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} guard={guard} say={announce} />}
+          </EarlierCycle>
+        );
+      })}
+    </section>
+  );
+  const letGo = () => {
+    drafts.clear();
+    heading.current?.focus();
+  };
+  const reportsFailed = reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />;
+  // The manual finding being written keeps its place, and so its text, whatever the page shows around it.
+  const manualDialog = evaluationId !== null && evaluated && (
+    <ManualFindingDialog
+      key="manual"
+      open={adding}
+      ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluated.evaluation.language, closed: !view?.permissions.addManualFinding, refused: hidden, guard: orRead }}
+      onClose={() => setAdding(false)}
+      onAdded={() => {
+        announce(t.manualAdded);
+        void readAgain();
+      }}
+    />
+  );
+  if (!view || hidden) {
+    const itsReports = allReports.filter((r) => !r.historical);
+    return (
+      <section aria-labelledby="review-title" className="grid gap-6">
+        {title}
+        {broken ? notVerifiable : <p className="rounded-md border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">{t.movedOn.replaced}</p>}
+        {reportsFailed}
+        {itsReports.length > 0 && panel(itsReports, detail.head.number, false)}
+        {evaluationId !== null && unsaved.length > 0 && <WrittenDrafts evaluationId={evaluationId} keys={unsaved} drafts={drafts} discard={broken ? t.movedOn.discard : t.movedOn.next} onDiscard={letGo} />}
+        {earlierCycles}
+        {manualDialog}
+      </section>
+    );
+  }
+
+  return (
+    <section aria-labelledby="review-title" className="grid gap-6">
+      {title}
       <RefreshFailed query={tab} />
-      {reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />}
+      {reportsFailed}
       {awaited && polls >= MAX_REPORT_POLLS && !reports.isFetching && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-3 py-2 text-sm text-info">
           <span>{t.reports.slow}</span>
@@ -305,11 +399,8 @@ export default function CaseReview() {
             closed
               ? {
                   // Another evaluation took its place, or this one was sent, reopened or replaced by another revision.
-                  replaced: left && tab.data.evaluationId !== null,
-                  onMoveOn: () => {
-                    drafts.clear();
-                    heading.current?.focus();
-                  },
+                  replaced: left && tab.data?.evaluationId !== null,
+                  onMoveOn: letGo,
                 }
               : undefined
           }
@@ -353,30 +444,11 @@ export default function CaseReview() {
           }
           onReturn={(submissionId) => setReturning({ submissionId, evaluationId })}
           onAdd={() => setAdding(true)}
-          onRetract={(f) => setRetracting({ id: f.id, statement: f.statement, evaluationId })}
+          onRetract={(f) => setRetracting({ id: f.id, statement: f.statement, signed: submittedSince(f.createdAt, current?.submissions ?? []), evaluationId })}
           reports={current?.state === 'approved' ? panel(reportsOf(allReports, current.submissions.at(-1)?.approvalSignature?.id), current.revisionNumber, false) : undefined}
         />
       )}
-      {(earlier.length > 0 || cycles.error) && (
-        <section aria-labelledby="review-history" className="grid gap-4">
-          <div>
-            <h3 id="review-history" className="text-sm font-semibold">
-              {t.history}
-            </h3>
-            <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.historyNote}</p>
-          </div>
-          {cycles.error && <LoadError text={t.cyclesFailed} onRetry={() => void cycles.refetch()} />}
-          {earlier.map((c) => {
-            const approval = c.state === 'approved' ? c.submissions.at(-1)?.approvalSignature?.id : undefined;
-            return (
-              <EarlierCycle key={c.id} cycle={c}>
-                {approval && panel(reportsOf(allReports, approval), c.revisionNumber, c.historic)}
-                <CycleContent slug={org.slug} caseId={detail.id} cycle={c} casesKey={casesKey} guard={guard} say={announce} />
-              </EarlierCycle>
-            );
-          })}
-        </section>
-      )}
+      {earlierCycles}
       <SignatureDialog
         target={signing}
         guard={guard}
@@ -391,17 +463,7 @@ export default function CaseReview() {
         }}
       />
       <CommandDialog command={returnCommand ?? retractCommand} onClose={() => (setReturning(undefined), setRetracting(undefined))} />
-      {evaluationId !== null && evaluated && (
-        <ManualFindingDialog
-          open={adding}
-          ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluated.evaluation.language, closed: !view.permissions.addManualFinding, guard: orRead }}
-          onClose={() => setAdding(false)}
-          onAdded={() => {
-            announce(t.manualAdded);
-            void readAgain();
-          }}
-        />
-      )}
+      {manualDialog}
     </section>
   );
 }
@@ -452,7 +514,7 @@ function Current({
   onSign: (kind: 'review' | 'approval') => void;
   onReturn: (submissionId: string) => void;
   onAdd: () => void;
-  onRetract: (finding: { id: string; statement: string }) => void;
+  onRetract: (finding: { id: string; statement: string; createdAt: string }) => void;
   reports: ReactNode;
 }) {
   const m = useMessages();
@@ -617,6 +679,7 @@ function Current({
           </ul>
         </section>
       )}
+      <InsufficientSections sections={view.insufficientSections} />
 
       <section aria-labelledby="review-findings" className="grid gap-3">
         <div>
@@ -697,7 +760,13 @@ function EarlierCycle({ cycle, children }: { cycle: ReviewSummary; children: Rea
           <Badge variant="outline" className="h-auto whitespace-normal">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
           <span>{fill(t.sign.revision, { number: cycle.revisionNumber })}</span>
         </p>
-        {cycle.state === 'superseded' && <p className="text-xs text-muted-foreground">{t.supersededCycleNote}</p>}
+        {cycle.state === 'superseded' && cycle.verifiable && <p className="text-xs text-muted-foreground">{t.supersededCycleNote}</p>}
+        {!cycle.verifiable && (
+          <p className="flex flex-wrap items-center gap-2 text-sm">
+            <Badge variant="danger">{t.notVerifiable.badge}</Badge>
+            <span>{t.notVerifiable.cycle}</span>
+          </p>
+        )}
       </div>
       {last && !last.returned && <SignaturesBlock submission={last} headingId={`${id}-signatures`} />}
       <ReturnedSubmissions submissions={cycle.submissions} />
@@ -782,6 +851,7 @@ function CycleContent({
             </ul>
           </section>
         )}
+        <InsufficientSections sections={review.insufficientSections} />
         <section aria-label={t.findings} className="grid gap-2">
           <h4 className="text-sm font-semibold">{t.findings}</h4>
           <ul className="grid gap-3">

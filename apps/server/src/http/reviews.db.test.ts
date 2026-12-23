@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationDetail, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
+import type { AuditEventView, Page } from '@mezq/contracts/orgs';
 import type { ReviewSummary, ReviewTabView, ReviewView } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION } from '@mezq/contracts/signatures';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
-import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
+import { SYNTHETIC_CASES, WITHOUT_EFFECTIVENESS } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
-import { seedEvaluation } from '../cores/evaluations/testing.ts';
+import { seedEvaluation, tamperEvaluation } from '../cores/evaluations/testing.ts';
 import { RENDER_JOB } from '../cores/exports/index.ts';
 import { elapseDelay } from '../cores/identity/testing.ts';
 import { openPool, urls } from '../kernel/testing/db.ts';
@@ -55,10 +56,10 @@ async function world(options: { empty?: boolean } = {}) {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-/** A case `reviewer` created with `approver` assigned, submitted and evaluated (seeded; `empty`: nothing to decide). */
+/** A case `reviewer` created with `approver` assigned, submitted and evaluated (seeded; `empty`: no rule failed and nothing claimed, so nothing to decide). */
 async function evaluatedCase(orgId: string, base: string, reviewer: Member, approver: Member, empty = false) {
   const report = await addVersion(orgId, { state: 'indexed' });
-  const created = await reviewer.browser.call('POST', base, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.id });
+  const created = await reviewer.browser.call('POST', base, { content: empty ? complete : WITHOUT_EFFECTIVENESS, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.id });
   const { caseId, revisionId } = created.body as { caseId: string; revisionId: string };
   expect(await reviewer.browser.call('POST', `${base}/${caseId}/submit`, { expectedHeadRevisionId: revisionId })).toMatchObject({ status: 200, body: { outcome: 'submitted' } });
   const { evaluationId } = await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewer.id, state: 'completed', empty });
@@ -181,7 +182,7 @@ describe('the review routes', () => {
       const shown = await w.tab(w.approver);
       expect(shown).toMatchObject({ permissions: { return: true, approve: true, decide: false }, review: { state: 'submitted', recordSha256: record } });
       const submission = shown.review?.submissions[0];
-      expect(submission?.reviewSignature).toMatchObject({ kind: 'review', signerName: 'Rita Revisora', signerRole: 'qa_reviewer', meaningCode: 'qa_review_reviewed', method: 'password_totp', recordSha256: record });
+      expect(submission?.reviewSignature).toMatchObject({ kind: 'review', signerName: 'Rita Revisora', signerEmail: w.reviewer.email, signerRole: 'qa_reviewer', meaningCode: 'qa_review_reviewed', method: 'password_totp', recordSha256: record });
 
       // Another approver of the organization, not the assigned one, neither returns nor approves.
       expect((await w.tab(w.otherApprover)).refusals).toMatchObject({ approve: 'forbidden', return: 'forbidden' });
@@ -200,6 +201,8 @@ describe('the review routes', () => {
 
       // The reviewer changes a decision and signs again; the approver signs the approval.
       const current = returned.review?.decisions.find((d) => d.target.kind === 'finding' && d.target.findingId === rule?.id);
+      expect(await decide({ target: { kind: 'finding', findingId: rule?.id }, expectedDecisionId: current?.id, decision: 'accepted' })).toMatchObject({ status: 422, body: { error: 'comment_required' } });
+      expect(await w.reviewer.browser.call('DELETE', `${w.url}/review/manual-findings/${added.body?.manualFindingId as string}${w.q}`)).toMatchObject({ status: 422, body: { error: 'reason_required' } });
       expect((await decide({ target: { kind: 'finding', findingId: rule?.id }, expectedDecisionId: current?.id, decision: 'accepted', comment: 'Revisado otra vez' })).status).toBe(200);
       const again = (await w.tab(w.reviewer)).review?.recordSha256 as string;
       expect((await w.reviewer.browser.call('POST', `${w.url}/review/submission${w.q}`, sign('review', again, PASSWORD, await w.reviewer.code()))).status).toBe(200);
@@ -212,6 +215,11 @@ describe('the review routes', () => {
         [1, true, null],
         [2, false, 'Abel Aprobador'],
       ]);
+      // What was signed is undone only with a reason (REV-D2), and the case's trail tells the whole cycle (CAS-D10).
+      const trail = (await w.reviewer.browser.call('GET', `${w.url}/audit?limit=200`)).body as Page<AuditEventView>;
+      expect(trail.items.map((e) => e.action).filter((a) => a.startsWith('reviews.review.')).reverse()).toEqual(['reviews.review.opened', 'reviews.review.submitted', 'reviews.review.returned', 'reviews.review.submitted', 'reviews.review.approved']);
+      expect(trail.items.find((e) => e.action === 'reviews.review.returned')).toMatchObject({ reason: 'Revisa la CAPA', actor: { name: 'Abel Aprobador', email: null } });
+      expect(trail.items.some((e) => e.action === 'cases.case.submitted')).toBe(true);
       const cycles = (await w.auditor.browser.call('GET', `${w.url}/reviews`)).body?.items as ReviewSummary[];
       expect(cycles.map((r) => [r.state, r.historic])).toEqual([['approved', false]]);
       // One cycle read whole, read only: its decisions and manual findings; through another case, nothing.
@@ -304,18 +312,38 @@ describe('the review routes', () => {
     expect(((await w.approver.browser.call('GET', w.url)).body as CaseDetail).state).toBe('in_approval');
   });
 
+  it('answers not_verifiable once what was evaluated no longer matches its hash; the list of cycles and the trail still answer', async () => {
+    const w = await world();
+    await acceptAll(w);
+    await tamperEvaluation('findings', w.detail.findings[1]?.id as string, "statement = 'Otra afirmación'");
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await w.reviewer.browser.call('GET', `${w.url}/review`)).toMatchObject({ status: 409, body: { error: 'not_verifiable' } });
+      expect(await w.reviewer.browser.call('PUT', `${w.url}/review/decisions${w.q}`, { target: targets(w)[0], expectedDecisionId: null, decision: 'accepted' })).toMatchObject({ status: 409, body: { error: 'not_verifiable' } });
+      const lines = log.mock.calls.map((call) => call.map(String).join(' '));
+      expect(lines.some((l) => l.includes('ReviewIntegrityError') && l.includes(w.evaluationId))).toBe(true);
+      expect(lines.join(' ')).not.toContain('Otra afirmación');
+    } finally {
+      log.mockRestore();
+    }
+    const cycles = await w.auditor.browser.call('GET', `${w.url}/reviews`);
+    expect(cycles.status).toBe(200);
+    expect((cycles.body?.items as ReviewSummary[]).map((r) => [r.state, r.verifiable])).toEqual([['open', false]]);
+    expect((await w.auditor.browser.call('GET', `${w.url}/audit`)).status).toBe(200);
+  });
+
   it('refuses the approval of whoever decided in the review (same_person), even once reassigned as the approver', async () => {
     const w = await world();
     // A member with both roles reviews the case and decides one target; the creator decides the rest and submits.
     const both = await inviteMember(h, w.admin, w.slug, ['qa_reviewer', 'qa_approver'], 'Beatriz Ambas');
-    expect((await w.reviewer.browser.call('POST', `${w.url}/assignment`, { reviewerUserId: both.id, approverUserId: w.approver.id, reason: 'Revisa Beatriz' })).status).toBe(200);
+    expect((await w.reviewer.browser.call('POST', `${w.url}/assignment`, { reviewer: { expected: w.reviewer.id, userId: both.id }, reason: 'Revisa Beatriz' })).status).toBe(200);
     const [firstTarget] = targets(w);
     expect((await both.browser.call('PUT', `${w.url}/review/decisions${w.q}`, { target: firstTarget, expectedDecisionId: null, decision: 'accepted' })).status).toBe(200);
     await acceptAll(w);
     const record = (await w.tab(w.reviewer)).review?.recordSha256 as string;
     expect((await w.reviewer.browser.call('POST', `${w.url}/review/submission${w.q}`, sign('review', record, PASSWORD, await w.reviewer.code()))).status).toBe(200);
     // While in approval, the approver is reassigned to the member who decided.
-    expect((await w.approver.browser.call('POST', `${w.url}/assignment`, { reviewerUserId: w.reviewer.id, approverUserId: both.id, reason: 'Cambio de aprobación' })).status).toBe(200);
+    expect((await w.approver.browser.call('POST', `${w.url}/assignment`, { reviewer: { expected: both.id, userId: w.reviewer.id }, approver: { expected: w.approver.id, userId: both.id }, reason: 'Cambio de aprobación' })).status).toBe(200);
     expect((await w.tab(both)).refusals).toMatchObject({ approve: 'same_person' });
     expect(await both.browser.call('POST', `${w.url}/review/approval${w.q}`, sign('approval', record, PASSWORD, await both.code()))).toMatchObject({ status: 422, body: { error: 'same_person' } });
   });

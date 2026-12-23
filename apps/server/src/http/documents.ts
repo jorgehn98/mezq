@@ -80,7 +80,7 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
   routes.post('/uploads', allow(DOCUMENT_WRITERS), async (c) => {
     const body = await readBody(c, uploadIntentRequest);
     if (!body) return fail(c, 'invalid_request', 400);
-    const created = await documents.createUpload(actorOf(c), scope(c).orgId, body);
+    const created = await documents.createUpload(actorOf(c), scope(c).orgId, body, c.get('ctx'));
     if (typeof created === 'string') return fail(c, created, STATUS[created] ?? 400);
     const slug = c.get('membership').organization.slug;
     return c.json<UploadIntentResponse>(

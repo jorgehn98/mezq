@@ -1,8 +1,10 @@
+import { SymbolUse } from './symbols.ts';
 import type { TrueTypeFont } from './truetype.ts';
 
 // Text as glyph ids (EXP-D1, EXP-D2). Every string reaches the page as the hex of its CIDs, so no
-// text can inject operators or strings. A CID is the glyph id, except for a character whose glyph
-// another character already took and for one the font has no glyph for: those get a CID of their
+// text can inject operators or strings. A character the font has no glyph for and Mezq draws itself
+// (symbols.ts) goes in the font's companion of symbols. A CID is the glyph id, except for a character whose glyph
+// another character already took and for one without a glyph anywhere: those get a CID of their
 // own past the font's glyphs, mapped by CIDToGIDMap to their glyph or, without one, to the font's
 // U+FFFD replacement glyph, a real and visible one: no CID ever shows .notdef (GID 0), which PDF/A-2
 // forbids. Each CID has one character in ToUnicode, so the extracted text keeps them. Past
@@ -16,17 +18,19 @@ import type { TrueTypeFont } from './truetype.ts';
 export const MAX_DISTINCT_MISSING = 4096;
 const SUBSTITUTE = '\uFFFD';
 const FORMAT = /\p{Cf}/u;
-/** Unicode's right-to-left blocks: Hebrew to Arabic Extended, the presentation forms, and the SMP's right-to-left area. */
-const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+/** Unicode's right-to-left blocks: Hebrew to Arabic Extended, the presentation forms (up to the last letter: U+FEFF is the byte order mark, a format character), and the SMP's right-to-left area. */
+const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 
-/** A string as shown: the hex of its CIDs and, when it needs one, its ActualText. */
-export type Shown = { hex: string; actualText: string | null };
+/** A string as shown: the hex of its codes, a stretch for each font it takes (this one, or its symbols), and, when it needs one, its ActualText. */
+export type Shown = { stretches: { resource: string; hex: string }[]; actualText: string | null };
 
 export class FontUse {
   readonly font: TrueTypeFont;
   /** The resource name the pages use (`F1`). */
   readonly resource: string;
-  /** Occurrences of characters the font has no glyph for, drawn with its replacement glyph. */
+  /** The symbols this face lacks and Mezq draws. */
+  readonly symbols: SymbolUse;
+  /** Occurrences of characters without a glyph, here or among the symbols, drawn with its replacement glyph. */
   missing = 0;
   /** Of those, occurrences past MAX_DISTINCT_MISSING, extracted as U+FFFD. */
   substituted = 0;
@@ -46,6 +50,7 @@ export class FontUse {
   constructor(font: TrueTypeFont, resource: string) {
     this.font = font;
     this.resource = resource;
+    this.symbols = new SymbolUse(font, `${resource}s`);
     this.#nextCid = font.numGlyphs;
     this.#replacement = font.glyphOf(0xfffd) || font.glyphOf(0x3f);
     if (this.#replacement === 0) throw new Error(`text: ${font.postScriptName} has no glyph for U+FFFD or ?`);
@@ -54,25 +59,38 @@ export class FontUse {
   /** The width of `text` at `size` points, without drawing it. */
   width(text: string, size: number): number {
     let units = 0;
-    for (const char of text) units += this.font.advance(this.font.glyphOf(char.codePointAt(0) as number) || this.#replacement);
+    for (const char of text) {
+      const gid = this.font.glyphOf(char.codePointAt(0) as number);
+      const symbol = gid === 0 ? this.symbols.glyph(char) : undefined;
+      units += symbol ? (symbol.advance * this.font.unitsPerEm) / 1000 : this.font.advance(gid || this.#replacement);
+    }
     return (units * size) / this.font.unitsPerEm;
   }
 
   /** `text` as shown; each character is registered for the font's subset, widths and ToUnicode. */
   encode(text: string): Shown {
-    let hex = '';
+    const stretches: Shown['stretches'] = [];
+    const show = (resource: string, hex: string) => {
+      const last = stretches.at(-1);
+      if (last?.resource === resource) last.hex += hex;
+      else stretches.push({ resource, hex });
+    };
     let special = false;
     for (const char of text) {
       const gid = this.font.glyphOf(char.codePointAt(0) as number);
+      if (gid === 0 && this.symbols.glyph(char)) {
+        show(this.symbols.resource, this.symbols.code(char).toString(16).toUpperCase().padStart(2, '0'));
+        continue;
+      }
       if (gid === 0) this.missing++;
       const format = FORMAT.test(char);
       const rtl = RIGHT_TO_LEFT.test(char);
       if (format) this.formats++;
       if (rtl) this.rightToLeft++;
       if (gid === 0 || format || rtl) special = true;
-      hex += this.#cid(char, gid).toString(16).toUpperCase().padStart(4, '0');
+      show(this.resource, this.#cid(char, gid).toString(16).toUpperCase().padStart(4, '0'));
     }
-    return { hex, actualText: special ? text : null };
+    return { stretches, actualText: special ? text : null };
   }
 
   get used(): boolean {

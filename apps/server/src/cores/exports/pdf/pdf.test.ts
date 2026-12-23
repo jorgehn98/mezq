@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { breakLines, layOut, type Block, type Frame, type Style } from './layout.ts';
 import { subsetTrueType } from './subset.ts';
 import { flat, pdfStreams, pdfText } from './testing.ts';
+import { SYMBOLS } from './symbols.ts';
 import { FontUse, MAX_DISTINCT_MISSING } from './text.ts';
 import { readTrueType } from './truetype.ts';
 import { WORDMARK_PATHS } from './wordmark.ts';
@@ -81,11 +82,45 @@ describe('the PDF writer', () => {
     expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
   });
 
+  it('draws the signs Plex lacks and QA texts have, and copied text gives each character back, with no notice to give', async () => {
+    const text = 'SAL ≤ 10⁻⁶ y 5×10⁺³; cámara a −20 ℃ ⇒ alarma; ☑ conforme ☐ no conforme ☒ no aplica; ■ lote ▪ caja ✗ ✘ ✔ ⇐ ⇔ ⇑ ⇓ ⇨ ↵ ① ❷ ⑩';
+    const { bytes, font } = draw([text]);
+    expect(flat((await pdfText(bytes)).pages.join(''))).toBe(text);
+    expect([font.missing, font.formats, font.rightToLeft]).toEqual([0, 0, 0]);
+    expect(contentOf(bytes)).not.toContain('/ActualText');
+  });
+
+  it('draws each symbol with something to see, no wider than it says, and gives it its own code', async () => {
+    const { bytes, font } = draw([SYMBOLS.join(' ')]);
+    expect(font.missing).toBe(0);
+    const shown = font.symbols.shown();
+    // NFC writes U+2329 and U+232A as U+3008 and U+3009 before anything is drawn.
+    expect(shown.map((s) => s.text).sort()).toEqual([...new Set(SYMBOLS.map((c) => c.normalize('NFC')))].sort());
+    expect(new Set(shown.map((s) => s.code)).size).toBe(shown.length);
+    for (const { text, glyph } of shown) {
+      const xs = [...glyph.content.matchAll(/(-?[\d.]+) -?[\d.]+ (?=[mlc]|-?[\d.])/g)].map((m) => Number(m[1]));
+      // The layout measures what the page draws: words never overlap.
+      expect(font.width(text, 1000)).toBe(glyph.advance);
+      expect([text, xs.length > 2, Math.min(...xs) >= -60 && Math.max(...xs) <= glyph.advance + 60]).toEqual([text, true, true]);
+    }
+    expect(contentOf(bytes).match(/ d1\n/g)).toHaveLength(shown.length);
+    expect(flat((await pdfText(bytes)).pages.join(' ')).replace(/ /g, '')).toBe(SYMBOLS.join('').normalize('NFC'));
+  });
+
+  it('shows a symbol beside a character nobody draws, the string whole in ActualText', async () => {
+    const text = 'Lote 漢 ☒ 10⁻⁶';
+    const { bytes, font } = draw([text]);
+    expect(font.missing).toBe(1);
+    expect(flat((await pdfText(bytes)).pages.join(''))).toBe(text);
+    expect(contentOf(bytes)).toContain(`/Span << /ActualText ${textString(text)} >> BDC`);
+  });
+
   // What extraction does not keep (EXP-D2): pdf.js drops format characters (Cf), even those with a
   // glyph, and gives right-to-left text in its visual order. The original is whole in ActualText.
   it.each([
     ['a zero width joiner', 'A\u200DB', 'AB', [1, 0]],
     ['a soft hyphen', 'soft\u00ADhyphen', 'softhyphen', [1, 0]],
+    ['a byte order mark', 'Texto\uFEFFcon marca', 'Texto con marca', [1, 0]],
     ['right-to-left text', 'Lote שלום עולם 5', '5 םלוע םולש Lote', [0, 8]],
   ])('keeps %s whole in ActualText, counts it, and extraction gives it as pdf.js reads it', async (_, text, extracted, counts) => {
     const { bytes, font } = draw([text]);

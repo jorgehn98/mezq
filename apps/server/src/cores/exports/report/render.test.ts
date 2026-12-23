@@ -29,21 +29,22 @@ import { canonicalJson } from '../../../kernel/hash.ts';
 import { buildReportModel } from '../model.ts';
 import { flat, pdfStreams, pdfText } from '../pdf/testing.ts';
 import { MAX_DISTINCT_MISSING } from '../pdf/text.ts';
-import { DOWNGRADED, MANUAL, MODEL_FINDING, richInput, RULE_FINDING, worstInput, worstStatement } from '../testing.ts';
+import { DOWNGRADED, EVIDENCE_VERSION, fixture, MANUAL, minimalInput, MODEL_FINDING, richInput, RULE_FINDING, worstInput, worstStatement } from '../testing.ts';
 import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './render.ts';
 
 /**
  * What `report-1.0.0` is made of, pinned: the SHA-256 of the ES and EN PDF of `richInput()`, of the
  * whole catalog (RFC 8785) and of each asset as published. A new value means a new
- * REPORT_TEMPLATE_VERSION and a new entry, never an edit of an old one: the layout, the fonts, the
+ * REPORT_TEMPLATE_VERSION and a new entry, never an edit of an old one (`report-1.0.0` was pinned
+ * again for the last time before its first use in production, EXP-D4): the layout, the fonts, the
  * ICC profile, the wordmark and a catalog text all reach the PDF's bytes; the runtime does not (the
  * streams are stored, not deflated by the zlib Node links), so these hashes hold in CI, in the image
  * and on any machine.
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: 'c1466ce917cdce9773fe4058b25e0a18a25d6d662d25da64e8ec5865ad18c866', en: '2e1bbe734d118d59d4d4968fc2940b02b4f8f4190d73b408567681cec2c7265a' },
-    catalog: '40d6a71dad572a32d1f27787098473a751be51916378bb931af3aa3bad19b6cd',
+    files: { es: '58a02ce56052dff5a1bcf689bbd7a880231256f5fbc6817f7cabfe6b19ade14c', en: '961b590b22629a00b42c4cdfd717885b660ceaa9e62aeb920fa60ab71396e7f0' },
+    catalog: 'af0338b51b8ee1ef2e06d0b688e74367c97dcce32a43f390a28ed56d6769c2d2',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -56,6 +57,9 @@ const PINNED = PINNED_BY_VERSION[REPORT_TEMPLATE_VERSION];
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
 const instant = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
+
+const submissionTexts = (submissions: ReportModelV1['submissions']) =>
+  submissions.flatMap((s) => [s.signedBy.name, s.signedBy.email, instant(s.signedAt), s.recordSha256, s.returned?.by.name, s.returned && instant(s.returned.at), s.returned?.reason]);
 
 /**
  * The model's texts in the order the report prints them: the customer's, the model's and people's
@@ -77,8 +81,9 @@ function sequenceOf(model: ReportModelV1): string[] {
     model.review.recordSha256,
     model.auditHead.hash,
     model.auditHead.eventId,
-    ...[review, approval].flatMap((s) => [s.signerName, instant(s.signedAt), s.meaningText, s.recordSha256, s.manifestSha256, s.previousSignatureSha256]),
-    ...model.submissions.flatMap((s) => [s.submittedBy.name, instant(s.submittedAt), s.recordSha256, s.returned?.by.name, s.returned && instant(s.returned.at), s.returned?.reason]),
+    ...[review, approval].flatMap((s) => [s.signerName, s.signerEmail, instant(s.signedAt), s.meaningText, s.recordSha256, s.manifestSha256, s.previousSignatureSha256]),
+    ...submissionTexts(model.submissions),
+    ...model.earlierReviews.flatMap((r) => [r.id, r.evaluationId, ...submissionTexts(r.submissions)]),
     // Every text and date field of the content, in the order the snapshot prints it.
     ...[c.header.title, c.header.externalReference, c.event.occurredOn, c.event.detectedOn, c.event.recordedOn, c.event.areaOrProcess, c.event.description],
     ...c.event.immediateActions.flatMap((a) => [a.description, a.takenOn]),
@@ -94,7 +99,7 @@ function sequenceOf(model: ReportModelV1): string[] {
     ...model.revision.documents.flatMap((d) => [d.name, d.sha256]),
     model.ruleRun.rulesetSha256,
     model.ruleRun.inputSha256,
-    ...model.evaluations.flatMap((e) => [e.id, e.requestedBy.name, instant(e.requestedAt), e.reason, e.errorCode]),
+    ...model.evaluations.flatMap((e) => [e.id, e.requestedBy.name, instant(e.requestedAt), e.reason, ...e.runs.flatMap((r) => [...(r.number > 1 ? [r.requestedBy.name, instant(r.requestedAt), r.reason] : []), r.errorCode])]),
     ev.id,
     ev.runId,
     ev.profile.hash,
@@ -165,6 +170,74 @@ describe('the report PDF', () => {
 
   it.each(LOCALES)('gives back every text of the model, in order (%s)', (locale) => {
     expect(outOfOrder(body(locale), sequenceOf(MODEL))).toEqual([]);
+  });
+
+  it.each(LOCALES)('names each signer with their account, and lists the submissions of an earlier evaluation with their return (%s)', (locale) => {
+    const t = REPORT_CATALOGS[locale];
+    const text = flat(body(locale));
+    for (const s of ['María José Núñez · mj.nunez@example.test', 'Jürgen O’Brien · j.obrien@example.test']) expect(text).toContain(`${t.signatures.name} ${s}`);
+    const earlier = text.slice(text.indexOf(t.signatures.earlier), text.indexOf(t.sections.snapshot, text.indexOf(t.signatures.earlier)));
+    expect(earlier).toContain(`${fill(t.signatures.submission, { number: 1 })} María José Núñez · mj.nunez@example.test ${t.roles.qa_reviewer} · 2026-12-18 08:45:00 UTC`);
+    expect(earlier).toContain(`${t.signatures.returnedBy} Jürgen O’Brien · ${t.roles.qa_approver} · 2026-12-18 08:50:00 UTC`);
+    expect(earlier).toContain(`${t.signatures.returnReason} La causa raíz no se sostiene con la evidencia.`);
+  });
+
+  it('says that an account was not recorded in a signature of before', async () => {
+    const input = fixture();
+    const model = buildReportModel({ ...richInput(), signatures: { review: { ...input.signatures.review, signerEmail: null }, approval: input.signatures.approval } });
+    expect(flat((await pdfText(renderReport(model, 'es').bytes)).bodies.join('\n'))).toContain('Person 1 · correo no registrado');
+  });
+
+  it.each(LOCALES)('says who ran an evaluation again and why (%s)', (locale) => {
+    const t = REPORT_CATALOGS[locale].evaluations;
+    expect(flat(body(locale))).toContain(`${fill(t.runNumber, { number: 2 })} ${t.states.failed} ${t.rerunBy} Lucía Ferrer · 2026-12-18 09:10:00 UTC ${t.rerunReason} reason-of-rerun ${t.errorCode} unavailable`);
+  });
+
+  it('never says a document entered whole when pages of it had no readable text, nor denies it under «Contexto truncado»', async () => {
+    const text = async (gaps: number[] | null, change: Partial<ReturnType<typeof richInput>['evaluation']['evaluation']> = {}) => {
+      const input = richInput();
+      const snapshot = input.manifest.snapshot as NonNullable<typeof input.manifest.snapshot>;
+      const model = buildReportModel({
+        ...input,
+        manifest: { ...input.manifest, snapshot: { ...snapshot, linkedDocuments: snapshot.linkedDocuments.map((d, i) => ({ ...d, pagesWithoutText: i === 1 ? gaps : [] })) } },
+        evaluation: { ...input.evaluation, evaluation: { ...input.evaluation.evaluation, contextTruncated: false, partialDocumentVersionIds: [], ...change } },
+      });
+      return flat((await pdfText(renderReport(model, 'es').bytes)).bodies.join('\n'));
+    };
+    const evidence = EVIDENCE_VERSION;
+    const none = await text([]);
+    expect(none.match(/En la evaluación Entero/g)).toHaveLength(2);
+    expect(none).toContain('Contexto truncado No Propuestas de sección');
+    const gaps = await text([4, 5, 6, 9]);
+    expect(gaps).toContain('En la evaluación En parte: sin texto legible en las páginas 4–6, 9, que el modelo no recibió');
+    expect(gaps).toContain('Contexto truncado No por tamaño, pero el modelo no recibió las páginas sin texto legible');
+    expect(await text([12])).toContain('sin texto legible en la página 12,');
+    const unknown = await text(null);
+    expect(unknown).toContain('En la evaluación Entró todo el texto extraído; no consta si había páginas sin texto legible');
+    expect(unknown.match(/En la evaluación Entero/g)).toHaveLength(1);
+    expect(unknown).toContain('Contexto truncado No por tamaño; no consta');
+    // Truncated and with gaps: both are said. Left out, the note does not claim the model saw its passages.
+    expect(await text([4], { contextTruncated: true, partialDocumentVersionIds: [evidence] })).toContain('solo los pasajes que encontró la búsqueda. Además, sin texto legible en la página 4');
+    const omitted = await text([], { contextTruncated: true, omittedDocumentVersionIds: [evidence] });
+    expect(omitted).toContain('En la evaluación Omitido: no cabía');
+    expect(omitted).toContain('Contexto truncado Sí Algún documento vinculado no cabía entero: el modelo solo recibió los pasajes suyos que entraron en el contexto, o ninguno si figura como omitido.');
+  });
+
+  it.each(LOCALES)('says insufficient evidence for each section the evaluation abstained in, also with nothing proposed or found (%s)', async (locale) => {
+    const t = REPORT_CATALOGS[locale];
+    const { bodies } = await pdfText(renderReport(buildReportModel(minimalInput()), locale).bytes);
+    const text = flat(bodies.join('\n'));
+    expect(flat(bodies[0] as string)).toContain(`${t.decided.recommendation} ${t.findings.insufficient}`);
+    expect(text).toContain(t.proposals.none);
+    for (const section of ['classification', 'impact', 'root_cause', 'capa', 'effectiveness', 'recommendation'] as const) expect(text).toContain(`${t.findings.sections[section]} ${t.findings.insufficient}`);
+  });
+
+  it.each(LOCALES)('claims a decision on what has one: not on the manual findings, which name their author, nor on the model’s questions (%s)', (locale) => {
+    const notice = flat(TEXT[locale].bodies[0] as string);
+    // The fixture has a manual finding, which carries no decision.
+    expect(buildReportModel(richInput()).findings.filter((f) => f.origin === 'manual').map((f) => [f.decision, f.author !== null])).toEqual([[null, true]]);
+    expect(notice).toContain(locale === 'es' ? 'cada hallazgo de la IA y de las reglas y sobre cada propuesta de sección con un valor, y su decisión figura al lado. Los hallazgos manuales los escribieron personas de QA: llevan su autor y no una decisión.' : 'each finding of the AI and of the rules and on each section proposal with a value, and their decision is shown beside it. Manual findings were written by QA staff: they show their author, not a decision.');
+    expect(notice).toContain(locale === 'es' ? 'Las preguntas del modelo solo orientan la revisión: no se deciden.' : 'The model’s questions only guide the review: they are not decided.');
   });
 
   it('gives back a text that runs across pages, in order', async () => {
@@ -241,7 +314,9 @@ describe('the report PDF', () => {
     // The fixed AI notes: «what is marked AI» over proposals and findings, plain «AI-generated» over the model's questions.
     expect(occurrences(text, t.aiMarked)).toBe(2);
     expect(occurrences(text, t.aiContent)).toBe(1);
-    expect(occurrences(text, t.findings.insufficient)).toBe(1);
+    // The downgraded claim, and the two sections it abstained in.
+    expect(text).toContain(`${t.findings.insufficient} ${t.findings.insufficientNote}`);
+    expect(occurrences(text, t.findings.insufficient)).toBe(3);
     expect(text).toContain(`${t.findings.statementOriginal} ${MODEL.findings[1]?.statement}`);
     expect(text).toContain(`${t.marks.ai} · ${MODEL.questions[0]}`);
     expect(text).toContain(`${t.marks.ai} · ${t.proposals.values.inadequate}`);
@@ -312,11 +387,11 @@ describe('the report PDF', () => {
 
   it('stays small with the largest content a revision holds, and paginates it', async () => {
     const worst = renderReport(buildReportModel(worstInput()), 'es');
-    const { pages } = await pdfText(worst.bytes);
+    const { pages, bodies } = await pdfText(worst.bytes);
     expect(pages.length).toBe(worst.pages);
     expect(pages.length).toBeGreaterThan(50);
     expect(flat(pages.at(-1) as string).endsWith(`página ${pages.length} de ${pages.length}`)).toBe(true);
-    expect(flat(pages.join(' '))).toContain(flat(worstStatement(19)));
+    expect(flat(bodies.join('\n'))).toContain(flat(worstStatement(19)));
     // Stage E5 estimates under 2 MB for the worst case; the bucket takes 25 MiB.
     expect(worst.bytes.length).toBeLessThan(2 * 1024 * 1024);
     expect(RENDERED.es.bytes.length).toBeLessThan(400 * 1024);

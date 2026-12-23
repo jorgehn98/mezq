@@ -1,5 +1,4 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { CaseContentV1 } from '@mezq/contracts/cases';
 import type { ReportModelV1, ReportView } from '@mezq/contracts/exports';
 import pg from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -13,13 +12,15 @@ import { claimJob, completeParkedJob, expireLease, jobsOf, makeDue } from '../..
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
-import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
+import { transition } from '../cases/testing.ts';
+import { WITHOUT_EFFECTIVENESS } from '../cases/rules/fixtures.ts';
 import { addVersion } from '../documents/testing.ts';
-import { seedEvaluation } from '../evaluations/testing.ts';
+import { evaluationForReview } from '../evaluations/index.ts';
+import { seedEvaluation, tamperEvaluation } from '../evaluations/testing.ts';
 import { addAccount } from '../identity/testing.ts';
 import { addMember, addOrganization, renameOrganization } from '../organizations/testing.ts';
 import { REVIEW_APPROVED_JOB } from '../reviews/index.ts';
-import { seedReview, tamperDecision } from '../reviews/testing.ts';
+import { rewriteSigner, seedReview, tamperDecision } from '../reviews/testing.ts';
 import { createExports, EXPORTS_BUCKET, listReports, RENDER_JOB, type Actor } from './index.ts';
 import { reportContentSha256 } from './model.ts';
 
@@ -60,7 +61,6 @@ const flakyPool = new Proxy(app, {
 });
 const flaky = createExports({ pool: flakyPool, store, renderAttempts: 2 });
 const cases = createCases({ pool: app });
-const CONTENT = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content as CaseContentV1;
 const randomIp = () => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -80,13 +80,13 @@ async function world() {
   const admin = await person(org, ['org_admin'], 'Adela Administradora');
   const ctx = { ip: randomIp(), requestId: 'req-exports' };
   const document = await addVersion(org, { state: 'indexed', name: 'registro.txt' });
-  const created = await cases.create(reviewer, org, { content: CONTENT, documents: [{ role: 'deviation_report', versionId: document.versionId }], approverUserId: approver.userId }, ctx);
+  const created = await cases.create(reviewer, org, { content: WITHOUT_EFFECTIVENESS, documents: [{ role: 'deviation_report', versionId: document.versionId }], approverUserId: approver.userId }, ctx);
   if (typeof created === 'string') throw new Error(created);
   const submitted = await cases.submit(reviewer, org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
   if (typeof submitted === 'string' || submitted.outcome !== 'submitted') throw new Error('not submitted');
   const { evaluationId } = await seedEvaluation(urls.app, { organizationId: org, caseId: created.caseId, revisionId: created.revisionId, userId: reviewer.userId, state: 'completed' });
   const seeded = await seedReview(urls.app, { organizationId: org, caseId: created.caseId, evaluationId, reviewer, approver, state: 'approved' });
-  return { org, reviewer, approver, auditor, admin, ctx, caseId: created.caseId, reference: created.reference, reviewId: seeded.reviewId, signatureId: seeded.approvalSignatureId as string };
+  return { org, reviewer, approver, auditor, admin, ctx, caseId: created.caseId, reference: created.reference, evaluationId, reviewId: seeded.reviewId, signatureId: seeded.approvalSignatureId as string };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -257,7 +257,13 @@ describe('rendering', () => {
     const rows = await list(w);
     expect(rows.map((r) => r.state)).toEqual(['ready', 'ready']);
     expect(rows[0]?.contentSha256).toBe(rows[1]?.contentSha256);
-    expect((await storedModel(w)).model.organization.name).toBe('Test');
+    const { model } = await storedModel(w);
+    expect(model.organization.name).toBe('Test');
+    // What the channels give and nothing else covers: the accounts that signed, each run and the sections it abstained in.
+    expect([model.signatures.review.signerEmail, model.signatures.approval.signerEmail, model.submissions[0]?.signedBy.email]).toEqual([w.reviewer.email, w.approver.email, w.reviewer.email]);
+    expect(model.evaluations.map((e) => e.runs.map((r) => [r.number, r.state, r.requestedBy.userId]))).toEqual([[[1, 'completed', w.reviewer.userId]]]);
+    expect(model.sections.filter((s) => s.status === 'insufficient_evidence').map((s) => s.section)).toEqual(['impact', 'root_cause', 'effectiveness', 'recommendation']);
+    expect(model.revision.documents.map((d) => d.pagesWithoutText)).toEqual([[]]);
     expect((await events(w.org)).map((e) => e.action)).toEqual(['exports.report.generated', 'exports.report.generated']);
   });
 
@@ -266,6 +272,27 @@ describe('rendering', () => {
     await runOnce(w, REVIEW_APPROVED_JOB);
     await tamperDecision(w.reviewId);
     for (const r of await settle(w)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
+  });
+
+  it.each(['{"a":1.5}', '{}', '{'])('nor from a stored model that agrees with its hash and cannot be one: %s', async (model) => {
+    const w = await world();
+    await runOnce(w, REVIEW_APPROVED_JOB);
+    await owner.query('insert into exports.models (signature_id, organization_id, review_id, content_sha256, model) values ($1, $2, $3, $4, $5)', [w.signatureId, w.org, w.reviewId, createHash('sha256').update(model).digest('hex'), model]);
+    for (const r of await settle(w)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
+  });
+
+  it('nor with a finding that is not the one evaluated, nor with a signature its audit event does not recognize', async () => {
+    const altered = await world();
+    await runOnce(altered, REVIEW_APPROVED_JOB);
+    const evaluation = await withTenant(db, altered.org, null, (trx) => evaluationForReview(trx, altered.org, altered.evaluationId));
+    await tamperEvaluation('findings', evaluation?.findings.find((f) => f.origin === 'model')?.id as string, "statement = 'La causa raíz está plenamente apoyada', severity = 'low'");
+    for (const r of await settle(altered)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
+
+    // The rows of the signature agree with each other: only the chained event tells.
+    const rewritten = await world();
+    await runOnce(rewritten, REVIEW_APPROVED_JOB);
+    await rewriteSigner(rewritten.signatureId, 'Otra persona');
+    for (const r of await settle(rewritten)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
   });
 
   it('builds the model once when both languages render at the same time', async () => {
@@ -539,7 +566,7 @@ describe('downloading', () => {
   it('after the case is reopened the report is historical and can still be downloaded', async () => {
     const w = await world();
     const [es] = await settle(w);
-    expect(await cases.reopen(w.reviewer, w.org, w.caseId, { reason: 'Nueva información del proveedor' }, w.ctx)).toBe('done');
+    expect(await cases.reopen(w.reviewer, w.org, w.caseId, await transition(cases, w.org, w.caseId, 'Nueva información del proveedor'), w.ctx)).toBe('done');
     expect((await list(w)).map((r) => [r.state, r.historical])).toEqual([
       ['ready', true],
       ['ready', true],

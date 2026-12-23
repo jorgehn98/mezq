@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { EvaluationErrorCode, EvaluationOutputV1, RunCounts, SectionView } from '@mezq/contracts/evaluations';
+import type { EvaluationErrorCode, EvaluationOutputV1 } from '@mezq/contracts/evaluations';
 import pg from 'pg';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { schemaDb } from '../../kernel/db.ts';
-import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
+import { sha256Hex } from '../../kernel/hash.ts';
 import { now } from '../../kernel/clock.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
@@ -14,16 +14,21 @@ import { COMPLETION_PROFILE } from './actions.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
-import { RETRIEVAL_PARAMS } from './snapshot.ts';
+import type { ContextPassage } from './context.ts';
+import { completeRun } from './result.ts';
+import { RETRIEVAL_PARAMS, writeSnapshot } from './snapshot.ts';
+import { applyVerification } from './verify.ts';
 
 // For the end-to-end tests of the evaluation tab (T23): a finished evaluation of a submitted case
 // without the model, the worker or the corpus. It goes through the case's channels as the core does
 // (beginEvaluation marks the case, endEvaluation ends it) and writes the evaluation's rows in the
 // organization's scope as mezq_app. Synthetic passages: the case's title and its event's description,
 // a chunk of its first linked document, one of a current SOP when the organization has one, and one
-// of ICH Q9 with its attribution. A completed one has a rule's finding, claims of the model cited
-// verified on part of the description, the document, the SOP and the corpus, and a claim whose only
-// citation is not in the text (downgraded).
+// of ICH Q9 with its attribution. A completed one is verified and written by the functions the
+// worker uses, so its hashes are real ones: a finding for each rule its submission failed (none for a
+// case that failed none: WITHOUT_EFFECTIVENESS fails one), claims of the model cited verified on part
+// of the description, the document, the SOP and the corpus, and a claim whose only citation is not in
+// the text (downgraded).
 
 export type SeededState = 'completed' | 'failed' | 'outcome_unknown';
 
@@ -76,7 +81,7 @@ export const SEEDED_CORPUS = {
   },
 } as const;
 
-type Passage = { handle: string; kind: 'case_field' | 'case_document' | 'sop' | 'corpus'; content: string; path?: string; role?: string; sourceId?: string; sectionPath?: string[]; page?: string; corpus?: object };
+type Passage = Pick<ContextPassage, 'handle' | 'kind' | 'content'> & { path?: string; role?: ContextPassage['role']; sourceId?: string; sectionPath?: string[]; page?: string; corpus?: ContextPassage['corpus'] };
 
 /**
  * Seeds one evaluation of the case's submitted revision in `state`, requested by `userId` (who must
@@ -94,8 +99,10 @@ export async function seedEvaluation(
     state: SeededState;
     /** A failed one's code; `unavailable` by default. */
     errorCode?: EvaluationErrorCode;
-    /** A completed one with nothing to decide: no finding (of the rules or the model) and no section value (REV-D6's `open`). */
+    /** A completed one whose answer claims and proposes nothing: with nothing to decide when the case failed no rule either (REV-D6's `open`). */
     empty?: boolean;
+    /** The pages of every linked document whose text could not be read (KNW-D3); none by default. */
+    pagesWithoutText?: number[];
   },
 ): Promise<{ evaluationId: string; runId: string }> {
   const pool = new pg.Pool({ connectionString: appUrl, max: 1 });
@@ -106,7 +113,6 @@ export async function seedEvaluation(
       if (typeof start === 'string') throw new Error(`the case cannot be evaluated: ${start}`);
       const evaluationId = randomUUID();
       const runId = randomUUID();
-      const snapshotId = randomUUID();
       const language = start.content.header.language;
       const text = SEEDED[language];
       const title = start.content.header.title ?? 'Synthetic deviation title for the tests';
@@ -123,12 +129,11 @@ export async function seedEvaluation(
         { handle: 'P001', kind: 'case_field', path: 'header.title', content: title },
         { handle: 'P002', kind: 'case_field', path: 'event.description', content: description },
         ...(link ? [{ handle: 'P003', kind: 'case_document' as const, role: link.role, sourceId: link.versionId, sectionPath: [text.documentSection], page: '2', content: text.document }] : []),
-        ...(sop ? [{ handle: 'P004', kind: 'sop' as const, role: 'sop', sourceId: sop.versionId, sectionPath: [text.sopSection], content: text.sop }] : []),
+        ...(sop ? [{ handle: 'P004', kind: 'sop' as const, role: 'sop' as const, sourceId: sop.versionId, sectionPath: [text.sopSection], content: text.sop }] : []),
         { handle: 'P005', kind: 'corpus', sourceId: randomUUID(), sectionPath: ['4'], content: SEEDED_CORPUS.content, corpus: SEEDED_CORPUS.corpus },
       ];
-      const ids = new Map(passages.map((p) => [p.handle, randomUUID()]));
-      const contentOf = new Map(passages.map((p) => [p.handle, p.content]));
-      const cites = (handle: string, q: string) => (ids.has(handle) ? [{ ref: handle, quote: q }] : []);
+      const handles = new Set(passages.map((p) => p.handle));
+      const cites = (handle: string, q: string) => (handles.has(handle) ? [{ ref: handle, quote: q }] : []);
 
       const claim = { id: 'c01', kind: 'observation' as const, severity: 'low' as const, statement: text.supported, citations: cites('P002', quote), ruleRef: null };
       const weak = { id: 'c02', kind: 'risk' as const, severity: 'medium' as const, statement: text.downgraded, citations: [{ ref: 'P002', quote: text.unverifiedQuote }], ruleRef: null };
@@ -148,31 +153,6 @@ export async function seedEvaluation(
         },
         questions: [text.question],
       };
-      // As verification leaves them (EVL-D5): impact had no verified citation, so it is insufficient.
-      const allSections: SectionView[] = [
-        { section: 'classification', status: 'assessed', value: 'minor' },
-        { section: 'impact', status: 'insufficient_evidence', value: null },
-        { section: 'missing_evidence', status: null, value: null },
-        { section: 'contradictions', status: null, value: null },
-        { section: 'root_cause', status: 'insufficient_evidence', value: null },
-        { section: 'capa', status: 'assessed', value: 'partially_adequate' },
-        { section: 'effectiveness', status: 'insufficient_evidence', value: null },
-        { section: 'recommendation', status: 'insufficient_evidence', value: null },
-      ];
-      const allFindings = [
-        { section: 'classification', c: claim, downgraded: false },
-        { section: 'impact', c: weak, downgraded: true },
-        ...(missing.citations.length > 0 ? [{ section: 'missing_evidence', c: missing, downgraded: false }] : []),
-        { section: 'capa', c: capa, downgraded: false },
-      ];
-      // Nothing to decide: every section without a value, no claim of the model.
-      const sections = input.empty ? allSections.map((x) => ({ ...x, value: null })) : allSections;
-      const modelFindings = input.empty ? [] : allFindings;
-      const citationCount = modelFindings.reduce((n, f) => n + f.c.citations.length, 0);
-      const counts: RunCounts = input.empty
-        ? { claims: 0, citations: 0, verifiedCitations: 0, downgradedClaims: 0, ruleFindings: 0 }
-        : { claims: modelFindings.length, citations: citationCount, verifiedCitations: citationCount - 1, downgradedClaims: 1, ruleFindings: 1 };
-
       await trx
         .insertInto('evaluations')
         .values({
@@ -199,7 +179,8 @@ export async function seedEvaluation(
           organization_id: input.organizationId,
           evaluation_id: evaluationId,
           number: 1,
-          state: input.state,
+          // A completed one is completed below, as the worker completes it.
+          state: completed ? 'dispatched' : input.state,
           requested_by: input.userId,
           job_id: randomUUID(),
           ai_request_id: randomUUID(),
@@ -212,114 +193,66 @@ export async function seedEvaluation(
           output_schema_sha256: OUTPUT_SCHEMA_SHA256,
           input_sha256: sha256Hex('seed'),
           dispatched_at: finishedAt,
-          finished_at: finishedAt,
+          finished_at: completed ? null : finishedAt,
           error_code: input.state === 'failed' ? (input.errorCode ?? 'unavailable') : input.state === 'outcome_unknown' ? 'outcome_unknown' : null,
-          output: completed ? JSON.stringify(input.empty ? emptied(output) : output) : null,
-          output_sha256: completed ? sha256Hex(canonicalJson(input.empty ? emptied(output) : output)) : null,
-          sections: completed ? JSON.stringify(sections) : null,
-          counts: completed ? JSON.stringify(counts) : null,
         })
         .execute();
-      await trx
-        .insertInto('snapshots')
-        .values({
-          id: snapshotId,
-          organization_id: input.organizationId,
-          evaluation_id: evaluationId,
-          frozen_at: finishedAt,
-          failed_rules: '[]',
-          corpus_release_id: randomUUID(),
-          corpus_release_number: 1,
-          corpus_manifest_sha256: sha256Hex('seed-release'),
-          corpus_embedding_profile: 'embedding-titan-v2-1024',
-          library_embedding_profile: 'embedding-titan-v2-1024',
-          retrieval_version: RETRIEVAL_VERSION,
-          retrieval_params: JSON.stringify(RETRIEVAL_PARAMS),
-          sources: JSON.stringify({
-            documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: [] })),
-            sops: sop ? [{ documentId: sop.documentId, versionId: sop.versionId, number: sop.number, sha256: sop.sha256 }] : [],
-          }),
-          queries: '[]',
-          embedding_call_ids: [],
-          pseudonymization: JSON.stringify({ enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: PSEUDONYM_SCHEME_VERSION }),
-          language,
-          facts_sent: '{}',
-          rules_sent: '',
-          context_truncated: false,
-          partial_documents: [],
-          omitted_documents: [],
-          tokens: '{}',
-          request_bytes: 1,
-          input_sha256: sha256Hex('seed'),
-          snapshot_sha256: sha256Hex(`seed-${evaluationId}`),
-        })
-        .execute();
-      await trx
-        .insertInto('passages')
-        .values(
-          passages.map((p) => ({
-            id: ids.get(p.handle) as string,
-            organization_id: input.organizationId,
-            snapshot_id: snapshotId,
-            handle: p.handle,
-            kind: p.kind,
-            path: p.path ?? null,
-            role: p.role ?? null,
-            source_id: p.sourceId ?? null,
-            ordinal: 0,
-            section_path: p.sectionPath ?? [],
-            page_label_start: p.page ?? null,
-            page_label_end: p.page ?? null,
-            content: p.content,
-            content_sha256: sha256Hex(p.content),
-            sent: p.content,
-            sent_sha256: sha256Hex(p.content),
-            corpus: p.corpus ? JSON.stringify(p.corpus) : null,
-            provenance: '[]',
-            tokens: Math.ceil(p.content.length / 4),
-          })),
-        )
-        .execute();
-      if (completed && !input.empty) {
-        const base = { organization_id: input.organizationId, run_id: runId };
-        const rows = [
-          // A rule's finding comes first, with its catalog key and no statement (EVL-D5).
-          { ...base, id: randomUUID(), ordinal: 1, origin: 'rule', section: 'effectiveness', kind: 'gap', severity: 'medium', statement: null, message_key: 'cases.rules.capa_effectiveness.failed', params: '{}', rule_id: 'capa_effectiveness', rule_target: null, support: 'supported', downgraded: false, ai_generated: false, claim_id: null },
-          ...modelFindings.map((f, i) => ({
-            ...base,
-            id: randomUUID(),
-            ordinal: i + 2,
-            origin: 'model',
-            section: f.section,
-            kind: f.c.kind,
-            severity: f.c.severity,
-            statement: f.c.statement,
-            support: f.downgraded ? 'insufficient_evidence' : 'supported',
-            downgraded: f.downgraded,
-            ai_generated: true,
-            claim_id: f.c.id,
-          })),
-        ];
-        await trx.insertInto('findings').values(rows).execute();
-        const citations = modelFindings.flatMap((f, i) =>
-          f.c.citations.map((c, j) => {
-            const content = contentOf.get(c.ref) as string;
-            const at = f.downgraded ? -1 : content.indexOf(c.quote);
-            return {
-              id: randomUUID(),
-              organization_id: input.organizationId,
-              finding_id: (rows[i + 1] as { id: string }).id,
-              ordinal: j + 1,
-              passage_handle: c.ref,
-              passage_id: ids.get(c.ref) ?? null,
-              quote: c.quote,
-              verified: at >= 0,
-              match_start: at >= 0 ? at : null,
-              match_end: at >= 0 ? at + c.quote.length : null,
-            };
-          }),
-        );
-        await trx.insertInto('citations').values(citations).execute();
+      const failedRules = (start.ruleRun?.results ?? []).filter((r) => r.outcome === 'failed');
+      // Written as freeze writes it, so its hash is the one its rows give and the seed verifies as a real one does.
+      const ids = await writeSnapshot(trx, input.organizationId, {
+        evaluationId,
+        revision: { caseId: start.caseId, revisionId: start.revisionId, contentSha256: start.contentSha256 },
+        ruleset: start.ruleRun && { runId: start.ruleRun.id, version: start.ruleRun.rulesetVersion, sha256: start.ruleRun.rulesetSha256 },
+        failedRules,
+        corpusRelease: { id: randomUUID(), number: 1, manifestSha256: sha256Hex('seed-release'), embeddingProfile: 'embedding-titan-v2-1024' },
+        libraryEmbeddingProfile: 'embedding-titan-v2-1024',
+        retrieval: { version: RETRIEVAL_VERSION, params: RETRIEVAL_PARAMS },
+        sources: {
+          documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: input.pagesWithoutText ?? [] })),
+          sops: sop ? [{ documentId: sop.documentId, versionId: sop.versionId, number: sop.number, sha256: sop.sha256 }] : [],
+        },
+        queries: [],
+        embeddingCallIds: [],
+        pseudonymization: { enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: PSEUDONYM_SCHEME_VERSION },
+        language,
+        factsText: '{}',
+        rulesText: '',
+        contextTruncated: false,
+        partialDocuments: [],
+        omittedDocuments: [],
+        inputSha256: sha256Hex('seed'),
+        tokens: {},
+        requestBytes: 1,
+        frozenAt: finishedAt,
+        passages: passages.map((p) => ({
+          handle: p.handle,
+          kind: p.kind,
+          path: p.path ?? null,
+          role: p.role ?? null,
+          sourceId: p.sourceId ?? null,
+          chunkId: null,
+          ordinal: 0,
+          content: p.content,
+          sent: p.content,
+          sectionPath: p.sectionPath ?? [],
+          pageStart: null,
+          pageEnd: null,
+          pageLabelStart: p.page ?? null,
+          pageLabelEnd: p.page ?? null,
+          paragraphStart: null,
+          paragraphEnd: null,
+          charStart: null,
+          charEnd: null,
+          corpus: p.corpus ?? null,
+          provenance: [],
+          tokens: Math.ceil(p.content.length / 4),
+        })),
+      });
+      if (completed) {
+        // As the worker does with an answer (jobs.ts): verified against the snapshot and written with its hashes.
+        const answer = input.empty ? emptied(output) : output;
+        const verification = applyVerification({ output: answer, written: answer }, passages.map((p) => ({ handle: p.handle, content: p.content, sent: p.content })), failedRules, language);
+        await completeRun(trx, input.organizationId, runId, { output: answer, verification, passageIds: ids, finishedAt });
       }
       await endEvaluation(trx, input.organizationId, input.caseId, input.revisionId, completed ? { kind: 'completed', evaluationId } : { kind: 'not_completed' });
       return { evaluationId, runId };
@@ -400,6 +333,26 @@ export const queuedByAnotherRelease = (runId: string) =>
       [runId],
     ],
     ['alter table evaluations.runs enable trigger runs_versions', []],
+  ]);
+
+/** Changes a stored finding, citation or run by its id, or a snapshot by its evaluation's, behind its trigger, as a tampering or a bad restore would. */
+export const tamperEvaluation = (table: 'findings' | 'citations' | 'runs' | 'snapshots', id: string, set: string) =>
+  asOwner([
+    [`alter table evaluations.${table} disable trigger user`, []],
+    [`update evaluations.${table} set ${set} where ${table === 'snapshots' ? 'evaluation_id' : 'id'} = $1`, [id]],
+    [`alter table evaluations.${table} enable trigger user`, []],
+  ]);
+
+/** Leaves a completed evaluation as one completed before results had a hash (EVL-D12). */
+export const completedBeforeItsHash = (evaluationId: string) =>
+  asOwner([
+    // The strongest lock first: taken after a weaker one, a worker of another test holding a run would wait for this one and this one for it.
+    ['lock table evaluations.runs in access exclusive mode', []],
+    ['alter table evaluations.runs disable trigger user', []],
+    ['alter table evaluations.runs drop constraint runs_result_sha256', []],
+    ['update evaluations.runs set result_sha256 = null where evaluation_id = $1', [evaluationId]],
+    ["alter table evaluations.runs add constraint runs_result_sha256 check ((state = 'completed') = (result_sha256 is not null)) not valid", []],
+    ['alter table evaluations.runs enable trigger user', []],
   ]);
 
 /** Leaves an evaluation's snapshot as one frozen under an earlier pseudonymization scheme, with the same terms. */

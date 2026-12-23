@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { decisionRequest, manualFindingRequest, returnRequest, signRequest } from './reviews.ts';
+import { hasVisibleText, reasonText } from './auth.ts';
+import { decisionRequest, manualFindingRequest, retractionRequest, returnRequest, signRequest } from './reviews.ts';
 
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const EVALUATION = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -69,6 +70,24 @@ const MANUAL: [string, unknown, boolean][] = [
   ['an unknown section', manual([cite('a'.repeat(20))], { section: 'summary' }), false],
   ['a finding without its key', manual([cite('a'.repeat(20))], { idempotencyKey: undefined }), false],
 ];
+
+/** Characters that leave a text looking empty: zero width space, word joiner, soft hyphen, direction override, Hangul fillers, a variation selector, blank braille. */
+const INVISIBLE = ['\u200B', '\u2060', '\u00AD', '\u202E', '\u3164', '\u115F', '\uFE0F', '\u2800', '\u200B \u00A0\uFEFF'];
+
+describe('a mandatory text', () => {
+  it.each(INVISIBLE)('with nothing to see is refused as missing (%j)', (text) => {
+    expect(reasonText.safeParse(text).success).toBe(false);
+    expect(refusals(decision({ decision: 'rejected', comment: text }))).toEqual(['comment_required']);
+    expect(refusals(decision({ decision: 'corrected', comment: 'x', correctedStatement: text }))).toEqual(['invalid_correction']);
+    expect(manualFindingRequest.safeParse(manual([cite('a'.repeat(20))], { statement: text })).success).toBe(false);
+    expect(returnRequest.safeParse({ expectedSubmissionId: ID, reason: text }).success).toBe(false);
+    expect(retractionRequest.parse({ reason: text })).toEqual({ reason: undefined });
+  });
+
+  it('with something to see is taken in any script, invisible characters inside it included', () => {
+    for (const text of ['.', 'Falta la firma', 'soft\u00ADhyphen', 'שלום', '漢字', '✓', '👩\u200D🔬', 'é']) expect([text, hasVisibleText(text), reasonText.safeParse(text).success]).toEqual([text, true, true]);
+  });
+});
 
 describe('review requests', () => {
   it.each(DECISIONS)('decision: %s', (_, value, valid) => {

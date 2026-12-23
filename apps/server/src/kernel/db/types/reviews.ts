@@ -59,6 +59,7 @@ export interface ManualFindingRetractions {
   id: string;
   manual_finding_id: string;
   organization_id: string;
+  reason: string | null;
   retracted_at: Generated<Timestamp>;
   retracted_by: string;
 }
@@ -117,6 +118,7 @@ export interface Signatures {
   previous_signature_sha256: string | null;
   record_sha256: string;
   signed_at: Timestamp;
+  signer_email: string | null;
   signer_name: string;
   signer_role: string;
   signer_user_id: string;
