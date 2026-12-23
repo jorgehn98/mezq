@@ -1,8 +1,9 @@
 import { FINDING_KINDS, FINDING_SECTIONS, FINDING_SEVERITIES, type FindingKind, type FindingSection, type FindingSeverity, type SnapshotPassageView } from '@mezq/contracts/evaluations';
 import { manualFindingRequest, type ManualFindingView } from '@mezq/contracts/reviews';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
@@ -11,10 +12,12 @@ import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { isApiError } from '../../api.ts';
 import { oddCharacters } from '../../forms.ts';
+import { AskToLose } from '../../leave-guard.tsx';
 import { LoadError } from '../../load-error.tsx';
+import { useUnsaved } from '../../unsaved.ts';
 import { anchorOf, Citation, KIND_VARIANT } from './evaluation-result.tsx';
 import { utcInstant } from '../../format.ts';
-import { addManualFinding, checkQuote, readPassages } from './review-data.ts';
+import { addManualFinding, checkQuote, readPassages, underItsKey } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 /** A manual finding as the review lists it: «Manual», its kind and severity, the person's sentence, its verified quotes, and its retraction if it was retracted. */
@@ -62,6 +65,8 @@ interface ManualContext {
   caseId: string;
   evaluationId: string;
   language: string;
+  /** The review takes nothing more: what was written stays, to be copied. */
+  closed: boolean;
   /** An order sent outside the query cache, with its refusals handled as a read's (access.ts). */
   guard: <T>(request: Promise<T>) => Promise<T>;
 }
@@ -70,18 +75,42 @@ interface ManualContext {
  * «Add manual finding» (stage E5, «Interfaz»; REV-D2): section, kind, severity and the sentence, and a
  * quote of a passage of the evaluated snapshot, picked with a search over its passages and checked as
  * it is typed («Quote verified», or why not). The server checks it again when saving; a quote that
- * does not verify saves nothing.
+ * does not verify saves nothing. With something written, closing it asks first, as leaving the page does.
  */
 export function ManualFindingDialog({ open, ctx, onClose, onAdded }: { open: boolean; ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
+  const m = useMessages();
+  const t = m.app.review.manual;
   const [pending, setPending] = useState(false);
+  const [written, setWritten] = useState(false);
+  const [asking, setAsking] = useState(false);
   return (
-    <Dialog busy={pending} open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} pending={pending} setPending={setPending} />}</DialogContent>
+    <Dialog busy={pending} open={open} onOpenChange={(o) => !o && (written ? setAsking(true) : onClose())}>
+      <DialogContent className="max-w-2xl">
+        {open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} pending={pending} setPending={setPending} setWritten={setWritten} />}
+        <AskToLose
+          question={asking ? { title: m.app.unsaved.title, text: t.discardText, stay: m.app.unsaved.stay, leave: t.discard } : undefined}
+          onStay={() => setAsking(false)}
+          onLeave={() => {
+            setAsking(false);
+            onClose();
+          }}
+        />
+      </DialogContent>
     </Dialog>
   );
 }
 
-function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: ManualContext; onClose: () => void; onAdded: () => void; pending: boolean; setPending: (pending: boolean) => void }) {
+interface FormProps {
+  ctx: ManualContext;
+  onClose: () => void;
+  onAdded: () => void;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  /** Whether there is something written that closing would lose. */
+  setWritten: (written: boolean) => void;
+}
+
+function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: FormProps) {
   const m = useMessages();
   const t = m.app.review.manual;
   const e = m.app.evaluation;
@@ -95,9 +124,14 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: Manua
   const [quote, setQuote] = useState('');
   const [errors, setErrors] = useState({ statement: false, passage: false, quote: false });
   const [failure, setFailure] = useState<unknown>();
-  // One key per finding written: an attempt repeated because its answer was lost adds nothing twice.
-  // Another content is another finding, with its own key.
-  const [key, setKey] = useState<{ id: string; of: string }>();
+  // What was sent, each content with its key (underItsKey).
+  const sent = useRef(new Map<string, string>());
+  const written = statement.trim() !== '' || quote.trim() !== '' || passage !== undefined;
+  useUnsaved('decisions', written);
+  useEffect(() => {
+    setWritten(written);
+    return () => setWritten(false);
+  }, [written, setWritten]);
   const term = useSettled(search.trim(), 300);
   const typed = useSettled(quote, 400);
   const passages = useInfiniteQuery({
@@ -119,12 +153,15 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: Manua
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const content = { section, kind, severity, statement, citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [] };
-    const of = JSON.stringify(content);
-    const id = key?.of === of ? key.id : crypto.randomUUID();
-    setKey({ id, of });
-    const body = { idempotencyKey: id, ...content };
-    const parsed = manualFindingRequest.safeParse(body);
+    if (ctx.closed) return;
+    const parsed = manualFindingRequest.safeParse({
+      idempotencyKey: crypto.randomUUID(),
+      section,
+      kind,
+      severity,
+      statement,
+      citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [],
+    });
     const issues = parsed.success ? [] : parsed.error.issues;
     const found = { statement: issues.some((i) => i.path[0] === 'statement'), passage: !passage, quote: Boolean(passage) && issues.some((i) => i.path[0] === 'citations') };
     setErrors(found);
@@ -132,7 +169,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: Manua
     setFailure(undefined);
     setPending(true);
     try {
-      await ctx.guard(addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, parsed.data));
+      await ctx.guard(addManualFinding(ctx.slug, ctx.caseId, ctx.evaluationId, underItsKey(sent.current, parsed.data)));
       onAdded();
       onClose();
     } catch (refusal) {
@@ -149,10 +186,10 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: Manua
   const saidAlready = reason !== undefined && verdict?.verified === false && verdict.reason === reason;
   const failureText = failure === undefined || saidAlready ? undefined : reason && reason in t.reasons ? t.reasons[reason as keyof typeof t.reasons] : reviewErrorText(m, failure);
   return (
-    <form noValidate onSubmit={(ev) => void submit(ev)} className="grid gap-4">
+    <Form pending={pending} onSubmit={(ev) => void submit(ev)} className="grid gap-4">
       <DialogTitle>{t.title}</DialogTitle>
       <DialogDescription>{t.text}</DialogDescription>
-      {failureText && <FormMessage tone="error">{failureText}</FormMessage>}
+      {ctx.closed ? <FormMessage tone="info">{t.closed}</FormMessage> : failureText && <FormMessage tone="error">{failureText}</FormMessage>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label={t.section}>
           {(control) => (
@@ -247,11 +284,9 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: Manua
         </section>
       )}
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" type="button" />}>{m.app.cancel}</DialogClose>
-        <Button type="submit" disabled={pending}>
-          {t.submit}
-        </Button>
+        <DialogClose render={<Button variant="outline" type="button" />}>{ctx.closed ? m.app.close : m.app.cancel}</DialogClose>
+        {!ctx.closed && <Button type="submit">{t.submit}</Button>}
       </DialogFooter>
-    </form>
+    </Form>
   );
 }

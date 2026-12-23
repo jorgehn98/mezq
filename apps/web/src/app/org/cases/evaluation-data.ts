@@ -23,6 +23,12 @@ export const isTerminal = (state: EvaluationState) => TERMINAL_STATES.includes(s
 /** How often a running evaluation is read again: there is no push (no SSE), and a run takes minutes. */
 export const POLL_MS = 3_000;
 
+/**
+ * The next read of the evaluation under review, which the case says is completed: until the copy held
+ * says so too. The evaluation tab may have left one from before: running, or failed and run again since.
+ */
+export const untilCompleted = (held: EvaluationDetail | undefined): number | false => (held !== undefined && held.evaluation.state !== 'completed' ? POLL_MS : false);
+
 /** Whether the month has room for another run (AI-D4); the server decides again. */
 export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;
 

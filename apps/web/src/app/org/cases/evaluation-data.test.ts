@@ -1,8 +1,8 @@
 import { POLL_HEADER } from '@mezq/contracts/auth';
-import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
+import { EVALUATION_STATES, type EvaluationDetail, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
-import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notRerunnable, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
+import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notRerunnable, outsideEvaluations, POLL_MS, readEvaluation, statesOf, untilCompleted } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -18,6 +18,15 @@ describe('the evaluation reads that are polled', () => {
     await listEvaluations('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
     await readEvaluation('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003');
     expect(headers.map((h) => h[POLL_HEADER])).toEqual(['1', '1']);
+  });
+});
+
+describe('the evaluation under review', () => {
+  it('is read again until the copy held says completed, one that says it failed (and was run again elsewhere) included', () => {
+    const held = (state: EvaluationState) => ({ evaluation: view('e1', state) }) as EvaluationDetail;
+    expect(EVALUATION_STATES.filter((state) => untilCompleted(held(state)) === POLL_MS)).toEqual(EVALUATION_STATES.filter((state) => state !== 'completed'));
+    expect(untilCompleted(held('completed'))).toBe(false);
+    expect(untilCompleted(undefined)).toBe(false);
   });
 });
 

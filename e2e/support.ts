@@ -36,10 +36,11 @@ export async function enrollTotp(page: Page, email: string) {
 /**
  * Signs in with password and TOTP. `retry`: right after an unlock, Auth may still hold the ban
  * until identity.sync_ban lifts it (IDN-D5), and the login answers the generic refusal meanwhile.
+ * `at`: a page of the app opened without a session, which the sign-in goes back to.
  */
-export async function signIn(page: Page, email: string, password = PASSWORD, retry = false) {
+export async function signIn(page: Page, email: string, password = PASSWORD, retry = false, at = '/app/login') {
   const t = es;
-  await page.goto('/app/login');
+  await page.goto(at);
   await expect(async () => {
     await page.getByLabel(t.auth.signIn.email, { exact: true }).fill(email);
     await page.getByLabel(t.auth.signIn.password, { exact: true }).fill(password);

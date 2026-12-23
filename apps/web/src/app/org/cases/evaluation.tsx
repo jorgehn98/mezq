@@ -108,7 +108,7 @@ export default function CaseEvaluation() {
     }
   });
 
-  if (!list.data) return <ReadPending query={list} resource="case" />;
+  if (!list.data) return <ReadPending section query={list} resource="case" />;
 
   const asked = (evaluationId: string, text: string) => {
     setChosen(evaluationId);
@@ -188,7 +188,7 @@ export default function CaseEvaluation() {
               <EvaluationProgress ref={progress} state={shown.data.evaluation.state} />
             )
           ) : (
-            <ReadPending query={shown} />
+            <ReadPending section query={shown} />
           )}
           <History items={items} shownId={shownId} currentId={current?.id} runs={shown.data?.runs} number={detail.head.number} onShow={setChosen} />
         </>

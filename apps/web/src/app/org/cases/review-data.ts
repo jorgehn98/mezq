@@ -135,17 +135,22 @@ export function readsDisagree(tab: Pick<ReviewTabView, 'review' | 'evaluationId'
  * sent, returned, approved or reopened it. Only the review of the case's current evaluation counts:
  * an earlier one stays approved in history after a reopening.
  */
-export function caseBehind(tab: Pick<ReviewTabView, 'review' | 'evaluationId'>, caseState: CaseState): boolean {
+export function caseBehind(tab: Pick<ReviewTabView, 'review' | 'evaluationId' | 'evaluationInProgress'>, held: { state: CaseState; evaluationInProgress: boolean }): boolean {
   const state = tab.review && tab.review.evaluationId === tab.evaluationId ? tab.review.state : undefined;
-  return (state === 'submitted') !== (caseState === 'in_approval') || (state === 'approved') !== (caseState === 'review_approved');
+  return (state === 'submitted') !== (held.state === 'in_approval') || (state === 'approved') !== (held.state === 'review_approved') || tab.evaluationInProgress !== held.evaluationInProgress;
 }
+
+/** What the page says of a tab once the case has moved on from it: nothing of it can be ordered any more. */
+export const closedTab = (tab: ReviewTabView): ReviewTabView => ({
+  ...tab,
+  evaluationInProgress: false,
+  permissions: { decide: false, addManualFinding: false, retractManualFinding: false, submit: false, return: false, approve: false },
+  refusals: {},
+});
 
 /** Whether a refused command says that the page is behind (the record, the state or the assignment changed): both the review and the case are read again. */
 export const isOutdated = (error: unknown): boolean =>
   (isApiError(error, 409) && error.code !== 'busy' && error.code !== 'meaning_changed') || (isApiError(error, 422) && ['approver_required', 'invalid_approver', 'same_person'].includes(error.code));
-
-/** Whether a new evaluation of the case runs over the one under review: it can still be decided on, and not be sent (REV-D6). */
-export const isReevaluating = (tab: Pick<ReviewTabView, 'permissions' | 'refusals'>) => tab.permissions.decide && tab.refusals.submit === 'not_reviewable';
 
 /** The draft of a target is of one evaluation's target: a proposal has the same key in every evaluation. */
 export const draftKey = (evaluationId: string, targetKey: string) => `${evaluationId}|${targetKey}`;
@@ -163,18 +168,54 @@ export const draftOf = (current: DecisionView | undefined): Draft => ({
 /**
  * What the reviewer is writing on a card and has not saved: kept by the page, so folding a group or
  * a card leaving the list loses nothing; with the decision it was started on (`base`), the one it
- * replaces, never whatever the card shows when it is sent.
+ * replaces, never whatever the card shows when it is sent; whether it is on its way to the server
+ * (`saving`), why it was refused (`failure`) and whether it would be lost (`unsaved`: isUnsaved).
  */
-export type Draft = { base: string | null; decision: Decision | undefined; comment: string; statement: string; severity: FindingSeverity | ''; value: string; failure?: unknown };
+export type Draft = {
+  base: string | null;
+  decision: Decision | undefined;
+  comment: string;
+  statement: string;
+  severity: FindingSeverity | '';
+  value: string;
+  saving?: boolean;
+  failure?: unknown;
+  unsaved?: boolean;
+};
 
-/** Whether a draft says something the saved decision does not: one put back as it was is nothing to save. */
+/**
+ * Whether a draft says something the saved decision does not: one put back as it was is nothing to
+ * save. A correction's fields count only in a correction; they are kept in case it is chosen again.
+ */
 export function isUnsaved(draft: Draft, current: DecisionView | undefined): boolean {
   const saved = draftOf(current);
-  return draft.failure !== undefined || (['base', 'decision', 'comment', 'statement', 'severity', 'value'] as const).some((field) => draft[field] !== saved[field]);
+  const said = ['base', 'decision', 'comment', ...(draft.decision === 'corrected' ? (['statement', 'severity', 'value'] as const) : [])] as const;
+  return draft.saving === true || draft.failure !== undefined || said.some((field) => draft[field] !== saved[field]);
 }
 
-/** The decision in force for each target when a submission was signed (REV-D4): the last one taken by then. `history` is oldest first. */
-export const decisionsSigned = (history: readonly DecisionView[], submittedAt: string) => decisionsByTarget(history.filter((d) => Date.parse(d.decidedAt) <= Date.parse(submittedAt)));
+/**
+ * The request of a manual finding under the key of its content: the one an equal request already went
+ * with (`sent`, by content), so an attempt repeated because its answer was lost adds nothing twice, or
+ * its own. Only a request that is really sent goes through here.
+ */
+export function underItsKey(sent: Map<string, string>, request: ManualFindingRequest): ManualFindingRequest {
+  const { idempotencyKey, ...content } = request;
+  const of = JSON.stringify(content);
+  const key = sent.get(of) ?? idempotencyKey;
+  sent.set(of, key);
+  return { ...content, idempotencyKey: key };
+}
+
+/**
+ * The decision in force for each target when a submission was signed, by the server's own rule
+ * (REV-D4, buildReviewRecord): of those taken by then, the one no other of them supersedes. Never the
+ * last of the list: two decisions can share their millisecond.
+ */
+export function decisionsSigned(history: readonly DecisionView[], submittedAt: string) {
+  const made = history.filter((d) => Date.parse(d.decidedAt) <= Date.parse(submittedAt));
+  const superseded = new Set(made.map((d) => d.supersedesId));
+  return decisionsByTarget(made.filter((d) => !superseded.has(d.id)));
+}
 
 /** The numbers of the submissions a decision was signed in. */
 export const signedIn = (decision: DecisionView, history: readonly DecisionView[], submissions: readonly SubmissionView[]): number[] =>

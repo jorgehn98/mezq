@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { findingText } from './evaluation-result.tsx';
 import { decisionsSigned, type ReviewTarget } from './review-data.ts';
-import { DecisionLine } from './review-decision.tsx';
+import { DecisionLine, Downgraded } from './review-decision.tsx';
 
 /**
  * What a returned submission signed, on request: the decision each target had then, whatever was
@@ -32,7 +32,7 @@ export function SignedRecord({ submission: s, review, targets, documentName, lan
                 {x.kind === 'proposal' ? (
                   <p>{`${e.valueLabels[x.section]}: ${(e.values as Record<string, string>)[x.aiValue] ?? x.aiValue}`}</p>
                 ) : downgraded ? (
-                  <p className="text-muted-foreground">{t.downgradedClaim}</p>
+                  <Downgraded statement={x.finding.statement} language={language} />
                 ) : (
                   <p lang={x.finding.origin === 'rule' ? undefined : language}>{findingText(m, locale, x.finding, documentName)}</p>
                 )}

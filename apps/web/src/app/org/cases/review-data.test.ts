@@ -1,10 +1,11 @@
 import type { FindingView, SectionView } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
 import type { ReportView } from '@mezq/contracts/exports';
-import type { DecisionView, ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
+import type { CaseState } from '@mezq/contracts/cases';
+import type { DecisionView, ManualFindingRequest, ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
 import { ApiError } from '../../api.ts';
 import { utcInstant } from '../../format.ts';
-import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn } from './review-data.ts';
+import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn, underItsKey } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -92,17 +93,22 @@ describe('the reads of the tab', () => {
 });
 
 describe('the case behind the review', () => {
-  const tab = (state: ReviewView['state'] | undefined, evaluationId: string | null = 'e1') => ({ evaluationId, review: state && ({ evaluationId: 'e1', state } as ReviewView) }) as Parameters<typeof caseBehind>[0];
-  it('is read again when someone else sent, returned or approved the review', () => {
-    expect(caseBehind(tab('approved'), 'in_approval')).toBe(true);
-    expect(caseBehind(tab('open'), 'in_approval')).toBe(true);
-    expect(caseBehind(tab('submitted'), 'evaluated')).toBe(true);
+  const tab = (state: ReviewView['state'] | undefined, evaluationId: string | null = 'e1', evaluationInProgress = false) =>
+    ({ evaluationId, evaluationInProgress, review: state && ({ evaluationId: 'e1', state } as ReviewView) }) as Parameters<typeof caseBehind>[0];
+  const held = (state: CaseState, evaluationInProgress = false) => ({ state, evaluationInProgress });
+  it('is read again when someone else sent, returned or approved the review, or asked for another evaluation', () => {
+    expect(caseBehind(tab('approved'), held('in_approval'))).toBe(true);
+    expect(caseBehind(tab('open'), held('in_approval'))).toBe(true);
+    expect(caseBehind(tab('submitted'), held('evaluated'))).toBe(true);
+    expect(caseBehind(tab('open', 'e1', true), held('evaluated'))).toBe(true);
+    expect(caseBehind(tab('open'), held('evaluated', true))).toBe(true);
   });
   it('is not when they agree, an approval that a reopening left in history included', () => {
-    expect(caseBehind(tab('submitted'), 'in_approval')).toBe(false);
-    expect(caseBehind(tab('approved'), 'review_approved')).toBe(false);
-    expect(caseBehind(tab('approved', null), 'draft')).toBe(false);
-    expect(caseBehind(tab(undefined), 'evaluated')).toBe(false);
+    expect(caseBehind(tab('submitted'), held('in_approval'))).toBe(false);
+    expect(caseBehind(tab('approved'), held('review_approved'))).toBe(false);
+    expect(caseBehind(tab('approved', null), held('draft'))).toBe(false);
+    expect(caseBehind(tab(undefined), held('evaluated'))).toBe(false);
+    expect(caseBehind(tab('open', 'e1', true), held('evaluated', true))).toBe(false);
   });
 });
 
@@ -119,7 +125,7 @@ describe('a refusal that says the page is behind', () => {
 
 describe('decisions, saved and not', () => {
   const decision = (id: string, decidedAt: string, patch: Partial<DecisionView> = {}, findingId = 'f1') =>
-    ({ id, target: { kind: 'finding', findingId }, decision: 'accepted', comment: null, correctedStatement: null, correctedSeverity: null, correctedValue: null, decidedAt, ...patch }) as DecisionView;
+    ({ id, target: { kind: 'finding', findingId }, decision: 'accepted', comment: null, correctedStatement: null, correctedSeverity: null, correctedValue: null, supersedesId: null, decidedAt, ...patch }) as DecisionView;
 
   it('a draft counts as unsaved only while it says something the saved decision does not', () => {
     const saved = decision('d1', '2026-12-18T10:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' });
@@ -132,24 +138,70 @@ describe('decisions, saved and not', () => {
     expect(isUnsaved({ ...draft, failure: new Error('x') }, saved)).toBe(true);
     expect(isUnsaved(draft, decision('d2', '2026-12-18T11:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' }))).toBe(true);
     expect(isUnsaved(draftOf(undefined), undefined)).toBe(false);
+    // On its way to the server, whatever it says.
+    expect(isUnsaved({ ...draft, saving: true }, saved)).toBe(true);
+  });
+
+  it('a correction left behind counts only while correcting is the decision', () => {
+    const saved = decision('d1', '2026-12-18T10:00:00.000Z');
+    const typed = { ...draftOf(saved), statement: 'El impacto no está valorado.', severity: 'low' as const, value: 'major' };
+    expect(isUnsaved(typed, saved)).toBe(false);
+    expect(isUnsaved({ ...typed, decision: 'corrected' }, saved)).toBe(true);
+    const corrected = decision('d2', '2026-12-18T10:00:00.000Z', { decision: 'corrected', correctedStatement: 'Uno.', comment: 'x' });
+    expect(isUnsaved({ ...draftOf(corrected), statement: 'Otro.' }, corrected)).toBe(true);
   });
 
   it('a submission signed the last decision each target had by then, whatever was decided since', () => {
     const history = [
       decision('first', '2026-12-18T10:00:00.000Z', { decision: 'rejected' }),
       decision('other', '2026-12-18T10:01:00.000Z', {}, 'f2'),
-      decision('second', '2026-12-18T10:05:00.000Z', { decision: 'corrected' }),
-      decision('third', '2026-12-18T12:00:00.000Z'),
+      decision('second', '2026-12-18T10:05:00.000Z', { decision: 'corrected', supersedesId: 'first' }),
+      decision('third', '2026-12-18T12:00:00.000Z', { supersedesId: 'second' }),
     ];
     const submissions = [
       { number: 1, submittedAt: '2026-12-18T11:00:00.000Z' },
       { number: 2, submittedAt: '2026-12-18T13:00:00.000Z' },
     ] as SubmissionView[];
     expect([...decisionsSigned(history, '2026-12-18T11:00:00.000Z')].map(([key, d]) => [key, d.id])).toEqual([
-      ['finding:f1', 'second'],
       ['finding:f2', 'other'],
+      ['finding:f1', 'second'],
     ]);
     expect(history.map((d) => signedIn(d, history, submissions))).toEqual([[], [1, 2], [1], [2]]);
+  });
+
+  it('a submission signed the head of each chain, also when two decisions share their millisecond and are listed the other way round', () => {
+    const at = '2026-12-18T10:00:00.000Z';
+    // Listed by instant and then id, as the server does: the one that replaced the other comes first.
+    const history = [decision('0a', at, { decision: 'rejected', supersedesId: '0b' }), decision('0b', at)];
+    expect(decisionsSigned(history, at).get('finding:f1')?.id).toBe('0a');
+    expect(history.map((d) => signedIn(d, history, [{ number: 1, submittedAt: at }] as SubmissionView[]))).toEqual([[1], []]);
+  });
+});
+
+describe('the key of a manual finding', () => {
+  const request = (idempotencyKey: string, patch: Partial<ManualFindingRequest> = {}): ManualFindingRequest => ({
+    idempotencyKey,
+    section: 'impact',
+    kind: 'gap',
+    severity: 'low',
+    statement: 'Falta la verificación.',
+    citations: [{ evaluationId: 'e1', ref: 'P004', quote: 'cajas con el número de lote ilegible' }],
+    ...patch,
+  });
+
+  it('is the same for the same content however many times it is sent, another one sent in between included', () => {
+    const sent = new Map<string, string>();
+    expect(underItsKey(sent, request('k1')).idempotencyKey).toBe('k1');
+    expect(underItsKey(sent, request('k2'))).toEqual(request('k1'));
+    expect(underItsKey(sent, request('k3', { statement: 'Falta otra cosa.' })).idempotencyKey).toBe('k3');
+    expect(underItsKey(sent, request('k4')).idempotencyKey).toBe('k1');
+  });
+
+  it('is another for a quote of another evaluation', () => {
+    const sent = new Map<string, string>();
+    underItsKey(sent, request('k1'));
+    const [quote] = request('k2').citations as [ManualFindingRequest['citations'][number]];
+    expect(underItsKey(sent, request('k2', { citations: [{ ...quote, evaluationId: 'e2' }] })).idempotencyKey).toBe('k2');
   });
 });
 

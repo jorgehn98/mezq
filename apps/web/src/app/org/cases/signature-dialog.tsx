@@ -3,6 +3,7 @@ import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureDecl
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import { Input } from '~/components/ui/input';
@@ -136,7 +137,7 @@ function SignatureForm({ target, guard, onClose, onSigned, onRefused, pending, s
   }
 
   return (
-    <form noValidate onSubmit={(e) => void submit(e)} className="grid gap-4">
+    <Form pending={pending} onSubmit={(e) => void submit(e)} className="grid gap-4">
       <DialogTitle>{fill(target.kind === 'review' ? s.reviewTitle : s.approvalTitle, { reference: target.reference })}</DialogTitle>
       {error !== undefined && <FormMessage tone="error">{signErrorText(m, error)}</FormMessage>}
       {/* What is signed is the dialog's accessible description: read out when it opens. */}
@@ -180,10 +181,10 @@ function SignatureForm({ target, guard, onClose, onSigned, onRefused, pending, s
         <DialogClose ref={closeRef} render={<Button variant="outline" type="button" />}>
           {outdated ? m.app.close : m.app.cancel}
         </DialogClose>
-        <Button type="submit" disabled={pending || outdated}>
+        <Button type="submit" disabled={outdated}>
           {pending ? s.signing : target.kind === 'review' ? s.submitReview : s.submitApproval}
         </Button>
       </DialogFooter>
-    </form>
+    </Form>
   );
 }
