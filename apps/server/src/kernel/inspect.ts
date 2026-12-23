@@ -1,8 +1,8 @@
 import { inflateSync } from 'node:zlib';
 import { isXml, type ZipArchive } from './files.ts';
 import { IsolateError, runIsolated } from './isolate.ts';
-import { relationshipsOf, wordParts, type Relationship } from './ooxml.ts';
-import { attributeOf, XmlError, xmlEvents, type XmlEvent } from './xml.ts';
+import { isRelationshipId, relationshipsOf, wordParts } from './ooxml.ts';
+import { attributeOf, isSvg, XmlError, xmlEvents, type XmlEvent } from './xml.ts';
 
 /**
  * The structural check of an upload (DOC-D8), after clamd and before promotion: what antimalware
@@ -87,9 +87,18 @@ const REFUSED_NAMES: ReadonlyMap<string, string> = new Map([
 const MAX_STREAM_BYTES = 100 * 1024 * 1024;
 const MAX_INFLATED_BYTES = 400 * 1024 * 1024;
 
-/** A name token: `/` and its regular characters, up to a delimiter or white space (ISO 32000-1, 7.2.2). */
-const NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]*)/g;
-const decodeName = (raw: string) => raw.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+/**
+ * A name token: `/` and its regular characters, up to a delimiter or white space (ISO 32000-1, 7.2.2). Names
+ * shorter than any refused one are not matched: a file of slashes would cost four times as much.
+ */
+const NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{3,})/g;
+/**
+ * Longest name decoded, three characters for each of the longest one looked for here: past it a name is
+ * none of them. Replacing millions of escapes in one name takes an array that V8 cannot fit in the
+ * isolate's heap, and then it aborts the whole process, not the thread.
+ */
+const MAX_NAME = 3 * Math.max(...[...REFUSED_NAMES.keys()].map((name) => name.length));
+const decodeName = (raw: string) => (raw.length > MAX_NAME ? raw : raw.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))));
 
 /** Throws with the refusal code of the first refused name in `text` (latin1, one char per byte). */
 function refuseNames(text: string): void {
@@ -171,26 +180,35 @@ function lexer(text: string, start: number, limit: number) {
   };
 }
 
+/** Deepest nesting of arrays and dictionaries read; real ones have a handful of levels. */
+const MAX_DEPTH = 500;
+
+/** The keys of a stream dictionary that say whether it is an object stream and how it is encoded. */
+const STREAM_KEYS = new Set(['Type', 'N', 'First', 'Filter', 'F', 'DecodeParms', 'DP']);
+
 /**
- * One value of a dictionary as its tokens: a name, a number, a reference `n g R`, a string, an array or
- * a dictionary. Only the first tokens are kept: enough to tell a lone name, bare or in an array.
+ * The value of a dictionary key or an array element that starts with `first`, as its tokens: a name, a
+ * number, a reference `n g R`, a string, an array or a dictionary. Of an array only the first tokens are
+ * kept, enough to tell a lone name in it, and of a dictionary only its `<<`. A closing bracket is no
+ * value: pdf.js takes a stray one as the value and goes on, so what follows would be read elsewhere.
  */
-function readValue(lx: ReturnType<typeof lexer>, first: Token): Token[] {
-  if (first.kind === '<<' || first.kind === '[') {
+function readValue(lx: ReturnType<typeof lexer>, first: Token | undefined, depth: number): Token[] {
+  if (!first || first.kind === '>>' || first.kind === ']' || depth > MAX_DEPTH) throw new InspectionError('pdf_malformed');
+  if (first.kind === '<<') {
+    readDictionary(lx, depth + 1);
+    return [first];
+  }
+  if (first.kind === '[') {
     const tokens: Token[] = [first];
-    // What closes each open array and dictionary: for pdf.js a >> inside an array closes nothing.
-    const open: string[] = [first.kind === '[' ? ']' : '>>'];
-    while (open.length > 0) {
+    for (;;) {
       const t = lx.next();
-      if (!t) throw new InspectionError('pdf_malformed');
-      if (t.kind === '<<' || t.kind === '[') open.push(t.kind === '[' ? ']' : '>>');
-      else if ((t.kind === '>>' || t.kind === ']') && open.pop() !== t.kind) throw new InspectionError('pdf_malformed');
-      if (tokens.length < 4) tokens.push(t);
+      if (t?.kind !== ']') readValue(lx, t, depth + 1);
+      if (tokens.length < 4) tokens.push(t as Token);
+      if (t?.kind === ']') return tokens;
     }
-    return tokens;
   }
   if (first.kind === 'word' && /^\d+$/.test(first.value)) {
-    // `n g R` is one value; anything else after the number is the next key.
+    // `n g R` is one value; anything else after the number is what comes next.
     const mark = lx.at;
     const gen = lx.next();
     const r = gen?.kind === 'word' && /^\d+$/.test(gen.value) ? lx.next() : undefined;
@@ -200,30 +218,32 @@ function readValue(lx: ReturnType<typeof lexer>, first: Token): Token[] {
   return [first];
 }
 
-/** The keys of a stream dictionary that say whether it is an object stream and how it is encoded. */
-const STREAM_KEYS = new Set(['Type', 'N', 'First', 'Filter', 'F', 'DecodeParms', 'DP']);
+/**
+ * Reads a dictionary past its `<<`, by pairs of a name and a value, as pdf.js does at every level;
+ * anything else is malformed. Returns its STREAM_KEYS with their values' tokens, and a repeated one
+ * with none: readers differ on which counts.
+ */
+function readDictionary(lx: ReturnType<typeof lexer>, depth = 0): Map<string, Token[]> {
+  const dict = new Map<string, Token[]>();
+  for (;;) {
+    const key = lx.next();
+    if (key?.kind === '>>') return dict;
+    if (key?.kind !== 'name') throw new InspectionError('pdf_malformed');
+    const value = readValue(lx, lx.next(), depth);
+    if (STREAM_KEYS.has(key.value)) dict.set(key.value, dict.has(key.value) ? [] : value);
+  }
+}
 
 /**
  * The dictionary of the stream object `lx` is at (right after its `obj` keyword), with the offset where
  * its data begins (undefined unless a line end follows `stream`, as it must: readers skip to the next
- * one); undefined when the object there is not a dictionary followed by `stream`. The dictionary maps
- * its STREAM_KEYS to their values' tokens, and a repeated one to none: readers differ on which counts.
+ * one); undefined when the object there is not a dictionary followed by `stream`.
  */
 function streamAt(text: string, lx: ReturnType<typeof lexer>): { dict: Map<string, Token[]>; dataStart: number | undefined } | undefined {
   lx.space();
   if (!text.startsWith('<<', lx.at)) return undefined;
   lx.next();
-  const dict = new Map<string, Token[]>();
-  for (;;) {
-    const key = lx.next();
-    if (!key) throw new InspectionError('pdf_malformed');
-    if (key.kind === '>>') break;
-    if (key.kind !== 'name') throw new InspectionError('pdf_malformed');
-    const first = lx.next();
-    if (!first || first.kind === '>>') throw new InspectionError('pdf_malformed');
-    const value = readValue(lx, first);
-    if (STREAM_KEYS.has(key.value)) dict.set(key.value, dict.has(key.value) ? [] : value);
-  }
+  const dict = readDictionary(lx);
   lx.space();
   if (!text.startsWith('stream', lx.at) || isRegular(text.charCodeAt(lx.at + 6))) return undefined;
   const end = lx.at + 6;
@@ -297,24 +317,12 @@ export function inspectPdf(bytes: Uint8Array): void {
 
 // ----- DOCX -----
 
-/** A part the tokenizer cannot read whole refuses the file. */
-const unreadable = (error: unknown) => (error instanceof XmlError ? new InspectionError('docx_xml_invalid') : error);
-
-/** The events of an XML part. */
-function* partEvents(xml: string): Generator<XmlEvent> {
+/** What is read of an XML part; one the tokenizer cannot read whole refuses the file. */
+function* readable<T>(items: Iterable<T>): Generator<T> {
   try {
-    yield* xmlEvents(xml);
+    yield* items;
   } catch (error) {
-    throw unreadable(error);
-  }
-}
-
-/** The relationships of a .rels part. */
-function partRelationships(xml: string): Relationship[] {
-  try {
-    return relationshipsOf(xml);
-  } catch (error) {
-    throw unreadable(error);
+    throw error instanceof XmlError ? new InspectionError('docx_xml_invalid') : error;
   }
 }
 
@@ -325,6 +333,10 @@ const WORDML = new Set(['http://schemas.openxmlformats.org/wordprocessingml/2006
 const CONTENT_TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types';
 /** A WordprocessingML element named `local`, and the value of its WordprocessingML attribute `attr`. */
 const isWord = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.local === local && event.uri !== null && WORDML.has(event.uri);
+/** The elements that only link to the target of their relationship: WordprocessingML's and DrawingML's (transitional and strict). */
+const DRAWINGML = new Set(['http://schemas.openxmlformats.org/drawingml/2006/main', 'http://purl.oclc.org/ooxml/drawingml/main']);
+const isHyperlink = (event: Extract<XmlEvent, { type: 'open' }>) =>
+  isWord(event, 'hyperlink') || (event.uri !== null && DRAWINGML.has(event.uri) && /^hlink(?:Click|Hover|MouseOver)$/.test(event.local));
 const wordAttr = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => event.attributes.find((a) => a.local === local && a.uri !== null && WORDML.has(a.uri))?.value;
 
 /**
@@ -332,17 +344,20 @@ const wordAttr = (event: Extract<XmlEvent, { type: 'open' }>, local: string) => 
  * DDE field, which runs a program when Word updates it. Field codes are read as Word assembles them:
  * the text of every instrText between a field's begin and its separate (or end), joined, nested fields
  * included, and each fldSimple's instr; and, in case the field markers are off, the text of all
- * instrText of the part joined too.
+ * instrText of the part joined too. Of `links`, the ids of the part's outside hyperlinks, it refuses one
+ * used by anything but a hyperlink (an image, a header, a template): readers load what the element asks
+ * for, whatever type the relationship declares.
  */
-function refuseActiveWord(xml: string): void {
+function refuseActivePart(xml: string, links: ReadonlySet<string> | undefined): void {
   const judge = (code: string) => {
     if (DDE.test(code)) throw new InspectionError('docx_dde');
   };
   const fields: string[] = [];
   let all = '';
   let inInstr = 0;
-  for (const event of partEvents(xml)) {
+  for (const event of readable(xmlEvents(xml))) {
     if (event.type === 'open') {
+      if (links && !isHyperlink(event) && event.attributes.some((a) => isRelationshipId(a) && links.has(a.value.trim()))) throw new InspectionError('docx_external_link');
       if (isWord(event, 'altChunk')) throw new InspectionError('docx_alt_chunk');
       if (isWord(event, 'fldSimple')) judge(wordAttr(event, 'instr') ?? '');
       if (isWord(event, 'fldChar')) {
@@ -370,7 +385,7 @@ function refuseActiveWord(xml: string): void {
 
 /** Whether an XML part is a Word document: its root element is WordprocessingML's `document`. */
 function isWordDocument(xml: string): boolean {
-  for (const event of partEvents(xml)) if (event.type === 'open') return isWord(event, 'document');
+  for (const event of readable(xmlEvents(xml))) if (event.type === 'open') return isWord(event, 'document');
   return false;
 }
 
@@ -379,8 +394,8 @@ function isWordDocument(xml: string): boolean {
  * macros, ActiveX controls, DDE fields, content imported from another file (altChunk) or relationships
  * to outside targets other than hyperlinks (a remote template or image runs or loads something when the
  * original is opened in Word). The main part is the one the package names (ooxml.ts), as readers open
- * it. Every part that is XML by its content, whatever its name, is read with the kernel's tokenizer (no
- * DOCTYPE, entities decoded, quoted attributes, any namespace prefix), and one it cannot read refuses
+ * it. Every part that is XML by its content, whatever its name, except an SVG image, is read with the
+ * kernel's tokenizer (no DOCTYPE, entities decoded, quoted attributes, any namespace prefix), and one it cannot read refuses
  * the file: what is judged is what Word reads. Charts and embedded OLE objects stay allowed (decision
  * 0014): clamd scans them whole.
  */
@@ -390,29 +405,32 @@ export function inspectDocx(archive: ZipArchive): void {
   if (parts.some((p) => /(?:^|\/)vba(?:project\.bin|data\.xml)$/.test(p.part))) throw new InspectionError('docx_macros');
   if (parts.some((p) => /(?:^|\/)activex\//.test(p.part))) throw new InspectionError('docx_activex');
 
-  // An SVG no other kind of relationship may target is an image, which may carry a DOCTYPE.
-  let svgAreImages = true;
-  for (const { name } of parts.filter((p) => p.part.endsWith('.rels'))) {
-    for (const { type, target, external } of partRelationships(archive.read(name).toString('utf8'))) {
+  // The ids of the outside hyperlinks of each part, by the part that uses them.
+  const links = new Map<string, Set<string>>();
+  for (const { name, part } of parts.filter((p) => p.part.endsWith('.rels'))) {
+    const ids = new Set<string>();
+    for (const { id, type, external } of readable(relationshipsOf(archive.read(name).toString('utf8')))) {
       if (/\/afchunk$/i.test(type)) throw new InspectionError('docx_alt_chunk');
       if (external && !/\/hyperlink$/.test(type)) throw new InspectionError('docx_external_link');
-      if (!external && !/\/image$/.test(type) && /\.svg|%/i.test(target)) svgAreImages = false;
+      if (external) ids.add(id);
     }
+    if (ids.size > 0) links.set(part.replace(/_rels\/([^/]*)\.rels$/, '$1'), ids);
   }
   const main = wordParts(archive)?.main;
   if (main === undefined) throw new InspectionError('docx_not_word');
   for (const { name, part } of parts) {
-    if (part.endsWith('.svg') && svgAreImages) continue;
     const data = archive.read(name);
     if (!/\.(?:xml|rels)$/.test(part) && part !== main && !isXml(data)) continue;
     const xml = data.toString('utf8');
+    // An SVG image, which drawing programs write with a DOCTYPE; no reader takes its root for a Word part.
+    if (part.endsWith('.svg') && part !== main && isSvg(xml)) continue;
     if (part === main && !isWordDocument(xml)) throw new InspectionError('docx_not_word');
     if (part === '[content_types].xml') {
-      for (const event of partEvents(xml)) {
+      for (const event of readable(xmlEvents(xml))) {
         const type = event.type === 'open' && event.uri === CONTENT_TYPES ? (attributeOf(event, null, 'ContentType') ?? '') : '';
         if (/macroenabled|vbaproject/i.test(type)) throw new InspectionError('docx_macros');
       }
     }
-    refuseActiveWord(xml);
+    refuseActivePart(xml, links.get(part));
   }
 }

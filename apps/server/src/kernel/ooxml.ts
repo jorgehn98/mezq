@@ -1,5 +1,5 @@
 import type { ZipArchive } from './files.ts';
-import { attributeOf, XmlError, xmlEvents } from './xml.ts';
+import { attributeOf, XmlError, xmlEvents, type XmlAttribute } from './xml.ts';
 
 /**
  * How an OOXML package names its parts (ECMA-376 Part 2): by relationships, never by a fixed path. The
@@ -8,26 +8,31 @@ import { attributeOf, XmlError, xmlEvents } from './xml.ts';
  */
 
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
-/** The relationship types of the transitional and the strict namespaces. */
-const TYPES = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/', 'http://purl.oclc.org/ooxml/officeDocument/relationships/'];
-const isType = (type: string, local: string) => TYPES.some((base) => type === base + local);
+/** The transitional and strict namespaces of relationship types, and of the attributes that use one by its id. */
+const OFFICE = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'http://purl.oclc.org/ooxml/officeDocument/relationships'];
+const isType = (type: string, local: string) => OFFICE.some((base) => type === `${base}/${local}`);
+/** Whether an attribute holds a relationship's id: r:id, r:embed, r:link, r:pict…, or VML's o:relid. */
+export const isRelationshipId = ({ uri, local }: XmlAttribute) =>
+  uri !== null && (OFFICE.includes(uri) || (uri === 'urn:schemas-microsoft-com:office:office' && local === 'relid'));
 
 export interface Relationship {
+  id: string;
   type: string;
   target: string;
   external: boolean;
 }
 
-/** The relationships of a .rels part, decoded and in its order. Throws XmlError on one it cannot read. */
-export function relationshipsOf(xml: string): Relationship[] {
-  const found: Relationship[] = [];
+/**
+ * The relationships of a .rels part, decoded and in its order. Its target is outside the package under
+ * any TargetMode but Internal: LibreOffice also follows `external`. Throws XmlError on a part it cannot read.
+ */
+export function* relationshipsOf(xml: string): Generator<Relationship> {
   for (const event of xmlEvents(xml)) {
     // The package reads the unprefixed attributes of a Relationship in its namespace.
     if (event.type !== 'open' || event.uri !== RELATIONSHIPS || event.local !== 'Relationship') continue;
-    const value = (name: string) => attributeOf(event, null, name) ?? '';
-    found.push({ type: value('Type').trim(), target: value('Target'), external: value('TargetMode').trim() === 'External' });
+    const value = (name: string) => attributeOf(event, null, name)?.trim();
+    yield { id: value('Id') ?? '', type: value('Type') ?? '', target: attributeOf(event, null, 'Target') ?? '', external: !/^internal$/i.test(value('TargetMode') ?? 'Internal') };
   }
-  return found;
 }
 
 /**
@@ -36,7 +41,8 @@ export function relationshipsOf(xml: string): Relationship[] {
  * fragment, white space, empty segments or a way out of the package.
  */
 function targetPart(source: string, target: string): string | undefined {
-  if (/[%?#\\:\s]/.test(target)) return undefined;
+  // No part of a ZIP has a longer name; splitting a huge target could exhaust the isolate's heap.
+  if (target.length > 0xffff || /[%?#\\:\s]/.test(target)) return undefined;
   const absolute = target.startsWith('/');
   const path = absolute ? [] : source.split('/').slice(0, -1);
   for (const segment of (absolute ? target.slice(1) : target).split('/')) {
@@ -55,24 +61,31 @@ export interface WordParts {
 
 /**
  * The main part of a package, the target of the one officeDocument relationship of `_rels/.rels`, and
- * its styles. Undefined when there is none, more than one (readers may choose differently), or one
- * that does not lead to a part of the package. Styles only decide which paragraphs are headings, so
- * without a relationship to them the usual `word/styles.xml` is named, which may not exist.
+ * its styles, the target of its one styles relationship. Undefined when the main part has none or does
+ * not exist, and when either has several relationships or a target readers may resolve differently: which
+ * part they open cannot be told. A main part with no relationship to its styles gets the usual
+ * `word/styles.xml`, which may not exist: they only decide which paragraphs are headings.
  */
 export function wordParts(archive: ZipArchive): WordParts | undefined {
   const names = new Map(archive.entries.map((e) => [e.name.toLowerCase(), e.name]));
-  const relationships = (part: string) => {
-    const name = names.get(part);
-    return name === undefined ? [] : relationshipsOf(archive.read(name).toString('utf8'));
+  /** The target of the only relationship of `source` that passes `test`: null without one, undefined when it cannot be told. */
+  const targetOf = (source: string, test: (r: Relationship) => boolean): string | null | undefined => {
+    const rels = names.get(source.replace(/[^/]*$/, (file) => `_rels/${file}.rels`));
+    let found: Relationship | undefined;
+    for (const r of rels === undefined ? [] : relationshipsOf(archive.read(rels).toString('utf8'))) {
+      if (!test(r)) continue;
+      if (found) return undefined;
+      found = r;
+    }
+    if (!found) return null;
+    return found.external ? undefined : targetPart(source, found.target);
   };
   try {
-    const roots = relationships('_rels/.rels').filter((r) => /\/officeDocument$/i.test(r.type));
-    const root = roots[0];
-    if (roots.length !== 1 || !root || root.external || !isType(root.type, 'officeDocument')) return undefined;
-    const main = targetPart('', root.target);
-    if (main === undefined || !names.has(main)) return undefined;
-    const styles = relationships(main.replace(/[^/]*$/, (file) => `_rels/${file}.rels`)).find((r) => isType(r.type, 'styles') && !r.external);
-    return { main, styles: (styles && targetPart(main, styles.target)) ?? 'word/styles.xml' };
+    // A look-alike type counts, so that it makes two with the real one.
+    const main = targetOf('', (r) => /\/officeDocument$/i.test(r.type));
+    if (!main || !names.has(main)) return undefined;
+    const styles = targetOf(main, (r) => isType(r.type, 'styles'));
+    return styles === undefined ? undefined : { main, styles: styles ?? 'word/styles.xml' };
   } catch (error) {
     if (error instanceof XmlError) return undefined;
     throw error;

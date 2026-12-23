@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
-import { inspectDocx, inspectPdf, inspectText, InspectionError } from './inspect.ts';
+import { inspectDocx, inspectPdf, inspectText, InspectionError, structuralCheck } from './inspect.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels, wordml } from './testing/uploads.ts';
 
 const codeOf = (run: () => void): string | undefined => {
@@ -18,8 +18,9 @@ const docxCode = (bytes: Buffer) => codeOf(() => inspectDocx(openDocx(bytes)));
 const pdfCode = (bytes: Buffer) => codeOf(() => inspectPdf(bytes));
 
 describe('inspectPdf', () => {
-  it('passes a plain PDF, also one with an unfiltered object stream and harmless actions', () => {
+  it('passes a plain PDF, also one with harmless actions in an object stream, compressed or not', () => {
     expect(pdfCode(pdf())).toBeUndefined();
+    expect(pdfCode(pdf({ objects: ['<< /Type /ObjStm /N 1 /First 5 /Length 53 >>\nstream\n10 0 << /S /URI /URI (https://example.eu) >>\nendstream'] }))).toBeUndefined();
     expect(pdfCode(pdf({ catalogExtra: '/OpenAction [3 0 R /Fit] ', objects: [objectStream('<< /S /URI /URI (https://example.eu) >>')] }))).toBeUndefined();
   });
 
@@ -32,6 +33,8 @@ describe('inspectPdf', () => {
     expect(pdfCode(pdf({ catalogExtra: '/OpenAction << /S /JavaScript /JS (app.alert(1)) >> ' }))).toBe('pdf_javascript');
     expect(pdfCode(pdf({ catalogExtra: '/OpenAction << /S /Java#53cript /JS (app.alert(1)) >> ' }))).toBe('pdf_javascript');
     expect(pdfCode(pdf({ objects: [objectStream('<< /S /JavaScript /JS (app.alert(1)) >>')] }))).toBe('pdf_javascript');
+    // Without a filter its names are among the file's bytes.
+    expect(pdfCode(pdf({ objects: ['<< /Type /ObjStm /N 1 /First 5 >>\nstream\n10 0 << /S /JavaScript >>\nendstream'] }))).toBe('pdf_javascript');
     // The same object stream found by its /N and /First alone, after a comment before the keyword.
     const untyped = objectStream('<< /S /JavaScript /JS (x) >>').toString('latin1').replace('/Type /ObjStm ', '').replace('>>\nstream', '>> % hidden\nstream');
     expect(pdfCode(pdf({ objects: [Buffer.from(untyped, 'latin1')] }))).toBe('pdf_javascript');
@@ -93,6 +96,12 @@ describe('inspectPdf', () => {
       expect(pdfCode(pdf({ objects: [launch('<< ', `<< /X ${value} `)] })), value).toBe('pdf_malformed');
     }
     expect(pdfCode(pdf({ objects: [launch('<< ', '<< /X [ << /Y [ 1 ] >> (>>) ] ')] }))).toBe('pdf_launch');
+    // Nor does a >> close a nested dictionary that has a name waiting for its value, or a key that is not a name.
+    for (const value of ['<< /A >> >>', '<< /A /B /C >> >>', '<< 5 /A >> >>', '[ << /A >> >> ]', '<< /A ] >>', '<< /A << /B >> >> >>', '<< /#41 % >>\n >> >>']) {
+      expect(pdfCode(pdf({ objects: [launch('<< ', `<< /X ${value} `)] })), value).toBe('pdf_malformed');
+    }
+    expect(pdfCode(pdf({ objects: [launch('<< ', `<< /X ${'['.repeat(1000)}${']'.repeat(1000)} `)] }))).toBe('pdf_malformed');
+    expect(pdfCode(pdf({ objects: [launch('<< ', '<< /X << /A << /B 1 0 R /C [ 1 0 R /D ] >> /E (>>) /F <3e3e> /G null >> ')] }))).toBe('pdf_launch');
   });
 
   it('refuses scripts of rendition actions and of 3D streams, also in a compressed object stream', () => {
@@ -200,7 +209,7 @@ describe('inspectDocx', () => {
   });
 
   it('finds a DDE field in any part that is XML by its content, not only in .xml parts of word/', () => {
-    for (const name of ['other/header1.xml', 'word/header1.dat', 'word/header1.svg']) {
+    for (const name of ['other/header1.xml', 'word/header1.dat', 'word/header1.svg', 'word/_rels/header1.rels']) {
       const header = rels(`<Relationship Id="rId7" Type="${OFFICE}/header" Target="/${name}"/>`);
       expect(docxCode(docx({ documentRels: header, extra: [{ name, data: wordml('hdr', DDE) }] })), name).toBe('docx_dde');
     }
@@ -243,6 +252,53 @@ describe('inspectDocx', () => {
     // The prefix «w» + U+FEFF is another prefix: the field is still Word's.
     expect(docxCode(docx({ documentBody: DDE.replace('<w:p>', '<w:p xmlns:w\ufeff="urn:decoy">') }))).toBe('docx_dde');
   });
+
+  const R = `xmlns:r="${OFFICE}"`;
+  const DTD = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">';
+  const relationship = (id: string, type: string, target: string, mode = '') => `<Relationship Id="${id}" Type="${OFFICE}/${type}" Target="${target}"${mode && ` TargetMode="${mode}"`}/>`;
+
+  it('tells an SVG image by its root element, whatever relationships the package has', () => {
+    const image = (xml: string, others = '') =>
+      docxCode(docx({ documentRels: rels(relationship('rId7', 'image', 'media/image1.svg') + others), extra: [{ name: 'word/media/image1.svg', data: xml }, { name: 'word/tema.svg.xml', data: wordml('styles', '') }] }));
+    // A percent sign or «.svg» in the target of another relationship says nothing about the image.
+    expect(image(`${DTD}<svg/>`, relationship('rId8', 'hyperlink', '#Secci%C3%B3n') + relationship('rId9', 'styles', 'tema.svg.xml'))).toBeUndefined();
+    // Readers load what a header reference asks for, though its relationship says «image».
+    expect(image(wordml('hdr', DDE))).toBe('docx_dde');
+    expect(image(wordml('hdr', DDE).replace('?>', `?>${DTD}`))).toBe('docx_xml_invalid');
+    expect(image(`<!-- --><w:hdr xmlns:w="urn:w"/><!-- --><svg/>`)).toBe('docx_xml_invalid');
+    // Only an .svg part is an SVG image.
+    expect(docxCode(docx({ extra: [{ name: 'word/header1.xml', data: `${DTD}<svg/>` }] }))).toBe('docx_xml_invalid');
+  });
+
+  it('accepts an outside target only for hyperlinks, by the elements that use it and not by its declared type', () => {
+    const link = rels(relationship('rId7', 'hyperlink', 'https://x.example/p.png', 'External'));
+    const using = (body: string) => docxCode(docx({ documentRels: link, documentBody: body }));
+    const drawing = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+    expect(using(`<w:p><w:hyperlink ${R} r:id="rId7"><w:r><w:t>enlace</w:t></w:r></w:hyperlink></w:p>`)).toBeUndefined();
+    expect(using(`<w:p><a:hlinkClick ${drawing} ${R} r:id="rId7"/><a:hlinkHover ${drawing} ${R} r:id="rId7"/></w:p>`)).toBeUndefined();
+    for (const loads of [
+      `<a:blip ${drawing} ${R} r:link="rId7"/>`,
+      `<a:blip ${drawing} ${R} r:embed="rId7"/>`,
+      `<w:sectPr><w:headerReference ${R} r:id="rId7"/></w:sectPr>`,
+      `<w:pict ${R} r:pict="rId7"/>`,
+      '<v:imagedata xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" o:relid="rId7"/>',
+      `<a:blip ${drawing} xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships" r:link="rId7"/>`,
+      `<w:p><w:hyperlink ${R} r:id="rId7"/><w:attachedTemplate ${R} r:id="rId7"/></w:p>`,
+    ]) {
+      expect(using(loads), loads).toBe('docx_external_link');
+    }
+    // The same id in another part is another relationship.
+    const header = { name: 'word/header1.xml', data: wordml('hdr', `<w:p><w:drawing ${R} r:embed="rId7"/></w:p>`) };
+    expect(docxCode(docx({ documentRels: link, extra: [header, { name: 'word/_rels/header1.xml.rels', data: rels(relationship('rId7', 'image', 'media/p.png')) }] }))).toBeUndefined();
+    // LibreOffice follows this spelling too.
+    expect(docxCode(docx({ documentRels: rels(relationship('rId7', 'image', 'https://x.example/p.png', 'external')) }))).toBe('docx_external_link');
+  });
+
+  it('refuses a document whose styles relationship readers may resolve differently, or that has several', () => {
+    for (const styles of [relationship('rId1', 'styles', 'Estilos%20QA.xml'), relationship('rId1', 'styles', 'styles.xml') + relationship('rId2', 'styles', 'styles2.xml')]) {
+      expect(docxCode(docx({ documentRels: rels(styles), extra: [{ name: 'word/styles.xml', data: wordml('styles', '') }] })), styles).toBe('docx_not_word');
+    }
+  });
 });
 
 describe('inspectText', () => {
@@ -251,4 +307,14 @@ describe('inspectText', () => {
     expect(codeOf(() => inspectText(Buffer.from([0x44, 0xe9, 0x0a])))).toBe('text_not_utf8');
     expect(codeOf(() => inspectText(Buffer.from('texto\u0000oculto')))).toBe('text_not_utf8');
   });
+});
+
+describe('structuralCheck', () => {
+  it('outlives small files that inflate to one huge name or target, which V8 cannot hold in the isolate’s heap', async () => {
+    // A single allocation past the heap limit aborts the whole process, not the isolate: the server, or here the test runner.
+    const name = Buffer.concat([Buffer.from('/'), Buffer.alloc(99 * 1024 * 1024, '#41')]);
+    const stream = Buffer.concat([Buffer.from('<< /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode >>\nstream\n'), deflateSync(name), Buffer.from('\nendstream')]);
+    expect(await structuralCheck('pdf', pdf({ objects: [stream] }))).toBeUndefined();
+    expect(await structuralCheck('docx', docx({ rootRels: rels(`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${'a/'.repeat(45_000_000)}"/>`) }))).toBe('docx_not_word');
+  }, 60_000);
 });
