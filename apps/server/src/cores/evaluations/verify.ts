@@ -114,12 +114,15 @@ const MARKER = /\[\[term-\d{3}\]\]/g;
 /**
  * What ends right before a place inside a figure, and what starts right after it. Between two digits, a
  * decimal point or comma, a colon, or the hyphen, slash or apostrophe of a range, a code, a date or
- * thousands; before a digit, its sign; and the space of a figure in groups of three («1 250»).
+ * thousands; before a digit, its sign; around an exponent as extraction writes it («10⁻⁶», «10^2n»,
+ * KNW-D2); and the space of a figure in groups of three («1 250»).
  */
 const FIGURE_CUTS: readonly (readonly [RegExp, RegExp])[] = [
   [/\p{N}[.,:/'-]$/u, /^\p{N}/u],
   [/\p{N}$/u, /^[.,:/'-]\p{N}/u],
   [/[-+±]$/u, /^\p{N}/u],
+  [/[\p{L}\p{N})]$/u, /^[⁰¹²³⁴-⁹⁺⁻^]/u],
+  [/[⁺⁻^]$/u, /^[\p{L}\p{N}]/u],
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})* $/u, /^\p{N}{3}(?!\p{N})/u],
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})*$/u, /^ \p{N}{3}(?!\p{N})/u],
 ];
