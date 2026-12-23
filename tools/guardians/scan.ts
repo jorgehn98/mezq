@@ -222,9 +222,9 @@ function taskModule(node: ts.Node): string | undefined {
 }
 
 /** Whether a file's URL or path only ever goes to `readFile` or `readFileSync`, directly, through `fileURLToPath` or a constant that no other file sees. */
-function onlyRead(node: ts.Expression): boolean {
+function onlyRead(node: ts.Node): boolean {
   const { parent } = node;
-  if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+  if (ts.isCallExpression(parent) && parent.expression !== node) {
     const callee = nameOf(parent.expression) ?? '';
     return /^readFile(?:Sync)?$/.test(callee) || (callee === 'fileURLToPath' && onlyRead(parent));
   }
