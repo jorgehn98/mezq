@@ -29,7 +29,7 @@ const production = process.env.NODE_ENV === 'production';
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port <= 0) throw new Error('PORT must be a positive integer');
 
-// Railway sends SIGKILL `drainingSeconds` (railway.json: 30) after SIGTERM. Requests and the job in
+// Railway sends SIGKILL when its draining time (30 s, deploy.md) runs out after SIGTERM. Requests and the job in
 // flight get this long to finish; the hard exit below fires before Railway's kill.
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 const HARD_EXIT_MS = 25_000;

@@ -46,7 +46,7 @@ Tras cambiar un perfil de IA (`apps/server/src/cores/ai/profiles.ts`), una base 
 
 ## Despliegue
 
-Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. La configuración está en `Dockerfile`, `railway.json` e `infra/clamav/`; el procedimiento, las variables, las migraciones y la parada ordenada, en [docs/guides/deploy.md](docs/guides/deploy.md). La CI (`.github/workflows/ci.yml`) ejecuta `pnpm check`, `pnpm test:image` y `pnpm test:e2e` contra un Supabase local.
+Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. Las imágenes están en `Dockerfile` e `infra/clamav/`; el procedimiento, las variables, las migraciones y la parada ordenada, en [docs/guides/deploy.md](docs/guides/deploy.md). La CI (`.github/workflows/ci.yml`) ejecuta `pnpm check`, `pnpm test:image` y `pnpm test:e2e` contra un Supabase local.
 
 ## Propietarios y guardianes
 

@@ -23,7 +23,7 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 
 ## Deploy and CI
 
-- Railway services `app` (`Dockerfile`, `railway.json`) and `clamav` (`infra/clamav/`); read [docs/guides/deploy.md](docs/guides/deploy.md) before changing them. Base images and GitHub Actions are pinned by digest or SHA; update the pin and its version comment together.
+- Railway services `app` (`Dockerfile`, `railway.json`) and `clamav` (`infra/clamav/`); read [docs/guides/deploy.md](docs/guides/deploy.md) before changing them. Railway no longer reads the `railway.json` files of a new service: they record the values set in its panel, so change both. Deploys are manual, after CI is green on `main` and the migrations are applied. Base images and GitHub Actions are pinned by digest or SHA; update the pin and its version comment together.
 - Migrations are an explicit `supabase db push` before deploying, never applied at app start.
 - `.github/workflows/ci.yml` runs `pnpm check`, `pnpm test:image` and `pnpm test:e2e` in one job without secrets; do not add jobs or triggers without the owner's approval.
 
