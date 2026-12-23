@@ -168,7 +168,7 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     if (!query) return fail(c, 'invalid_request', 400);
     const { orgId, userId } = scope(c);
     if (!(await cases.caseDetail(orgId, userId, caseId))) return fail(c, 'not_found', 404);
-    const page = await organizations.auditPage(orgId, userId, { objectType: 'case', objectId: caseId }, { cursor: query.cursor, limit: query.limit });
+    const page = await organizations.auditPage(orgId, userId, c.get('membership').roles, { objectType: 'case', objectId: caseId }, { cursor: query.cursor, limit: query.limit });
     if (page === 'invalid') return fail(c, 'invalid_request', 400);
     if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<AuditEventPage>(page);
     return c.json<AuditEventPage>({ ...page, items: page.items.map(minimised) });

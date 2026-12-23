@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
-import { copyAccessEvents } from './copy.ts';
+import { copyAccessEvents, WITHHELD_REASON } from './copy.ts';
 import { record } from './record.ts';
 import { changed, pools } from './testing.ts';
 import { verifyStream } from './verify.ts';
@@ -22,8 +22,8 @@ describe('copyAccessEvents', () => {
   it("copies the events whose subject is the user to the organization once, keeping their fields and time", async () => {
     const [org, user, someone] = [randomUUID(), randomUUID(), randomUUID()];
     const acted = await platform({ actor: person(user), object: { type: 'session', id: 's-1' }, ip: '192.0.2.7', newValues: { stage: 'totp' } });
-    // About the user's account, done by the platform operator (an unlock).
-    const about = await platform({ actor: { ...person(someone), role: 'operator' }, object: { type: 'user', id: user }, reason: 'verificado' });
+    // About the user's account, done by the system (a lock).
+    const about = await platform({ actor: { userId: null, name: null, email: null, role: 'system' }, object: { type: 'user', id: user }, newValues: { failures: 5 } });
     await platform({ actor: person(someone), object: { type: 'session', id: 's-2' } });
     // What an organization administrator did belongs to that organization: neither the target's
     // copies nor the administrator's take it.
@@ -42,6 +42,26 @@ describe('copyAccessEvents', () => {
       sources.map((s) => [s.id, s.occurred_at.toISOString(), s.actor_role, s.ip, s.reason, s.new_values]),
     );
     expect(await owner.transaction().execute((trx) => verifyStream(trx, org))).toMatchObject({ broken: null, events: 2 });
+  });
+
+  it('gives the reason an operator wrote to the organization they acted for alone, and never tells the others which one it was', async () => {
+    const [asked, other, user, someone] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const operator = { ...person(someone), role: 'operator' };
+    const object = { type: 'user', id: user };
+    await platform({ actor: operator, object, newValues: { factors: 1, organization_id: asked }, reason: 'Lo pide Laura Pérez, de A' });
+    // The owner's command, at a terminal: for no organization.
+    await platform({ actor: { userId: null, name: null, email: null, role: 'system' }, object, reason: 'Baja pedida por A' });
+    for (const org of [asked, other]) await copy(org, user);
+    const read = (org: string) => owner.selectFrom('events').select(['new_values', 'reason']).where('stream_id', '=', org).orderBy('seq').execute();
+    expect(await read(asked)).toEqual([
+      { new_values: { factors: 1 }, reason: 'Lo pide Laura Pérez, de A' },
+      { new_values: null, reason: WITHHELD_REASON },
+    ]);
+    expect(await read(other)).toEqual([
+      { new_values: { factors: 1 }, reason: WITHHELD_REASON },
+      { new_values: null, reason: WITHHELD_REASON },
+    ]);
+    expect(await owner.transaction().execute((trx) => verifyStream(trx, other))).toMatchObject({ broken: null, events: 2 });
   });
 
   it('copies only what occurred within the given periods', async () => {

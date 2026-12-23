@@ -17,6 +17,23 @@ export interface CopiedEvent {
 /** Roles whose access events about a user follow the user to their organizations (AUD-D3). */
 const SUBJECT_ACTORS = ['user', 'system', 'operator'];
 
+/**
+ * What an organization reads instead of a reason written for another one, or for none (AUD-D3): in both
+ * languages, because the trail and its exports keep one text for every reader.
+ */
+export const WITHHELD_REASON = 'Motivo reservado: lo guarda el registro de la plataforma. / Reason withheld: the platform trail keeps it.';
+
+/**
+ * The values and the reason of a platform event as the copy for `organizationId` carries them. The
+ * operator writes a reason for the organization they act for, which their event names; a person's other
+ * organizations learn neither that name nor that reason, which may tell who it is.
+ */
+function copiedText(source: { new_values: unknown; reason: string | null }, organizationId: string): Pick<ChainedEvent, 'new_values' | 'reason'> {
+  const values = source.new_values as ChainedEvent['new_values'];
+  if (values === null) return { new_values: null, reason: source.reason === null ? null : WITHHELD_REASON };
+  const { organization_id: actedFor, ...rest } = values;
+  return { new_values: rest, reason: source.reason === null || actedFor === organizationId ? source.reason : WITHHELD_REASON };
+}
 /** A time range, `to` exclusive; null while it is open. */
 export interface Period {
   from: Date;
@@ -30,8 +47,8 @@ export interface Period {
  * event's object is their account, or when they acted on anything else; only events done by the
  * user, the system or the platform operator count. What an organization administrator did is that
  * organization's, recorded on its own stream, and never follows the user elsewhere (AUD-D3). Each
- * copy keeps the source's fields and time and points back with source_event_id, so a repeated copy
- * is refused by `unique (stream_id, source_event_id)` and is skipped here.
+ * copy keeps the source's fields and time, except what an operator wrote for another organization
+ * (copiedText), and points back with source_event_id, so a repeated copy is refused `unique (stream_id, source_event_id)` and is skipped here.
  *
  * Runs inside the caller's `withTenant(organizationId, userId)`: row level security lets that scope
  * append to the organization and read only those platform events of that user. The head is locked
@@ -67,6 +84,7 @@ export async function copyAccessEvents<DB>(
     .execute();
   const copied: CopiedEvent[] = [];
   for (const source of sources) {
+    const text = copiedText(source, organizationId);
     const recorded = await append(
       trx,
       {
@@ -75,8 +93,8 @@ export async function copyAccessEvents<DB>(
         action: source.action,
         object: { type: source.object_type, id: source.object_id },
         oldValues: source.old_values as ChainedEvent['old_values'],
-        newValues: source.new_values as ChainedEvent['new_values'],
-        reason: source.reason,
+        newValues: text.new_values,
+        reason: text.reason,
         sessionRef: source.session_ref,
         requestId: source.request_id,
         ip: source.ip,
