@@ -264,7 +264,7 @@ describe('createPseudonymizer', () => {
     }
     // One letter less, another letter or another ñ is another name.
     for (const term of terms) for (const near of [term.slice(0, -1), `${term.slice(0, -2)}ж${term.slice(-1)}`, term.replace(/ñ/g, 'n')]) if (near !== term) expect(p.forward(`§ ${near} §`)).toBe(`§ ${near} §`);
-  });
+  }, 30_000); // 30,000 texts: 3 to 4 s on an idle machine, over vitest's 5 s on a busy one.
 
   it('protects a term written inside a literal marker, and still gives the text back exactly', () => {
     const p = createPseudonymizer(['TERM-210']);

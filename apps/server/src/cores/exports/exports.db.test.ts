@@ -540,6 +540,23 @@ describe('downloading', () => {
     ]);
   });
 
+  it('a stored copy that is missing is said and audited as such, never as altered, and nothing counts as downloaded', async () => {
+    const w = await world();
+    const [es] = await settle(w);
+    await real.delete(EXPORTS_BUCKET, `${w.org}/${es?.id}/${es?.fileSha256}.pdf`);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const answer = await reports.openReport(w.org, es?.id as string, w.auditor, w.ctx);
+    const lines = logged.mock.calls.map((c) => String(c[0]));
+    logged.mockRestore();
+    expect(answer).toBe('object_missing');
+    expect(lines).toContain(`report object_missing organization=${w.org} report=${es?.id}`);
+    expect((await events(w.org, 'exports.report.')).filter((e) => e.action !== 'exports.report.generated').map((e) => [e.action, e.object_id, e.actor_user_id, e.actor_role, e.new_values])).toEqual([
+      ['exports.report.object_missing', es?.id, w.auditor.userId, 'auditor', { file_sha256: es?.fileSha256 }],
+    ]);
+    // The row stays as it was: what it says of the file is still so once the copy is restored.
+    expect((await list(w)).find((r) => r.id === es?.id)).toMatchObject({ state: 'ready', errorCode: null, fileSha256: es?.fileSha256 });
+  });
+
   it('a mismatch whose audit fails is still cut, and the failure is logged by ids and code', async () => {
     const w = await world();
     const [es] = await settle(w);

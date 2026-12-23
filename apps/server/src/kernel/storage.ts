@@ -46,7 +46,10 @@ export interface ObjectStore {
    * Pass `size` when it is known; without it the body goes out chunked.
    */
   put(bucket: string, key: string, body: ReadableStream<Uint8Array> | Uint8Array, options?: { size?: number; signal?: AbortSignal }): Promise<void>;
-  /** The object as a stream, or null when it does not exist. */
+  /**
+   * The object as a stream, or null when it does not exist. Whoever opens it reads it or cancels it:
+   * abandoned, it keeps its connection open.
+   */
   get(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<StoredObject | null>;
   /** Copies inside storage, without the bytes passing through the server. */
   copy(from: { bucket: string; key: string }, to: { bucket: string; key: string }, options?: { signal?: AbortSignal }): Promise<void>;
@@ -131,7 +134,9 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
         throw new StorageError(res.status);
       }
       const length = res.headers.get('content-length');
-      return { body: res.body, size: length === null ? null : Number(length) };
+      // fetch cancels the body of a Response that is garbage-collected while nobody reads it, and it then
+      // ends as an empty one would, with no error (storage.test.ts). Piped, it is being read from here on.
+      return { body: res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>()), size: length === null ? null : Number(length) };
     },
 
     async copy(from, to, options = {}) {

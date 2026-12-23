@@ -12,13 +12,15 @@ type ApiError = ReportErrorCode | 'not_found' | 'forbidden' | 'not_available' | 
 const fail = (c: Context, error: ApiError, status: ContentfulStatusCode) => c.json<{ error: ApiError }>({ error }, status);
 
 /** Status of each refusal of the exports core's commands (EXP-D5, EXP-D6). */
-const STATUS: Record<'not_found' | 'forbidden' | 'not_available' | 'not_retryable' | 'integrity_mismatch', ContentfulStatusCode> = {
+const STATUS: Record<'not_found' | 'forbidden' | 'not_available' | 'not_retryable' | 'integrity_mismatch' | 'object_missing', ContentfulStatusCode> = {
   not_found: 404,
   forbidden: 403,
   not_available: 409,
   not_retryable: 409,
   // The stored bytes do not give the row's hash: audited by the core, never served.
   integrity_mismatch: 500,
+  // There is no stored copy: audited by the core as its own case.
+  object_missing: 500,
 };
 
 /** A file name for Content-Disposition (the core's is ASCII already: `DEV-0001-r3-revision-qa-es.pdf`), and the exact one in RFC 5987 form. */

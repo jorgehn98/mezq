@@ -35,7 +35,8 @@ const FILE_NAME: Record<Locale, string> = { es: 'revision-qa-es', en: 'qa-review
 const fileName = (reference: string, revisionNumber: number, locale: Locale) => `${reference}-r${revisionNumber}-${FILE_NAME[locale]}.pdf`;
 
 // Identifiers only: a stored copy that does not match never names anything else in the logs.
-const logIntegrity = (organizationId: string, reportId: string) => console.error(`report integrity_mismatch organization=${organizationId} report=${reportId}`);
+type CopyFailure = 'integrity_mismatch' | 'object_missing';
+const logCopyFailure = (code: CopyFailure, organizationId: string, reportId: string) => console.error(`report ${code} organization=${organizationId} report=${reportId}`);
 
 export type Exports = ReturnType<typeof createExports>;
 
@@ -92,8 +93,9 @@ export function createExports(options: ExportsOptions) {
      * (who, which report, its file_sha256, IP), then streamed and verified against its hash and size
      * (DOC-D1). The reader's roles are checked again in the transaction that records the download, and
      * the role found there is the one its event and a later mismatch's name. A stored copy of another
-     * size, or missing, is refused before anything is sent; one whose bytes do not give the hash is
-     * cut before its last chunk, once its audit event is written. Both are audited and logged by id;
+     * size is refused before anything is sent; one whose bytes do not give the hash is cut before its
+     * last chunk, once its audit event is written. One that is missing is refused as such
+     * (`object_missing`): nothing was read, so nothing says it was altered. Each is audited and logged by id;
      * an audit that fails is logged by ids and code, never dropped.
      */
     async openReport(
@@ -101,7 +103,7 @@ export function createExports(options: ExportsOptions) {
       reportId: string,
       actor: Actor,
       ctx: RequestContext,
-    ): Promise<{ fileName: string; size: number; sha256: string; body: ReadableStream<Uint8Array> } | 'not_found' | 'forbidden' | 'not_available' | 'integrity_mismatch'> {
+    ): Promise<{ fileName: string; size: number; sha256: string; body: ReadableStream<Uint8Array> } | 'not_found' | 'forbidden' | 'not_available' | CopyFailure> {
       if (!UUID.test(reportId)) return 'not_found';
       /** The reader's role on the report's case now (CAS-D8), or null. */
       const readerRole = async (trx: Trx, row: ReportRow) => {
@@ -122,19 +124,20 @@ export function createExports(options: ExportsOptions) {
       const { row } = found;
       const size = Number(row.size_bytes);
       const sha256 = row.file_sha256 as string;
-      /** Records a copy that does not match, for the reader `role` the delivery was authorized for; a failed record is logged by ids and code. */
-      const recordMismatch = async (role: Role) => {
-        logIntegrity(organizationId, reportId);
+      /** Records a copy that does not match, or is missing, for the reader `role` the delivery was authorized for; a failed record is logged by ids and code. */
+      const recordFailure = async (code: CopyFailure, role: Role) => {
+        logCopyFailure(code, organizationId, reportId);
+        const action = code === 'object_missing' ? actions.objectMissing : actions.integrityMismatch;
         try {
-          await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
+          await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, action, row, { new: { file_sha256: sha256 } }));
         } catch (error) {
-          console.error(`report integrity_mismatch audit failed organization=${organizationId} report=${reportId} code=${errorCode(error)}`);
+          console.error(`report ${code} audit failed organization=${organizationId} report=${reportId} code=${errorCode(error)}`);
           throw error;
         }
       };
       const object = await store.get(EXPORTS_BUCKET, row.object_key as string);
       // A copy missing or of another size is refused before anything is sent.
-      const refused = !object || (object.size !== null && object.size !== size);
+      const refused: CopyFailure | undefined = !object ? 'object_missing' : object.size !== null && object.size !== size ? 'integrity_mismatch' : undefined;
       if (refused) await object?.body.cancel().catch(() => undefined);
       // The definitive check: the reader's role read again in the transaction that records the delivery
       // (or the refused copy), and that role is the one both events name.
@@ -154,11 +157,12 @@ export function createExports(options: ExportsOptions) {
         return 'forbidden';
       }
       if (refused || !object) {
-        await recordMismatch(role);
-        return 'integrity_mismatch';
+        const code = refused ?? 'object_missing';
+        await recordFailure(code, role);
+        return code;
       }
       const authorized = role;
-      return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, () => recordMismatch(authorized)) };
+      return { fileName: found.fileName, size, sha256, body: verifiedStream(object.body, sha256, size, () => recordFailure('integrity_mismatch', authorized)) };
     },
 
     /** The reports of a case for the «Informe» panel (listReports), in the reader's scope; undefined when the organization has no such case. */

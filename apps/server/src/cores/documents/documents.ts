@@ -787,7 +787,11 @@ export function createDocuments(options: DocumentsOptions) {
       if (reader) {
         await withTenant(db, organizationId, reader.actor.userId, (trx) =>
           audit(trx, organizationId, reader.ctx, reader.actor, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } }),
-        );
+        ).catch(async (error: unknown) => {
+          // Not recorded, not delivered: nobody will read the object that is already open.
+          await body.cancel().catch(() => undefined);
+          throw error;
+        });
       }
       return { fileName: version.file_name, format: version.format as DocumentFormat, size: Number(version.size_bytes), body };
     },
