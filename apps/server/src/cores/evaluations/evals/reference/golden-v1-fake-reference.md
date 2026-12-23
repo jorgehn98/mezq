@@ -7,8 +7,8 @@
 | Item | Value |
 |---|---|
 | Mode | fake (model evidence: no) |
-| Created | 2026-12-23T02:13:05.270Z |
-| Commit | 5d753dd3e32d5e521128b4f5e8f741f17810ffa7 |
+| Created | 2026-12-23T02:21:29.447Z |
+| Commit | 00149e5211fd9c9e83d3e3fd9ff293a9be31a45e |
 | Dataset | golden-v1 1.0.0, 30 cases, labels provisional_pending_qa, sha256 7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d |
 | Fake answers | 81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825 |
 | Rubric | rubric-v1 (provisional_pending_qa), sha256 dc1a0369448621b356c5d09e67200b7f671a30294f28827b4ed2f760ca0d55c5 |
@@ -74,8 +74,8 @@
 | costP50MicroUsd | 155123 | n = 28 | p50 of the cost of each run (query embeddings and generation), runs whose cost is known |
 | costP95MicroUsd | 210123 | n = 28 | p95 of the same |
 | costUnknownRuns | 1 |  | runs left out of the costs: a call whose cost is still unknown |
-| latencyP50Ms | 3 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
-| latencyP95Ms | 10 | n = 29 | informational: p95 of the same |
+| latencyP50Ms | 4 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
+| latencyP95Ms | 25 | n = 29 | informational: p95 of the same |
 | termsSent | 0 |  | pseudonymized terms found in clear in generation requests (must be 0) |
 | unknownMarkers | 0 |  | markers in answers that their request never carried |
 | stability | — | 0/0 | cases whose repetitions give the same outcome, codes, gaps, sections, forbidden claims and supported claims (section, kind, severity, cited places) / cases with repetitions |

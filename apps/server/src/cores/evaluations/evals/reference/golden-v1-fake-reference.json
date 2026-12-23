@@ -44,8 +44,8 @@
       "termsSha256": "d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2",
       "schemeVersion": "pseudonym-2"
     },
-    "createdAt": "2026-12-23T02:13:05.270Z",
-    "commit": "5d753dd3e32d5e521128b4f5e8f741f17810ffa7",
+    "createdAt": "2026-12-23T02:21:29.447Z",
+    "commit": "00149e5211fd9c9e83d3e3fd9ff293a9be31a45e",
     "fakeAnswersSha256": "81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825",
     "adjudication": null,
     "repetitions": 1,
@@ -161,11 +161,11 @@
     },
     "costUnknownRuns": 1,
     "latencyP50Ms": {
-      "value": 3,
+      "value": 4,
       "samples": 29
     },
     "latencyP95Ms": {
-      "value": 10,
+      "value": 25,
       "samples": 29
     },
     "termsSent": 0,
@@ -355,7 +355,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 10,
+      "latencyMs": 7,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -456,7 +456,7 @@
       },
       "costMicroUsd": 180123,
       "completionTokens": 2800,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -548,7 +548,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 7,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -732,7 +732,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2400,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1001,7 +1001,7 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2600,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1206,7 +1206,7 @@
       },
       "costMicroUsd": 210123,
       "completionTokens": 3100,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1305,7 +1305,7 @@
       },
       "costMicroUsd": 145123,
       "completionTokens": 1800,
-      "latencyMs": 7,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1411,7 +1411,7 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 1400,
-      "latencyMs": 3,
+      "latencyMs": 25,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1700,7 +1700,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2200,
-      "latencyMs": 4,
+      "latencyMs": 14,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1792,7 +1792,7 @@
       },
       "costMicroUsd": 420123,
       "completionTokens": 3900,
-      "latencyMs": 5,
+      "latencyMs": 6,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -1998,7 +1998,7 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2400,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2083,7 +2083,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2168,7 +2168,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2209,7 +2209,7 @@
       },
       "costMicroUsd": 60123,
       "completionTokens": 16384,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2250,7 +2250,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2500,
-      "latencyMs": 2,
+      "latencyMs": 3,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2281,7 +2281,7 @@
       },
       "costMicroUsd": null,
       "completionTokens": null,
-      "latencyMs": 3002,
+      "latencyMs": 3001,
       "termsSent": 0,
       "unknownMarkers": 0
     },
@@ -2645,7 +2645,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2300,
-      "latencyMs": 3,
+      "latencyMs": 4,
       "termsSent": 0,
       "unknownMarkers": 0
     },
