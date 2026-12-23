@@ -351,6 +351,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.keyboard.press('Escape');
     await expect(ask.getByText(r.manual.discardText)).toBeVisible();
     await ask.getByRole('button', { name: t.app.unsaved.stay }).click();
+    await expect(ask).toHaveCount(0);
     await expect(statement).toHaveValue('Hallazgo a medio escribir');
     await page.keyboard.press('Escape');
     await ask.getByRole('button', { name: r.manual.discard }).click();
@@ -462,6 +463,8 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
     await expect(page.getByRole('dialog').getByText(u.signOutText)).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: u.stay }).click();
+    // Emptying a field presses a key on what has the focus, and a dialog keeps it until it is gone.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     // As the saved decision says: nothing left to lose, a correction started and left behind included.
     await item.getByLabel(r.comment, { exact: true }).fill('');
     await item.getByLabel(r.options.corrected, { exact: true }).check();
