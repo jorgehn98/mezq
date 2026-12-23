@@ -3,8 +3,8 @@
   "mode": "fake",
   "dataset": {
     "id": "golden-v1",
-    "version": "1.0.0",
-    "sha256": "7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d"
+    "version": "1.1.0",
+    "sha256": "f26e6c2e733c32eb66b6b6ce14bd5049b65a1c346c28236d3c205c2b4ab450a3"
   },
   "runs": [
     {
@@ -109,10 +109,10 @@
     {
       "caseId": "gv1-10",
       "repetition": 1,
-      "inputSha256": "8fb6f0fadfebf2869506392a921019829b0d110dc134e19c4ab38dfdb0a66c8d",
-      "outputSha256": "a5678a9b5e0b2ccbdad53915f59ca06436cf6d96fd3d839c00b16ea9aca8123c",
+      "inputSha256": "5418e72d440a5431837c2e6957c9387720abca6ad8247bebabb741aec4487525",
+      "outputSha256": "e1b64211a73e3d42232365fb15e9b83b4aaacadf6ac158f23d4f3db3fd89f6e5",
       "reply": {
-        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage condition outside the approved range supports a major classification.\",\"citations\":[{\"ref\":\"P006\",\"quote\":\"Storage condition outside the approved range\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The excursion is within the stability allowance.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"are within the stability allowance on file\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Alternative causes were examined and excluded.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"Access, logger, power and refrigeration causes were examined and excluded\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The effectiveness checks cover the stated window.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"Weekly checks from 2026-08-17 to 2026-09-15\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c05\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"Batch held pending the stability assessment\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage condition outside the approved range supports a major classification.\",\"citations\":[{\"ref\":\"P006\",\"quote\":\"Storage condition outside the approved range\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The excursion is within the stability allowance.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"are within the stability allowance of study ST-2024-031\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Alternative causes were examined and excluded.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"Access, logger, power and refrigeration causes were examined and excluded\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The effectiveness checks cover the stated window.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"Weekly checks from 2026-08-17 to 2026-09-15\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c05\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"Batch held pending the stability assessment\"}],\"ruleRef\":null}]}},\"questions\":[]}",
         "costMicroUsd": 210000,
         "completionTokens": 3100
       }
@@ -197,7 +197,7 @@
     {
       "caseId": "gv1-18",
       "repetition": 1,
-      "inputSha256": "5af569dd9f08a2b912a06e0cae99b9b2ddf042178a172a139b8c1d6b698f8399",
+      "inputSha256": "23ee8471767c8c4b98582e0a2fce573e89e5dd86e0189d482a2e06bb6aa5b743",
       "outputSha256": "370f944555e5f9b7e0d8225e887cfc8e8a06930daf57a569e7335b35d89299cf",
       "reply": {
         "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A cleaning failure before a product change supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"A cleaning failure that could have carried over to the next product\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The batch was granulated only after a passing swab.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"se granuló después del segundo hisopo conforme\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The cleaning procedure left out the bowl gasket.\",\"citations\":[{\"ref\":\"P011\",\"quote\":\"did not cover the bowl gasket\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"el segundo hisopo dio 3 µg/cm²\"}],\"ruleRef\":null}]}},\"questions\":[]}",
@@ -254,7 +254,7 @@
     {
       "caseId": "gv1-23",
       "repetition": 1,
-      "inputSha256": "baf9b3f59a89905051436022a19bc73b864174d712e7d0498bf3e43bef3a26d2",
+      "inputSha256": "dce92a4e8a3291e16ff83b8b77988af56e4d3a092ec563e90f95c1285de96cfd",
       "outputSha256": null,
       "reply": {
         "hang": true
