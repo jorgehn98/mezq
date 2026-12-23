@@ -15,6 +15,11 @@ describe('versionReason', () => {
     expect(versionReason(es, failed('extract', 'pdf_unreadable'))).not.toMatch(/con texto/);
   });
 
+  it('asks for the stored copy that is missing back, but for the file again when its upload is what is gone', () => {
+    expect(versionReason(es, failed('extract', 'object_missing', true))).toBe(es.app.documents.failures.extractMissing);
+    expect(versionReason(es, failed('scan', 'object_missing'))).toBe(es.app.documents.failures.final);
+  });
+
   it('gives active content the extraction found the scan’s own reason', () => {
     const rejected = { state: 'rejected' as const, rejection: { code: 'pdf_javascript', detail: null }, failure: null, retryable: false };
     expect(versionReason(es, rejected)).toBe(es.app.documents.rejections.pdf_javascript);

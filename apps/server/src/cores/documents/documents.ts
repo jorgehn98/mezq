@@ -16,6 +16,7 @@ import type pg from 'pg';
 import type { DB as DocumentsDB, Versions } from '../../kernel/db/types/documents.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { structuralCheck } from '../../kernel/inspect.ts';
+import { errorCode } from '../../kernel/error-code.ts';
 import { IsolateError } from '../../kernel/isolate.ts';
 import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
@@ -50,8 +51,14 @@ export const SOURCE_KIND = 'document_version';
 
 /** How long an intent waits for its bytes to start arriving (DOC-D2). */
 export const UPLOAD_TTL_MS = 60 * 60_000;
-/** Longest receipt of one upload's bytes; past it the PUT is cut and the version fails (DOC-D2). */
-export const RECEIVE_TIMEOUT_MS = 30 * 60_000;
+/**
+ * Longest receipt of one upload's bytes; past it the PUT is cut and the version fails (DOC-D2). Below
+ * the 5 minutes at which Railway's edge and the server itself (http/lifecycle.ts) cut a request, whose
+ * answers would not say why.
+ */
+export const RECEIVE_TIMEOUT_MS = 4.5 * 60_000;
+/** The expiry takes a receipt for dead only this long after its deadline: the PUT ends its own, saying why. */
+const RECEIVE_GRACE_MS = 30_000;
 /** Versions an organization may have in the pipeline at once (DOC-D5). */
 export const MAX_IN_PROGRESS = 20;
 
@@ -87,13 +94,6 @@ type VersionRow = Selectable<Versions>;
 const SYSTEM: AuditActor = { userId: null, name: null, email: null, role: 'system' };
 const objectKey = (organizationId: string, versionId: string) => `${organizationId}/${versionId}`;
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
-// Identifiers only: a file name or content never reaches the logs.
-const logIntegrity = (organizationId: string, versionId: string) => console.error(`document integrity_mismatch organization=${organizationId} version=${versionId}`);
-/** A driver's or Storage's code, never its message (which can quote values). */
-const codeOf = (error: unknown) => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && /^[A-Za-z0-9_]+$/.test(code) ? code : 'unknown';
-};
 
 /** The job that redoes a failed stage, by stage, and the state it starts from (DOC-D3, DOC-D9). */
 const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = {
@@ -103,12 +103,13 @@ const RETRY: Partial<Record<string, { state: VersionState; kind: string }>> = {
 };
 /**
  * Failures a retry cannot fix (DOC-D3, DOC-D9): the stored bytes are not the received ones, clamd's
- * limit, and a document the extraction refuses (its parser's codes, or past its limits).
+ * limit, a quarantined upload that is gone, and a document the extraction refuses (its parser's codes,
+ * or past its limits). A clean copy that is gone is not one: it may come back from a backup.
  */
-const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded', 'extraction_limits']);
-const isFinal = (code: string | null) => code !== null && (FINAL_FAILURES.has(code) || /^(?:pdf|docx|txt)_/.test(code));
+const FINAL_FAILURES = new Set(['integrity_mismatch', 'scan_limit_exceeded', 'extraction_limits']);
+const isFinal = (stage: string, code: string | null) => code !== null && (FINAL_FAILURES.has(code) || (code === 'object_missing' && stage === 'scan') || /^(?:pdf|docx|txt)_/.test(code));
 const retryable = (v: Pick<VersionRow, 'state' | 'failed_stage' | 'failure_code'>) =>
-  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failure_code);
+  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failed_stage, v.failure_code);
 
 /** A refused AI call as the index job's code and whether the job tries again by itself (DOC-D9). */
 function indexFailure(error: AiError): JobError {
@@ -229,15 +230,17 @@ export function createDocuments(options: DocumentsOptions) {
   const dropQuarantine = (organizationId: string, versionId: string) => store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId)).catch(() => undefined);
 
   /**
-   * A stored copy that does not match its hash (DOC-D1): logged by id and audited, never served. An
-   * audit that fails is logged by ids and code and its error kept, never dropped (as EXP-D6).
+   * A stored copy that does not match its hash, or that is gone (DOC-D1): logged by id and audited,
+   * nothing served. An audit that fails is logged by ids and code and its error kept, never dropped (as EXP-D6).
    */
-  async function integrityFailed(organizationId: string, versionId: string): Promise<void> {
-    logIntegrity(organizationId, versionId);
+  async function copyFailed(organizationId: string, versionId: string, code: 'integrity_mismatch' | 'object_missing'): Promise<void> {
+    // Identifiers only: a file name or content never reaches the logs.
+    console.error(`document ${code} organization=${organizationId} version=${versionId}`);
+    const action = code === 'object_missing' ? actions.versionObjectMissing : actions.versionIntegrityFailed;
     try {
-      await withTenant(db, organizationId, null, (trx) => audit(trx, organizationId, null, SYSTEM, actions.versionIntegrityFailed, versionId));
+      await withTenant(db, organizationId, null, (trx) => audit(trx, organizationId, null, SYSTEM, action, versionId));
     } catch (error) {
-      console.error(`document integrity_mismatch audit failed organization=${organizationId} version=${versionId} code=${codeOf(error)}`);
+      console.error(`document ${code} audit failed organization=${organizationId} version=${versionId} code=${errorCode(error)}`);
       throw error;
     }
   }
@@ -253,42 +256,44 @@ export function createDocuments(options: DocumentsOptions) {
 
   /**
    * The scan's outcome for the job that owns it: clean (promoted, extraction queued) or rejected.
-   * Quarantine goes only once this outcome is the one recorded: a late result of a job that no
-   * longer owns the version must not remove the bytes a current retry is scanning.
+   * What the version no longer needs goes after the commit, judged by its state and not by this
+   * outcome: a late result of a job that no longer owns it must not remove the bytes a current retry
+   * is scanning, nor leave behind a copy it promoted after another job refused the file.
    */
   async function settleScan(organizationId: string, versionId: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
-    const recorded = await withTenant(db, organizationId, null, async (trx) => {
+    await withTenant(db, organizationId, null, async (trx) => {
       if (outcome.clean) {
         const clean = await transition(trx, versionId, 'scanning', { state: 'clean', promoted_at: sql<Date>`now()` }, { jobId });
-        if (!clean) return false;
+        if (!clean) return;
         await startJob(trx, organizationId, versionId, EXTRACT_JOB, clean.retries);
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, { old: { state: 'scanning' }, new: { state: 'clean', sha256: clean.sha256 } });
       } else {
         const rejected = await transition(trx, versionId, 'scanning', { state: 'rejected', rejection_code: outcome.code, rejection_detail: outcome.detail ?? null }, { jobId });
-        if (!rejected) return false;
+        if (!rejected) return;
         await audit(trx, organizationId, null, SYSTEM, actions.versionScanned, versionId, {
           old: { state: 'scanning' },
           new: { state: 'rejected', code: outcome.code, detail: outcome.detail ?? null },
         });
       }
-      return true;
     });
-    // After the commit, and only for the outcome that counted.
-    if (recorded) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
+    await cleanUpIfDone(organizationId, versionId);
   }
 
   /**
-   * Removes the quarantine of a version that no longer needs it: one that failed its upload, was
-   * rejected, or was promoted. A failed scan keeps its bytes for «Retry», and one still moving keeps
-   * them for its job. A storage failure propagates, so the failure handler that calls it is
-   * postponed and tried again (decision 0014) until no terminal version keeps quarantined bytes.
+   * Removes the bytes a version no longer needs: the quarantine of one that failed its upload, was
+   * rejected, was promoted or failed a scan no retry can fix, and the clean copy of one refused after
+   * its promotion, whose hash, reason and event stay (DOC-D4). Any other failed scan keeps its bytes
+   * for «Retry», and one still moving keeps them for its job. A storage failure propagates, so the
+   * job, and then its failure handler, tries again (decision 0014) until nothing is left.
    */
-  async function cleanUpIfDone(organizationId: string, versionId: string): Promise<void> {
-    const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').select(['state', 'failed_stage', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
+  async function cleanUpIfDone(organizationId: string, versionId: string, signal?: AbortSignal): Promise<void> {
+    const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').select(['state', 'failed_stage', 'failure_code', 'promoted_at']).where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    // Promoted (whatever happened after), rejected, or failed before any byte was scanned.
-    const done = version.promoted_at !== null || version.state === 'rejected' || (version.state === 'failed' && version.failed_stage === 'upload');
-    if (done) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId));
+    const key = objectKey(organizationId, versionId);
+    // Rejected is final: no job or retry ever moves the version on, so nothing can still need the copy.
+    if (version.state === 'rejected') await store.delete(DOCUMENTS_BUCKET, key, { signal });
+    const failedForGood = version.state === 'failed' && (version.failed_stage === 'upload' || (version.failed_stage === 'scan' && isFinal('scan', version.failure_code)));
+    if (version.promoted_at !== null || version.state === 'rejected' || failedForGood) await store.delete(QUARANTINE_BUCKET, key, { signal });
   }
 
   /** Reads a quarantined upload whole (at most its declared size, which is at most 50 MiB). */
@@ -318,11 +323,8 @@ export function createDocuments(options: DocumentsOptions) {
   async function runScan(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await withTenant(db, organizationId, null, (trx) => trx.selectFrom('versions').selectAll().where('id', '=', versionId).executeTakeFirst());
     if (!version) return;
-    // Settled already: only the quarantine copy may be left to remove (kept only after a failed scan, for «Retry»).
-    if (version.state !== 'scanning') {
-      if (version.state !== 'failed' || version.promoted_at !== null) await store.delete(QUARANTINE_BUCKET, objectKey(organizationId, versionId), { signal });
-      return;
-    }
+    // Settled already: only what it no longer needs may be left to remove.
+    if (version.state !== 'scanning') return cleanUpIfDone(organizationId, versionId, signal);
     // Another job owns the version now (a «Retry» after this one failed): its outcome counts, not this one.
     if (version.active_job_id !== jobId) return;
     const bytes = await quarantined(organizationId, version, signal);
@@ -371,7 +373,7 @@ export function createDocuments(options: DocumentsOptions) {
   /**
    * The expiry of an upload (DOC-D2), idempotent: an intent whose bytes never started arriving fails
    * as `upload_expired`; a receipt in course is waited for until its own deadline, and one past it
-   * fails as `upload_interrupted`; a version that already failed its upload only has its quarantine
+   * (the server stopped midway) fails as `upload_interrupted`; a version that already failed its upload only has its quarantine
    * cleaned again. Waiting is a new job due at the deadline, never a held one.
    */
   async function expireUpload(organizationId: string, versionId: string): Promise<void> {
@@ -382,7 +384,7 @@ export function createDocuments(options: DocumentsOptions) {
         .selectAll()
         .select([
           sql<boolean>`upload_expires_at <= now()`.as('expired'),
-          sql<boolean>`receiving_since + ${receiveTimeoutMs}::int * interval '1 millisecond' <= now()`.as('stalled'),
+          sql<boolean>`receiving_since + ${receiveTimeoutMs + RECEIVE_GRACE_MS}::int * interval '1 millisecond' <= now()`.as('stalled'),
         ])
         .where('id', '=', versionId)
         .forUpdate()
@@ -399,7 +401,7 @@ export function createDocuments(options: DocumentsOptions) {
         return row.expired ? fail('uploading', 'upload_expired') : later(row.upload_expires_at, `${row.upload_expires_at.getTime()}`);
       }
       if (row.state === 'receiving' && row.receiving_since !== null) {
-        return row.stalled ? fail('receiving', 'upload_interrupted') : later(new Date(row.receiving_since.getTime() + receiveTimeoutMs), row.receive_token ?? '');
+        return row.stalled ? fail('receiving', 'upload_interrupted') : later(new Date(row.receiving_since.getTime() + receiveTimeoutMs + RECEIVE_GRACE_MS), row.receive_token ?? '');
       }
       return row.state === 'failed' && row.failed_stage === 'upload';
     });
@@ -432,18 +434,22 @@ export function createDocuments(options: DocumentsOptions) {
    * A promoted version's bytes as stored in the documents bucket, verified against its hash and size
    * as they stream (DOC-D1). Shared by downloads and the extraction.
    */
-  async function promoted(organizationId: string, version: VersionRow, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | 'not_available' | 'integrity_mismatch'> {
+  async function promoted(organizationId: string, version: VersionRow, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | 'not_available' | 'integrity_mismatch' | 'object_missing'> {
     // Promoted means scanned clean: a later failure keeps it, a rejection by the extraction's structural check does not.
     if (version.promoted_at === null || version.sha256 === null || version.state === 'rejected') return 'not_available';
     const size = Number(version.size_bytes);
     const object = await store.get(DOCUMENTS_BUCKET, objectKey(organizationId, version.id), { signal });
-    if (!object || (object.size !== null && object.size !== size)) {
-      await object?.body.cancel().catch(() => undefined);
-      await integrityFailed(organizationId, version.id);
+    if (!object) {
+      await copyFailed(organizationId, version.id, 'object_missing');
+      return 'object_missing';
+    }
+    if (object.size !== null && object.size !== size) {
+      await object.body.cancel().catch(() => undefined);
+      await copyFailed(organizationId, version.id, 'integrity_mismatch');
       return 'integrity_mismatch';
     }
     // Awaited before the stream is cut, so the event is there when the reader sees the error; its own failure is the error's cause.
-    return verifiedStream(object.body, version.sha256, size, () => integrityFailed(organizationId, version.id));
+    return verifiedStream(object.body, version.sha256, size, () => copyFailed(organizationId, version.id, 'integrity_mismatch'));
   }
 
   /** The version this job may work on in `state` (the job still owns it), or undefined. */
@@ -458,6 +464,8 @@ export function createDocuments(options: DocumentsOptions) {
    */
   async function runExtract(organizationId: string, versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await owned(organizationId, versionId, jobId);
+    // Delivered again after refusing the file: its stored copy may be left to remove.
+    if (version?.state === 'rejected') return cleanUpIfDone(organizationId, versionId, signal);
     if (!version || (version.state !== 'clean' && version.state !== 'extracting')) return;
     if (version.state === 'clean') {
       const moved = await withTenant(db, organizationId, null, (trx) => transition(trx, versionId, 'clean', { state: 'extracting' }, { jobId }));
@@ -466,8 +474,8 @@ export function createDocuments(options: DocumentsOptions) {
     let bytes: Buffer;
     try {
       const body = await promoted(organizationId, version, signal);
-      if (body === 'not_available') throw new JobError('object_missing', false);
-      if (body === 'integrity_mismatch') throw new JobError('integrity_mismatch', false);
+      // «Retry» extracts again once the copy is back; a changed one never will match.
+      if (typeof body === 'string') throw new JobError(body === 'integrity_mismatch' ? body : 'object_missing', false);
       bytes = Buffer.from(await new Response(body).arrayBuffer());
     } catch (error) {
       if (error instanceof JobError || signal.aborted) throw error;
@@ -486,7 +494,7 @@ export function createDocuments(options: DocumentsOptions) {
           const rejected = await transition(trx, versionId, 'extracting', { state: 'rejected', rejection_code: error.code }, { jobId });
           if (rejected) await audit(trx, organizationId, null, SYSTEM, actions.versionExtracted, versionId, { old: { state: 'extracting' }, new: { state: 'rejected', code: error.code } });
         });
-        return;
+        return cleanUpIfDone(organizationId, versionId, signal);
       }
       if (error instanceof ExtractionError) {
         await failVersion(organizationId, versionId, 'extracting', 'extract', error.code, jobId);
@@ -517,6 +525,7 @@ export function createDocuments(options: DocumentsOptions) {
     async onFailure(job) {
       if (!job.organizationId || !job.subjectId) return;
       for (const from of ['clean', 'extracting'] as const) await failVersion(job.organizationId, job.subjectId, from, 'extract', job.code, job.id);
+      await cleanUpIfDone(job.organizationId, job.subjectId);
     },
   };
 
@@ -628,7 +637,7 @@ export function createDocuments(options: DocumentsOptions) {
       versionId: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format' | 'upload_interrupted' | 'storage_unavailable'> {
+    ): Promise<'done' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
       const token = randomUUID();
       const reserved = await withTenant(db, organizationId, actor.userId, async (trx) => {
         const version = await trx
@@ -653,10 +662,11 @@ export function createDocuments(options: DocumentsOptions) {
         return 'size_mismatch';
       }
       const intake = intakeStream(size, reserved.format as DocumentFormat);
+      const deadline = AbortSignal.timeout(receiveTimeoutMs);
       try {
-        await store.put(QUARANTINE_BUCKET, objectKey(organizationId, versionId), body.pipeThrough(intake.stream), { size, signal: AbortSignal.timeout(receiveTimeoutMs) });
+        await store.put(QUARANTINE_BUCKET, objectKey(organizationId, versionId), body.pipeThrough(intake.stream), { size, signal: deadline });
       } catch (error) {
-        const code = intake.refusal()?.code ?? (error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
+        const code = intake.refusal()?.code ?? (deadline.aborted ? 'upload_too_slow' : error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
         await failReceipt(actor, organizationId, versionId, token, code, ctx);
         return code;
       }
@@ -753,14 +763,14 @@ export function createDocuments(options: DocumentsOptions) {
      * A version's bytes for a download or a parser (DOC-D4): only from the documents bucket, only once
      * promoted, and verified against its hash and size as they stream (DOC-D1). A download names its
      * reader, and is audited before a byte leaves (who, which version, when); a parser passes null.
-     * A stored copy of another size is refused before anything is sent.
+     * A stored copy of another size, or missing, is refused before anything is sent.
      */
     async openVersion(
       organizationId: string,
       reader: { actor: Actor; ctx: RequestContext } | null,
       documentId: string,
       versionId: string,
-    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'not_found' | 'not_available' | 'integrity_mismatch'> {
+    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'not_found' | 'not_available' | 'integrity_mismatch' | 'object_missing'> {
       const version = await withTenant(db, organizationId, reader?.actor.userId ?? null, (trx) =>
         trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst(),
       );

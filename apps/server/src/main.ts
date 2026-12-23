@@ -13,7 +13,7 @@ import { createOrganizations } from './cores/organizations/index.ts';
 import { createReviews } from './cores/reviews/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
 import { accountJobs, documentJobs } from './http/jobs.ts';
-import { drainHttp } from './http/lifecycle.ts';
+import { drainHttp, SERVER_LIMITS } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { assertVerifiedTls, createPool, DatabaseRoleError, type ExpectedRole } from './kernel/db.ts';
 import { errorCode } from './kernel/error-code.ts';
@@ -174,7 +174,7 @@ const lanes: Record<string, Record<string, JobHandler | JobKind>> = {
 const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, kinds) })) : [];
 purge?.start().catch((error: unknown) => console.error(`the purge of finished jobs was not queued code=${errorCode(error)}`));
 
-const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port, serverOptions: SERVER_LIMITS }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 
