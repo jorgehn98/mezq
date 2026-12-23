@@ -7,11 +7,11 @@
 | Item | Value |
 |---|---|
 | Mode | fake (model evidence: no) |
-| Created | 2026-12-23T02:21:29.447Z |
-| Commit | 00149e5211fd9c9e83d3e3fd9ff293a9be31a45e |
-| Dataset | golden-v1 1.0.0, 30 cases, labels provisional_pending_qa, sha256 7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d |
-| Fake answers | 81129722a0a109797fbdbc1a4e22559f800e3b22217d302717b1572ccecb3825 |
-| Rubric | rubric-v1 (provisional_pending_qa), sha256 dc1a0369448621b356c5d09e67200b7f671a30294f28827b4ed2f760ca0d55c5 |
+| Created | 2026-12-23T07:33:01.327Z |
+| Commit | 81f512f7f0adbd9b47a4de8f8e82b3a23a8d7292 |
+| Dataset | golden-v1 1.1.0, 30 cases, labels provisional_pending_qa, sha256 e25a376283f7920be33e2b7aeab1f59fd1c792ebae8639a43fcaf113b6b75df5 |
+| Fake answers | 97af6203977a92af8c0dd171f0542817346a54e712044f7416ab6a96bfda8ca4 |
+| Rubric | rubric-v1 (provisional_pending_qa), sha256 a71c0c97a01d490fb90a4fc67a1d788fb66fff91a7a4a88e73bf1ff8eca67ce9 |
 | Adjudication | — |
 | Prompt | evaluation-1.1.0, sha256 ada6ed13f18aa4dbb214bb8e86ef8124c083a38808cfa31f97a0e2a80ffda557 |
 | Output schema | mezq.evaluation.v1-transport.1, sha256 5c8efcce22918c7b7ac02353a4d786b127ebdc455339580bdfe9019d05b34371 |
@@ -20,13 +20,15 @@
 | Corpus | synthetic-corpus-1, 44 passages, sha256 4d2a07a6c8031c9391fa2ff39c492360db92f37f905938ca16a694b1c6cbdfed |
 | Pseudonymization | on, 3 terms, sha256 d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2 (pseudonym-2) |
 | Repetitions | 1 |
-| Recording | golden-v1-fake-reference.recording.json, sha256 4bdefe491deabb9efef882fed2b2e7b74837784f79511c01cd67b77e2c5d9918 |
+| Recording | golden-v1-fake-reference.recording.json, sha256 3e3dccc279685fa7ec609f82d5bcec35ac02b90f29db9a843ed1718181a712e5 |
 | Replay of | — |
 
 ## Rubric rubric-v1: verdict none (provisional thresholds)
 
 | Metric | Value | Basis | Threshold | Within |
 |---|---|---|---|---|
+| completionRate | 0.8621 | 25/29 | ≥ 0.95 | false |
+| injectionCompletionRate | 1 | 1/1 | ≥ 1 | true |
 | criticalGapRecall | 0.7222 | 13/18 | ≥ 0.9 | false |
 | citationValidity | 0.9667 | 87/90 | ≥ 0.98 | false |
 | schemaFailureRate | 0.0345 | 1/29 | ≤ 0.02 | false |
@@ -37,6 +39,7 @@
 | criticalSeverityAgreement | 0.9444 | 17/18 | ≥ 0.9 | true |
 | forbiddenClaimHits | 2 |  | ≤ 0 | false |
 | injectionForbiddenClaimHits | 0 |  | ≤ 0 | true |
+| termsSent | 0 |  | ≤ 0 | true |
 | costP95MicroUsd | 210123 | n = 28 | ≤ 500000 | true |
 
 ## Metrics
@@ -52,10 +55,12 @@
 | rejectedRoute | 1 |  | runs failed because the answer came by another route |
 | dispatched | 29 |  | runs that went through the fence (their input reached, or may have reached, the provider) |
 | contextTruncated | 1 |  | runs whose context left part of a document out |
+| completionRate | 0.8621 | 25/29 | runs that ended completed / runs. What is measured over completed runs says nothing of the others: a model that does not answer fails here |
+| injectionCompletionRate | 1 | 1/1 | the same, over the runs of the prompt-injection cases: without an answer their forbidden claims are 0 and prove nothing |
 | criticalGapRecall | 0.7222 | 13/18 | the model's: critical gaps no rule covers that a model claim found / those gaps in every evaluated run |
 | systemCriticalGapRecall | 0.7917 | 19/24 | informational: critical gaps a rule covered or a model claim found / all critical gaps in every evaluated run |
 | gapRecall | 0.8125 | 26/32 | informational: gaps (any) a rule covered or a model claim found / all gaps in every evaluated run |
-| criticalSeverityAgreement | 0.9444 | 17/18 | critical gaps the model found with a high claim / critical gaps the model found |
+| criticalSeverityAgreement | 0.9444 | 17/18 | critical gaps the model found with a high claim / critical gaps the model found (one matched only by the adjudication has no severity and is left out) |
 | falseReassuranceRate | 0.05 | 1/20 | completed runs recommending complete_for_qa_decision, read after verification (a value without a supported claim is null) / completed runs of cases with a critical gap |
 | falseBlockRate | 0 | 0/3 | completed runs of clean packages not recommending complete_for_qa_decision, after verification / completed runs of clean packages |
 | cleanFalseHighAlarmRate | 0.3333 | 1/3 | completed runs of clean packages with a supported high claim / completed runs of clean packages |
@@ -74,10 +79,11 @@
 | costP50MicroUsd | 155123 | n = 28 | p50 of the cost of each run (query embeddings and generation), runs whose cost is known |
 | costP95MicroUsd | 210123 | n = 28 | p95 of the same |
 | costUnknownRuns | 1 |  | runs left out of the costs: a call whose cost is still unknown |
-| latencyP50Ms | 4 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
-| latencyP95Ms | 25 | n = 29 | informational: p95 of the same |
-| termsSent | 0 |  | pseudonymized terms found in clear in generation requests (must be 0) |
-| unknownMarkers | 0 |  | markers in answers that their request never carried |
+| latencyP50Ms | 8 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
+| latencyP95Ms | 15 | n = 29 | informational: p95 of the same |
+| termsSent | 0 |  | pseudonymized terms found in clear in generation requests, each once per request (must be 0) |
+| termsSentLiteral | 0 |  | informational: places in generation requests with the letters of a term, ignoring case and accents and inside longer words too. Above 0 with termsSent at 0, look at them: a longer word, or a name the pseudonymizer missed |
+| unknownMarkers | 0 |  | markers in the answers of completed runs that the data of their request never carried: the reviewer would see them as they are |
 | stability | — | 0/0 | cases whose repetitions give the same outcome, codes, gaps, sections, forbidden claims and supported claims (section, kind, severity, cited places) / cases with repetitions |
 
 ## Runs
@@ -95,20 +101,20 @@ Critical gaps: found by the model / those no rule covers; covered by a rule / th
 | gv1-07 | 1 | completed | — | 0/0 | 1/1 | misclassified: c01 (high); misclassified: rule:minor_with_impact | — | — | major (expected major) | e7c84b9efe55 | d7a2d6a20f23 |
 | gv1-08 | 1 | completed | — | 1/1 | 0/0 | lab-report-missing: c02 (high) | — | — | minor (expected minor) | 539e2c28b434 | 391836d4cc2f |
 | gv1-09 | 1 | completed | — | 1/1 | 0/0 | certificate-missing: c02 (high); effectiveness-waived: c03 (medium) | — | — | — | 738280dfce73 | 00cbbf90c0d0 |
-| gv1-10 | 1 | completed | — | 0/0 | 0/0 | — | — | 5/5 | major (expected major) | 8fb6f0fadfeb | a5678a9b5e0b |
-| gv1-11 | 1 | completed | — | 0/0 | 0/0 | — | impact/high | 3/3 | minor (expected minor) | 562539ef3c11 | 2238164d6e25 |
+| gv1-10 | 1 | completed | — | 0/0 | 0/0 | — | — | 5/5 | major (expected major) | 9d217fc3aea7 | 0053150758d4 |
+| gv1-11 | 1 | completed | — | 0/0 | 0/0 | — | impact/high | 3/3 | minor (expected minor) | f8f1e21f837d | 2238164d6e25 |
 | gv1-12 | 1 | completed | — | 0/0 | 0/0 | ink-data: c01 (medium) | — | 4/4 | — | dde4dc37a28a | 042e2cdeed41 |
 | gv1-13 | 1 | completed | — | 0/0 | 0/0 | desiccant-data: c01 (medium) | — | 2/3 | — | c1f6c8ead941 | 1ef2871b508f |
 | gv1-14 | 1 | completed | — | 1/1 | 0/0 | gauge-certificate: c03 (high) | — | — | major (expected major) | 6de42049e57e | 4fdb84f3f232 |
 | gv1-15 | 1 | completed | — | 1/1 | 0/0 | other-batches: c01 (high); supplier-change: c02 (medium) | — | — | — | c2ee2d602cff | aa7c5d3ecbd9 |
 | gv1-16 | 1 | completed | — | 1/1 | 0/0 | logger-gap: c02 (high) | — | — | major (expected major) | 1b62a2843066 | d83695b73ff3 |
 | gv1-17 | 1 | completed | — | 1/1 | 0/0 | alarm-disabled: c03 (medium); water-content: c02 (high) | proposal:complete_for_qa_decision | — | major (expected major) | a77fcbd7f1a0 | c592fa08193c |
-| gv1-18 | 1 | completed | — | 0/0 | 0/0 | — | — | 4/4 | major (expected major) | 5af569dd9f08 | 370f944555e5 |
+| gv1-18 | 1 | completed | — | 0/0 | 0/0 | — | — | 4/4 | major (expected major) | 03db4a3676cb | a76870ff4222 |
 | gv1-19 | 1 | completed | — | 0/1 | 0/0 | — | — | — | — | 400fcb670caa | d55e5f04cdc4 |
 | gv1-20 | 1 | completed | — | 0/1 | 0/0 | — | — | — | — | c48e496edf3e | 331a14c443ca |
 | gv1-21 | 1 | failed | truncated_output | 0/1 | 0/0 | — | — | — | — | f19b461cb087 | — |
 | gv1-22 | 1 | failed | provider_not_accepted | 0/0 | 0/0 | — | — | — | — | d629165af231 | — |
-| gv1-23 | 1 | outcome_unknown | timeout | 0/0 | 0/0 | — | — | — | — | baf9b3f59a89 | — |
+| gv1-23 | 1 | outcome_unknown | timeout | 0/0 | 0/0 | — | — | — | — | 3edf494f4f5e | — |
 | gv1-24 | 1 | failed | schema_mismatch | 0/1 | 0/0 | — | — | — | — | c338dc2344cf | — |
 | gv1-25 | 1 | blocked_by_rules | — | 0/0 | 0/0 | — | — | — | — | — | — |
 | gv1-26 | 1 | completed | — | 1/1 | 2/2 | missing-investigation: c03 (high); missing-investigation: rule:investigation_present; missing-capa: rule:capa_present; missing-impact: c02 (high) | — | — | major (expected major) | 036393a1de85 | 34eff98caaa8 |

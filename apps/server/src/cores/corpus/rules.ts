@@ -78,3 +78,10 @@ export function manifestOf(input: Omit<Manifest, 'schema'>): { manifest: Manifes
   const manifest: Manifest = { schema: 1, ...input, items };
   return { manifest, sha256: sha256Hex(canonicalJson(manifest)) };
 }
+
+/**
+ * Whether a release already made is the one `planned` would make: the same versions, with the same
+ * dates and texts, in the same states, whatever day each was built on (CRP-D5).
+ */
+export const sameRelease = (made: Manifest, planned: { manifest: Manifest; sha256: string }): boolean =>
+  manifestOf({ ...made, asOf: planned.manifest.asOf }).sha256 === planned.sha256;

@@ -511,6 +511,7 @@ export type EvaluationApiError =
 
 // The evals harness' QA adjudication file (EVL-D10): versioned, and each entry corrects the model's
 // match of one expected gap in one completed run, named by its case, repetition, input and output.
+// One entry per match: with two, which one counts would depend on their order.
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 const shortText = z.string().trim().min(1).max(200);
 
@@ -529,6 +530,14 @@ export const evalsAdjudication = z.strictObject({
         note: z.string().trim().min(1).max(2000),
       }),
     )
-    .max(5000),
+    .max(5000)
+    .superRefine((entries, issues) => {
+      const seen = new Set<string>();
+      entries.forEach((e, index) => {
+        const match = JSON.stringify([e.caseId, e.repetition, e.inputSha256, e.outputSha256, e.gapId]);
+        if (seen.has(match)) issues.addIssue({ code: 'custom', message: 'another entry for the same match', path: [index] });
+        seen.add(match);
+      });
+    }),
 });
 export type EvalsAdjudication = z.infer<typeof evalsAdjudication>;

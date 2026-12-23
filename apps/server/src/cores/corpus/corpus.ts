@@ -52,7 +52,7 @@ import {
 } from '../knowledge/index.ts';
 import { actions } from './actions.ts';
 import { hasAnchor, regressionSha256, TOP_K, V1_REGRESSION, type RegressionQuery } from './regression.ts';
-import { dayOf, manifestOf, nextChange, startOfDay, stateOn, type Manifest, type ManifestItem, type VersionDates } from './rules.ts';
+import { dayOf, manifestOf, nextChange, sameRelease, startOfDay, stateOn, type Manifest, type ManifestItem, type VersionDates } from './rules.ts';
 
 /** A version's PDF until scanned clean (CRP-D3); nothing ever reads or serves it from here. */
 export const QUARANTINE_BUCKET = 'corpus-quarantine';
@@ -355,6 +355,17 @@ async function planRelease(trx: Trx, versionIds: readonly string[], day: string)
   return { manifest, sha256, pipelineVersion, sourceOf: new Map(rows.map((v) => [v.id, v.source_id])) };
 }
 
+/**
+ * The newest draft release that already is what `plan` would make, built today or on an earlier day
+ * (CRP-D5). With `madeSince`, only one the system made for a date change from then on.
+ */
+async function draftLike(trx: Trx, plan: { manifest: Manifest; sha256: string }, madeSince?: Date): Promise<{ id: string } | undefined> {
+  let query = trx.selectFrom('releases').select(['id', 'manifest']).where('status', '=', 'draft').orderBy('number', 'desc');
+  if (madeSince) query = query.where('origin', '=', 'date_change').where('created_at', '>=', madeSince);
+  const drafts = await query.execute();
+  return drafts.find((d) => sameRelease(d.manifest as unknown as Manifest, plan));
+}
+
 /** An upload whose reservation another attempt took while its bytes travelled. */
 class AttemptTakenOver extends Error {}
 
@@ -654,13 +665,17 @@ export function createCorpus(options: CorpusOptions) {
 
   // ----- Releases -----
 
-  /** Creates a draft release of `versionIds` in their states on `day` (CRP-D4), audited; the caller's scope writes. */
-  async function createRelease(trx: Trx, input: { versionIds: readonly string[]; day: string; origin: 'operator' | 'date_change'; actor: AuditActor; ctx: RequestContext | null }) {
+  /**
+   * Creates a draft release of `versionIds` in their states on `day` (CRP-D4), audited; the caller's
+   * scope writes. For a date change, only if the system made none like it since the active release was
+   * activated (`activatedAt`): that draft is also what says the warning was recorded.
+   */
+  async function createRelease(trx: Trx, input: { versionIds: readonly string[]; day: string; actor: AuditActor; ctx: RequestContext | null } & ({ origin: 'operator' } | { origin: 'date_change'; activatedAt: Date })) {
     await lockReleases(trx);
     const plan = await planRelease(trx, input.versionIds, input.day);
     if (typeof plan === 'string') return plan;
     if (input.origin === 'date_change') {
-      const same = await trx.selectFrom('releases').select('id').where('manifest_sha256', '=', plan.sha256).where('status', '=', 'draft').executeTakeFirst();
+      const same = await draftLike(trx, plan, input.activatedAt);
       if (same) return { id: same.id, created: false };
     }
     const { n } = await trx.selectFrom('releases').select((eb) => eb.fn.max('number').as('n')).executeTakeFirstOrThrow();
@@ -668,7 +683,7 @@ export function createCorpus(options: CorpusOptions) {
     const number = (n ?? 0) + 1;
     await trx
       .insertInto('releases')
-      .values({ id, number, as_of: input.day, origin: input.origin, embedding_profile: EMBEDDING_PROFILE, pipeline_version: plan.pipelineVersion, manifest: JSON.stringify(plan.manifest), manifest_sha256: plan.sha256, created_by: input.actor.userId })
+      .values({ id, number, as_of: input.day, origin: input.origin, embedding_profile: EMBEDDING_PROFILE, pipeline_version: plan.pipelineVersion, manifest: JSON.stringify(plan.manifest), manifest_sha256: plan.sha256, created_by: input.actor.userId, created_at: sql<Date>`clock_timestamp()` })
       .execute();
     // In the transaction that created it, the only one its items' trigger admits (CRP-D4).
     await trx
@@ -690,22 +705,23 @@ export function createCorpus(options: CorpusOptions) {
   /**
    * When the active release's frozen states no longer hold today (a date passed or was corrected),
    * nothing in it changes: a warning goes to the platform stream and a draft release of the same
-   * versions in today's states is made, once, for the operator to check and activate (CRP-D5). Two
-   * versions of a source in the same state today make no release; the warning says so. Takes the
-   * releases' lock before reading.
+   * versions in today's states is made for the operator to check and activate (CRP-D5), both once per
+   * active release and drift, whatever drafts the operator made. Two versions of a source in the same
+   * state today make no release; the warning says so, at every check while it lasts: with no draft left
+   * behind, nothing the application reads tells whether one was recorded, and a repeated warning is
+   * better than a missing one. Takes the releases' lock before reading. The day is the database's: its clock is the one that made the check
+   * due at midnight, and a server a moment behind it would find nothing changed and lose the check.
    */
   async function checkActiveRelease(trx: Trx, actor: AuditActor, ctx: RequestContext | null): Promise<void> {
     await lockReleases(trx);
-    const active = await trx.selectFrom('releases').select('id').where('status', '=', 'active').executeTakeFirst();
+    const active = await trx.selectFrom('releases').select(['id', 'activated_at']).where('status', '=', 'active').executeTakeFirst();
     if (!active) return;
-    const day = today();
+    const day = options.today?.() ?? dayOf((await sql<{ at: Date }>`select clock_timestamp() as at`.execute(trx)).rows[0]?.at as Date);
     const items = await itemsOf(trx, active.id);
     const stale = drifted(items, day);
     if (stale.length > 0) {
-      const made = await createRelease(trx, { versionIds: items.map((i) => i.versionId), day, origin: 'date_change', actor: SYSTEM, ctx });
-      const created = typeof made === 'object' && made.created;
-      // The warning is recorded once per draft it produced (or per conflict and check).
-      if (typeof made === 'string' || created) {
+      const made = await createRelease(trx, { versionIds: items.map((i) => i.versionId), day, origin: 'date_change', activatedAt: active.activated_at as Date, actor: SYSTEM, ctx });
+      if (typeof made === 'string' || made.created) {
         await audit(trx, ctx, actor, actions.releaseOutdated, { type: 'corpus_release', id: active.id }, {
           new: { day, outdated: stale.length, draft_release_id: typeof made === 'object' ? made.id : null, conflict: typeof made === 'string' ? made : null },
         });
@@ -997,8 +1013,8 @@ export function createCorpus(options: CorpusOptions) {
     /**
      * Runs the retrieval regression on a release (CRP-D6), only once every chunk of its versions has
      * its vector: a run without them would not measure what evaluations search. Every query of its
-     * sources is embedded in one call (platform budget) and searched in each version that must answer
-     * it: every current or adopted version of its source on its own (another version of the source does
+     * sources is embedded, in batches the gateway takes (platform budget), and searched in each version
+     * that must answer it: every current or adopted version of its source on its own (another version of the source does
      * not count), or, for a source with only drafts or superseded versions, those together. Its anchor
      * must come within the first TOP_K hits, and every source of the release needs a query. The run is
      * recorded, passed or not.
@@ -1016,14 +1032,16 @@ export function createCorpus(options: CorpusOptions) {
       const codes = new Set(found.items.map((i) => i.sourceCode));
       const asked = queries.filter((q) => codes.has(q.source));
       if (!options.ai) return 'regression_unavailable';
-      let vectors: number[][] = [];
-      if (asked.length > 0) {
-        try {
-          ({ vectors } = await options.ai.embed({ organizationId: null, profile: found.release.embedding_profile as EmbeddingProfileId, purpose: 'query', texts: asked.map((q) => q.query), consumer: 'corpus.regression' }));
-        } catch (error) {
-          if (error instanceof AiError) return 'regression_unavailable';
-          throw error;
+      const vectors: number[][] = [];
+      try {
+        for (let from = 0; from < asked.length; from += MAX_EMBED_BATCH) {
+          const texts = asked.slice(from, from + MAX_EMBED_BATCH).map((q) => q.query);
+          const batch = await options.ai.embed({ organizationId: null, profile: found.release.embedding_profile as EmbeddingProfileId, purpose: 'query', texts, consumer: 'corpus.regression' });
+          vectors.push(...batch.vectors);
         }
+      } catch (error) {
+        if (error instanceof AiError) return 'regression_unavailable';
+        throw error;
       }
       return platform(actor.userId, async (trx) => {
         const results: RegressionRunView['results'] = [];
@@ -1072,7 +1090,7 @@ export function createCorpus(options: CorpusOptions) {
           .where('status', '=', 'active')
           .returning(['id', 'number', 'manifest_sha256'])
           .executeTakeFirst();
-        await trx.updateTable('releases').set({ status: 'active', activated_at: sql<Date>`now()`, activated_by: actor.userId }).where('id', '=', releaseId).execute();
+        await trx.updateTable('releases').set({ status: 'active', activated_at: sql<Date>`clock_timestamp()`, activated_by: actor.userId }).where('id', '=', releaseId).execute();
         await scheduleDateCheck(trx, releaseId, today());
         await audit(
           trx,
@@ -1165,9 +1183,9 @@ export function createCorpus(options: CorpusOptions) {
           .filter(hasText)
           .map((v) => {
             const s = sources.find((x) => x.id === v.source_id);
-            return { id: v.id, sourceCode: s?.code ?? '', sourceTitle: s?.title ?? '', edition: v.edition, revision: v.revision, stateToday: stateOn(datesOf(v), day) };
+            return { id: v.id, sourceCode: s?.code ?? '', sourceTitle: s?.title ?? '', edition: v.edition, language: v.language as CorpusLanguage, revision: v.revision, stateToday: stateOn(datesOf(v), day) };
           })
-          .sort((a, b) => (a.sourceCode === b.sourceCode ? b.revision - a.revision : a.sourceCode < b.sourceCode ? -1 : 1));
+          .sort((a, b) => a.sourceCode.localeCompare(b.sourceCode) || a.edition.localeCompare(b.edition) || a.language.localeCompare(b.language) || b.revision - a.revision);
       });
     },
 
@@ -1186,7 +1204,7 @@ export function createCorpus(options: CorpusOptions) {
         if (stale.length === 0) return [];
         const plan = await planRelease(trx, items.map((i) => i.versionId), day);
         const conflict = plan === 'duplicate_state' || plan === 'mixed_pipeline' ? plan : null;
-        const draft = typeof plan === 'object' ? await trx.selectFrom('releases').select('id').where('manifest_sha256', '=', plan.sha256).where('status', '=', 'draft').executeTakeFirst() : undefined;
+        const draft = typeof plan === 'object' ? await draftLike(trx, plan) : undefined;
         return [{ kind: 'outdated', releaseId: active.id, number: active.number, items: stale.length, draftReleaseId: draft?.id ?? null, conflict }];
       });
     },

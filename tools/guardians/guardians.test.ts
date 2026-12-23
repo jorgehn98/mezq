@@ -275,6 +275,57 @@ const cases: Case[] = [
     from: 'apps/web/src/missing-package.ts',
     to: '@fx/server/nope',
   },
+  // The module of a child process or worker is named by a URL, not by an import.
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-sibling.ts`]: "export const TASK = new URL('../organizations/index.ts', import.meta.url);\n" },
+    from: `${id}/task-sibling.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-test-support',
+    files: { [`${id}/testing/task.ts`]: 'export const h = 1;\n', [`${id}/task-testing-url.ts`]: "export const TASK = new URL('testing/task.ts', import.meta.url);\n" },
+    from: `${id}/task-testing-url.ts`,
+    to: `${id}/testing/task.ts`,
+  },
+  {
+    // Read as text in one place and run in another: it runs.
+    rule: 'imports-sibling',
+    files: {
+      [`${id}/task-both.ts`]:
+        "import { readFileSync } from 'node:fs';\ndeclare function run(u: URL): void;\nconst F = new URL('../organizations/index.ts', import.meta.url);\nexport const x = readFileSync(F);\nrun(F);\n",
+    },
+    from: `${id}/task-both.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    // Constants that name each other from nested scopes: followed once each.
+    rule: 'imports-sibling',
+    files: {
+      [`${id}/task-mutual.ts`]:
+        "const a = new URL('../organizations/index.ts', import.meta.url);\nexport function g() {\n  const b = a;\n  {\n    const a = b;\n    return a;\n  }\n}\n",
+    },
+    from: `${id}/task-mutual.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-dirname.ts`]: "import { join } from 'node:path';\nexport const TASK = join(import.meta.dirname, '../organizations', 'index.ts');\n" },
+    from: `${id}/task-dirname.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-resolve.ts`]: "export const TASK = import.meta.resolve('../organizations/index.ts');\n" },
+    from: `${id}/task-resolve.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'unresolved-import',
+    files: { [`${id}/task-missing.ts`]: "export const TASK = new URL('./gone.ts', import.meta.url);\n" },
+    from: `${id}/task-missing.ts`,
+    to: './gone.ts',
+  },
   {
     rule: 'imports-unowned',
     files: { [`${id}/tool.ts`]: "export { x } from '../../../../../tools/x.ts';\n", 'tools/x.ts': 'export const x = 1;\n' },
@@ -406,6 +457,47 @@ const cases: Case[] = [
     from: `${id}/alias-alias-sql.ts`,
     to: "ai",
   },
+  // SQL that reaches the driver through a constant, an object, a concatenation or a template.
+  ...Object.entries({
+    'query-const': "declare const client: any;\nconst Q = 'select 1 from organizations.members';\nexport const x = client.query(Q);\n",
+    'query-object': "declare const client: any;\nexport const x = client.query({ text: 'select 1 from organizations.members', values: [] });\n",
+    'query-concat': "declare const client: any;\nexport const x = client.query('select 1 from ' + 'organizations' + '.members');\n",
+    'query-joined': "declare const client: any;\nexport const x = client.query(['select 1', 'from organizations.members'].join(' '));\n",
+    'raw-const': "import { sql } from 'kysely';\nconst Q = 'delete from organizations.members';\nexport const x = sql.raw(Q);\n",
+    'raw-template': "import { sql } from 'kysely';\nexport const x = (n: number) => sql.raw(`select 1 from organizations.members limit ${n}`);\n",
+    'raw-concat': "import { sql } from 'kysely';\nexport const x = (n: number) => sql.raw('select 1 from ' + 'organizations.members limit ' + n);\n",
+    'update-from': "declare const db: any;\nexport const x = db.updateTable('identity.users').from('organizations.members');\n",
+    'dash-string': "declare const client: any;\nexport const x = client.query(\"select '--', id from organizations.members\");\n",
+    'block-string': "declare const client: any;\nexport const x = client.query(\"select '/*', id from organizations.members where a = '*/'\");\n",
+    // Constants of the same file, wherever a query uses them.
+    'raw-table-const': "import { sql } from 'kysely';\nconst T = 'organizations.members';\nexport const x = sql.raw(`select 1 from ${T}`);\n",
+    'query-table-const': "declare const client: any;\nconst T = 'organizations.members';\nexport const x = client.query('select 1 from ' + T);\n",
+    'schema-const': "declare const client: any;\nexport function f() {\n  const S = 'organizations' as const;\n  return client.query(`select 1 from ${S}.members`);\n}\n",
+    'select-from-const': "declare const db: any;\nconst T = 'organizations.members';\nexport const x = db.selectFrom(T);\n",
+    // A fragment inside another query: every argument of sql.raw is read.
+    'raw-fragment': "import { sql } from 'kysely';\nconst alias = 'm';\nexport const q = sql`select * from ${sql.raw(`organizations.members as ${alias}`)}`;\n",
+    'raw-fragment-runtime': "import { sql } from 'kysely';\nexport const q = (n: string) => sql`select * from ${sql.raw(`organizations.members as ${n}`)}`;\n",
+    'raw-either': "import { sql } from 'kysely';\nexport const q = (all: boolean) => sql`select * from ${sql.raw(all ? 'identity.users' : 'organizations.members')}`;\n",
+    // Statements in a constant, whatever they begin with.
+    'with-const': "export const Q = 'with u as (select 1) select 1 from u, organizations.members m';\n",
+    'comment-const': "export const Q = '-- who belongs where\\nselect 1 from users u, organizations.members m';\n",
+    'grant-const': "export const Q = 'grant select on organizations.members to mezq_app';\n",
+    'do-const': "export const Q = 'do $$ begin perform organizations.f(); end $$';\n",
+    'update-const': "export const Q = 'update organizations.members set id = id';\n",
+    'delete-const': "export const Q = 'delete from only organizations.members';\n",
+    'insert-const': "export const Q = 'insert into \"organizations\".\"members\" values ($1)';\n",
+    'lock-const': "export const Q = 'lock table organizations.members in share mode';\n",
+    'second-const': "export const Q = 'set role mezq_app; delete from organizations.members';\n",
+    'nested-const': "export const Q = 'explain (analyze) select id from (select id from organizations.members) m';\n",
+    'call-const': "export const Q = 'call organizations.sync($1)';\n",
+    'function-const': "export const Q = 'select organizations.f($1)';\n",
+    'update-chain-from': "declare const db: any;\nconst q = db.updateTable('identity.users').set({});\nexport const x = q.from('organizations.members');\n",
+  }).map(([name, text]) => ({
+    rule: 'foreign-schema-sql',
+    files: { [`${id}/${name}.ts`]: text },
+    from: `${id}/${name}.ts`,
+    to: 'organizations',
+  })),
   {
     rule: 'foreign-schema-types',
     files: { [`${id}/types.ts`]: "import type { DB } from '../../kernel/db/types/organizations.ts';\nexport type M = DB['members'];\n" },
@@ -626,6 +718,29 @@ const cases: Case[] = [
     from: `${mig}/20260102000000_identity__view.sql`,
     to: 'organizations.members',
   },
+  // A comment marker inside a string is text: what follows it still counts.
+  {
+    rule: 'migration-foreign-reference',
+    files: { [`${mig}/20260102000000_identity__dashes.sql`]: "comment on schema identity is 'a -- b'; insert into organizations.members values (1);\n" },
+    from: `${mig}/20260102000000_identity__dashes.sql`,
+    to: 'organizations.members',
+  },
+  {
+    rule: 'migration-client-grant',
+    files: {
+      [`${mig}/20260102000000_identity__block.sql`]:
+        "comment on schema identity is 'a /* b';\ngrant select on identity.users to anon;\ncomment on schema identity is 'c */ d';\n",
+    },
+    from: `${mig}/20260102000000_identity__block.sql`,
+    to: 'identity.users',
+  },
+  {
+    // And a quote inside a comment opens no string.
+    rule: 'migration-client-grant',
+    files: { [`${mig}/20260102000000_identity__quote.sql`]: "-- the owner's grant\ngrant select on identity.users to anon;\n-- isn't allowed\n" },
+    from: `${mig}/20260102000000_identity__quote.sql`,
+    to: 'identity.users',
+  },
   {
     rule: 'migration-client-grant',
     files: { [`${mig}/20260102000000_identity__grant.sql`]: "grant select, insert on identity.users to authenticated;\n" },
@@ -771,6 +886,40 @@ describe('guardian rules', () => {
     expect(report.unexpected).toContainEqual({ rule, from, to });
   });
 
+  // What looks like a crossing and is not. Three schemas are ordinary words, as in the real map.
+  const words = {
+    patch: (m: OwnerMap) => {
+      m.owners.library = { kind: 'core', level: 1, paths: ['apps/server/src/cores/library'], schemas: ['documents', 'exports', 'corpus'] };
+    },
+    files: { 'apps/server/src/cores/library/index.ts': 'export {};\n', [`${mig}/20260101000400_library__init.sql`]: 'create schema documents;\ncreate schema exports;\ncreate schema corpus;\n' },
+  };
+  it.each<[string, string, string?]>([
+    ['an audit action', "export const ACTION = 'organizations.member.added';\nexport const FROM = 'documents from ./organizations.ts';\n"],
+    [
+      'a name inside a string or a comment of the SQL',
+      "declare const client: any;\nexport const x = client.query(\"select 'organizations.members' /* organizations.members */ from identity.users -- organizations.members\");\n",
+    ],
+    ['a value a query binds', "import { sql } from 'kysely';\nconst ACTION = 'organizations.member.added';\nexport const x = sql`select id from identity.users where action = ${ACTION}`;\n"],
+    [
+      'the texts of the interface',
+      "export const en = {\n  a: 'Select the documents. The others stay as they are.',\n  b: 'Delete unused exports. They can be created again.',\n  c: 'Update the corpus. Then run the regression.',\n  d: 'Select one from the documents. Others stay.',\n};\n",
+      'apps/web/src/i18n/en.ts',
+    ],
+    ['a sentence that uses the words of SQL', "export const x = ['does not select anything from corpus.active when there is none', 'The grant is recorded on organizations.membership.created', 'cannot select the version from documents.versions'];\n"],
+    ['the title of a test', "declare function it(name: string, fn: () => void): void;\nit('takes the names from organizations.members', () => undefined);\n", `${id}/names.test.ts`],
+    [
+      'the bytes or items of a text',
+      "export const x = [Buffer.from('documents.csv'), Buffer.from('organizations.member.added'), Array.from('organizations.member.added'), Uint8Array.from('corpus.pdf' as never)];\n",
+    ],
+    ['a source file read as text', "import { readFileSync } from 'node:fs';\nexport const x = readFileSync(new URL('../organizations/index.ts', import.meta.url), 'utf8');\n"],
+    [
+      'one read through a constant or its path',
+      "import { readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nconst F = new URL('../organizations/index.ts', import.meta.url);\nconst P = fileURLToPath(new URL('../ai/index.ts', import.meta.url));\nexport const x = [readFileSync(F), readFileSync(P, 'utf8'), readFileSync(fileURLToPath(new URL('../ai/index.ts', import.meta.url)))];\n",
+    ],
+    ['a URL that is not a module', "export const x = new URL('../organizations/data.json', import.meta.url);\nexport const y = new URL('https://mezq.test/a.ts', import.meta.url);\n"],
+  ])('find nothing in %s', (_name, text, file = `${id}/fine.ts`) => {
+    expect(runGuardians(fixture({ ...words.files, [file]: text }, words.patch)).violations).toEqual([]);
+  });
   it('have a fixture for every rule', () => {
     expect([...new Set(cases.map((c) => c.rule))].sort()).toEqual([...RULES].sort());
   });
