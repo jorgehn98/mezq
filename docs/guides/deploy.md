@@ -159,9 +159,11 @@ pnpm ops:unlock-account     --email <correo> --reason "<motivo>"   # bloqueada y
 
 La primera línea dice sobre qué base actúan y la segunda, el resultado con el id de la cuenta. Salen con 0 si está hecho o ya lo estaba, y con 2 si se niegan o fallan.
 
-- Un operador que deja la empresa: primero `ops:revoke-operator` y después `ops:deactivate-account`. Los dos cierran sus sesiones y revocan las invitaciones pendientes que envió.
+- Un operador que deja la empresa: primero `ops:revoke-operator` y después `ops:deactivate-account`. Los dos cierran sus sesiones y revocan las invitaciones pendientes que envió, que dejan de servir en el acto aunque el comando se corte.
+- `ops:revoke-operator` con el correo de alguien que no es operador se niega y no toca nada.
 - El último operador no se retira sin `--allow-last`: la consola se queda sin nadie hasta el siguiente `ops:grant-operator`.
 - Desactivar no tiene vuelta: ningún comando reactiva una cuenta.
+- **Relevo del último administrador.** `ops:deactivate-account` se niega si una organización se queda sin nadie que pueda entrar a administrarla, y dice cuáles (`organizations=<ids>`). Lo normal es el relevo antes: esa persona, u otra con administración, invita a quien la sustituye desde «Invitaciones», y cuando ha entrado se repite el comando. Si ya no es posible (la cuenta está comprometida o la persona no colabora), `--allow-last-admin` la desactiva igual y la organización queda esperando administración (`organizations_awaiting_admin=<ids>`): su equipo QA sigue trabajando y un operador invita a otro administrador desde la consola. Si queda otro administrador con la cuenta bloqueada, la organización sigue activa y basta con desbloquearlo.
 - `ops:unlock-account` se niega con un miembro activo de una organización: lo desbloquea su administración o la consola del operador.
 - El ban en Auth lo aplica el servidor en marcha, por un job. Con el servidor parado, la cuenta tampoco entra: Mezq comprueba su propio estado.
 
@@ -200,7 +202,7 @@ supabase db push
 
 Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
 
-Con `identity__recovery_links`, los enlaces de recuperación enviados por la versión anterior dejan de servir al desplegar: quien tuviera uno recibe el aviso de enlace no válido y pide otro. Las invitaciones pendientes siguen valiendo.
+Con `identity__recovery_links`, los enlaces de recuperación enviados por la versión anterior dejan de servir al desplegar: quien tuviera uno recibe el aviso de enlace no válido y pide otro. Las invitaciones pendientes siguen valiendo; las que envió la versión anterior dicen en la lista que no se sabe si el correo llegó, porque esa versión no lo anotaba.
 
 Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, quita el despliegue activo de `app` (*Remove*) entre los pasos 1 y 2 de «Orden de una entrega» y sigue con el 2 y el 3.
 

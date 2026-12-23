@@ -41,7 +41,7 @@ Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y e
 ## AUD-D6. Exportación
 
 - Rango de `seq` inclusivo, recortado a la cabeza leída antes que los eventos, con un máximo de 10.000 eventos por exportación.
-- JSON: lleva el rango, la cabeza y, por evento, todos los campos del hash más `prev_hash` y `hash`. Cualquiera puede recalcular la cadena con el fichero. **La exportación de la administración** no lleva los nombres de los ficheros (AUD-D3) y cada evento afectado lo dice en `withheld`: el hash de esos eventos solo se comprueba con la exportación de Auditoría, y la página lo avisa.
+- JSON: lleva el rango, la cabeza y, por evento, todos los campos del hash más `prev_hash` y `hash`. Cualquiera puede recalcular la cadena con el fichero. **La exportación de la administración** no lleva los nombres de los ficheros (AUD-D3) y cada evento al que le falta uno lo dice en su propio `withheld` (`["file_name"]`): el hash de esos eventos solo se comprueba con la exportación de Auditoría, y en cualquier otro una diferencia es una alteración. La página lo avisa.
 - CSV (RFC 4180): para personas, con marca de orden de bytes (sin ella Excel no lee los acentos como UTF-8). Un `'` delante impide que una hoja de cálculo ejecute como fórmula lo que empieza por `= + - @`, al principio de la celda y también tras `;`, coma, tabulador o salto de línea dentro de ella (2026-12-23): quien abre el fichero con `;` como separador, lo habitual en España, parte la celda por ahí aunque vaya entre comillas. Así que el CSV no verifica byte a byte. El informe de usuarios y roles usa lo mismo (`kernel/csv.ts`). El rango y la cabeza viajan en el resultado para que la capa HTTP los ponga en las cabeceras.
 
 ## AUD-D7. Verificación
