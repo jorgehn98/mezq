@@ -83,10 +83,10 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
   const confirm = useMutation({
     mutationFn: (body: RecoveryConfirmRequest) => api('/api/auth/recovery/confirm', { method: 'POST', body }),
     // Every session of the account ended, this browser's cookie too: other tabs must notice now. A
-    // refusal after the link was checked (422, 409) may have ended them already.
+    // password refused, or an Auth that did not answer, may have come after they were ended.
     onSuccess: () => announceSessionChange(),
     onError: (error) => {
-      if (isApiError(error, 422) || isApiError(error, 409)) announceSessionChange();
+      if (isApiError(error, 422) || isApiError(error, 409) || isApiError(error, 503)) announceSessionChange();
     },
   });
 
@@ -116,9 +116,11 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
     );
   }
 
-  // A malformed token is as useless as a spent one. The link works once, whatever came after: a
-  // password refused (422) or an account in use (409) spent it too. Any other failure may have.
-  const refused = isApiError(confirm.error, 422) || isApiError(confirm.error, 409);
+  // A malformed token is as useless as a spent one. The link is spent before Auth is asked (IDN-D8): a
+  // password refused (422) or an Auth that did not answer (503) spent it. An account in use (409) or
+  // too many attempts (429) did not; any other failure may have.
+  const refused = isApiError(confirm.error, 422) || isApiError(confirm.error, 503);
+  const unspent = isApiError(confirm.error, 409) || isApiError(confirm.error, 429);
   const spent = refused || !recoveryConfirmRequest.shape.token.safeParse(token).success || isApiError(confirm.error, 400);
   const again = (
     <Button type="button" variant="outline" className="justify-self-start" onClick={onRestart}>
@@ -136,8 +138,8 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
         <Form pending={confirm.isPending} onSubmit={submit} className="grid gap-5">
           {confirm.error && (
             <div className="grid gap-3">
-              <FormMessage tone="error">{isApiError(confirm.error, 429) ? errorText(m, confirm.error) : `${errorText(m, confirm.error)} ${t.maybeSpent}`}</FormMessage>
-              {!isApiError(confirm.error, 429) && again}
+              <FormMessage tone="error">{unspent ? errorText(m, confirm.error) : `${errorText(m, confirm.error)} ${t.maybeSpent}`}</FormMessage>
+              {!unspent && again}
             </div>
           )}
           <Field label={t.password} hint={t.passwordHint} error={invalid.has('password') ? m.auth.fields.newPassword : undefined}>

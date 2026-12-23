@@ -52,7 +52,7 @@ function InviteFlow({ token }: { token: string }) {
   const signOut = useSignOut({ next: '/app/invite', notice: 'invite' });
   const holdInvitation = () => holdLink('/app/invite', new URLSearchParams({ token }));
 
-  const [values, setValues] = useState({ displayName: '', password: '', repeat: '' });
+  const [values, setValues] = useState({ password: '', repeat: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
   const accept = useMutation({
     mutationFn: (body: AcceptInvitationRequest) => api<AcceptInvitationResponse>('/api/invitations/accept', { method: 'POST', body }),
@@ -113,7 +113,7 @@ function InviteFlow({ token }: { token: string }) {
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const checked = validate(acceptInvitationRequest, { token, displayName: values.displayName, password: values.password });
+    const checked = validate(acceptInvitationRequest, { token, password: values.password });
     const fields = checked.ok ? new Set<string>() : checked.fields;
     if (!passwordFits(values.password)) fields.add('password');
     if (values.repeat !== values.password) fields.add('repeat');
@@ -126,6 +126,13 @@ function InviteFlow({ token }: { token: string }) {
     <AuthPage title={t.title} text={fill(t.text, { organization: invitation.organization.name })}>
       <div className="grid gap-6">
         <dl className="grid gap-3 rounded-lg border bg-background p-4 text-sm">
+          {/* The name an account is created with (ORG-D9); one that exists keeps its own. */}
+          {!hasAccount && !signedIn && (
+            <div className="grid gap-0.5">
+              <dt className="text-xs text-muted-foreground">{t.displayName}</dt>
+              <dd className="font-medium break-words">{invitation.displayName}</dd>
+            </div>
+          )}
           <div className="grid gap-0.5">
             <dt className="text-xs text-muted-foreground">{t.email}</dt>
             <dd className="break-all">{invitation.email}</dd>
@@ -184,12 +191,10 @@ function InviteFlow({ token }: { token: string }) {
           </div>
         ) : (
           <Form pending={accept.isPending} onSubmit={create} className="grid gap-5">
-            <p className="text-sm">{t.newAccount}</p>
-            <Field label={t.displayName} error={invalid.has('displayName') ? m.auth.fields.displayName : undefined}>
-              {(control) => (
-                <Input {...control} autoComplete="name" value={values.displayName} onChange={(e) => setValues({ ...values, displayName: e.target.value })} />
-              )}
-            </Field>
+            <div className="grid gap-2 text-sm">
+              <p>{t.newAccount}</p>
+              <p className="text-muted-foreground">{t.nameNote}</p>
+            </div>
             <Field label={t.password} hint={t.passwordHint} error={invalid.has('password') ? m.auth.fields.newPassword : undefined}>
               {(control) => (
                 <Input {...control} type="password" autoComplete="new-password" value={values.password} onChange={(e) => setValues({ ...values, password: e.target.value })} />

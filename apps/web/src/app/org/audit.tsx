@@ -1,4 +1,4 @@
-import { AUDIT_ACTOR_ROLES, auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventPage, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
+import { AUDIT_ACTOR_ROLES, auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_ADMINS, ORG_READERS, type AuditEventPage, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -210,6 +210,8 @@ export default function Audit() {
           {t.exportTitle}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.exportText}</p>
+        {/* Administration sees nothing of the library, its file names included (DOC-D7, ORG-D6). */}
+        {holdsAny(org.roles, ORG_ADMINS) && <p className="mt-2 max-w-[38rem] text-sm text-muted-foreground">{t.exportWithheld}</p>}
         <Form pending={exported.isPending} onSubmit={submitExport} className="mt-4 grid gap-4">
           {exported.error && <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, exported.error)}`}</FormMessage>}
           <div className="flex flex-wrap items-start gap-3">

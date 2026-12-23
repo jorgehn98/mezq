@@ -7,7 +7,7 @@ import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
-import { fill, LOCALE_NAMES, useLocale, useMessages, type Locale } from '~/i18n';
+import { LOCALE_NAMES, useLocale, useMessages, type Locale } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError, query } from '../api.ts';
 import { errorText } from '../errors.ts';
@@ -16,7 +16,7 @@ import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
 import { PageError, ReadPending } from './page-error.tsx';
-import { InvitationTable } from './invitation-table.tsx';
+import { InvitationNotice, InvitationTable, mailPoll } from './invitation-table.tsx';
 import { RoleChoice } from './roles.tsx';
 
 const STATUSES: InvitationStatus[] = ['pending', 'expired', 'accepted', 'revoked'];
@@ -35,29 +35,32 @@ export default function Invitations() {
   const [status, setStatus] = useState<string>('');
   const list = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'invitations', status],
-    queryFn: ({ pageParam }) => api<Page<InvitationView>>(`${base}${query({ status, cursor: pageParam, limit: 50 })}`),
+    queryFn: ({ pageParam }) => api<Page<InvitationView>>(`${base}${query({ status, cursor: pageParam, limit: 50 })}`, { poll: true }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: allowed,
+    // Its own refreshes are no activity (IDN-D4): the read is sent as a poll.
+    refetchInterval: (q) => mailPoll(q.state.data?.pages.flatMap((p) => p.items)),
   });
 
-  const [form, setForm] = useState<{ email: string; roles: Role[]; locale: '' | Locale }>({ email: '', roles: [], locale: '' });
+  const EMPTY = { displayName: '', email: '', roles: [], locale: '' as const };
+  const [form, setForm] = useState<{ displayName: string; email: string; roles: Role[]; locale: '' | Locale }>(EMPTY);
   const [invalid, setInvalid] = useState(new Set<string>());
   // Kept as a choice of text, so it follows a change of language.
-  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked'; email?: string }>();
+  const [notice, setNotice] = useState<{ text: 'sent' | 'resent' | 'revoked'; id: string; email: string }>();
   const refresh = () => void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'invitations'] });
   const invite = useMutation({
     mutationFn: (body: unknown) => api<{ id: string }>(base, { method: 'POST', body }),
-    onSuccess: () => {
-      setNotice({ text: 'sent', email: form.email.trim() });
-      setForm({ email: '', roles: [], locale: '' });
+    onSuccess: ({ id }) => {
+      setNotice({ text: 'sent', id, email: form.email.trim() });
+      setForm(EMPTY);
       refresh();
     },
   });
   const act = useMutation({
-    mutationFn: ({ id, command }: { id: string; command: 'resend' | 'revoke' }) => api<CommandResponse>(`${base}/${id}/${command}`, { method: 'POST' }),
-    onSuccess: (_, { command }) => {
-      setNotice({ text: command === 'resend' ? 'resent' : 'revoked' });
+    mutationFn: ({ id, command }: { id: string; email: string; command: 'resend' | 'revoke' }) => api<CommandResponse>(`${base}/${id}/${command}`, { method: 'POST' }),
+    onSuccess: (_, { id, email, command }) => {
+      setNotice({ text: command === 'resend' ? 'resent' : 'revoked', id, email });
       refresh();
     },
   });
@@ -67,7 +70,7 @@ export default function Invitations() {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotice(undefined);
-    const checked = validate(invitationRequest, { email: form.email, roles: form.roles, ...(form.locale ? { locale: form.locale } : {}) });
+    const checked = validate(invitationRequest, { displayName: form.displayName, email: form.email, roles: form.roles, ...(form.locale ? { locale: form.locale } : {}) });
     setInvalid(checked.ok ? new Set() : checked.fields);
     if (checked.ok) invite.mutate(checked.data);
     else focusFirstInvalid(event.currentTarget);
@@ -84,6 +87,9 @@ export default function Invitations() {
         </h2>
         <Form pending={invite.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
           {invite.error && <FormMessage tone="error">{errorText(m, invite.error)}</FormMessage>}
+          <Field label={t.name} hint={t.nameHint} error={invalid.has('displayName') ? m.auth.fields.displayName : undefined}>
+            {(control) => <Input {...control} autoComplete="off" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />}
+          </Field>
           <Field label={t.email} error={invalid.has('email') ? m.auth.fields.email : undefined}>
             {(control) => <Input {...control} type="email" autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />}
           </Field>
@@ -123,7 +129,7 @@ export default function Invitations() {
             </NativeSelect>
           </label>
         </div>
-        {notice && <FormMessage tone="success">{fill(t[notice.text], { email: notice.email ?? '' })}</FormMessage>}
+        {notice && <InvitationNotice notice={notice} items={items} />}
         {act.error && <FormMessage tone="error">{errorText(m, act.error)}</FormMessage>}
         <RefreshFailed query={list} />
         {!list.data ? (
@@ -135,9 +141,9 @@ export default function Invitations() {
             items={items}
             locale={locale}
             busy={act.isPending}
-            onAction={(id, command) => {
+            onAction={({ id, email }, command) => {
               setNotice(undefined);
-              act.mutate({ id, command });
+              act.mutate({ id, email, command });
             }}
           />
         )}
