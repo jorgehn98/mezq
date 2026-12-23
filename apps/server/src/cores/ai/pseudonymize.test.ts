@@ -145,6 +145,23 @@ describe('createPseudonymizer', () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
+  it('takes no invisible character, emoji or note mark beside a term for a letter of its word', () => {
+    const terms = ['Acme Pharma', 'García López', 'Beta™\ufe0f', 'Gamma\ufe0f'];
+    const p = createPseudonymizer(terms);
+    for (const name of ['Acme Pharma', 'García López', 'Beta™\ufe0f', 'Beta™', 'Gamma', 'Gamma\ufe0f']) {
+      const index = terms.findIndex((t) => t.startsWith(name.replace('\ufe0f', '')));
+      for (const edge of ['⚠️', '✔️', '1️⃣', '👨‍👩‍👧', '🏴\u{e0067}\u{e007f}', '\ufe0f', '\u034f', '\u{e0101}', '\u200b', '\u3164', '™\u0308', '¹', '①']) {
+        for (const text of [`${edge}${name} avisó`, `avisó ${name}${edge}`, `${edge}${name}${edge}`]) {
+          // A mark written on the term's last letter makes it another letter.
+          expect(p.forward(text), JSON.stringify(text)).toMatch(/\[\[TERM-00\d\]\]/);
+          expect(firstTermIn(terms, text), JSON.stringify(text)).toBe(index);
+        }
+      }
+    }
+    // The edges of a term are its visible ones: a selector after it does not open it to longer words.
+    expect(p.forward('Gammagrafía, SuperGamma, Acme Pharmacia, x\u0323Gamma')).toBe('Gammagrafía, SuperGamma, Acme Pharmacia, x\u0323Gamma'.normalize('NFC'));
+  });
+
   it('leaves no term in clear, whatever invisible characters, decomposition, dashes, apostrophes, spaces or case it is written with', () => {
     const terms = ['María García-López', "O'Brien & Hijos", 'Muñoz Peña', 'PF210-26-117', 'Ångström Việt', 'Zürich'];
     const p = createPseudonymizer(terms);
@@ -152,7 +169,8 @@ describe('createPseudonymizer', () => {
     let seed = 20261223;
     const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
     const pick = (s: readonly string[]) => s[random(s.length)] as string;
-    const invisible = ['\u00ad', '\u200b', '\u200c', '\u200d', '\u2060', '\u200e', '\u202a', '\u202c', '\ufeff', '\u061c', '\u{e0041}'];
+    const invisible = ['\u00ad', '\u200b', '\u200c', '\u200d', '\u2060', '\u200e', '\u202a', '\u202c', '\ufeff', '\u061c', '\u{e0041}', '\ufe0f', '\u034f', '\u{e0101}'];
+    const edges = ['', '', ...invisible, '⚠️', '✔️', '1️⃣', '👨‍👩‍👧', '👍🏽', '™\ufe0f', '¹'];
     const like = (ascii: string) => [ascii, ...Object.keys(TYPOGRAPHIC_EQUIVALENTS).filter((c) => TYPOGRAPHIC_EQUIVALENTS[c] === ascii)];
     for (let i = 0; i < 20_000; i++) {
       const term = pick(terms);
@@ -164,8 +182,11 @@ describe('createPseudonymizer', () => {
       });
       const written = characters.map((c, k) => (k > 0 && random(3) === 0 ? pick(invisible) + c : c)).join('');
       const marker = `[[TERM-00${ordered.indexOf(term) + 1}]]`;
-      if (p.forward(`x ${written} y`) !== `x ${marker} y` || firstTermIn(terms, `x ${written} y`) !== terms.indexOf(term)) {
-        expect.fail(`${term} written ${JSON.stringify(written)} gave ${JSON.stringify(p.forward(`x ${written} y`))}`);
+      const [left, right] = [pick(edges), pick(edges)];
+      const text = `x ${left}${written}${right} y`;
+      // What touches the term stays, except an invisible character before a mark of its last letter.
+      if (p.forward(text) !== `x ${left}${marker}${right} y` || firstTermIn(terms, text) !== terms.indexOf(term)) {
+        expect.fail(`${term} in ${JSON.stringify(text)} gave ${JSON.stringify(p.forward(text))}`);
       }
     }
   });

@@ -93,8 +93,11 @@ export type PseudonymTermIssue = {
 /** What `forward` inserts after a literal marker prefix of the input, and `reverse` takes out. */
 const ESCAPE = 'ESC-';
 const MARKER = /\[\[TERM-(\d{3})\]\]/g;
-/** A letter, a digit or a mark: what a term's edge must not touch. `_` is none, so `QA_García` names García (EVL-D7). */
-const WORD = /[\p{L}\p{N}\p{M}]/u;
+/**
+ * What a term's edge must not touch: a letter, a digit or a mark on one. `_` is none, so `QA_García`
+ * names García (EVL-D7); nor is a note's mark («Acme¹», \p{No}) or the keycap of an emoji (\p{Me}).
+ */
+const WORD = /[\p{L}\p{Nd}\p{Nl}\p{Mn}\p{Mc}]/u;
 /** Format characters: nobody sees them, so a term may not carry one. */
 const FORMAT = /\p{Cf}/u;
 /** What a match ignores: they and whatever else Unicode tells a renderer to ignore. One inside a name must not hide it. */
@@ -246,11 +249,26 @@ function foldText(text: string): Folded {
   return { units, from, to, length };
 }
 
-const isWord = (c: string | undefined) => c !== undefined && WORD.test(c) && !(c in TYPOGRAPHIC_EQUIVALENTS);
+/** An invisible character is never part of a word, though some are letters or marks for Unicode: an emoji's selector must not hide the name after it. */
+const isWord = (c: string | undefined) => c !== undefined && WORD.test(c) && !INVISIBLE.test(c) && !(c in TYPOGRAPHIC_EQUIVALENTS);
 /** The character that ends right before `offset`. */
 const before = (text: string, offset: number) => {
   const c = text.charAt(offset - 1);
   return offset > 1 && /[\uDC00-\uDFFF]/.test(c) ? text.slice(offset - 2, offset) : c || undefined;
+};
+/** Whether a word ends right before `offset`: a mark counts as what it is written on. */
+const wordBefore = (text: string, offset: number): boolean => {
+  let c = before(text, offset);
+  if (!isWord(c)) return false;
+  for (let at = offset; c !== undefined && (JOINS.test(c) || INVISIBLE.test(c)); c = before(text, at)) at -= c.length;
+  return isWord(c);
+};
+/** An emoji that starts with a digit: «1️⃣». */
+const KEYCAP = /[0-9]\ufe0f?\u20e3/y;
+/** Whether a word starts at `offset`. */
+const wordAfter = (text: string, offset: number): boolean => {
+  KEYCAP.lastIndex = offset;
+  return isWord(after(text, offset)) && !KEYCAP.test(text);
 };
 const after = (text: string, offset: number) => (offset < text.length ? String.fromCodePoint(text.codePointAt(offset) as number) : undefined);
 
@@ -280,7 +298,8 @@ function matcherOf(terms: readonly string[]): Matcher {
     const units = folded.units.slice(0, folded.length);
     // Only a list of earlier rules has a term of one visible character.
     if (units.length < 2) return;
-    const entry = { index, units, wordStart: isWord(after(term, 0)), wordEnd: isWord(before(term, term.length)) };
+    const visible = Array.from(term).filter((c) => !INVISIBLE.test(c)).join('');
+    const entry = { index, units, wordStart: wordAfter(visible, 0), wordEnd: wordBefore(visible, visible.length) };
     (buckets[bucketOf(units[0] as number, units[1] as number)] ??= []).push(entry);
   };
   add(-1, MARKER_PREFIX);
@@ -304,7 +323,7 @@ function matcherOf(terms: readonly string[]): Matcher {
           if (term.index < 0) {
             // With something invisible inside it is no marker, for verification either.
             if (!INVISIBLE.test(text.slice(begin, end))) yield { begin, end, index: -1 };
-          } else if (!(term.wordStart && isWord(before(text, begin))) && !(term.wordEnd && isWord(after(text, end)))) {
+          } else if (!(term.wordStart && wordBefore(text, begin)) && !(term.wordEnd && wordAfter(text, end))) {
             yield { begin, end, index: term.index };
           }
         }
