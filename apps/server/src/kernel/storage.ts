@@ -46,7 +46,10 @@ export interface ObjectStore {
    * Pass `size` when it is known; without it the body goes out chunked.
    */
   put(bucket: string, key: string, body: ReadableStream<Uint8Array> | Uint8Array, options?: { size?: number; signal?: AbortSignal }): Promise<void>;
-  /** The object as a stream, or null when it does not exist. */
+  /**
+   * The object as a stream, or null when it does not exist. Whoever opens it reads it or cancels it:
+   * abandoned, it keeps its connection open.
+   */
   get(bucket: string, key: string, options?: { signal?: AbortSignal }): Promise<StoredObject | null>;
   /** Copies inside storage, without the bytes passing through the server. */
   copy(from: { bucket: string; key: string }, to: { bucket: string; key: string }, options?: { signal?: AbortSignal }): Promise<void>;
