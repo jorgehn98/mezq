@@ -5,7 +5,7 @@ import type { CaseState } from '@mezq/contracts/cases';
 import type { DecisionView, ManualFindingRequest, ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
 import { ApiError } from '../../api.ts';
 import { utcInstant } from '../../format.ts';
-import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn, underItsKey } from './review-data.ts';
+import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn, submittedSince, targetSigned, underItsKey } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -73,7 +73,7 @@ describe('the report panel', () => {
 
 describe('the reads of the tab', () => {
   const sub = (approval: string | null) => ({ approvalSignature: approval ? { id: approval } : null }) as unknown as SubmissionView;
-  const cycle = (id: string, state: ReviewSummary['state'], historic: boolean, approval: string | null) => ({ id, evaluationId: `ev-${id}`, state, historic, submissions: [sub(approval)] }) as unknown as ReviewSummary;
+  const cycle = (id: string, state: ReviewSummary['state'], historic: boolean, approval: string | null) => ({ id, evaluationId: `ev-${id}`, state, historic, verifiable: true, submissions: [sub(approval)] }) as unknown as ReviewSummary;
   const report = (signatureId: string, historical: boolean) => ({ signatureId, historical }) as ReportView;
   /** `/review` showing the review `id`, with `evaluationId` the case's current evaluation (by default that review's). */
   const shown = (id: string, state: ReviewView['state'], evaluationId: string | null = `ev-${id}`) => ({ evaluationId, review: { id, evaluationId: `ev-${id}`, state, submissions: [sub(null)] } as unknown as ReviewView });
@@ -96,6 +96,8 @@ describe('the reads of the tab', () => {
     expect(readsDisagree(shown('now', 'approved'), [cycle('now', 'approved', true, 'a-now')], [report('a-now', true)])).toBe(true);
     // And the other way round: `/review` saw the reopening, the cycles not yet.
     expect(readsDisagree(shown('now', 'approved', null), cycles, [report('a-now', false)])).toBe(true);
+    // A cycle that does not verify lists no signatures: its reports say nothing against it.
+    expect(readsDisagree({ review: null, evaluationId: null }, [{ ...(cycles[0] as ReviewSummary), verifiable: false, submissions: [] }], [{ ...report('a-old', true), reviewId: 'old' }])).toBe(false);
     // A report of an approval no cycle shows yet.
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-next', false)])).toBe(true);
   });
@@ -158,6 +160,24 @@ describe('decisions, saved and not', () => {
     expect(isUnsaved({ ...typed, decision: 'corrected' }, saved)).toBe(true);
     const corrected = decision('d2', '2026-12-18T10:00:00.000Z', { decision: 'corrected', correctedStatement: 'Uno.', comment: 'x' });
     expect(isUnsaved({ ...draftOf(corrected), statement: 'Otro.' }, corrected)).toBe(true);
+  });
+
+  it('a target signed once starts its next decision without the old comment, whoever decided last; an equal instant was signed', () => {
+    const history = [
+      decision('d1', '2026-12-18T10:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' }),
+      decision('d2', '2026-12-18T12:00:00.000Z', { decision: 'corrected', comment: 'Cambiada tras la devolución.', supersedesId: 'd1' }),
+      decision('other', '2026-12-18T12:00:00.000Z', {}, 'f2'),
+    ];
+    const submissions = [{ number: 1, submittedAt: '2026-12-18T10:00:00.000Z' }] as SubmissionView[];
+    expect(targetSigned('finding:f1', history, submissions)).toBe(true);
+    expect(targetSigned('finding:f2', history, submissions)).toBe(false);
+    expect(targetSigned('finding:f1', history, [])).toBe(false);
+    expect(submittedSince('2026-12-18T10:00:00.001Z', submissions)).toEqual([]);
+    const draft = draftOf(history[1], true);
+    expect([draft.decision, draft.comment, draftOf(history[1]).comment]).toEqual(['corrected', '', 'Cambiada tras la devolución.']);
+    // Opening the form is nothing to save; leaving the comment blank with another decision is.
+    expect(isUnsaved(draft, history[1], true)).toBe(false);
+    expect(isUnsaved({ ...draft, decision: 'accepted' }, history[1], true)).toBe(true);
   });
 
   it('a submission signed the last decision each target had by then, whatever was decided since', () => {

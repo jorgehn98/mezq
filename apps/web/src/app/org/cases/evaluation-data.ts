@@ -3,6 +3,7 @@ import type { CaseState } from '@mezq/contracts/cases';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
 import { api, query } from '../../api.ts';
 import { caseBase } from './data.ts';
+import { isNotVerifiable } from './review-data.ts';
 
 // The reads and orders of /api/orgs/:slug/cases/:caseId/evaluations (T23). Their query keys start
 // with [account, 'org', slug, 'cases'], so a change to the case refreshes them too.
@@ -29,8 +30,10 @@ export const POLL_MS = 3_000;
  */
 export const untilCompleted = (held: EvaluationDetail | undefined): number | false => (held !== undefined && held.evaluation.state !== 'completed' ? POLL_MS : false);
 
-/** The linked documents an evaluation did not read whole: in part, not at all, or without some of their pages. */
-export const notReadWhole = (documents: readonly ReadDocumentView[]) => documents.filter((d) => d.entered !== 'whole' || d.pagesWithoutText.length > 0);
+/** The linked documents an evaluation did not read whole, or that nobody can say it did: in part, not at all, without some of their pages, or with those not recorded. */
+export const notReadWhole = (documents: readonly ReadDocumentView[]) => documents.filter((d) => d.entered !== 'whole' || d.pagesWithoutText === null || d.pagesWithoutText.length > 0);
+/** Whether something of a document is known not to have been read; otherwise it is only not recorded. */
+export const knownUnread = (d: ReadDocumentView) => d.entered !== 'whole' || (d.pagesWithoutText !== null && d.pagesWithoutText.length > 0);
 
 /** Whether the month has room for another run (AI-D4); the server decides again. */
 export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;
@@ -83,11 +86,13 @@ export function notRerunnable(evaluation: EvaluationView, submittedAt: string | 
  * What asking for an evaluation, or running one again, knows of the work on the current evaluation's
  * QA review (decisions, manual findings not retracted), which stays there when the next one supersedes
  * it (stage E5): `loading` before the review was read and while it is read again (the older answer may
- * be stale); `unknown` when its last read failed, whatever an older read said; else `yes` or `no`.
- * Nothing is confirmed but on `yes` or `no`.
+ * be stale); `unknown` when its last read failed, whatever an older read said; `not_verifiable` when it
+ * was refused because the review does not match what was recorded, which only another evaluation
+ * leaves behind; else `yes` or `no`. Nothing is confirmed on `loading` or `unknown`.
  */
-export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean; isFetching: boolean }): 'loading' | 'yes' | 'no' | 'unknown' {
+export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean; isFetching: boolean; error?: unknown }): 'loading' | 'yes' | 'no' | 'unknown' | 'not_verifiable' {
   if (read.isFetching) return 'loading';
+  if (read.isError && isNotVerifiable(read.error)) return 'not_verifiable';
   if (read.isError) return 'unknown';
   if (!read.data) return 'loading';
   const review = read.data.review;

@@ -52,8 +52,9 @@ const fill = (text: string, values: Record<string, string | number>) => text.rep
 type Seed = (
   appUrl: string,
   input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' | 'failed' | 'outcome_unknown'; errorCode?: 'submission_changed' },
-) => Promise<unknown>;
+) => Promise<{ evaluationId: string }>;
 const SEED_MODULE = '../apps/server/src/cores/evaluations/testing.ts';
+const addFailedRerun = async (evaluationId: string, requestedBy: string) => ((await import(SEED_MODULE)) as { addFailedRerun: (evaluationId: string, requestedBy: string) => Promise<void> }).addFailedRerun(evaluationId, requestedBy);
 const seedEvaluation: Seed = async (appUrl, input) => ((await import(SEED_MODULE)) as { seedEvaluation: Seed }).seedEvaluation(appUrl, input);
 const post = (page: Page, path: string, data: unknown) => page.request.post(path, { data, headers: { origin: ORIGIN } });
 
@@ -338,7 +339,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
   });
 
   await test.step('an unknown outcome says it may have been charged; «Run again» is off without AI, and asks a reason; the history keeps both', async () => {
-    await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'outcome_unknown' });
+    const unknown = await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'outcome_unknown' });
     const { page } = reviewer;
     await page.goto(tab);
     // The case stands on the completed one: it is shown, marked, with a way to the later one that did not complete.
@@ -374,6 +375,15 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     // The completed one is still there, one click away.
     await showEvaluation(page, es, 'completed').click();
     await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
+
+    // Run again (as a server with AI would leave it): who, when and why.
+    await addFailedRerun(unknown.evaluationId, reviewerId);
+    await page.reload();
+    await page.getByRole('button', { name: v.showFailed }).click();
+    const second = history.getByRole('listitem').filter({ hasText: fill(v.run, { number: 2 }) }).last();
+    await expect(second.getByText(fill(v.rerunBy, { name: people.reviewer.name, date: '' }).trim())).toBeVisible();
+    await expect(second.getByText(fill(v.reasonLine, { reason: 'Seeded rerun for the tests' }))).toBeVisible();
+    await capture(page, 'evaluation-reruns');
   });
 
   await test.step('an evaluation asked for: 202, the case being evaluated, its progress, polling that stops when it ends and when the tab is left (simulated over HTTP)', async () => {
@@ -571,7 +581,8 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(page.getByRole('button', { name: w.rerun })).toBeDisabled();
     await expect(page.getByText(w.aiUnavailable)).toBeVisible();
     await showEvaluation(page, en, 'outcome_unknown').click();
-    await expect(page.getByText(w.outcomeUnknown)).toBeVisible();
+    // Said of the evaluation, and again of its first run in the history.
+    await expect(page.getByText(w.outcomeUnknown).first()).toBeVisible();
     await showEvaluation(page, en, 'completed').click();
     await expect(page.getByRole('note').filter({ hasText: w.aiBand })).toBeVisible();
     await expect(section(page, w.sections.impact).getByText(w.insufficientClaim)).toBeVisible();

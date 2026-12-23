@@ -14,6 +14,7 @@ export function PageError({ error, onRetry, resource = 'page', section = false }
   const [title, text, retry] =
     isApiError(error, 404) ? [m.notFound[resource].title, m.notFound[resource].text, false]
     : isApiError(error, 403) && error.code === 'organization_suspended' ? [m.suspendedTitle, m.suspendedText, false]
+    : isApiError(error, 409) && error.code === 'not_verifiable' ? [m.notVerifiableTitle, m.notVerifiableText, false]
     : isApiError(error, 403) ? [m.forbiddenTitle, m.forbiddenText, false]
     : [m.errorTitle, m.errorText, true];
   return (

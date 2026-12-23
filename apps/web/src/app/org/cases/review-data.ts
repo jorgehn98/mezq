@@ -41,8 +41,8 @@ export const checkQuote = (slug: string, caseId: string, body: { evaluationId: s
 export const decide = (slug: string, caseId: string, evaluationId: string, body: DecisionRequest) => api<{ reviewId: string; decisionId: string }>(commandPath(slug, caseId, 'decisions', evaluationId), { method: 'PUT', body });
 export const addManualFinding = (slug: string, caseId: string, evaluationId: string, body: ManualFindingRequest) =>
   api<{ reviewId: string; manualFindingId: string }>(commandPath(slug, caseId, 'manual-findings', evaluationId), { method: 'POST', body });
-export const retractManualFinding = (slug: string, caseId: string, evaluationId: string, manualFindingId: string) =>
-  api<{ reviewId: string }>(commandPath(slug, caseId, `manual-findings/${encodeURIComponent(manualFindingId)}`, evaluationId), { method: 'DELETE', body: {} });
+export const retractManualFinding = (slug: string, caseId: string, evaluationId: string, manualFindingId: string, reason: string) =>
+  api<{ reviewId: string }>(commandPath(slug, caseId, `manual-findings/${encodeURIComponent(manualFindingId)}`, evaluationId), { method: 'DELETE', body: reason ? { reason } : {} });
 /** A signature's request carries the password and the code in its body only, never in a URL or a cache (REV-D3). */
 export const signReview = (slug: string, caseId: string, evaluationId: string, kind: 'review' | 'approval', body: SignRequest) =>
   api<{ reviewId: string; signatureId: string }>(commandPath(slug, caseId, kind === 'review' ? 'submission' : 'approval', evaluationId), { method: 'POST', body });
@@ -116,7 +116,7 @@ export const reportsOf = (reports: readonly ReportView[], signatureId: string | 
  * cycles as it is; an approved one is the case's current evaluation's in `/review` while its cycle
  * says historical, or the other way round (a reopening seen by one read and not the other); or a
  * report is not of an approved cycle, or says historical when its cycle does not (or the other way
- * round). The page then reads them again, once per set of answers.
+ * round). A cycle that does not verify lists no signatures: its reports are compared with nothing. The page then reads them again, once per set of answers.
  */
 export function readsDisagree(tab: Pick<ReviewTabView, 'review' | 'evaluationId'>, cycles: readonly ReviewSummary[], reports: readonly ReportView[]): boolean {
   const shown = tab.review;
@@ -128,7 +128,8 @@ export function readsDisagree(tab: Pick<ReviewTabView, 'review' | 'evaluationId'
     if (cycle.state === 'approved' && cycle.historic === current) return true;
   }
   const approvals = new Map(cycles.flatMap((c) => (c.state === 'approved' ? c.submissions.flatMap((x) => (x.approvalSignature ? [[x.approvalSignature.id, c.historic] as const] : [])) : [])));
-  return reports.some((r) => approvals.get(r.signatureId) !== r.historical);
+  const unread = new Set(cycles.flatMap((c) => (c.verifiable ? [] : [c.id])));
+  return reports.some((r) => !unread.has(r.reviewId) && approvals.get(r.signatureId) !== r.historical);
 }
 
 /**
@@ -153,14 +154,21 @@ export const closedTab = (tab: ReviewTabView): ReviewTabView => ({
 export const isOutdated = (error: unknown): boolean =>
   (isApiError(error, 409) && error.code !== 'busy' && error.code !== 'meaning_changed') || (isApiError(error, 422) && ['approver_required', 'invalid_approver', 'same_person'].includes(error.code));
 
+/** Whether a read was refused because what it would show does not match what was recorded (REV-D8). */
+export const isNotVerifiable = (error: unknown): boolean => isApiError(error, 409) && error.code === 'not_verifiable';
+
 /** The draft of a target is of one evaluation's target: a proposal has the same key in every evaluation. */
 export const draftKey = (evaluationId: string, targetKey: string) => `${evaluationId}|${targetKey}`;
 
-/** What a card starts its form with: the decision it shows, or nothing decided. */
-export const draftOf = (current: DecisionView | undefined): Draft => ({
+/**
+ * What a card starts its form with: the decision it shows, or nothing decided. Without its comment once
+ * the target was `signed`: the next one says why what was signed changes, and is never the old one kept
+ * by inertia (REV-D2).
+ */
+export const draftOf = (current: DecisionView | undefined, signed = false): Draft => ({
   base: current?.id ?? null,
   decision: current?.decision,
-  comment: current?.comment ?? '',
+  comment: signed ? '' : (current?.comment ?? ''),
   statement: current?.correctedStatement ?? '',
   severity: current?.correctedSeverity ?? '',
   value: current?.correctedValue ?? '',
@@ -188,8 +196,8 @@ export type Draft = {
  * Whether a draft says something the saved decision does not: one put back as it was is nothing to
  * save. A correction's fields count only in a correction; they are kept in case it is chosen again.
  */
-export function isUnsaved(draft: Draft, current: DecisionView | undefined): boolean {
-  const saved = draftOf(current);
+export function isUnsaved(draft: Draft, current: DecisionView | undefined, signed = false): boolean {
+  const saved = draftOf(current, signed);
   const said = ['base', 'decision', 'comment', ...(draft.decision === 'corrected' ? (['statement', 'severity', 'value'] as const) : [])] as const;
   return draft.saving === true || draft.failure !== undefined || said.some((field) => draft[field] !== saved[field]);
 }
@@ -217,6 +225,12 @@ export function decisionsSigned(history: readonly DecisionView[], submittedAt: s
   const superseded = new Set(made.map((d) => d.supersedesId));
   return decisionsByTarget(made.filter((d) => !superseded.has(d.id)));
 }
+
+/** The numbers of the submissions signed with something written at `instant`: undoing it needs its reason (REV-D2). */
+export const submittedSince = (instant: string, submissions: readonly SubmissionView[]): number[] => submissions.filter((s) => Date.parse(instant) <= Date.parse(s.submittedAt)).map((s) => s.number);
+
+/** Whether a signed submission covered any decision of the target: every later one needs its comment (REV-D2). */
+export const targetSigned = (key: string, history: readonly DecisionView[], submissions: readonly SubmissionView[]) => history.some((d) => targetKey(d.target) === key && submittedSince(d.decidedAt, submissions).length > 0);
 
 /** The numbers of the submissions a decision was signed in. */
 export const signedIn = (decision: DecisionView, history: readonly DecisionView[], submissions: readonly SubmissionView[]): number[] =>

@@ -56,7 +56,8 @@ const keysFor = (content: unknown): RowKeys =>
  * `/app/o/:slug/cases/:caseId`: the case's content by sections, its documents and its readiness.
  * Whoever may edit (the API says so) edits a draft of the head they loaded; saving sends that head
  * as `expectedHeadRevisionId`, so a save over someone else's is refused (409) and shown as a
- * conflict, never merged. While a save or a submission runs the form is locked, and leaving with
+ * conflict, never merged; what was written stays on screen, read only, also when the case takes no more
+ * edits by then. While a save or a submission runs the form is locked, and leaving with
  * unsaved changes asks first. After a passed submission every save asks for its reason (CAS-D8).
  */
 export default function CaseContent() {
@@ -95,7 +96,9 @@ export default function CaseContent() {
   };
 
   const normalized = caseContentV1.safeParse(draft);
-  const dirty = editable && (badDate || !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents));
+  const dirty = badDate || !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents);
+  // Something was written, or refused, on a case that takes no more edits: it stays, to be copied, until it is let go.
+  const closed = !editable && (dirty || conflict !== undefined);
   useUnsaved('content', dirty);
   const newer = detail.head.id !== base.id;
   // Someone saved a newer head: without local changes, and outside a conflict the user must see, the editor follows it.
@@ -146,7 +149,11 @@ export default function CaseContent() {
       } catch (error) {
         if (isApiError(error, 409) && error.code === 'stale') onStale('save');
         else if (isApiError(error, 422) && error.code === 'reason_required') setAskReason(true);
-        else setFailure(error);
+        else {
+          setFailure(error);
+          // Sent, evaluated or withdrawn meanwhile: read again, the page says it takes no more edits and keeps what was written.
+          if (isApiError(error, 409)) void refresh();
+        }
       }
     },
   });
@@ -174,6 +181,7 @@ export default function CaseContent() {
     for (const input of badDates(form.current)) found.set(input.dataset.path ?? '', 'badDate');
     setErrors(found);
     setInvalid(found.size > 0);
+    if (closed) return;
     if (found.size > 0) return focusFirstInvalid(form.current);
     if (detail.permissions.saveNeedsReason) setAskReason(true);
     else save.mutate(undefined);
@@ -221,7 +229,7 @@ export default function CaseContent() {
       run={runOfHead}
       error={readiness.error ?? undefined}
       number={detail.head.number}
-      dirty={dirty}
+      dirty={dirty && !closed}
       lastRun={detail.lastRuleRun}
       documentName={documentName}
       notice={shown?.kind === 'submitted' || shown?.kind === 'blockedNotice' ? shown.kind : undefined}
@@ -239,7 +247,7 @@ export default function CaseContent() {
     />
   );
 
-  if (!editable) {
+  if (!editable && !closed) {
     return (
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="grid content-start gap-4">
@@ -258,22 +266,32 @@ export default function CaseContent() {
         {conflict && (
           <div role="alert" className="grid gap-3 rounded-md border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
             <p className="font-medium">{conflict === 'save' ? t.staleTitle : t.staleSubmitTitle}</p>
-            <p>{conflict === 'save' ? t.staleText : t.staleSubmitText}</p>
+            <p>{conflict === 'submit' ? t.staleSubmitText : closed ? t.staleTextClosed : t.staleText}</p>
+            {closed && <p>{readOnlyText}</p>}
             <span className="flex flex-wrap items-center gap-3">
               <ReloadButton disabled={!newer} onClick={() => reset(detail.head)} />
               {!newer && <span className="text-xs">{t.reloading}</span>}
             </span>
           </div>
         )}
-        {!conflict && !busy && newer && (
+        {closed && !conflict && (
+          <div role="status" className="grid gap-3 rounded-md border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">
+            <p className="font-medium">{t.closedTitle}</p>
+            <p>{`${readOnlyText} ${t.closedText}`}</p>
+            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => reset(detail.head)}>
+              {t.closedDiscard}
+            </Button>
+          </div>
+        )}
+        {!conflict && !closed && !busy && newer && (
           <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-4 py-3 text-sm text-info">
             <span>{fill(t.newerHead, { number: detail.head.number })}</span>
             <ReloadButton onClick={() => reset(detail.head)} />
           </div>
         )}
         {invalid && errors.size > 0 && <FormMessage tone="error">{t.invalidForm}</FormMessage>}
-        {failure !== undefined && <FormMessage tone="error">{errorText(m, failure)}</FormMessage>}
-        <DateControls value={{ version: dateKey, onLeave: checkDate }}>
+        {failure !== undefined && !closed && <FormMessage tone="error">{errorText(m, failure)}</FormMessage>}
+        <Controls value={{ version: dateKey, closed, onLeave: checkDate }}>
           {SECTIONS.map((section) => (
             <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
               <div>
@@ -295,12 +313,12 @@ export default function CaseContent() {
               )}
             </section>
           ))}
-        </DateControls>
+        </Controls>
         <LinkedDocuments
           slug={org.slug}
           links={links}
           docs={docs}
-          editable
+          editable={!closed}
           onChange={(next) => {
             setLinks(next);
             edited();
@@ -310,9 +328,7 @@ export default function CaseContent() {
           <span role="status" className="text-sm text-muted-foreground">
             {save.isPending ? t.saving : dirty ? t.dirty : shown?.kind === 'saved' ? fill(t.saved, { number: shown.number ?? base.number }) : shown?.kind === 'unchanged' ? t.unchanged : fill(t.clean, { number: base.number })}
           </span>
-          <Button type="submit">
-            {save.isPending ? t.saving : t.save}
-          </Button>
+          {!closed && <Button type="submit">{save.isPending ? t.saving : t.save}</Button>}
         </div>
       </Form>
       <div>{panel}</div>
@@ -334,13 +350,13 @@ function ReloadButton({ onClick, disabled = false }: { onClick: () => void; disa
   );
 }
 
-/** What every date control of the editor shares: a version that draws them again, and what to do when one is left. */
-const DateControls = createContext<{ version: number; onLeave: (path: string, bad: boolean) => void }>({ version: 0, onLeave: () => undefined });
+/** What the controls of the editor share: whether they only show what was written (`closed`); and the date ones, a version that draws them again and what to do when one is left. */
+const Controls = createContext<{ version: number; closed: boolean; onLeave: (path: string, bad: boolean) => void }>({ version: 0, closed: false, onLeave: () => undefined });
 
 /** One field of the draft, by its kind; a blank choice is null, as the contract reads it. */
 function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec; path: string; draft: unknown; errors: Errors; onChange: Change }) {
   const t = useMessages().app.cases;
-  const dates = use(DateControls);
+  const { closed, ...dates } = use(Controls);
   const value = getAt(draft, path);
   const error = errors.get(path);
   const message = error === 'statusRequired' ? t.statusRequired : error && spec.kind.type === 'date' ? t.invalidDate : error ? t.invalidField : undefined;
@@ -353,7 +369,7 @@ function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec
       <Field label={label} hint={hint} error={message}>
         {(c) =>
           kind.type === 'enum' ? (
-            <NativeSelect {...c} value={text} onChange={(e) => onChange(path, e.target.value || null)}>
+            <NativeSelect {...c} disabled={closed} value={text} onChange={(e) => onChange(path, e.target.value || null)}>
               {!kind.required && <option value="">{t.choose}</option>}
               {kind.options.map((o) => (
                 <option key={o} value={o}>
@@ -362,11 +378,11 @@ function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec
               ))}
             </NativeSelect>
           ) : kind.type === 'paragraph' ? (
-            <Textarea {...c} value={text} onChange={(e) => onChange(path, e.target.value)} />
+            <Textarea {...c} readOnly={closed} value={text} onChange={(e) => onChange(path, e.target.value)} />
           ) : kind.type === 'date' ? (
-            <Input {...c} key={dates.version} data-path={path} type="date" className="w-48" value={text} onChange={(e) => onChange(path, e.target.value)} onBlur={(e) => dates.onLeave(path, e.target.validity.badInput)} />
+            <Input {...c} readOnly={closed} key={dates.version} data-path={path} type="date" className="w-48" value={text} onChange={(e) => onChange(path, e.target.value)} onBlur={(e) => dates.onLeave(path, e.target.validity.badInput)} />
           ) : (
-            <Input {...c} value={text} onChange={(e) => onChange(path, e.target.value)} />
+            <Input {...c} readOnly={closed} value={text} onChange={(e) => onChange(path, e.target.value)} />
           )
         }
       </Field>
@@ -399,6 +415,7 @@ function ListEditor({
   onRemove: (list: ListPath, index: number) => void;
 }) {
   const t = useMessages().app.cases;
+  const { closed } = use(Controls);
   const id = useId();
   const container = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -430,7 +447,7 @@ function ListEditor({
                 <FieldControl key={f.path} spec={f} path={atRow(f.path, i)} draft={draft} errors={errors} onChange={onChange} />
               ))}
             </div>
-            <Button
+            {!closed && <Button
               type="button"
               variant="ghost"
               size="sm"
@@ -443,7 +460,7 @@ function ListEditor({
             >
               <X aria-hidden data-icon="inline-start" />
               {t.remove}
-            </Button>
+            </Button>}
           </fieldset>
         );
       })}
@@ -452,7 +469,7 @@ function ListEditor({
           {t.invalidField}
         </p>
       )}
-      <Button
+      {!closed && <Button
         ref={addButton}
         type="button"
         variant="outline"
@@ -465,7 +482,7 @@ function ListEditor({
       >
         <Plus aria-hidden data-icon="inline-start" />
         {t.addRow[spec.list]}
-      </Button>
+      </Button>}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { CASE_READERS } from '@mezq/contracts/cases';
+import { CASE_READERS, type CaseState, type CaseTransitionRequest } from '@mezq/contracts/cases';
 import { holdsAny, type CommandResponse } from '@mezq/contracts/orgs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, MoreHorizontal } from 'lucide-react';
@@ -13,7 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { fill, useMessages } from '~/i18n';
 import { cn } from '~/lib/utils';
 import { useAccount, useAccountKey } from '../../account.ts';
-import { api, ApiError } from '../../api.ts';
+import { api, ApiError, isApiError } from '../../api.ts';
 import { UnsavedChangesContext } from '../../unsaved.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { useOrganization } from '../context.ts';
@@ -49,6 +49,8 @@ export default function CasePage() {
   // the revision and state it was about.
   // Reopening an approved review makes a new head: its notice is about the state it left, whatever the head.
   const [notice, setNotice] = useState<{ kind: 'reopened' | 'reopenedApproved' | 'withdrawn' | 'reassigned' | 'reassignUnchanged'; headId: string | null; state: string }>();
+  // What the dialog showed when it opened: the command names it, and is refused if the case has moved on since (CAS-D3).
+  const [seen, setSeen] = useState<{ headId: string; state: CaseState }>();
   const assignment = useAssignment(org.slug, detail.data, action === 'reassign');
   const me = useAccount();
   // A command that ends the user's editing asks, in its dialog, to discard what the editor has not saved.
@@ -69,6 +71,27 @@ export default function CasePage() {
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
+  const open = (a: Action) => {
+    setNotice(undefined);
+    setDiscard({ checked: false, invalid: false });
+    setSeen({ headId: c.head.id, state: c.state });
+    setAction(a);
+  };
+  // A refusal that says the case is not as the dialog showed it reads it again: it is there once the dialog closes.
+  const sent = async (request: Promise<CommandResponse>) => {
+    try {
+      return await request;
+    } catch (error) {
+      if (isApiError(error, 409)) void refreshAll();
+      throw error;
+    }
+  };
+  const moved = {
+    outdated: (error: unknown) => isApiError(error, 409),
+    errorText: (error: unknown) => (isApiError(error, 409) ? (t.actions.changed as Record<string, string>)[error.code] : undefined),
+  };
+  const transition = (path: 'reopen' | 'withdraw', reason: string) =>
+    sent(api<CommandResponse>(`${base}/${path}`, { method: 'POST', body: { expectedHeadRevisionId: seen?.headId ?? c.head.id, expectedState: seen?.state ?? c.state, reason } satisfies CaseTransitionRequest }));
   const context: CaseContext = {
     org,
     detail: c,
@@ -76,9 +99,7 @@ export default function CasePage() {
     clearNotice,
     reassign: c.permissions.reassign
       ? () => {
-          setNotice(undefined);
-          setDiscard({ checked: false, invalid: false });
-          setAction('reassign');
+          open('reassign');
         }
       : undefined,
   };
@@ -115,7 +136,8 @@ export default function CasePage() {
           </>
         ),
         valid: () => [assignment.valid(), discardOk()].every(Boolean),
-        run: (reason) => api<CommandResponse>(`${base}/assignment`, { method: 'POST', body: { ...assignment.body(), reason } }),
+        run: (reason) => sent(api<CommandResponse>(`${base}/assignment`, { method: 'POST', body: { ...assignment.body(), reason } })),
+        ...moved,
         onDone: (result) => notify((result as CommandResponse).status === 'unchanged' ? 'reassignUnchanged' : 'reassigned', c.state),
       };
     }
@@ -126,17 +148,19 @@ export default function CasePage() {
         text: t.actions.reopenApprovedText,
         submit: t.actions.reopenApproved,
         reason: true,
-        run: (reason) => api<CommandResponse>(`${base}/reopen`, { method: 'POST', body: { reason } }),
+        run: (reason) => transition('reopen', reason),
+        ...moved,
         onDone: () => notify('reopenedApproved', 'draft'),
       };
     }
     return {
       title: fill(a === 'reopen' ? t.actions.reopenTitle : t.actions.withdrawTitle, { reference }),
-      text: a === 'withdraw' ? t.actions.withdrawText : c.state === 'evaluated' ? t.actions.reopenEvaluatedText : t.actions.reopenText,
+      text: a === 'withdraw' ? t.actions.withdrawText : seen?.state === 'evaluated' ? t.actions.reopenEvaluatedText : t.actions.reopenText,
       submit: a === 'reopen' ? t.actions.reopen : t.actions.withdraw,
       destructive: a === 'withdraw',
       reason: true,
-      run: (reason) => api<CommandResponse>(`${base}/${a}`, { method: 'POST', body: { reason } }),
+      run: (reason) => transition(a, reason),
+      ...moved,
       extra: discardBox,
       valid: discardOk,
       onDone: () => notify(a === 'reopen' ? 'reopened' : 'withdrawn', a === 'reopen' ? 'draft' : 'withdrawn'),
@@ -174,9 +198,7 @@ export default function CasePage() {
                     key={a}
                     variant={a === 'withdraw' ? 'destructive' : 'default'}
                     onClick={() => {
-                      setNotice(undefined);
-                      setDiscard({ checked: false, invalid: false });
-                      setAction(a);
+                      open(a);
                     }}
                   >
                     {t.actions[a]}

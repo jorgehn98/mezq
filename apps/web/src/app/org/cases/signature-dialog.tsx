@@ -13,7 +13,7 @@ import { isApiError } from '../../api.ts';
 import { errorText } from '../../errors.ts';
 import { SESSION_KEY } from '../../session.ts';
 import { TotpField } from '../../auth/totp-field.tsx';
-import { isOutdated, signReview } from './review-data.ts';
+import { isNotVerifiable, isOutdated, signReview } from './review-data.ts';
 
 export interface SignatureTarget {
   slug: string;
@@ -27,16 +27,17 @@ export interface SignatureTarget {
 }
 
 /** A refused signature in words: generic for the secrets (never which one, a code used a moment ago included), the record that changed, else the refusal's. */
-function signErrorText(m: Messages, refusal: unknown): string {
+function signErrorText(m: Messages, refusal: unknown, kind: SignatureKind): string {
   const s = m.app.review.sign;
   if (isApiError(refusal, 401)) return s.invalidCredentials;
   if (isApiError(refusal, 409) && refusal.code === 'stale') return s.stale;
-  return reviewErrorText(m, refusal);
+  return reviewErrorText(m, refusal, kind === 'approval');
 }
 
-/** A refusal of a review command in words: the review's own text, else the API's. */
-export function reviewErrorText(m: Messages, error: unknown): string {
+/** A refusal of a review command in words: the review's own text, else the API's. `sent`: the review is signed and waits for its approver, so evaluating again is no way out of one that does not verify. */
+export function reviewErrorText(m: Messages, error: unknown, sent = false): string {
   const own = m.app.review.refusals as Record<string, string>;
+  if (sent && isNotVerifiable(error)) return m.app.review.notVerifiable.signed;
   return (isApiError(error) && own[error.code]) || errorText(m, error);
 }
 
@@ -139,7 +140,7 @@ function SignatureForm({ target, guard, onClose, onSigned, onRefused, pending, s
   return (
     <Form pending={pending} onSubmit={(e) => void submit(e)} className="grid gap-4">
       <DialogTitle>{fill(target.kind === 'review' ? s.reviewTitle : s.approvalTitle, { reference: target.reference })}</DialogTitle>
-      {error !== undefined && <FormMessage tone="error">{signErrorText(m, error)}</FormMessage>}
+      {error !== undefined && <FormMessage tone="error">{signErrorText(m, error, target.kind)}</FormMessage>}
       {/* What is signed is the dialog's accessible description: read out when it opens. */}
       <DialogDescription render={<div />} className="grid gap-4">
         <span>{s.text}</span>

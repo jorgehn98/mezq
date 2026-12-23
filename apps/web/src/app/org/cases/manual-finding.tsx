@@ -45,7 +45,12 @@ export function ManualFindingItem({ finding: f, language, onRetract }: { finding
         <Citation key={c.ordinal} citation={c} passage={c.passage} language={language} />
       ))}
       <p className="text-xs text-muted-foreground">{fill(t.writtenBy, { name: f.createdBy.displayName ?? e.none, date: utcInstant(f.createdAt) })}</p>
-      {f.retracted && <p className="text-xs font-medium">{fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: utcInstant(f.retracted.at) })}</p>}
+      {f.retracted && (
+        <p className="text-xs font-medium break-words">
+          {fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: utcInstant(f.retracted.at) })}
+          {f.retracted.reason && ` ${fill(e.reasonLine, { reason: f.retracted.reason })}`}
+        </p>
+      )}
     </li>
   );
 }

@@ -7,8 +7,8 @@ import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, plural, useLocale, useMessages, type Locale, type Messages } from '~/i18n';
 import { Link } from 'react-router';
-import { formatPages, formatUsd } from '../../format.ts';
-import { notReadWhole } from './evaluation-data.ts';
+import { formatList, formatPages, formatUsd } from '../../format.ts';
+import { knownUnread, notReadWhole } from './evaluation-data.ts';
 import { runErrorText } from './evaluation-text.ts';
 import { pathLabel } from './fields.ts';
 import { useLinkedDocuments, versionName } from './linked-documents.tsx';
@@ -188,7 +188,7 @@ export function NotReadWhole({ slug, detail }: { slug: string; detail: Evaluatio
   return (
     <section aria-labelledby={id} className="grid gap-2 rounded-lg border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">
       <p id={id} className="font-medium">
-        {t.title}
+        {documents.some(knownUnread) ? t.title : t.titleUnknown}
       </p>
       <ul className="grid list-disc gap-1 pl-5">
         {documents.map((d) => (
@@ -204,7 +204,10 @@ export function NotReadWhole({ slug, detail }: { slug: string; detail: Evaluatio
             {[
               ...(d.entered === 'whole' ? [] : [t[d.entered]]),
               // Of a document it received nothing of, its pages say nothing more.
-              ...(d.entered === 'omitted' || d.pagesWithoutText.length === 0 ? [] : [fill(plural(locale, t.pages, d.pagesWithoutText.length), { pages: formatPages(locale, d.pagesWithoutText) })]),
+              ...(d.entered === 'omitted' ? []
+              : d.pagesWithoutText === null ? [t.pagesUnknown[d.entered]]
+              : d.pagesWithoutText.length === 0 ? []
+              : [fill(plural(locale, t.pages, d.pagesWithoutText.length), { pages: formatPages(locale, d.pagesWithoutText) })]),
             ].join(' ')}
           </li>
         ))}
@@ -218,6 +221,22 @@ export function NotReadWhole({ slug, detail }: { slug: string; detail: Evaluatio
 export function RecommendationConflict() {
   const t = useMessages().app.evaluation;
   return <p className="rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning">{t.recommendationConflict}</p>;
+}
+
+/** In the QA review: the sections the model could not stand on verified text, which propose nothing to decide. */
+export function InsufficientSections({ sections }: { sections: readonly FindingSection[] }) {
+  const m = useMessages();
+  const locale = useLocale();
+  const id = useId();
+  if (sections.length === 0) return null;
+  const names = formatList(locale, sections.map((s) => m.app.evaluation.sections[s]));
+  return (
+    <section aria-labelledby={id} className="grid gap-2 rounded-lg border bg-card px-5 py-4 text-sm">
+      <InsufficientChips />
+      <p id={id}>{fill(m.app.review.insufficientSections, { sections: names })}</p>
+      <p className="text-xs text-muted-foreground">{m.app.review.insufficientSectionsNote}</p>
+    </section>
+  );
 }
 
 /** «AI» and «Insufficient evidence», in one row: what the model could not stand on verified text. */

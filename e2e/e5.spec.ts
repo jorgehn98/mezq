@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
 import type { EvaluationDetail } from '../packages/contracts/src/evaluations.ts';
 import type { ReportView } from '../packages/contracts/src/exports.ts';
-import type { DecisionView, ReviewTabView } from '../packages/contracts/src/reviews.ts';
+import type { DecisionView, ReviewSummary, ReviewTabView } from '../packages/contracts/src/reviews.ts';
 import { signatureDeclaration, signatureMeaningText } from '../packages/contracts/src/signatures.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WITHOUT_EFFECTIVENESS } from '../apps/server/src/cores/cases/rules/fixtures.ts';
@@ -61,6 +61,7 @@ const fill = (text: string, values: Record<string, string | number>) => text.rep
 /** seedEvaluation and the PDF's text, loaded when the test runs: their imports stay out of this program's type check (see e4.spec.ts). */
 type Seed = (appUrl: string, input: { organizationId: string; caseId: string; revisionId: string; userId: string; state: 'completed' }) => Promise<{ evaluationId: string }>;
 const SEED_MODULE = '../apps/server/src/cores/evaluations/testing.ts';
+const tamperEvaluation = async (table: 'findings', id: string, set: string) => ((await import(SEED_MODULE)) as { tamperEvaluation: (table: 'findings', id: string, set: string) => Promise<void> }).tamperEvaluation(table, id, set);
 const seedEvaluation: Seed = async (appUrl, input) => ((await import(SEED_MODULE)) as { seedEvaluation: Seed }).seedEvaluation(appUrl, input);
 type PdfText = (bytes: Uint8Array) => Promise<{ pages: string[] }>;
 const PDF_MODULE = '../apps/server/src/cores/exports/pdf/testing.ts';
@@ -202,6 +203,9 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(page.getByRole('heading', { name: r.proposals })).toBeVisible();
     await expect(page.getByText(SEEDED.downgraded)).toHaveCount(0);
     await expect(page.getByRole('note').filter({ hasText: t.app.evaluation.aiBand })).toBeVisible();
+    // The sections it abstained in propose nothing, and are named.
+    const s = t.app.evaluation.sections;
+    await expect(page.getByText(fill(r.insufficientSections, { sections: `${s.impact}, ${s.root_cause}, ${s.effectiveness} y ${s.recommendation}` }))).toBeVisible();
     await capture(page, 'review-deciding');
   });
 
@@ -463,7 +467,10 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(page.getByRole('dialog').getByText(u.signOutText)).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: u.stay }).click();
     // As the saved decision says: nothing left to lose, a correction started and left behind included.
+    // The dialog gives the focus back as it goes: clearing the field before would leave it as it was.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await item.getByLabel(r.comment, { exact: true }).fill('');
+    await expect(item.getByLabel(r.comment, { exact: true })).toHaveValue('');
     await item.getByLabel(r.options.corrected, { exact: true }).check();
     await item.getByLabel(r.correctedStatement, { exact: true }).fill('Una corrección que se abandona');
     await item.getByLabel(r.options.accepted, { exact: true }).check();
@@ -594,6 +601,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(page.getByText(t.app.cases.states.in_approval).first()).toBeVisible();
     const signatures = page.getByRole('region', { name: r.signatures });
     await expect(signatures.getByRole('region', { name: `Revisado por ${people.reviewer.name}` })).toBeVisible();
+    await expect(signatures.getByText(people.reviewer.email)).toBeVisible();
     await expect(signatures.getByText(r.pendingApproval)).toBeVisible();
     await expect(page.getByRole('button', { name: r.submit })).toHaveCount(0);
     await capture(page, 'review-submitted');
@@ -626,6 +634,25 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(page.getByText(r.returned, { exact: true })).toBeVisible();
     await expect(page.getByText(/Justify the CAPA correction against the batch list/).first()).toBeVisible();
     await capture(page, 'review-returned');
+    // What was signed is undone only saying why: a manual finding that was in the submission…
+    await page.getByRole('button', { name: fill(r.retractLabel, { statement: MANUAL }) }).click();
+    const retraction = page.getByRole('dialog');
+    await expect(retraction.getByText(fill(r.retractSigned, { numbers: 1 }))).toBeVisible();
+    await retraction.getByRole('button', { name: r.retract }).click();
+    await expect(retraction.getByText(t.auth.fields.reason)).toBeVisible();
+    await capture(page, 'review-retract-signed', { window: true });
+    await retraction.getByRole('button', { name: t.app.cancel }).click();
+    // …and a decision, also to accept it again: the old comment is not kept by inertia.
+    const signed = card(page, t.app.cases.rules.capa_effectiveness.failed);
+    await signed.getByRole('button', { name: r.change }).click();
+    await signed.getByLabel(r.options.accepted, { exact: true }).check();
+    await expect(signed.getByLabel(r.comment, { exact: true })).toHaveValue('');
+    await expect(signed.getByText(r.commentHintSigned)).toBeVisible();
+    await signed.getByRole('button', { name: r.save }).click();
+    await expect(signed.getByText(r.commentRequiredSigned)).toBeVisible();
+    await expect(signed.getByLabel(r.comment, { exact: true })).toBeFocused();
+    await capture(page, 'review-change-signed');
+    await signed.getByRole('button', { name: r.cancel, exact: true }).click();
     const supported = card(page, SEEDED.supported);
     await supported.getByRole('button', { name: r.change }).click();
     await decideOn(supported, r.options.rejected, r.decisions.rejected, { comment: 'La cita no basta para situar el defecto' });
@@ -780,6 +807,61 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await capture(page, 'review-history-content');
     await approvedCycle.getByRole('button', { name: r.hideCycle }).click();
     await capture(page, 'review-history');
+  });
+
+  await test.step('the case’s trail has its evaluations and QA reviews, named by when they began', async () => {
+    const { page } = reviewer;
+    await page.getByRole('link', { name: t.app.cases.tabs.audit, exact: true }).click();
+    const trail = page.locator('main ol');
+    for (const action of ['reviews.review.approved', 'reviews.review.returned', 'reviews.review.submitted', 'reviews.decision.recorded', 'cases.case.reopened'] as const) {
+      await expect(trail.getByText(t.app.audit.actions[action], { exact: true }).first()).toBeVisible();
+    }
+    await expect(trail.getByText('Justify the CAPA correction against the batch list')).toBeVisible();
+    const opened = trail.getByRole('listitem').filter({ hasText: t.app.audit.actions['reviews.review.opened'] }).first();
+    await expect(opened.getByText(/^Revisión QA · abierta el \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/)).toBeVisible();
+    await expect(trail.getByText(/^Informe · English, generado el /).first()).toBeVisible();
+    await capture(page, 'review-case-audit');
+    await page.getByRole('link', { name: t.app.cases.tabs.review, exact: true }).click();
+  });
+
+  await test.step('a cycle that no longer matches what was recorded says so and hides neither the others nor their reports; the current review, neither', async () => {
+    const { page } = reviewer;
+    const base = `/api/orgs/${slug}/cases/${caseId}`;
+    const cycles = ((await (await page.request.get(`${base}/reviews`)).json()) as { items: ReviewSummary[] }).items;
+    const old = cycles.find((x) => x.state === 'superseded') as ReviewSummary;
+    const detail = (await (await page.request.get(`${base}/evaluations/${old.evaluationId}`)).json()) as EvaluationDetail;
+    await tamperEvaluation('findings', detail.findings[1]?.id as string, "statement = 'Otra afirmación'");
+    await page.goto(tab);
+    const history = page.getByRole('region', { name: r.history });
+    const damaged = history.getByRole('article').filter({ hasText: r.notVerifiable.badge });
+    await expect(damaged.getByText(r.notVerifiable.cycle)).toBeVisible();
+    await expect(damaged.getByRole('button', { name: r.showCycle })).toHaveCount(0);
+    await expect(history.getByRole('region', { name: `Aprobado por ${people.approver.name}` })).toBeVisible();
+    await capture(page, 'review-cycle-not-verifiable');
+
+    // The case's own review in that state: signed, only the operator can help; still open, another evaluation.
+    const review = (url: URL) => url.pathname === `${base}/review`;
+    const theCase = (url: URL) => url.pathname === base;
+    await page.route(review, (route) => route.fulfill({ status: 409, json: { error: 'not_verifiable' } }));
+    for (const [state, evaluate, text, name] of [
+      ['in_approval', false, r.notVerifiable.signed, 'signed'],
+      ['evaluated', true, r.refusals.not_verifiable, 'open'],
+    ] as const) {
+      await page.route(theCase, async (route) => {
+        const real = await route.fetch();
+        const read = (await real.json()) as { permissions: object };
+        await route.fulfill({ response: real, json: { ...read, state, permissions: { ...read.permissions, evaluate } } });
+      });
+      await page.goto(tab);
+      await expect(page.getByText(r.notVerifiable.title)).toBeVisible();
+      await expect(page.getByText(text)).toBeVisible();
+      await expect(page.getByRole('link', { name: r.notVerifiable.evaluate })).toHaveCount(evaluate ? 1 : 0);
+      await expect(history.getByRole('region', { name: `Aprobado por ${people.approver.name}` })).toBeVisible();
+      await capture(page, `review-not-verifiable-${name}`);
+      await page.unroute(theCase);
+    }
+    await page.unroute(review);
+    await page.goto(tab);
   });
 
   await test.step('a reviewer who loses the role while reading: the next order is refused and nothing of the review stays on screen', async () => {
