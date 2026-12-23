@@ -216,7 +216,7 @@ function taskModule(node: ts.Node): string | undefined {
     else if (/^(?:join|resolve)$/.test(nameOf(node.expression) ?? '') && node.arguments[0]?.getText() === 'import.meta.dirname') parts = node.arguments.slice(1);
   }
   if (parts.length === 0 || !parts.every((p) => ts.isStringLiteralLike(p))) return undefined;
-  const path = parts.map((p) => (p as ts.StringLiteralLike).text).join('/');
+  const path = parts.map((p) => p.text).join('/');
   if (!/^(?![a-z]+:|\/).*\.ts$/i.test(path) || (ts.isCallExpression(node) && node.expression.getText() === 'import.meta.resolve' && !path.startsWith('.'))) return undefined;
   return onlyRead(node) ? undefined : path;
 }
