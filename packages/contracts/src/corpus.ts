@@ -231,7 +231,7 @@ export type CorpusSources = Page<CorpusSourceView>;
 export type CorpusReleases = Page<ReleaseSummary>;
 
 /** A version a release may include (it has its text), for the console's picker. */
-export type ReadyVersion = { id: string; sourceCode: string; sourceTitle: string; edition: string; revision: number; stateToday: RegulatoryState };
+export type ReadyVersion = { id: string; sourceCode: string; sourceTitle: string; edition: string; language: CorpusLanguage; revision: number; stateToday: RegulatoryState };
 
 /**
  * What the operator must look at (CRP-D5): the active release no longer holds today, with the draft

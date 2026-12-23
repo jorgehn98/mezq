@@ -15,6 +15,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
+import { dayOf, startOfDay } from './rules.ts';
 import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
 import { textPdf } from '../knowledge/testing/documents.ts';
@@ -186,6 +187,26 @@ describe('a source version', () => {
     expect(await corpus.createVersion(actor, sourceId, again, ctx)).toBe('version_exists');
     const revision = (await corpus.createVersion(actor, sourceId, { ...again, newRevision: true }, ctx)) as { id: string };
     expect(await versionOf(corpus, actor, revision.id)).toMatchObject({ edition: 'E', revision: 2, state: 'awaiting_file' });
+  });
+
+  it('is written once: not even the table’s owner changes its file, its promotion or its text (CRP-D3)', async () => {
+    const actor = operator();
+    const { versionId } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
+    // The application holds UPDATE on all of these columns: the trigger is what stops it too.
+    const db = schemaDb(app, 'corpus');
+    for (const change of [
+      "sha256 = repeat('0', 64)",
+      "file_name = 'otro.pdf'",
+      'size_bytes = size_bytes + 1',
+      'upload_token = gen_random_uuid()',
+      "promoted_at = promoted_at - interval '1 day'",
+      "content_sha256 = repeat('0', 64)",
+      'chunks = chunks + 1',
+    ]) {
+      await expect(owner.query(`update corpus.source_versions set ${change} where id = $1`, [versionId]), change).rejects.toThrow(/immutable/);
+      await expect(withPlatform(db, actor.userId, (trx) => sql`update corpus.source_versions set ${sql.raw(change)} where id = ${versionId}`.execute(trx)), change).rejects.toThrow(/immutable/);
+    }
+    await expect(owner.query("update corpus.source_versions set url = 'https://health.ec.europa.eu/otro.pdf' where id = $1", [versionId])).rejects.toThrow(/immutable/);
   });
 
   it('receives one PDF of the corpus at a time, without locking its version while the bytes travel', async () => {
@@ -408,6 +429,8 @@ describe('releases', () => {
     const later = (await corpus.buildRelease(actor, { versionIds: [set.dir, set.future], asOf: '2028-12-24' }, ctx)) as { id: string };
     expect(Object.fromEntries(((await corpus.releaseDetail(actor.userId, later.id)) as ReleaseDetail).itemsDetail.map((i) => [i.versionId, i.state]))).toEqual({ [set.dir]: 'superseded', [set.future]: 'current' });
     expect(await corpus.buildRelease(actor, { versionIds: [randomUUID()] }, ctx)).toBe('not_found');
+    // The picker tells an edition's languages apart.
+    expect((await corpus.readyVersions(actor.userId)).find((v) => v.id === set.dir)).toMatchObject({ edition: 'Test edition', language: 'en', revision: 1 });
   });
 
   it('takes its items only in the transaction that creates it, and only versions of the item’s source', async () => {
@@ -486,6 +509,20 @@ describe('releases', () => {
     expect((await platformEventsAbout(second.id)).at(-1)).toMatchObject({ old_values: { active_release_id: first.id } });
   });
 
+  it('asks more questions than the gateway embeds in one call, in batches of one run', async () => {
+    const calls: number[] = [];
+    const counting = { embed: (input: Parameters<typeof ai.embed>[0]) => (calls.push(input.texts.length), ai.embed(input)) };
+    // The last one has the only anchor that is not there: its vector and its answer are its own.
+    const many: RegressionQuery[] = Array.from({ length: 65 }, (_, i) => ({ source: CODES.q9, query: `identification of hazards and evaluation of risks, question ${i}`, anchor: i === 64 ? '9.9' : '4.3' }));
+    const c = createCorpus({ ...services, ai: counting, regression: many });
+    const release = (await c.buildRelease(actor, { versionIds: [set.q9] }, ctx)) as { id: string };
+    const run = await c.runRegression(actor, release.id, ctx);
+    expect(calls).toEqual([64, 1]);
+    expect(typeof run === 'object' && run.results.map((r) => r.query)).toEqual(many.map((q) => q.query));
+    expect(typeof run === 'object' && run.results.filter((r) => r.rank === null).map((r) => r.anchor)).toEqual(['9.9']);
+    expect((await platformEventsAbout(release.id)).filter((e) => e.action === 'corpus.release.regression_run')).toHaveLength(1);
+  });
+
   it('is not activated when a question misses its anchor, a source has no question, or the query set changed', async () => {
     const missing: RegressionQuery[] = [...QUERIES.slice(0, 2), { source: CODES.dir, query: 'qualified person ensures each batch', anchor: 'Article 99' }];
     const strict = createCorpus({ ...services, ai, regression: missing });
@@ -549,6 +586,20 @@ describe('releases', () => {
     // The date check finds nothing more to do the same day: no second draft, no second warning.
     await corpus.jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: active.id, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
     expect((await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated')).toHaveLength(2);
+
+    // Nor on a later day: the console still links that draft, and correcting a version outside the
+    // active release makes no second one.
+    const tomorrow = createCorpus({ ...services, ai, regression: QUERIES, today: () => '2026-12-19' });
+    expect(await tomorrow.alerts(actor.userId)).toEqual([{ kind: 'outdated', releaseId: active.id, number: frozen.number, items: 2, draftReleaseId: draftId, conflict: null }]);
+    const outside = await sourceOf(corpus, actor, unique('out'), 'ich-decimal');
+    const other = (await corpus.createVersion(actor, outside, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    expect(await tomorrow.changeDates(actor, other.id, { ...CURRENT, effectiveFrom: '2021-01-01' }, 'Corregida', ctx)).toBe('done');
+    expect((await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated')).toHaveLength(2);
+    // The same states with another date in the manifest are another release: the draft no longer is today's.
+    expect(await tomorrow.changeDates(actor, set.dir, { draft: false, effectiveFrom: '2005-01-02', effectiveTo: '2026-12-01' }, 'Un día después', ctx)).toBe('done');
+    expect((await tomorrow.alerts(actor.userId))[0]?.draftReleaseId).not.toBe(draftId);
+    expect(await tomorrow.changeDates(actor, set.dir, { draft: false, effectiveFrom: '2005-01-01', effectiveTo: '2026-12-01' }, 'Como estaba', ctx)).toBe('done');
+    expect((await tomorrow.alerts(actor.userId))[0]?.draftReleaseId).toBe(draftId);
 
     // Activating the draft of today's states clears the alert.
     await corpus.runRegression(actor, draftId, ctx);
@@ -640,6 +691,26 @@ describe('the releases’ lock (CRP-D5)', () => {
     await held.release();
     await checking;
     expect((await platformEventsAbout(draftId)).map((e) => e.action)).toContain('corpus.release.outdated');
+  });
+
+  it('decides the day of the check with the database’s clock, so a server behind it at midnight loses none', async () => {
+    const { versionId, draftId } = await readyDraft();
+    const { rows } = await owner.query<{ at: Date }>('select clock_timestamp() as at');
+    const today = dayOf(rows[0]?.at as Date);
+    const held = await holdingLock();
+    await activateIn(held, draftId);
+    await held.query('update corpus.source_versions set effective_to = $2 where id = $1', [versionId, today]);
+    await held.release();
+    // The server is a moment behind: for it, the day has not come.
+    vi.useFakeTimers({ toFake: ['Date'], now: startOfDay(today).getTime() - 300 });
+    try {
+      const behind = createCorpus({ pool: app, store, clamd: localClamd(), ai });
+      await behind.jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: draftId, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
+    } finally {
+      vi.useRealTimers();
+    }
+    const warning = (await platformEventsAbout(draftId)).find((e) => e.action === 'corpus.release.outdated');
+    expect(warning?.new_values).toMatchObject({ day: today, outdated: 1, conflict: null });
   });
 
   it('makes an activation wait, then see the dates corrected meanwhile', async () => {
