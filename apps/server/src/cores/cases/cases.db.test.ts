@@ -825,10 +825,11 @@ describe('reads', () => {
     const c = await newCase(w);
     await tamper(c.revisionId, `jsonb_set(content, '{header,title}', '"Cambiado"')`);
     await expect(cases.caseDetail(w.org, w.ids.auditor, c.caseId)).rejects.toThrow(CaseIntegrityError);
-    expect(await cases.caseExists(w.org, w.ids.auditor, c.caseId)).toBe(true);
+    const header = (org: string, caseId: string) => withTenant(app, org, null, (trx) => caseHeader(trx, org, caseId));
+    expect((await header(w.org, c.caseId))?.caseId).toBe(c.caseId);
     const another = await world();
-    expect(await cases.caseExists(another.org, another.ids.auditor, c.caseId)).toBe(false);
-    expect(await cases.caseExists(w.org, w.ids.auditor, 'not-a-uuid')).toBe(false);
+    expect(await header(another.org, c.caseId)).toBeUndefined();
+    expect(await header(w.org, 'not-a-uuid')).toBeUndefined();
   });
 
   it('a linked version that is gone fails the read instead of showing a state', async () => {
@@ -887,6 +888,21 @@ describe('submission order and concurrency', () => {
     expect(await reassign(w.as(w.ids.both), { approver: { expected: w.ids.approver, userId: w.ids.both } })).toBe('case_changed');
     expect(await reassign(w.as(w.ids.both), { approver: { expected: null, userId: w.ids.both } })).toBe('done');
     expect(await assigned()).toEqual([w.ids.other, w.ids.both]);
+  });
+
+  it('an approver who can no longer approve, shown as nobody, may become the reviewer, and leaves the approval for good', async () => {
+    const w = await world();
+    const c = await newCase(w);
+    const reassign = (change: Omit<Parameters<typeof cases.reassign>[3], 'reason'>) => cases.reassign(w.as(w.ids.both), w.org, c.caseId, { ...change, reason: 'Reparto' }, ctx);
+    expect(await reassign({ approver: { expected: null, userId: w.ids.approver } })).toBe('done');
+    // While they can approve, the two are never one person.
+    expect(await reassign({ reviewer: { expected: w.ids.reviewer, userId: w.ids.approver } })).toBe('same_person');
+    await (await holdOrganization(w.org, { userId: w.ids.approver, roles: ['qa_reviewer'] })).end();
+    expect(await reassign({ reviewer: { expected: w.ids.reviewer, userId: w.ids.approver } })).toBe('done');
+    // With the role back, they are the reviewer only.
+    await (await holdOrganization(w.org, { userId: w.ids.approver, roles: ['qa_approver', 'qa_reviewer'] })).end();
+    const detail = await cases.caseDetail(w.org, w.ids.reviewer, c.caseId);
+    expect([detail?.reviewer?.userId, detail?.approver]).toEqual([w.ids.approver, null]);
   });
 
   it("the rules' now is taken after the case's lock, not when the transaction began", { timeout: 20_000 }, async () => {

@@ -877,9 +877,22 @@ export function createOrganizations(options: OrganizationsOptions) {
     },
     // ----- The organization's audit trail -----
 
-    /** One page of the organization's audit stream (AUD-D5); `invalid` for a malformed query. */
+    /** One page of the organization's audit stream (AUD-D5), its total and its events in one snapshot; `invalid` for a malformed query. */
     async auditPage(organizationId: string, userId: string, filters: EventFilters, page: { cursor?: string; limit?: number }): Promise<EventPage | 'invalid'> {
-      return withTenant(db, organizationId, userId, (trx) => listEvents(trx, organizationId, filters, page)).catch(invalidQuery);
+      return withTenant(db, organizationId, userId, (trx) => listEvents(trx, organizationId, filters, page), { snapshot: true }).catch(invalidQuery);
+    },
+
+    /**
+     * A page of the events about the objects `objectsOf` reads (a case's trail), all in one read-only
+     * snapshot: an event committed meanwhile, or an object that appears, is in the whole answer or in
+     * none of it. `not_found` when it gives undefined.
+     */
+    async auditPageAbout(organizationId: string, userId: string, objectsOf: (trx: Trx) => Promise<EventFilters['objects']>, page: { cursor?: string; limit?: number }): Promise<EventPage | 'invalid' | 'not_found'> {
+      const read = async (trx: Trx) => {
+        const objects = await objectsOf(trx);
+        return objects === undefined ? 'not_found' : listEvents(trx, organizationId, { objects }, page);
+      };
+      return withTenant(db, organizationId, userId, read, { snapshot: true }).catch(invalidQuery);
     },
 
     /** The organization's audit events `fromSeq`..`toSeq` as JSON or CSV, with the head (AUD-D6). */

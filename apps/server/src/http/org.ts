@@ -22,12 +22,12 @@ import { bodyLimit } from 'hono/body-limit';
 import type { AiBudgetView } from '@mezq/contracts/ai';
 import type { OrganizationBudgets, OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
-import type { Evaluations } from '../cores/evaluations/index.ts';
-import type { Exports } from '../cores/exports/index.ts';
+import { evaluationIdsOfCase, type Evaluations } from '../cores/evaluations/index.ts';
+import { reportIdsOfCase, type Exports } from '../cores/exports/index.ts';
 import type { Documents } from '../cores/documents/index.ts';
 import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
-import type { Reviews } from '../cores/reviews/index.ts';
+import { reviewIdsOfCase, type Reviews } from '../cores/reviews/index.ts';
 import { readBody } from './auth.ts';
 import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes, type CaseTrailSource } from './cases.ts';
 import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
@@ -253,11 +253,10 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
   if (cases && evaluations) org.route('/:slug/cases/:caseId/evaluations', evaluationRoutes(evaluations, cases));
   if (cases && reviews) org.route('/:slug/cases/:caseId', reviewRoutes(reviews));
   if (cases && reports) org.route('/:slug/cases/:caseId', reportRoutes(reports));
-  type CaseIds = Parameters<CaseTrailSource['idsOfCase']>;
   const trail: CaseTrailSource[] = [
-    ...(evaluations ? [{ type: 'evaluation', idsOfCase: (...of: CaseIds) => evaluations.idsOfCase(...of) }] : []),
-    ...(reviews ? [{ type: 'review', idsOfCase: (...of: CaseIds) => reviews.idsOfCase(...of) }] : []),
-    ...(reports ? [{ type: 'report', idsOfCase: (...of: CaseIds) => reports.idsOfCase(...of) }] : []),
+    { type: 'evaluation', idsOfCase: evaluationIdsOfCase },
+    { type: 'review', idsOfCase: reviewIdsOfCase },
+    { type: 'report', idsOfCase: reportIdsOfCase },
   ];
   if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations, trail));
 

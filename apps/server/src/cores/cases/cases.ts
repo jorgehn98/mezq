@@ -31,7 +31,7 @@ import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
 import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
 import { actions } from './actions.ts';
-import { caseAuthors, caseHeader, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
+import { caseAuthors, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
 import { runRules, type LinkedVersion } from './rules/rules.ts';
 
@@ -626,7 +626,10 @@ export function createCases(options: CasesOptions) {
         if (input.reviewer && input.reviewer.expected !== seen(row.reviewer_user_id, 'reviewer')) return 'case_changed';
         if (input.approver && input.approver.expected !== seen(row.approver_user_id, 'approver')) return 'case_changed';
         const reviewer = input.reviewer ? input.reviewer.userId : row.reviewer_user_id;
-        const approver = input.approver ? input.approver.userId : row.approver_user_id;
+        let approver = input.approver ? input.approver.userId : row.approver_user_id;
+        // An approver who can no longer act is shown as nobody: made the reviewer, they leave the approval
+        // for good, or they would hold both once the role came back.
+        if (!input.approver && reviewer === approver && seen(row.approver_user_id, 'approver') === null) approver = null;
         if (reviewer === approver) return 'same_person';
         // In approval the case waits for its approver (CAS-D12): another may take the place, nobody may leave it empty.
         if (row.state === 'in_approval' && approver === null) return 'approver_required';
@@ -686,14 +689,6 @@ export function createCases(options: CasesOptions) {
         const last = shown.at(-1);
         return { items: shown.map((r) => summaryOf(r, members)), total: Number(total), nextCursor: found.length > limit && last ? cursorOf(last) : null };
       });
-    },
-
-    /**
-     * Whether the organization has the case, from its row alone: for a read about the case that must
-     * answer also when a revision of it no longer verifies (its audit trail, CAS-D10).
-     */
-    async caseExists(organizationId: string, userId: string, caseId: string): Promise<boolean> {
-      return withTenant(db, organizationId, userId, async (trx) => (await caseHeader(trx, organizationId, caseId)) !== undefined);
     },
 
     /** One case with its head revision, its linked documents as they stand now and the latest run of its head; undefined when it is not this organization's. */

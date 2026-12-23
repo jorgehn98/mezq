@@ -21,7 +21,8 @@ import {
 import { auditQuery, holdsAny, ORG_READERS, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { Actor, CaseRefusal, Cases } from '../cores/cases/index.ts';
+import type { Transaction } from 'kysely';
+import { caseHeader, type Actor, type CaseRefusal, type Cases } from '../cores/cases/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
 import { readQuery } from './ops.ts';
@@ -78,7 +79,7 @@ const minimised = (e: AuditEventView): AuditEventView => ({ ...e, actor: { ...e.
 const withoutCost = (values: AuditEventView['newValues']) => values && Object.fromEntries(Object.entries(values).filter(([key]) => !key.endsWith('_micro_usd')));
 
 /** A core that acts on a case and records its events on objects of its own: their type in the trail, and the ids of a case's. */
-export type CaseTrailSource = { type: string; idsOfCase: (organizationId: string, userId: string, caseId: string) => Promise<string[]> };
+export type CaseTrailSource = { type: string; idsOfCase: <DB>(trx: Transaction<DB>, organizationId: string, caseId: string) => Promise<string[]> };
 
 export function caseRoutes(cases: Cases, organizations: Organizations, trail: readonly CaseTrailSource[] = []): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
@@ -173,9 +174,20 @@ export function caseRoutes(cases: Cases, organizations: Organizations, trail: re
     const query = readQuery(c, auditQuery.pick({ cursor: true, limit: true }));
     if (!query) return fail(c, 'invalid_request', 400);
     const { orgId, userId } = scope(c);
-    if (!(await cases.caseExists(orgId, userId, caseId))) return fail(c, 'not_found', 404);
-    const objects = [{ type: 'case', id: caseId }, ...(await Promise.all(trail.map(async ({ type, idsOfCase }) => (await idsOfCase(orgId, userId, caseId)).map((id) => ({ type, id }))))).flat()];
-    const page = await organizations.auditPage(orgId, userId, { objects }, { cursor: query.cursor, limit: query.limit });
+    // The case, the ids of its objects and the events in one snapshot: read apart, an evaluation asked
+    // for in between was missing from a page that already had a later event.
+    const page = await organizations.auditPageAbout(
+      orgId,
+      userId,
+      async (trx) => {
+        if (!(await caseHeader(trx, orgId, caseId))) return undefined;
+        const objects = [{ type: 'case', id: caseId }];
+        for (const { type, idsOfCase } of trail) for (const id of await idsOfCase(trx, orgId, caseId)) objects.push({ type, id });
+        return objects;
+      },
+      { cursor: query.cursor, limit: query.limit },
+    );
+    if (page === 'not_found') return fail(c, 'not_found', 404);
     if (page === 'invalid') return fail(c, 'invalid_request', 400);
     if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<Page<AuditEventView>>(page);
     return c.json<Page<AuditEventView>>({ ...page, items: page.items.map(minimised) });
