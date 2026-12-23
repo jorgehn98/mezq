@@ -84,7 +84,7 @@ export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermI
     const visible = [...term].filter((c) => !INVISIBLE.test(c)).length;
     if (index >= PSEUDONYM_LIMITS.maxTerms) issues.push({ index, code: 'too_many' });
     // Nothing to look for in one that is all white space or marks for a match, such as `___`.
-    if (visible < PSEUDONYM_LIMITS.minLength || foldText(term, 'term').length < 2) issues.push({ index, code: 'too_short' });
+    if (visible < PSEUDONYM_LIMITS.minLength || foldText(term).length < 2) issues.push({ index, code: 'too_short' });
     if (length > PSEUDONYM_LIMITS.maxLength) issues.push({ index, code: 'too_long' });
     if (term !== term.trim()) issues.push({ index, code: 'untrimmed' });
     if (/\p{Cc}/u.test(term) || FORMAT.test(term) || !term.isWellFormed()) issues.push({ index, code: 'control' });
@@ -117,7 +117,7 @@ function matcherOf(terms: readonly string[]): Matcher {
   const bucketOf = (a: number, b: number) => (a * 31 + b) & 0xffff;
   const buckets: ({ index: number; units: Uint16Array }[] | undefined)[] = [];
   const add = (index: number, term: string) => {
-    const folded = foldText(term, 'term');
+    const folded = foldText(term);
     const units = folded.units.slice(0, folded.length);
     // Only a list of earlier rules has a term this short.
     if (units.length < 2) return;
@@ -127,14 +127,15 @@ function matcherOf(terms: readonly string[]): Matcher {
   terms.forEach((term, index) => add(index, term));
   return {
     *matches(text) {
-      const folded = foldText(text, 'term');
+      const folded = foldText(text);
       const { units, from, to, length } = folded;
       for (let i = 0; i + 1 < length; i++) {
         const bucket = buckets[bucketOf(units[i] as number, units[i + 1] as number)];
         if (!bucket) continue;
         for (const term of bucket) {
           const size = term.units.length;
-          if (i + size > length) continue;
+          // The last unit first: terms that begin alike rarely end alike.
+          if (i + size > length || units[i + size - 1] !== term.units[size - 1]) continue;
           let k = 0;
           while (k < size && units[i + k] === term.units[k]) k++;
           if (k < size) continue;
@@ -257,6 +258,8 @@ export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer
     for (const { begin, end, index } of replacements(matcher, joined)) {
       const replacement = index >= 0 ? markerOf(index) : joined.slice(begin, end) + ESCAPE;
       while (first < texts.length - 1 && (starts[first] as number) + (texts[first] as string).length <= begin) first++;
+      // A literal prefix cut by a boundary is no marker in either text.
+      if (index < 0 && end > (starts[first] as number) + (texts[first] as string).length) continue;
       for (let i = first; i < texts.length && (starts[i] as number) < end; i++) {
         const part = texts[i] as string;
         const from = Math.max(begin - (starts[i] as number), 0);

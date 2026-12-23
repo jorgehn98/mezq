@@ -183,6 +183,7 @@ describe('createPseudonymizer', () => {
     ['García', 'GARCIA, Garcia y García\u0332.', '[[TERM-001]], [[TERM-001]] y [[TERM-001]].'],
     ['García', 'G\u0332a\u0332rcía', '[[TERM-001]]'],
     ['García López', 'Informe_García_López.pdf', 'Informe_[[TERM-001]].pdf'],
+    ['García López', 'Informe＿García＿López', 'Informe＿[[TERM-001]]'],
     ['PF210-26-117', 'PF210 - 26 - 117', '[[TERM-001]]'],
     ['PF210-26-117', 'PF210-\n26-117', '[[TERM-001]]'],
     ['Işık', 'IŞIK, Işık e ışık', '[[TERM-001]], [[TERM-001]] e [[TERM-001]]'],
@@ -335,6 +336,17 @@ describe('createPseudonymizer', () => {
     // A term across three texts marks the middle one whole; texts without terms stay as they are.
     expect(createPseudonymizer(['Acme Pharma Labs']).forwardSequence(['x Acme', 'Pharma', 'Labs y', 'z'])).toEqual(['x [[TERM-001]]', '[[TERM-001]]', '[[TERM-001]] y', 'z']);
     expect(p.forwardSequence(['a', 'b', 'c'])).toEqual(['a', 'b', 'c']);
+  });
+
+  it('gives back exactly a literal marker cut between consecutive texts, wherever it is cut', () => {
+    const p = createPseudonymizer(['Acme Pharma']);
+    const text = 'ver [[TERM-001]] de Acme';
+    for (let cut = 1; cut < text.length; cut++) {
+      const parts = [text.slice(0, cut), text.slice(cut)];
+      const sent = p.forwardSequence(parts);
+      const restorer = p.restorer(sent);
+      expect(sent.map((s) => restorer.reverse(s)), String(cut)).toEqual(parts);
+    }
   });
 
   it('is the identity with an empty list', () => {
