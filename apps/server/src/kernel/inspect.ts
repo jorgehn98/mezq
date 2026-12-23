@@ -23,7 +23,7 @@ export class InspectionError extends Error {
 
 const TASK = new URL('./inspect-task.ts', import.meta.url);
 /** Refusal codes the checks throw; any other failure of the isolate is the caller's to retry. */
-const REFUSAL = /^(?:pdf|docx|zip|text)_[a-z0-9_]+$/;
+const REFUSAL = /^(?:(?:pdf|docx|zip|text)_[a-z0-9_]+|inspection_limits)$/;
 
 /**
  * The check's child process: a 50 MiB upload, one inflated part of 100 MiB with its text, and the heap,
@@ -41,8 +41,8 @@ export const INSPECTION_LIMITS: ProcessLimits = {
  * Runs the structural check of `bytes` in a child process with its own memory and deadline: the
  * inflation is synchronous, the bytes are hostile until this says otherwise, and a file can make V8
  * abort the process that reads it. Resolves undefined when they pass, or the refusal code: the checks'
- * own, or `inspection_limits` for a file that exhausts the check's memory or time or aborts it, which is
- * refused, never let through and never tried again. Any other failure (the child could not start, the
+ * own, or `inspection_limits` for a file that exhausts the check's memory or time, aborts it or makes it
+ * fail in any way of its own, which is refused, never let through and never tried again. Any other failure (the child could not start, the
  * host killed it) is not the file's: it throws its IsolateError, for the job to try again.
  */
 export async function structuralCheck(format: 'pdf' | 'docx' | 'txt', bytes: Uint8Array, signal?: AbortSignal, limits: ProcessLimits = INSPECTION_LIMITS): Promise<string | undefined> {

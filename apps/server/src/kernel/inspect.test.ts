@@ -321,6 +321,11 @@ describe('structuralCheck', () => {
     expect(await structuralCheck('pdf', pdf({ catalogExtra: '/OpenAction << /S /Launch >> ' }))).toBe('pdf_launch');
   }, 60_000);
 
+  it('refuses for good a file that makes the check fail in a way it does not foresee', async () => {
+    // No known file does it any more: bytes that are not bytes stand in for one.
+    expect(await structuralCheck('pdf', { length: 1 } as Uint8Array)).toBe('inspection_limits');
+  }, 60_000);
+
   it('throws, for the job to try again, when the check could not run: that says nothing of the file', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     // Too low a ceiling for Node itself to start.

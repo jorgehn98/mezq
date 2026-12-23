@@ -75,6 +75,9 @@ function isReadAsDeclared(xml: string, from: number, to: number): boolean {
  * fit in the heap of an isolated task, and then it aborts the process.
  */
 const MAX_DEPTH = 1000;
+// A Unicode expression keeps a step per character: on a name of megabytes it exhausts V8's stack.
+const MAX_NAME = 1000;
+const isName = (name: string) => name.length <= MAX_NAME && NAME.test(name);
 const MAX_ATTRIBUTES = 10_000;
 const MAX_REFERENCES = 1_000_000;
 const isBlank = (text: string) => /^[ \t\r\n]*$/.test(text);
@@ -107,7 +110,7 @@ function parseAttributes(source: string): Map<string, string> {
     const eq = source.indexOf('=', at);
     if (eq < 0) throw new XmlError();
     const name = trimEnd(source.slice(at, eq));
-    if (!NAME.test(name) || attributes.has(name) || attributes.size >= MAX_ATTRIBUTES) throw new XmlError();
+    if (!isName(name) || attributes.has(name) || attributes.size >= MAX_ATTRIBUTES) throw new XmlError();
     at = eq + 1;
     while (SPACE.test(source[at] ?? '')) at++;
     const quote = source[at];
@@ -201,7 +204,7 @@ export function* xmlEvents(xml: string): Generator<XmlEvent> {
       const selfClosing = inner.endsWith('/');
       if (selfClosing) inner = inner.slice(0, -1);
       const name = /^[^ \t\r\n/>]*/.exec(inner)?.[0] ?? '';
-      if (!NAME.test(name) || rootClosed || open.length >= MAX_DEPTH) throw new XmlError();
+      if (!isName(name) || rootClosed || open.length >= MAX_DEPTH) throw new XmlError();
       const raw = parseAttributes(inner.slice(name.length));
       if (inner.length > name.length && !SPACE.test(inner[name.length] as string)) throw new XmlError();
       // This element's declarations apply to its own name and attributes.

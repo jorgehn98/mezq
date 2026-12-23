@@ -53,6 +53,13 @@ describe('xmlEvents', () => {
     for (const xml of ['<1a/>', '<×a/>', '<·a/>', '<\u0301a/>', '<a÷/>', '<r ×="1"/>', '<\ud840/>']) fails(xml);
   });
 
+  it('refuses a name longer than any real one before matching it, which would exhaust V8’s stack', () => {
+    expect(opened(`<${'ñ'.repeat(1000)}/>`)).toHaveLength(1);
+    fails(`<${'ñ'.repeat(1001)}/>`);
+    const long = 'ñ'.repeat(20 * 1024 * 1024);
+    for (const xml of [`<${long}/>`, `<r ${long}="1"/>`]) expect(() => events(xml)).toThrow(XmlError);
+  });
+
   it('separates with XML’s white space only: any other space is part of a name or malformed', () => {
     // U+FEFF may be in a name: this binds the prefix «w\ufeff», not «w».
     expect(opened('<w:r xmlns:w="urn:w"><w:p xmlns:w\ufeff="urn:decoy"/></w:r>')[1]?.uri).toBe('urn:w');
