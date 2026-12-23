@@ -59,7 +59,10 @@ export interface EventPage {
 
 const MAX_PAGE = 200;
 
-/** Values without the named fields: what this reader may not see (ORG-D6). */
+/** Which of the named fields an event's values have: what this reader does not get of it (AUD-D3). */
+const withheldOf = (e: ChainedEvent, fields: readonly string[]) => fields.filter((name) => [e.old_values, e.new_values].some((values) => values !== null && name in values));
+
+/** Values without the named fields. */
 const withoutFields = (values: ChainedEvent['old_values'], fields: readonly string[]): ChainedEvent['old_values'] =>
   values && Object.fromEntries(Object.entries(values).filter(([name]) => !fields.includes(name)));
 
@@ -194,8 +197,9 @@ function jsonText(value: object): string {
  * others append. JSON carries every hashed field, prev_hash and hash: anyone can recompute the chain
  * from it. CSV is for people: values that would run as spreadsheet formulas are neutralized, so it
  * does not verify byte for byte; the range and head travel in the result, for the response headers.
- * With `withheld`, the values go without those fields and the JSON names them: the hash of an event
- * that had one can then only be checked on an export made for a reader who sees it.
+ * With `withheld`, the values go without those fields, and each event of the JSON that had one says which:
+ * its hash can then only be checked on an export made for a reader who sees it, and any other mismatch is
+ * an alteration.
  */
 export async function exportEvents<DB>(
   trx: Transaction<DB> | Kysely<DB>,
@@ -229,11 +233,12 @@ export async function exportEvents<DB>(
           .execute();
   const events = stored.map((row) => {
     const e = chainedFields(row);
-    return { ...e, old_values: withoutFields(e.old_values, withheld), new_values: withoutFields(e.new_values, withheld), prev_hash: row.prev_hash, hash: row.hash };
+    const missing = withheldOf(e, withheld);
+    return { ...e, old_values: withoutFields(e.old_values, withheld), new_values: withoutFields(e.new_values, withheld), prev_hash: row.prev_hash, hash: row.hash, ...(missing.length > 0 ? { withheld: missing } : {}) };
   });
   const meta = { stream, fromSeq, toSeq, head };
   if (range.format === 'json') {
-    return { ...meta, contentType: 'application/json', body: JSON.stringify({ ...meta, ...(withheld.length > 0 ? { withheld } : {}), events }) };
+    return { ...meta, contentType: 'application/json', body: JSON.stringify({ ...meta, events }) };
   }
   const rows = events.map((e) =>
     COLUMNS.map((column) => {
