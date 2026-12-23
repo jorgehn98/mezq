@@ -160,6 +160,12 @@ describe('runInProcess', () => {
     expect(await runInProcess(tasks, { task: 'function' }, limits)).toBe('EvalError');
   });
 
+  it('reads the workspace’s contracts only when its limits say so: a parser has no use for them', async () => {
+    expect(await runInProcess(tasks, { task: 'contracts' }, limits)).toBe('ERR_ACCESS_DENIED');
+    expect(await runInProcess(tasks, { task: 'contracts' }, { ...limits, readsContracts: true })).toBe('readable');
+    expect(await runInProcess(tasks, { task: 'environ' }, { ...limits, readsContracts: true })).toBe('ERR_ACCESS_DENIED');
+  });
+
   it('cannot read the server’s environment through /proc, as a thread could', async () => {
     expect(await runIsolated(tasks, { task: 'environ' }, limits)).toBe('readable');
     expect(await runInProcess(tasks, { task: 'environ' }, limits)).toBe('ERR_ACCESS_DENIED');

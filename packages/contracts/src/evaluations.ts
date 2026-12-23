@@ -68,8 +68,8 @@ export type PassageKind = (typeof PASSAGE_KINDS)[number];
 export const EVALUATION_OUTPUT_SCHEMA_VERSION = 'mezq.evaluation.v1';
 
 /**
- * The caps that keep an answer inside the profile's 8 192 output tokens (stage E4, «Presupuesto de
- * contexto y coste»): at worst about 7.9k tokens at 3 characters per token.
+ * The caps that keep an answer inside the profile's output tokens, which its reasoning shares (stage
+ * E4, «Presupuesto de contexto y coste»; AI-D1): at worst about 7.9k tokens at 3 characters per token.
  */
 export const OUTPUT_LIMITS = {
   claims: 20,
@@ -126,7 +126,8 @@ const sectionJson = (value?: readonly [string, object]) => ({
 const claimsOnlyJson = { type: 'object', additionalProperties: false, required: ['claims'], properties: { claims: claimsJson } } as const;
 
 /**
- * mezq.evaluation.v1 as strict JSON Schema, for `response_format` (AI-D5): every property required,
+ * mezq.evaluation.v1 as strict JSON Schema, for `response_format` (AI-D5), which the evaluations core
+ * sends without the limits the provider refuses (AI-D2, output.ts): every property required,
  * no other property at any level. Written by hand, not generated, so what the provider receives does
  * not move with a zod release; a test checks that it accepts and refuses the same answers as
  * `evaluationOutputV1`, and another pins its SHA-256.
@@ -159,13 +160,17 @@ export const EVALUATION_OUTPUT_JSON_SCHEMA = {
 /**
  * A string of `min` to `max` characters counted as JSON Schema counts them (`minLength`,
  * `maxLength`): Unicode code points, not the UTF-16 units of zod's `min` and `max`. An astral
- * character (`𝔸`, an emoji) is one.
+ * character (`𝔸`, an emoji) is one. A NUL or a lone surrogate, which a model can write as an escape
+ * and Postgres cannot store, is refused here: the answer is then invalid, and the run says so.
  */
 const text = (min: number, max: number) =>
-  z.string().refine((s) => {
-    const n = [...s].length;
-    return n >= min && n <= max;
-  }, `${min} to ${max} characters`);
+  z
+    .string()
+    .refine((s) => {
+      const n = [...s].length;
+      return n >= min && n <= max;
+    }, `${min} to ${max} characters`)
+    .refine((s) => s.isWellFormed() && !s.includes('\u0000'), 'no NUL and no lone surrogate');
 
 const citation = z.strictObject({
   ref: z.string().regex(PASSAGE_HANDLE),
@@ -185,7 +190,7 @@ const status = z.enum(SECTION_STATUSES);
 
 /**
  * mezq.evaluation.v1 for `parse` (AI-D5), the same schema as EVALUATION_OUTPUT_JSON_SCHEMA plus the
- * cap on all claims together, lengths in code points as JSON Schema counts them. It validates and
+ * cap on all claims together and the refusal of text that cannot be stored, lengths in code points as JSON Schema counts them. It validates and
  * changes nothing. It runs on the answer as the model wrote it, before the gateway restores
  * pseudonymized terms (EVL-D7): the caps hold for what the model produced, markers included.
  */
@@ -332,6 +337,11 @@ export type SectionView = {
 export type EvaluationReview = {
   evaluation: EvaluationView;
   sections: SectionView[];
+  /**
+   * The model proposes `complete_for_qa_decision` while a finding of high severity stands (a failed rule
+   * or a supported claim of its own): the value is kept as it proposed it, and shown with this notice (EVL-D5).
+   */
+  recommendationConflict: boolean;
   findings: FindingView[];
   passages: CitedPassageView[];
   questions: string[];
@@ -358,10 +368,13 @@ export type EvaluationErrorCode =
   /** The answer passed the schema in another language than the case's (EVL-D4): the run fails with this code. */
   | 'language_mismatch'
   /**
-   * The organization's pseudonym terms changed after the snapshot was frozen: its markers would be
-   * restored to other terms, so nothing is sent (EVL-D8). A new evaluation freezes with the new list.
+   * The organization's pseudonym terms, or the scheme that replaces them, changed after the snapshot
+   * was frozen: its markers would be restored to other terms, or a term it left in clear sent again,
+   * so nothing is sent (EVL-D8). A new evaluation freezes with today's.
    */
   | 'pseudonym_terms_changed'
+  /** The organization's list has a term today's rules refuse, stored under earlier ones (AI-D8): nothing is sent until it is corrected. */
+  | 'pseudonym_terms_invalid'
   /**
    * The case was submitted again (another rule run) after the order and before its snapshot was
    * frozen: the run evaluated nothing (EVL-D8). That submission needs an evaluation of its own.
@@ -403,6 +416,7 @@ export type EvaluationManifest = {
     corpusRelease: { id: string; number: number; manifestSha256: string; embeddingProfile: string };
     embeddingCallIds: string[];
     pseudonymization: { enabled: boolean; termCount: number; termsSha256: string; schemeVersion: string };
+    /** SHA-256 of the messages in clear, with the prompt it was frozen under; each run has the hash of what it sent. */
     inputSha256: string;
   } | null;
   runs: {
@@ -412,6 +426,8 @@ export type EvaluationManifest = {
     profile: { id: string; hash: string };
     prompt: { version: string; sha256: string };
     outputSchema: { version: string; sha256: string };
+    /** SHA-256 of the messages it sent, as sent; null before its dispatch. The profile, prompt and schema are its dispatch's too. */
+    inputSha256: string | null;
     aiRequestId: string;
     outputSha256: string | null;
     calls: ManifestCall[];

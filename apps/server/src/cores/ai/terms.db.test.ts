@@ -5,9 +5,9 @@ import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
 import { AiError } from './errors.ts';
-import { createPseudonymizer } from './pseudonymize.ts';
-import { pseudonymTerms, setPseudonymTerms } from './terms.ts';
-import { aiPools } from './testing/db.ts';
+import { createPseudonymizer, pseudonymTermsSha256 } from './pseudonymize.ts';
+import { organizationPseudonymTerms, pseudonymTerms, setPseudonymTerms } from './terms.ts';
+import { aiPools, termOfEarlierRules } from './testing/db.ts';
 
 // An organization's list of terms to pseudonymize on Postgres (AI-D8, EVL-D7): replaced whole,
 // audited by count and hash only, isolated by row level security.
@@ -42,6 +42,27 @@ describe('setPseudonymTerms', () => {
     await set(org, ['Acme Pharma', 'Beta Labs']);
     expect(await set(org, ['Beta Labs', 'Acme Pharma'], 'Otra vez')).toBe('unchanged');
     expect(await streamEvents(org)).toHaveLength(1);
+  });
+
+  it('reads, removes from and replaces a list stored under rules that took invisible characters', async () => {
+    const org = randomUUID();
+    const old = ['Acme\u200b Pharma', 'Be\u00adta Labs', 'Planta Norte'];
+    for (const term of old) await termOfEarlierRules(pools.owner, org, term, actor.userId);
+    const lists = organizationPseudonymTerms(pools.app);
+    const { terms, sha256 } = await lists.list(org, actor.userId);
+    expect([...terms].sort()).toEqual([...old].sort());
+    // One at a time, as the page does: what is left may still be invalid, but nothing can be added to it.
+    expect(await refusal(set(org, [...old, 'Gamma']))).toMatchObject({ issues: [{ index: 0, code: 'control' }, { index: 1, code: 'control' }] });
+    const replace = (list: string[], expectedSha256: string) =>
+      lists.replace({ organizationId: org, terms: list, actor, reason: 'Corrige la lista', expectedSha256 }, () => Promise.resolve('ok' as const));
+    expect(await replace(old.slice(1), sha256)).toBe('done');
+    expect(await replace(['Acme Pharma', 'Beta Labs', 'Planta Norte'], sha256)).toBe('conflict');
+    expect(await replace(['Acme Pharma', 'Beta Labs', 'Planta Norte'], (await lists.list(org, actor.userId)).sha256)).toBe('done');
+    const events = await streamEvents(org);
+    expect(events.map((e) => [e.old_values, e.new_values])).toEqual([
+      [{ count: 3, sha256 }, { count: 2, sha256: pseudonymTermsSha256(old.slice(1)) }],
+      [{ count: 2, sha256: pseudonymTermsSha256(old.slice(1)) }, { count: 3, sha256: createPseudonymizer(['Acme Pharma', 'Beta Labs', 'Planta Norte']).termsSha256 }],
+    ]);
   });
 
   it('takes a term whose case changed as the same one replaced', async () => {

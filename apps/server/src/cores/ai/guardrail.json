@@ -1,9 +1,13 @@
 {
-  "$comment": "The OpenRouter Guardrail assigned to the deployment's API key (decision 0006, AI-D7). pnpm ai:guardrail:verify compares it with the live one: every field below must match exactly, limit_usd must be a positive number (the owner sets the monthly figure) and the key whose hash is MEZQ_OPENROUTER_KEY_HASH must be assigned to it. Changing it is a controlled change, like a profile.",
+  "$comment": "The OpenRouter Guardrail assigned to the deployment's API key (decision 0006, AI-D7). pnpm ai:guardrail:verify compares it with the live one: every field below must match exactly, limit_usd must be a positive number (the owner sets the monthly figure) and the key whose hash is MEZQ_OPENROUTER_KEY_HASH must be assigned to it. Changing it is a controlled change, like a profile. The API answers allowed_models with canonical slugs whatever slug it was given, so the list holds those; canonical_slugs says which one each model of the profiles is (GET /api/v1/models and /embeddings/models, read on 2026-12-23).",
+  "canonical_slugs": {
+    "amazon/titan-embed-text-v2": "amazon/titan-embed-text-v2-20261026",
+    "anthropic/claude-sonnet-5.5": "anthropic/claude-sonnet-5.5-20260928"
+  },
   "fields": {
     "allowed_data_regions": ["europe"],
     "allowed_providers": ["amazon-bedrock", "azure", "mistral"],
-    "allowed_models": ["amazon/titan-embed-text-v2", "anthropic/claude-sonnet-5.5"],
+    "allowed_models": ["amazon/titan-embed-text-v2-20261026", "anthropic/claude-sonnet-5.5-20260928"],
     "enforce_zdr_anthropic": true,
     "enforce_zdr_google": true,
     "enforce_zdr_openai": true,

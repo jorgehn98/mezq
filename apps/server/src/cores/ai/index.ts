@@ -40,11 +40,12 @@ export {
   identityPseudonymizer,
   PSEUDONYM_LIMITS,
   PSEUDONYM_SCHEME_VERSION,
-  TYPOGRAPHIC_EQUIVALENTS,
+  pseudonymTermsSha256,
   validatePseudonymTerms,
   type Protector,
   type PseudonymTermIssue,
   type Restorer,
   type TermPseudonymizer,
 } from './pseudonymize.ts';
-export { organizationPseudonymTerms, pseudonymTerms, pseudonymTermsSha256, setPseudonymTerms, type OrganizationPseudonymTerms, type PseudonymTermsChange } from './terms.ts';
+export { foldedString, foldText } from './fold.ts';
+export { organizationPseudonymTerms, InvalidPseudonymTerms, pseudonymTerms, setPseudonymTerms, type OrganizationPseudonymTerms, type PseudonymTermsChange } from './terms.ts';

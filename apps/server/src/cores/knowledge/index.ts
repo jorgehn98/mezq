@@ -17,6 +17,7 @@ export {
   search,
   storeEmbeddings,
   textOf,
+  textsOf,
   type Ingested,
   type PendingChunk,
   type Scope,

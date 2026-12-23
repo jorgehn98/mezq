@@ -49,7 +49,7 @@ La pasarela de IA ([decisión 0006](../decisions/0006-ai-openrouter-eu-guardrail
    ```
 
    Sale con 0 si coincide y con 1 si algo difiere (imprime solo los nombres de los campos). Repetirlo tras cualquier cambio del Guardrail o de los perfiles.
-3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, que confirma que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests. Si la ruta de los embeddings no se puede verificar (AI-D2), toda indexación quedará `indexing_unavailable` hasta decidir otra forma de verificarla.
+3. Con la autorización del propietario, `OPENROUTER_API_KEY=… pnpm ai:smoke --record` sobre el stack local: una llamada real por perfil con textos sintéticos, primero la de generación y después la de embeddings. Gasta como mucho unos 0,19 USD (los 16 384 tokens de salida que admite la generación son 0,18; una respuesta corta cuesta mucho menos) y el presupuesto local que fija es de 0,30. Confirma, lo primero, que el endpoint de generación acepta el esquema JSON estricto de las evaluaciones (AI-D2: hoy no hay garantía, y si no lo acepta la llamada acaba en `refused` y ninguna evaluación funcionará); después, que la ruta (proveedor, modelo y región) se verifica y que los vectores salen con 1024 dimensiones, y graba las respuestas como fixture de los tests. Si la ruta de los embeddings no se puede verificar (AI-D2), toda indexación quedará `indexing_unavailable` hasta decidir otra forma de verificarla.
 4. Con la misma autorización, `OPENROUTER_API_KEY=<clave de medición> pnpm knowledge:benchmark --live` (sin base de datos): recall de cada modelo candidato de embeddings con textos sintéticos ([KNW-D6](../decisions/knowledge.md)). La clave del despliegue no sirve: su Guardrail solo admite los modelos de los perfiles; hace falta una clave aparte, con ZDR y región UE, que no va al servidor. Antes, confirmar en openrouter.ai los endpoints y nombres de proveedor de los candidatos que fija el script.
 
 Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyBudget`, AI-D4); sin él, sus llamadas se niegan antes de enviar nada. La creación de la organización fija el valor por defecto (`MEZQ_DEFAULT_ORG_AI_BUDGET_USD`, 50 USD si no se define) en la misma transacción, y queda auditado. Después lo cambia el operador desde su consola, con motivo; la administración de la organización ve el consumo del mes en «Uso de IA». Las organizaciones creadas antes de desplegar T12 no tienen fila: el operador les fija el presupuesto desde la consola.
@@ -68,7 +68,19 @@ Antes del primer despliegue con documentos:
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
-Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. Nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez: el servicio `app` necesita ese margen una sola vez sobre su consumo normal, así que su límite de memoria no debe bajar de 2 GB. Las evaluaciones van en otro worker y sí pueden coincidir: lo que ellas reserven se suma. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
+Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
+
+**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez, pero cualquiera de las dos puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en otro worker. Suma del peor caso:
+
+| Proceso | MiB |
+|---|---|
+| Servidor (máximo medido en el E2E) | 358 |
+| Servidor, de más al recuperar para una evaluación (medido) | 30 |
+| Hijo de la extracción o de la comprobación (su techo, no una medida) | 1 536 |
+| Hijo del contexto de una evaluación (máximo medido) | 236 |
+| **Total** | **2 160** |
+
+El hijo del contexto puede llegar por su techo a unos 520 MiB (`--data` de 1 024, de los que Node reserva sin usar unos 500), y el total, a unos 2 450. Con menos memoria, el sistema puede matar un proceso cuando coinciden.
 
 ## Primer operador
 

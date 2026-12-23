@@ -211,6 +211,10 @@ function Section({ section, detail, render }: { section: FindingSection; detail:
           <span className="font-medium">{(t.values as Record<string, string>)[view.value] ?? t.none}</span>
         </p>
       )}
+      {/* The value stays as the model proposed it, beside what it does not square with (EVL-D5). */}
+      {section === 'recommendation' && detail.recommendationConflict && (
+        <p className="rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning">{t.recommendationConflict}</p>
+      )}
       {insufficient && <p className="text-sm text-muted-foreground">{t.insufficientSection}</p>}
       {findings.length > 0 ? <ul className="grid gap-4">{findings.map((f) => render(f, insufficient))}</ul> : !insufficient && <p className="text-sm text-muted-foreground">{t.noFindings}</p>}
     </section>

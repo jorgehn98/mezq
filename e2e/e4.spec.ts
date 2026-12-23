@@ -283,6 +283,29 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await capture(page, 'evaluation-citation-corpus');
   });
 
+  await test.step('a proposal that conflicts with a finding of high severity keeps its value and says so', async () => {
+    const { page } = reviewer;
+    await expect(page.getByText(v.recommendationConflict)).toHaveCount(0);
+    // The server's own answer, with the proposal and the notice it derives (EVL-D5).
+    const detail = (url: URL) => /\/evaluations\/[0-9a-f-]{36}$/.test(url.pathname);
+    await page.route(detail, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as EvaluationDetail;
+      const sections = body.sections.map((s) => (s.section === 'recommendation' ? { ...s, status: 'assessed' as const, value: 'complete_for_qa_decision' } : s));
+      await route.fulfill({ response: real, json: { ...body, sections, recommendationConflict: true } });
+    });
+    await page.reload();
+    const recommendation = section(page, v.sections.recommendation);
+    await expect(recommendation.getByText(v.values.complete_for_qa_decision, { exact: true })).toBeVisible();
+    await expect(recommendation.getByText(v.recommendationConflict)).toBeVisible();
+    await capture(page, 'evaluation-recommendation-conflict');
+    await page.unroute(detail);
+    await page.reload();
+    // The page read again, whole, before looking for what must not be there.
+    await expect(recommendation.getByText(v.insufficientSection)).toBeVisible();
+    await expect(page.getByText(v.recommendationConflict)).toHaveCount(0);
+  });
+
   await test.step('an unknown outcome says it may have been charged; «Run again» is off without AI, and asks a reason; the history keeps both', async () => {
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'outcome_unknown' });
     const { page } = reviewer;

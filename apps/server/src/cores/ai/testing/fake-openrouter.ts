@@ -17,7 +17,7 @@ import type { Fixture } from './fixture.ts';
 const fixture = JSON.parse(readFileSync(new URL('./openrouter-fixture.json', import.meta.url), 'utf8')) as Fixture;
 
 function template(model: string) {
-  const profile = Object.values(PROFILES).find((p) => p.model === model) ?? PROFILES['completion-sonnet-5-5'];
+  const profile = Object.values(PROFILES).find((p) => p.model === model) ?? PROFILES['completion-sonnet-5-5-medium'];
   const entry = fixture.profiles[profile.id];
   if (!entry) throw new Error(`the fixture has no ${profile.id}`);
   // A profile recorded without a generation borrows another's record shape.
