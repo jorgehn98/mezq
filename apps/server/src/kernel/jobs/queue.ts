@@ -86,17 +86,40 @@ export interface ClaimScope {
 const clock = sql<Date>`clock_timestamp()`;
 const clockPlus = (ms: number) => sql<Date>`clock_timestamp() + ${ms}::int * interval '1 millisecond'`;
 
+/** One line for a job that ended without succeeding: identifiers and its stored code, never a message. */
+const logEnded = (state: 'failed' | 'dead', job: { id: string; kind: string; attempt: number; maxAttempts: number }, code: string) =>
+  console.error(`job ${state} kind=${job.kind} id=${job.id} attempt=${job.attempt}/${job.maxAttempts} code=${code}`);
+
+/**
+ * Which of `kinds` have anything for a worker now: a due job, a lease that expired (its last one
+ * included, which claim() ends) or, for those in `withFailures`, a failure to hand on. One statement,
+ * so an idle worker does not claim and reconcile every kind on every pass. Only a hint: claim() and
+ * reconcileFailures() decide again.
+ */
+export async function dueKinds(db: KernelDb, kinds: readonly string[], withFailures: readonly string[], scope: ClaimScope = {}): Promise<string[]> {
+  const jobs = sql`from kernel.jobs j where j.kind = k.kind
+    ${scope.organizationId === undefined ? sql`` : sql`and j.organization_id = ${scope.organizationId}`}
+    ${scope.subjectId === undefined ? sql`` : sql`and j.subject_id = ${scope.subjectId}`}`;
+  const { rows } = await sql<{ kind: string }>`
+    select k.kind from unnest(${kinds}::text[]) as k (kind)
+    where exists (select ${jobs} and j.state = 'queued' and j.run_after <= now())
+      or exists (select ${jobs} and j.state = 'running' and j.lease_until < clock_timestamp())
+      or (k.kind = any (${withFailures}::text[]) and exists (select ${jobs} and j.state in ('failed', 'dead') and j.failure_handled_at is null
+        and (j.failure_retry_after is null or j.failure_retry_after <= clock_timestamp())))`.execute(db);
+  return rows.map((r) => r.kind);
+}
+
 /**
  * Takes the next due job of `kind`, or one whose lease expired, and leases it for `leaseMs`.
  * Concurrent claimers skip each other's locked rows, so a job is never handed out twice at once.
  * Lease times use the database clock so that replicas with skewed clocks agree.
  */
-export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimScope = {}): Promise<ClaimedJob | undefined> {
+export async function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimScope = {}): Promise<ClaimedJob | undefined> {
   const organization = scope.organizationId;
   const subject = scope.subjectId;
-  return db.transaction().execute(async (trx) => {
+  const { ended, claimed } = await db.transaction().execute(async (trx) => {
     // A lease that expired on the last allowed attempt ends the job instead of running it again.
-    await trx
+    const ended = await trx
       .updateTable('jobs')
       .set({
         state: 'dead',
@@ -111,6 +134,7 @@ export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimS
       .whereRef('attempts', '>=', 'max_attempts')
       .$if(organization !== undefined, (q) => q.where('organization_id', '=', organization as string))
       .$if(subject !== undefined, (q) => q.where('subject_id', '=', subject as string))
+      .returning(['id', 'attempts', 'max_attempts'])
       .execute();
 
     const row = await trx
@@ -147,18 +171,19 @@ export function claim(db: KernelDb, kind: string, leaseMs: number, scope: ClaimS
       .returning(['id', 'kind', 'organization_id', 'subject_id', 'attempts', 'max_attempts', 'claim_token'])
       .executeTakeFirst();
 
-    return (
-      row && {
-        id: row.id,
-        kind: row.kind,
-        organizationId: row.organization_id,
-        subjectId: row.subject_id,
-        attempt: row.attempts,
-        maxAttempts: row.max_attempts,
-        token: row.claim_token as string,
-      }
-    );
+    const claimed: ClaimedJob | undefined = row && {
+      id: row.id,
+      kind: row.kind,
+      organizationId: row.organization_id,
+      subjectId: row.subject_id,
+      attempt: row.attempts,
+      maxAttempts: row.max_attempts,
+      token: row.claim_token as string,
+    };
+    return { ended, claimed };
   });
+  for (const job of ended) logEnded('dead', { id: job.id, kind, attempt: job.attempts, maxAttempts: job.max_attempts }, 'lease_expired');
+  return claimed;
 }
 
 /**
@@ -249,8 +274,8 @@ export interface Failure {
 
 /**
  * Records a failure. A retryable one goes back to the queue after the backoff, or to `dead` once
- * `max_attempts` is spent; a non-retryable one ends as `failed`. Returns false when this claim no
- * longer owns the job.
+ * `max_attempts` is spent; a non-retryable one ends as `failed`. An end is logged. Returns false when
+ * this claim no longer owns the job.
  */
 export async function fail(db: KernelDb, job: ClaimedJob, failure: Failure): Promise<boolean> {
   const backoffMs = failure.backoffMs ?? Math.min(1000 * 2 ** job.attempt, 15 * 60 * 1000);
@@ -271,7 +296,9 @@ export async function fail(db: KernelDb, job: ClaimedJob, failure: Failure): Pro
     .where('claim_token', '=', job.token)
     .where('lease_until', '>', clock)
     .executeTakeFirst();
-  return res.numUpdatedRows === 1n;
+  const recorded = res.numUpdatedRows === 1n;
+  if (recorded && !(failure.retryable && job.attempt < job.maxAttempts)) logEnded(failure.retryable ? 'dead' : 'failed', job, failure.code);
+  return recorded;
 }
 
 /** A job that ended `failed` (a definitive failure) or `dead` (attempts spent, or its last lease expired). */

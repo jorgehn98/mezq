@@ -8,7 +8,7 @@ import { schemaDb } from '../db.ts';
 import { withTenant } from '../tenant.ts';
 import { urls, type ProbeDB } from '../testing/db.ts';
 import { ageJob, claimParkedJob, completeParkedJob, expireLease, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../testing/jobs.ts';
-import { claim, complete, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
+import { claim, complete, dueKinds, enqueue, fail, heartbeat, holdsClaim, reconcileFailures, release, type ClaimedJob } from './queue.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app });
 const otherPool = new pg.Pool({ connectionString: urls.app });
@@ -297,6 +297,37 @@ describe('reconcileFailures', () => {
     expect(await complete(kernel, (await claim(kernel, kind, 60_000)) as ClaimedJob)).toBe(true);
     expect(await claim(kernel, kind, 60_000)).toBeDefined(); // running; the third stays queued
     expect(await reconcileFailures(kernel, kind, () => Promise.reject(new Error('must not run')), failOnError)).toBe(0);
+  });
+});
+
+describe('dueKinds', () => {
+  it('finds each reason a kind has work, and nothing else', async () => {
+    const kinds = { queued: newKind(), later: newKind(), running: newKind(), expired: newKind(), lastExpired: newKind(), failed: newKind(), postponed: newKind(), handled: newKind(), plain: newKind(), done: newKind() };
+    const set = async (kind: string, columns: string) => admin.query(`update kernel.jobs set ${columns} where id = $1`, [(await enqueueOne(kind)).id]);
+    const running = (lease: string) => `state = 'running', claim_token = gen_random_uuid(), lease_until = now() + interval '${lease}'`;
+    await enqueueOne(kinds.queued);
+    await set(kinds.later, "run_after = now() + interval '1 hour'");
+    await set(kinds.running, running('1 minute'));
+    await set(kinds.expired, `attempts = 1, ${running('-1 second')}`);
+    await set(kinds.lastExpired, `attempts = 5, ${running('-1 second')}`);
+    await set(kinds.failed, "state = 'failed'");
+    await set(kinds.postponed, "state = 'dead', failure_retry_after = now() + interval '1 hour'");
+    await set(kinds.handled, "state = 'dead', failure_handled_at = now()");
+    await set(kinds.plain, "state = 'failed'"); // a kind without a failure handler: nobody will ever handle it
+    await set(kinds.done, "state = 'succeeded'");
+    const withHandler = Object.values(kinds).filter((k) => k !== kinds.plain);
+
+    const due = await dueKinds(kernel, Object.values(kinds), withHandler);
+    expect(new Set(due)).toEqual(new Set([kinds.queued, kinds.expired, kinds.lastExpired, kinds.failed]));
+    expect(await dueKinds(kernel, [], [])).toEqual([]);
+  });
+
+  it('sees only the jobs of its scope', async () => {
+    const kind = newKind();
+    const [organizationId, subjectId] = [randomUUID(), randomUUID()];
+    await kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:1`, organizationId, subjectId }));
+    const due = (scope: object) => dueKinds(kernel, [kind], [kind], scope);
+    expect([await due({ organizationId }), await due({ subjectId }), await due({ organizationId: randomUUID() }), await due({ subjectId: randomUUID() })]).toEqual([[kind], [kind], [], []]);
   });
 });
 
