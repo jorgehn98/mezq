@@ -251,6 +251,7 @@ export type CorpusErrorCode =
   | 'file_too_large'
   | 'storage_unavailable'
   | 'upload_interrupted'
+  | 'upload_too_slow'
   | 'not_retryable'
   | 'not_ready'
   | 'duplicate_state'

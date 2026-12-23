@@ -32,19 +32,20 @@ Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y e
 
 ## AUD-D5. Modelo de lectura
 
-- Por stream, del más reciente al más antiguo (`seq` descendente), con filtros de actor, acción, objeto e intervalo de `occurred_at`, total de coincidencias y cursor.
+- Por stream, del más reciente al más antiguo (`seq` descendente), con filtros de actor, acción, objeto e intervalo de `occurred_at`, total de coincidencias y cursor. El total llega solo con la primera página (`null` en las siguientes): en un stream largo contarlo cuesta muchas veces lo que leer la página.
 - El cursor es el `seq` del último evento devuelto. Si hay página siguiente se decide solo sobre los eventos que cumplen los filtros (se piden `limit + 1`), así que ni el cursor ni `nextCursor` revelan eventos que el llamante no ve. Pedir otro stream devuelve una página vacía, igual que un stream sin eventos.
+- La web enseña cada instante en UTC explícito y con segundos, como la manifestación de una firma, con la hora local al lado; los filtros «Desde» y «Hasta» se leen en UTC y lo dicen. Toda acción del stream de una organización tiene nombre en los dos catálogos (test).
 
 ## AUD-D6. Exportación
 
 - Rango de `seq` inclusivo, recortado a la cabeza leída antes que los eventos, con un máximo de 10.000 eventos por exportación.
 - JSON: lleva el rango, la cabeza y, por evento, todos los campos del hash más `prev_hash` y `hash`. Cualquiera puede recalcular la cadena con el fichero.
-- CSV (RFC 4180): para personas. Las celdas que empiezan por `= + - @`, tabulador o retorno de carro llevan delante `'` para que una hoja de cálculo no las ejecute como fórmula, así que el CSV no verifica byte a byte. El rango y la cabeza viajan en el resultado para que la capa HTTP los ponga en las cabeceras.
+- CSV (RFC 4180): para personas, con marca de orden de bytes (sin ella Excel no lee los acentos como UTF-8). Un `'` delante impide que una hoja de cálculo ejecute como fórmula lo que empieza por `= + - @`, al principio de la celda y también tras `;`, coma, tabulador o salto de línea dentro de ella (2026-12-23): quien abre el fichero con `;` como separador, lo habitual en España, parte la celda por ahí aunque vaya entre comillas. Así que el CSV no verifica byte a byte. El informe de usuarios y roles usa lo mismo (`kernel/csv.ts`). El rango y la cabeza viajan en el resultado para que la capa HTTP los ponga en las cabeceras.
 
 ## AUD-D7. Verificación
 
-- `pnpm audit:verify --stream <id>|--all` recorre cada stream desde el primer evento en una transacción `repeatable read` de solo lectura e informa del primer evento roto: `seq_mismatch` (hueco o posición repetida), `non_canonical` (un valor que el hash no puede cubrir con exactitud: un número fraccionario, fuera de 2^53−1 o escrito con más dígitos de los que JavaScript lee, como `1.0` o `1.00000000000000001`), `hash_mismatch` (contenido alterado), `prev_hash_mismatch` (enlace roto) o `head_mismatch` (la cabeza no coincide con el último evento). Lee los `jsonb` como el texto que imprime Postgres, sin pasar por la conversión de números de JavaScript.
+- `pnpm audit:verify --stream <id>|--all` recorre cada stream desde el primer evento en una transacción `repeatable read` de solo lectura e informa del primer evento roto: `seq_mismatch` (hueco o posición repetida), `non_canonical` (un valor que el hash no puede cubrir con exactitud: un número fraccionario, fuera de 2^53−1 o escrito con más dígitos de los que JavaScript lee, como `1.0` o `1.00000000000000001`; o un `occurred_at` más allá de las fechas de JavaScript), `hash_mismatch` (contenido alterado), `prev_hash_mismatch` (enlace roto) o `head_mismatch` (la cabeza no coincide con el último evento). Lee los `jsonb` como el texto que imprime Postgres, sin pasar por la conversión de números de JavaScript.
 - `--stream` acepta el UUID en cualquier capitalización y lo normaliza a minúsculas. Un stream que no existe sale con código 2 y `unknown_stream`.
-- Usa `MEZQ_AUDIT_VERIFY_DATABASE_URL` o, si no está, la base local. Se niega a correr con un rol que no salte la RLS, porque con `mezq_app` vería las cabezas sin sus eventos.
-- Solo imprime identificadores y hashes. Sale con 0 si todo está íntegro, 1 si algo está roto y 2 ante un error de uso o de conexión.
+- Usa `MEZQ_AUDIT_VERIFY_DATABASE_URL` (con `sslmode=verify-full` si sale del equipo) o, solo con `--local`, la base local. Sin ninguna de las dos se niega a correr: antes caía en la base local sin decirlo, y su informe podía archivarse como el de producción. Se niega a correr con un rol que no salte la RLS, porque con `mezq_app` vería las cabezas sin sus eventos.
+- La primera línea dice qué base leyó (`database=<usuario>@<host>:<puerto>/<base>`, nunca la contraseña, o `database=local`); el resto son solo identificadores y hashes. Sale con 0 si todo está íntegro, 1 si algo está roto y 2 ante un error de uso o de conexión.
 - El ancla diaria de las cabezas en el bucket con Object Lock se programa en E7.

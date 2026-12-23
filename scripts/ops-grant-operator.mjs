@@ -16,7 +16,7 @@
 import { parseArgs } from 'node:util';
 import { authConfigFromEnv, createIdentity } from '../apps/server/src/cores/identity/index.ts';
 import { hasActiveMemberships } from '../apps/server/src/cores/organizations/index.ts';
-import { createPool } from '../apps/server/src/kernel/db.ts';
+import { assertVerifiedTls, createPool } from '../apps/server/src/kernel/db.ts';
 import { localAuth, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
 const USAGE = 'usage: pnpm ops:grant-operator --email <email> --name "<display name>" [--locale es|en]';
@@ -40,6 +40,13 @@ const { MEZQ_GRANT_OPERATOR_DATABASE_URL: databaseUrl, SUPABASE_URL, SUPABASE_SE
 const configured = [databaseUrl, SUPABASE_URL, SUPABASE_SECRET_KEY].filter(Boolean).length;
 if (configured !== 0 && configured !== 3) {
   fail('set MEZQ_GRANT_OPERATOR_DATABASE_URL, SUPABASE_URL and SUPABASE_SECRET_KEY together, or none of them for the local stack');
+}
+if (databaseUrl) {
+  try {
+    assertVerifiedTls(databaseUrl, 'MEZQ_GRANT_OPERATOR_DATABASE_URL');
+  } catch (error) {
+    fail(error.message);
+  }
 }
 let auth;
 try {

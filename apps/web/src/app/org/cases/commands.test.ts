@@ -3,15 +3,17 @@ import { endsEditing } from './commands.ts';
 
 const me = 'me';
 describe('endsEditing', () => {
-  it('withdrawing always ends editing; reopening never does', () => {
-    expect(endsEditing('withdraw', { me, createdBy: me, reviewer: me, approver: '' })).toBe(true);
-    expect(endsEditing('reopen', { me, createdBy: 'x', reviewer: 'x', approver: '' })).toBe(false);
+  it('withdrawing always ends editing; reopening ends it for QA decisions, which its evaluation no longer takes, and not for the content', () => {
+    expect(endsEditing('withdraw', 'content', { me, createdBy: me, reviewer: me, approver: '' })).toBe(true);
+    expect(endsEditing('withdraw', 'decisions', { me, createdBy: me, reviewer: me, approver: '' })).toBe(true);
+    expect(endsEditing('reopen', 'content', { me, createdBy: 'x', reviewer: 'x', approver: '' })).toBe(false);
+    expect(endsEditing('reopen', 'decisions', { me, createdBy: me, reviewer: me, approver: '' })).toBe(true);
   });
 
   it('a reassignment ends it when the user is neither creator nor new reviewer, or becomes the approver', () => {
-    expect(endsEditing('reassign', { me, createdBy: 'x', reviewer: 'y', approver: '' })).toBe(true);
-    expect(endsEditing('reassign', { me, createdBy: 'x', reviewer: me, approver: 'y' })).toBe(false);
-    expect(endsEditing('reassign', { me, createdBy: me, reviewer: 'y', approver: '' })).toBe(false);
-    expect(endsEditing('reassign', { me, createdBy: me, reviewer: 'y', approver: me })).toBe(true);
+    expect(endsEditing('reassign', 'decisions', { me, createdBy: 'x', reviewer: 'y', approver: '' })).toBe(true);
+    expect(endsEditing('reassign', 'decisions', { me, createdBy: 'x', reviewer: me, approver: 'y' })).toBe(false);
+    expect(endsEditing('reassign', 'decisions', { me, createdBy: me, reviewer: 'y', approver: '' })).toBe(false);
+    expect(endsEditing('reassign', 'decisions', { me, createdBy: me, reviewer: 'y', approver: me })).toBe(true);
   });
 });

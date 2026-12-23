@@ -20,26 +20,27 @@ import {
 } from '@mezq/contracts/corpus';
 import type { VersionState } from '@mezq/contracts/documents';
 import type { CommandResponse } from '@mezq/contracts/orgs';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Library } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, plural, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, isApiError, query, upload } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
 import { formatBytes, formatDateTime, formatUsd } from '../format.ts';
 import { validate } from '../forms.ts';
+import { LoadError, RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
-import { PageError } from '../org/page-error.tsx';
+import { ReadPending } from '../org/page-error.tsx';
 import { reasonTone, versionReason } from '../org/version-reason.ts';
 import { canUpload, isMoving, regulatoryBadge, releaseBadge, versionBadge } from './corpus-status.ts';
 
@@ -200,7 +201,7 @@ export default function CorpusConsole() {
       text: t.buildReleaseText,
       submit: t.buildRelease,
       reason: false,
-      extra: <ReleasePicker ready={ready.data?.items ?? []} picked={picked} onPicked={setPicked} asOf={asOf} onAsOf={setAsOf} invalid={dialogInvalid} />,
+      extra: <ReleasePicker ready={ready} picked={picked} onPicked={setPicked} asOf={asOf} onAsOf={setAsOf} invalid={dialogInvalid} />,
       valid: check(buildReleaseRequest, releaseBody()),
       run: () => api<{ id: string }>(`${BASE}/releases`, { method: 'POST', body: releaseBody() }),
       onDone: done('releaseCreated'),
@@ -251,6 +252,11 @@ export default function CorpusConsole() {
         {retry.error && <FormMessage tone="error">{errorText(m, retry.error)}</FormMessage>}
       </div>
 
+      {alerts.error && (
+        <div className="mt-6">
+          <LoadError text={t.alertsFailed} onRetry={() => void alerts.refetch()} />
+        </div>
+      )}
       {(alerts.data?.items.length ?? 0) > 0 && (
         <section aria-labelledby="alerts" className="mt-6 grid gap-3">
           <h2 id="alerts" className="text-base font-semibold">
@@ -275,7 +281,7 @@ export default function CorpusConsole() {
           {t.newSource}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.newSourceText}</p>
-        <form noValidate onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
+        <Form pending={create.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
           {create.error && <FormMessage tone="error">{errorText(m, create.error)}</FormMessage>}
           <Field label={t.code} hint={t.codeHint} error={invalid.has('code') ? t.invalidField : undefined}>
             {(c) => <Input {...c} className="font-mono" autoCapitalize="none" spellCheck={false} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />}
@@ -314,10 +320,10 @@ export default function CorpusConsole() {
               </NativeSelect>
             )}
           </Field>
-          <Button type="submit" className="justify-self-start" disabled={create.isPending}>
+          <Button type="submit" className="justify-self-start">
             {t.createSource}
           </Button>
-        </form>
+        </Form>
       </section>
 
       <PlatformBudget onChanged={() => setNotice('budgetChanged')} />
@@ -326,10 +332,9 @@ export default function CorpusConsole() {
         <h2 id="releases" className="text-base font-semibold">
           {t.releasesTitle}
         </h2>
-        {releases.isPending ? (
-          <ContentSkeleton />
-        ) : releases.error ? (
-          <PageError error={releases.error} onRetry={() => void releases.refetch()} />
+        <RefreshFailed query={releases} />
+        {!releases.data ? (
+          <ReadPending section query={releases} />
         ) : releaseItems.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-8 text-center text-sm text-muted-foreground">
             {t.noReleasesTitle}. {t.noReleasesText}
@@ -385,10 +390,9 @@ export default function CorpusConsole() {
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">{t.sourcesNote}</p>
         </div>
-        {sources.isPending ? (
-          <ContentSkeleton />
-        ) : sources.error ? (
-          <PageError error={sources.error} onRetry={() => void sources.refetch()} />
+        <RefreshFailed query={sources} />
+        {!sources.data ? (
+          <ReadPending section query={sources} />
         ) : sourceItems.length === 0 ? (
           <EmptyState icon={Library} title={t.noSourcesTitle} text={t.noSourcesText} />
         ) : (
@@ -492,8 +496,8 @@ function SourcePanel({
                       {reason && <p className={`mt-1 max-w-xs text-xs ${reasonTone(v.state as VersionState)}`}>{reason}</p>}
                       {v.chunks !== null && (
                         <p className="mt-1 text-xs text-muted-foreground">
-                          {fill(t.chunks, { count: v.chunks })}
-                          {v.pagesWithoutText ? ` · ${fill(t.gaps, { count: v.pagesWithoutText })}` : ''}
+                          {plural(locale, t.chunks, v.chunks)}
+                          {v.pagesWithoutText ? ` · ${plural(locale, t.gaps, v.pagesWithoutText)}` : ''}
                         </p>
                       )}
                     </td>
@@ -627,14 +631,15 @@ function ReleasePicker({
   onAsOf,
   invalid,
 }: {
-  ready: ReadyVersion[];
+  ready: Pick<UseQueryResult<{ items: ReadyVersion[] }>, 'data' | 'error' | 'refetch'>;
   picked: ReadonlySet<string>;
   onPicked: (ids: Set<string>) => void;
   asOf: string;
   onAsOf: (day: string) => void;
   invalid: ReadonlySet<string>;
 }) {
-  const t = useMessages().corpus;
+  const m = useMessages();
+  const t = m.corpus;
   const toggle = (id: string, on: boolean) => {
     const next = new Set(picked);
     if (on) next.add(id);
@@ -645,9 +650,17 @@ function ReleasePicker({
     <div className="grid gap-4">
       <fieldset className="grid gap-2" aria-describedby={invalid.has('versionIds') ? 'versions-error' : undefined}>
         <legend className="mb-1 text-sm font-medium">{t.pickVersions}</legend>
-        {ready.length === 0 && <p className="text-sm text-muted-foreground">{t.noReady}</p>}
+        {ready.error ? (
+          <LoadError text={t.readyFailed} onRetry={() => void ready.refetch()} />
+        ) : !ready.data ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {m.common.loading}
+          </p>
+        ) : (
+          ready.data.items.length === 0 && <p className="text-sm text-muted-foreground">{t.noReady}</p>
+        )}
         <div className="grid max-h-64 gap-2 overflow-y-auto">
-          {ready.map((v) => (
+          {ready.data?.items.map((v) => (
             <label key={v.id} className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={picked.has(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
               <span>

@@ -5,7 +5,6 @@ import { defineAction, type AuditActor } from '../audit/index.ts';
 
 // What the reviews core shares between its commands, its signatures and its reads.
 
-export type ReviewsDb = Kysely<ReviewsDB>;
 export type Trx = Transaction<ReviewsDB>;
 
 /** The reviews schema seen from the caller's transaction (same connection), for the channels other cores call. */

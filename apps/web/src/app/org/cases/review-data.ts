@@ -1,9 +1,11 @@
 import { LOCALES } from '@mezq/contracts';
+import type { CaseState } from '@mezq/contracts/cases';
 import type { CommandResponse } from '@mezq/contracts/orgs';
 import type { EvaluationDetail, FindingSeverity, FindingView, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
 import {
   PROPOSAL_SECTIONS,
+  type Decision,
   type DecisionRequest,
   type DecisionTargetRef,
   type DecisionView,
@@ -14,8 +16,9 @@ import {
   type ReviewTabView,
   type ReviewView,
   type SignRequest,
+  type SubmissionView,
 } from '@mezq/contracts/reviews';
-import { api, download, query } from '../../api.ts';
+import { api, download, isApiError, query } from '../../api.ts';
 import { caseBase } from './data.ts';
 
 // The reads and orders of a case's QA review and reports (stage E5, T30): /review, /reviews and
@@ -56,7 +59,8 @@ export const REPORT_POLL_MS = 3_000;
 /** Something the reviewer decides (REV-D2): a finding of the reviewed run, or a section proposal that kept a value. */
 export type ReviewTarget =
   | { key: string; kind: 'finding'; ref: DecisionTargetRef; finding: FindingView }
-  | { key: string; kind: 'proposal'; ref: DecisionTargetRef; section: ProposalSection; aiValue: string };
+  /** `conflict`: a finding of high severity contradicts the value proposed (EVL-D5). */
+  | { key: string; kind: 'proposal'; ref: DecisionTargetRef; section: ProposalSection; aiValue: string; conflict: boolean };
 
 export const targetKey = (t: DecisionTargetRef) => (t.kind === 'finding' ? `finding:${t.findingId}` : `proposal:${t.section}`);
 
@@ -65,11 +69,11 @@ export const targetKey = (t: DecisionTargetRef) => (t.kind === 'finding' ? `find
  * run, downgraded ones included, and the proposals of the four valued sections that kept a value
  * after verification, in PROPOSAL_SECTIONS order.
  */
-export function reviewTargets(detail: Pick<EvaluationDetail, 'findings' | 'sections'>): ReviewTarget[] {
+export function reviewTargets(detail: Pick<EvaluationDetail, 'findings' | 'sections' | 'recommendationConflict'>): ReviewTarget[] {
   return [
     ...PROPOSAL_SECTIONS.flatMap((section): ReviewTarget[] => {
       const value = detail.sections.find((s) => s.section === section)?.value ?? null;
-      return value === null ? [] : [{ key: `proposal:${section}`, kind: 'proposal', ref: { kind: 'proposal', section }, section, aiValue: value }];
+      return value === null ? [] : [{ key: `proposal:${section}`, kind: 'proposal', ref: { kind: 'proposal', section }, section, aiValue: value, conflict: section === 'recommendation' && detail.recommendationConflict }];
     }),
     ...detail.findings.map((f): ReviewTarget => ({ key: `finding:${f.id}`, kind: 'finding', ref: { kind: 'finding', findingId: f.id }, finding: f })),
   ];
@@ -91,15 +95,6 @@ export function orderFindings(targets: readonly ReviewTarget[], decided: Readonl
 
 /** The current decision of each target, by its key. */
 export const decisionsByTarget = (decisions: readonly DecisionView[]) => new Map(decisions.map((d) => [targetKey(d.target), d]));
-
-/** An instant as the manifestation of a signature shows it (§11.50): explicit UTC, to the second. */
-export function utcInstant(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : `${date.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
-}
-
-/** A hash shortened for a line of text; the full one goes in the title and the PDF. */
-export const shortHash = (sha256: string) => `${sha256.slice(0, 12)}…${sha256.slice(-4)}`;
 
 /**
  * Whether the «Informe» panel still waits for something: a report being generated, or the reports of
@@ -133,8 +128,96 @@ export function readsDisagree(tab: Pick<ReviewTabView, 'review' | 'evaluationId'
   return reports.some((r) => approvals.get(r.signatureId) !== r.historical);
 }
 
+/**
+ * Whether the case, as the page holds it, says otherwise than the QA review just read: someone else
+ * sent, returned, approved or reopened it. Only the review of the case's current evaluation counts:
+ * an earlier one stays approved in history after a reopening.
+ */
+export function caseBehind(tab: Pick<ReviewTabView, 'review' | 'evaluationId' | 'evaluationInProgress'>, held: { state: CaseState; evaluationInProgress: boolean }): boolean {
+  const state = tab.review && tab.review.evaluationId === tab.evaluationId ? tab.review.state : undefined;
+  return (state === 'submitted') !== (held.state === 'in_approval') || (state === 'approved') !== (held.state === 'review_approved') || tab.evaluationInProgress !== held.evaluationInProgress;
+}
+
+/** What the page says of a tab once the case has moved on from it: nothing of it can be ordered any more. */
+export const closedTab = (tab: ReviewTabView): ReviewTabView => ({
+  ...tab,
+  evaluationInProgress: false,
+  permissions: { decide: false, addManualFinding: false, retractManualFinding: false, submit: false, return: false, approve: false },
+  refusals: {},
+});
+
+/** Whether a refused command says that the page is behind (the record, the state or the assignment changed): both the review and the case are read again. */
+export const isOutdated = (error: unknown): boolean =>
+  (isApiError(error, 409) && error.code !== 'busy' && error.code !== 'meaning_changed') || (isApiError(error, 422) && ['approver_required', 'invalid_approver', 'same_person'].includes(error.code));
+
 /** The draft of a target is of one evaluation's target: a proposal has the same key in every evaluation. */
 export const draftKey = (evaluationId: string, targetKey: string) => `${evaluationId}|${targetKey}`;
+
+/** What a card starts its form with: the decision it shows, or nothing decided. */
+export const draftOf = (current: DecisionView | undefined): Draft => ({
+  base: current?.id ?? null,
+  decision: current?.decision,
+  comment: current?.comment ?? '',
+  statement: current?.correctedStatement ?? '',
+  severity: current?.correctedSeverity ?? '',
+  value: current?.correctedValue ?? '',
+});
+
+/**
+ * What the reviewer is writing on a card and has not saved: kept by the page, so folding a group or
+ * a card leaving the list loses nothing; with the decision it was started on (`base`), the one it
+ * replaces, never whatever the card shows when it is sent; whether it is on its way to the server
+ * (`saving`), why it was refused (`failure`) and whether it would be lost (`unsaved`: isUnsaved).
+ */
+export type Draft = {
+  base: string | null;
+  decision: Decision | undefined;
+  comment: string;
+  statement: string;
+  severity: FindingSeverity | '';
+  value: string;
+  saving?: boolean;
+  failure?: unknown;
+  unsaved?: boolean;
+};
+
+/**
+ * Whether a draft says something the saved decision does not: one put back as it was is nothing to
+ * save. A correction's fields count only in a correction; they are kept in case it is chosen again.
+ */
+export function isUnsaved(draft: Draft, current: DecisionView | undefined): boolean {
+  const saved = draftOf(current);
+  const said = ['base', 'decision', 'comment', ...(draft.decision === 'corrected' ? (['statement', 'severity', 'value'] as const) : [])] as const;
+  return draft.saving === true || draft.failure !== undefined || said.some((field) => draft[field] !== saved[field]);
+}
+
+/**
+ * The request of a manual finding under the key of its content: the one an equal request already went
+ * with (`sent`, by content), so an attempt repeated because its answer was lost adds nothing twice, or
+ * its own. Only a request that is really sent goes through here.
+ */
+export function underItsKey(sent: Map<string, string>, request: ManualFindingRequest): ManualFindingRequest {
+  const { idempotencyKey, ...content } = request;
+  const of = JSON.stringify(content);
+  const key = sent.get(of) ?? idempotencyKey;
+  sent.set(of, key);
+  return { ...content, idempotencyKey: key };
+}
+
+/**
+ * The decision in force for each target when a submission was signed, by the server's own rule
+ * (REV-D4, buildReviewRecord): of those taken by then, the one no other of them supersedes. Never the
+ * last of the list: two decisions can share their millisecond.
+ */
+export function decisionsSigned(history: readonly DecisionView[], submittedAt: string) {
+  const made = history.filter((d) => Date.parse(d.decidedAt) <= Date.parse(submittedAt));
+  const superseded = new Set(made.map((d) => d.supersedesId));
+  return decisionsByTarget(made.filter((d) => !superseded.has(d.id)));
+}
+
+/** The numbers of the submissions a decision was signed in. */
+export const signedIn = (decision: DecisionView, history: readonly DecisionView[], submissions: readonly SubmissionView[]): number[] =>
+  submissions.filter((s) => decisionsSigned(history, s.submittedAt).get(targetKey(decision.target))?.id === decision.id).map((s) => s.number);
 
 /** Why someone may not approve a QA review (REV-D5), as far as the page can tell; undefined when it cannot. */
 export type SegregationReason = 'creator' | 'author' | 'decided' | 'wrote' | 'signed' | 'requested';

@@ -9,6 +9,7 @@ import { deleteCorpusText, setCorpusTextPipeline, storedCorpusChunks, storedCorp
 import { canonicalJson, type CanonicalJson } from '../../kernel/hash.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { startJobWorker } from '../../kernel/jobs/worker.ts';
+import { jobsOf } from '../../kernel/testing/jobs.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withPlatform, withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
@@ -16,7 +17,8 @@ import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
 import { dayOf, startOfDay } from './rules.ts';
-import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
+import { ExtractionError } from '../knowledge/index.ts';
+import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, EXTRACT_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
 import { textPdf } from '../knowledge/testing/documents.ts';
 import { chapterPdf, directivePdf, guidelinePdf } from './testing.ts';
@@ -34,14 +36,24 @@ const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
 afterAll(() => Promise.all([app.end(), owner.end()]));
 const real = createObjectStore(localStorageConfig());
-/** Storage as the core sees it; a test may make deletes fail for a while. */
+/** Storage as the core sees it; a test may replace some of its calls for a while. */
 const faults: Partial<ObjectStore> = {};
 const store: ObjectStore = {
   put: (...args) => (faults.put ?? real.put)(...args),
-  get: (...args) => real.get(...args),
+  get: (...args) => (faults.get ?? real.get)(...args),
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
+/** Deletions that end only once two are under way at the same time: one after another would never end. */
+function together(): ObjectStore['delete'] {
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  return async () => {
+    if (++started === 2) release();
+    await both;
+  };
+}
 const { ai } = fakeAi(app, {}, { embeddingRecords: true });
 beforeAll(() => platformBudget(owner));
 
@@ -54,7 +66,7 @@ const QUERIES: RegressionQuery[] = [
   { source: CODES.q9, query: 'identification of hazards and evaluation of risks', anchor: '4.3' },
   { source: CODES.dir, query: 'qualified person ensures each batch was manufactured and checked', anchor: 'Article 51' },
 ];
-const services = { pool: app, store, clamd: localClamd(), today: () => day, scanAttempts: 1 };
+const services = { pool: app, store, clamd: localClamd(), today: () => day };
 const corpus = createCorpus({ ...services, ai, regression: QUERIES });
 const ctx = { ip: '192.0.2.1', requestId: 'req-corpus' };
 const operator = (): Actor => ({ userId: randomUUID(), name: 'Olga Operadora', email: 'olga@example.test', role: 'operator' });
@@ -365,6 +377,50 @@ describe('a source version', () => {
     } finally {
       delete faults.delete;
     }
+  });
+
+  it('removes the stored PDF of a version its extraction refuses', async () => {
+    const actor = operator();
+    const refusing = createCorpus({ ...services, ai, extraction: () => Promise.reject(new ExtractionError('pdf_javascript')) });
+    const { versionId, version } = await loaded(refusing, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
+    expect(version).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' }, sha256: sha(guidelinePdf()) });
+    // settle() stops its worker as soon as the version is rejected, which may hand the job back before it
+    // removed the PDF, as a shutdown would: the next worker finishes.
+    const worker = startJobWorker(app, refusing.jobKinds(), { idleMs: 50, subjectId: versionId });
+    try {
+      await expect.poll(() => real.get(CORPUS_BUCKET, versionId), { timeout: 20_000 }).toBeNull();
+    } finally {
+      await worker.stop();
+    }
+    // Left behind by a Storage that failed: the failure handler removes it.
+    const cleanUp = () => refusing.jobKinds()[EXTRACT_JOB]?.onFailure({ id: randomUUID(), kind: EXTRACT_JOB, organizationId: null, subjectId: versionId, state: 'dead', code: 'storage_failed' });
+    await real.put(CORPUS_BUCKET, versionId, Buffer.from('restos'));
+    await cleanUp();
+    expect(await real.get(CORPUS_BUCKET, versionId)).toBeNull();
+    // Both copies at once, so they share one deadline inside the handler's 60 s.
+    faults.delete = together();
+    try {
+      await cleanUp();
+    } finally {
+      delete faults.delete;
+    }
+  });
+
+  it('fails visibly when the stored PDF is gone, and «Retry» extracts it once it is restored', async () => {
+    const actor = operator();
+    faults.get = (bucket, key, options) => (bucket === CORPUS_BUCKET ? Promise.resolve(null) : real.get(bucket, key, options));
+    let versionId: string;
+    try {
+      const gone = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
+      expect(gone.version).toMatchObject({ state: 'failed', failure: { stage: 'extract', code: 'object_missing' }, retryable: true });
+      ({ versionId } = gone);
+    } finally {
+      delete faults.get;
+    }
+    expect(await corpus.retryVersion(actor, versionId, ctx)).toBe('done');
+    expect(await settle(corpus, actor, versionId)).toMatchObject({ state: 'indexed' });
+    const attempts = async (kind: string) => (await jobsOf(owner, kind, versionId)).map((j) => j.maxAttempts);
+    expect([await attempts(SCAN_JOB), await attempts(EXTRACT_JOB)]).toEqual([[13], [13, 13]]);
   });
 
   it('without the AI gateway, fails indexing visibly; the regression waits for every vector; «Retry» finishes it once there', async () => {

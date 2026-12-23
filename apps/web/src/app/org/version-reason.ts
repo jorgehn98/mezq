@@ -18,6 +18,7 @@ export function versionReason(m: Messages, version: Pick<VersionView, 'state' | 
     const byCode = (t.failures as Record<string, string>)[code];
     if (byCode) return byCode;
     if (stage === 'upload') return t.failures.upload;
+    if (stage === 'extract' && code === 'object_missing') return t.failures.extractMissing;
     if (stage === 'extract') return version.retryable ? t.failures.extractRetry : t.failures.extractFinal;
     if (stage === 'index') return t.failures.indexRetry;
     return version.retryable ? t.failures.retry : t.failures.final;

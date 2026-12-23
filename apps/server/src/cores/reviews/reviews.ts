@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { EvaluationReview } from '@mezq/contracts/evaluations';
 import type { Role } from '@mezq/contracts/orgs';
-import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
+import { decisionRequest, DOWNGRADED_DECISIONS, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ManualFindingRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureMeaningText } from '@mezq/contracts/signatures';
 import type pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
@@ -170,6 +170,30 @@ export function createReviews(options: ReviewsOptions) {
     const evaluation = await reviewable(trx, t);
     if (!evaluation) return refuse('not_reviewable');
     return { located, evaluation };
+  }
+
+  /** The finding `request`'s key already added, if it is this very one: same review, author, words and quotes; `key_reused` when it is another. */
+  async function repeatedFinding(trx: Trx, t: Target, request: ManualFindingRequest): Promise<{ reviewId: string; manualFindingId: string } | ReviewRefusal | undefined> {
+    const row = await trx
+      .selectFrom('manual_findings as f')
+      .innerJoin('reviews as r', (join) => join.onRef('r.organization_id', '=', 'f.organization_id').onRef('r.id', '=', 'f.review_id'))
+      .select(['f.review_id', 'f.section', 'f.kind', 'f.severity', 'f.statement', 'f.created_by', 'r.case_id', 'r.evaluation_id'])
+      .where('f.organization_id', '=', t.organizationId)
+      .where('f.id', '=', request.idempotencyKey)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    const quotes = await trx.selectFrom('manual_citations').select(['evaluation_id', 'passage_handle', 'quote']).where('organization_id', '=', t.organizationId).where('manual_finding_id', '=', request.idempotencyKey).orderBy('ordinal').execute();
+    const same =
+      row.case_id === t.caseId &&
+      row.evaluation_id === t.evaluationId &&
+      row.created_by === t.actor.userId &&
+      row.section === request.section &&
+      row.kind === request.kind &&
+      row.severity === request.severity &&
+      row.statement === request.statement &&
+      quotes.length === request.citations.length &&
+      request.citations.every((c, i) => c.evaluationId === quotes[i]?.evaluation_id && c.ref === quotes[i].passage_handle && c.quote === quotes[i].quote);
+    return same ? { reviewId: row.review_id, manualFindingId: request.idempotencyKey } : refuse('key_reused');
   }
 
   /** Password and TOTP of the signer, outside any transaction (IDN-D13): the credential generation they were checked at, or the refusal. */
@@ -355,7 +379,8 @@ export function createReviews(options: ReviewsOptions) {
         const { located, evaluation } = start;
         const target = targetsOf(evaluation).find((x) => x.key === targetKey(request.target));
         if (!target) return refuse('not_found');
-        if (request.decision === 'corrected' && (target.downgraded || (target.aiValue !== null && request.correctedValue === target.aiValue))) return refuse('invalid_correction');
+        if (target.downgraded && !DOWNGRADED_DECISIONS.includes(request.decision)) return refuse('invalid_correction');
+        if (request.decision === 'corrected' && target.aiValue !== null && request.correctedValue === target.aiValue) return refuse('invalid_correction');
         const decisions = located.review ? await trx.selectFrom('decisions').selectAll().where('organization_id', '=', t.organizationId).where('review_id', '=', located.review.id).execute() : [];
         const current = currentDecisions(decisions).get(target.key) ?? null;
         if ((current?.id ?? null) !== request.expectedDecisionId) return refuse('stale');
@@ -408,14 +433,20 @@ export function createReviews(options: ReviewsOptions) {
      * Writes a manual finding with 1 or 2 quotes of passages of the reviewed evaluation's snapshot
      * (REV-D2): each quote is verified as the model's are (EVL-D5) against the passage's clear
      * content; the first that does not verify refuses everything with its index and reason
-     * (`invalid_citation`). Opens the QA review if needed.
+     * (`invalid_citation`). Opens the QA review if needed. The request's key is the finding's id: a
+     * repeated request, whose first answer was lost, answers the finding it already added, whatever
+     * happened to the review since; the key with another finding is `key_reused`.
      */
     async addManualFinding(t: Target & { request: unknown }): Promise<{ reviewId: string; manualFindingId: string } | ReviewRefusal> {
       const parsed = manualFindingRequest.safeParse(t.request);
       if (!parsed.success) return refuse('invalid');
       const request = parsed.data;
+      const manualFindingId = request.idempotencyKey;
       return command(t, async (trx) => {
+        // The case's lock first: a repeat that waited for the request it repeats finds what it added.
         const start = await editable(trx, t);
+        const added = await repeatedFinding(trx, t, request);
+        if (added) return added;
         if (isRefusal(start)) return start;
         const { located, evaluation } = start;
         const cited = [];
@@ -433,11 +464,14 @@ export function createReviews(options: ReviewsOptions) {
         const events: AuditEvent[] = [];
         const review = located.review ?? (await open(trx, t, located.access, evaluation, events));
         const role = located.access.editsAs as Role;
-        const manualFindingId = randomUUID();
-        await trx
+        const inserted = await trx
           .insertInto('manual_findings')
           .values({ id: manualFindingId, organization_id: t.organizationId, review_id: review.id, section: request.section, kind: request.kind, severity: request.severity, statement: request.statement, created_by: t.actor.userId, created_role: role })
-          .execute();
+          .onConflict((oc) => oc.column('id').doNothing())
+          .returning('id')
+          .executeTakeFirst();
+        // The key is a finding's this organization does not see.
+        if (!inserted) throw new Refused(refuse('key_reused'));
         await trx
           .insertInto('manual_citations')
           .values(

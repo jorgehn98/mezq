@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
@@ -57,18 +58,18 @@ function RequestRecovery() {
           </Link>
         </div>
       ) : (
-        <form noValidate onSubmit={submit} className="grid gap-5">
+        <Form pending={request.isPending} onSubmit={submit} className="grid gap-5">
           {request.error && <FormMessage tone="error">{errorText(m, request.error)}</FormMessage>}
           <Field label={t.email} error={invalid ? m.auth.fields.email : undefined}>
             {(control) => <Input {...control} type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}
           </Field>
-          <Button type="submit" size="lg" disabled={request.isPending}>
+          <Button type="submit" size="lg">
             {t.send}
           </Button>
           <Link to="/app/login" className={linkClass}>
             {m.auth.signIn.title}
           </Link>
-        </form>
+        </Form>
       )}
     </AuthPage>
   );
@@ -81,8 +82,12 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
   const [invalid, setInvalid] = useState(new Set<string>());
   const confirm = useMutation({
     mutationFn: (body: RecoveryConfirmRequest) => api('/api/auth/recovery/confirm', { method: 'POST', body }),
-    // Every session of the account ended, this browser's cookie too: other tabs must notice now.
+    // Every session of the account ended, this browser's cookie too: other tabs must notice now. A
+    // refusal after the link was checked (422, 409) may have ended them already.
     onSuccess: () => announceSessionChange(),
+    onError: (error) => {
+      if (isApiError(error, 422) || isApiError(error, 409)) announceSessionChange();
+    },
   });
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -111,20 +116,30 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
     );
   }
 
-  // A malformed token is as useless as a spent one.
-  const spent = !recoveryConfirmRequest.shape.token.safeParse(token).success || isApiError(confirm.error, 400);
+  // A malformed token is as useless as a spent one. The link works once, whatever came after: a
+  // password refused (422) or an account in use (409) spent it too. Any other failure may have.
+  const refused = isApiError(confirm.error, 422) || isApiError(confirm.error, 409);
+  const spent = refused || !recoveryConfirmRequest.shape.token.safeParse(token).success || isApiError(confirm.error, 400);
+  const again = (
+    <Button type="button" variant="outline" className="justify-self-start" onClick={onRestart}>
+      {t.requestAgain}
+    </Button>
+  );
   return (
     <AuthPage title={t.confirmTitle} text={t.confirmText}>
       {spent ? (
         <div className="grid gap-5">
-          <FormMessage tone="error">{t.invalid}</FormMessage>
-          <Button variant="outline" className="justify-self-start" onClick={onRestart}>
-            {t.requestAgain}
-          </Button>
+          <FormMessage tone="error">{refused ? `${errorText(m, confirm.error)} ${t.spent}` : t.invalid}</FormMessage>
+          {again}
         </div>
       ) : (
-        <form noValidate onSubmit={submit} className="grid gap-5">
-          {confirm.error && <FormMessage tone="error">{errorText(m, confirm.error)}</FormMessage>}
+        <Form pending={confirm.isPending} onSubmit={submit} className="grid gap-5">
+          {confirm.error && (
+            <div className="grid gap-3">
+              <FormMessage tone="error">{isApiError(confirm.error, 429) ? errorText(m, confirm.error) : `${errorText(m, confirm.error)} ${t.maybeSpent}`}</FormMessage>
+              {!isApiError(confirm.error, 429) && again}
+            </div>
+          )}
           <Field label={t.password} hint={t.passwordHint} error={invalid.has('password') ? m.auth.fields.newPassword : undefined}>
             {(control) => (
               <Input {...control} type="password" autoComplete="new-password" value={values.password} onChange={(e) => setValues({ ...values, password: e.target.value })} />
@@ -136,10 +151,10 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
             )}
           </Field>
           {totp && <TotpField label={t.code} value={values.code} onChange={(code) => setValues({ ...values, code })} error={invalid.has('code') ? m.auth.fields.code : undefined} />}
-          <Button type="submit" size="lg" disabled={confirm.isPending}>
+          <Button type="submit" size="lg">
             {t.submit}
           </Button>
-        </form>
+        </Form>
       )}
     </AuthPage>
   );

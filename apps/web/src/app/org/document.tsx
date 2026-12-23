@@ -5,7 +5,6 @@ import { ArrowLeft, BookMarked, Download, RotateCcw } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -13,11 +12,12 @@ import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError, download } from '../api.ts';
 import { errorText } from '../errors.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { formatBytes, formatDateTime } from '../format.ts';
 import { useOrganization } from './context.ts';
 import { nextPoll, readDocument, type PollMemory } from './library.ts';
-import { PageError } from './page-error.tsx';
-import { UploadButton, UploadList, useUploads } from './uploads.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
+import { UploadButton, UploadList, UploadNote, useUploads } from './uploads.tsx';
 import { reasonTone, versionReason } from './version-reason.ts';
 import { VersionBadge } from './version-status.tsx';
 
@@ -33,13 +33,13 @@ export default function DocumentPage() {
   const base = `/api/orgs/${org.slug}/documents/${encodeURIComponent(id)}`;
   const canRead = holdsAny(org.roles, DOCUMENT_READERS);
   const canWrite = holdsAny(org.roles, DOCUMENT_WRITERS);
-  const uploads = useUploads(org.slug);
+  const uploads = useUploads(org.slug, id);
   const poll = useRef<PollMemory>({ unchanged: 0 });
   const detail = useQuery({
     queryKey: [...accountKey, 'org', org.slug, 'documents', 'detail', id],
     queryFn: () => readDocument(org.slug, id),
     enabled: canRead,
-    refetchInterval: (current) => nextPoll(poll.current, current.state.data?.versions ?? []),
+    refetchInterval: (current) => nextPoll(poll.current, current.state, current.state.data?.versions ?? []),
   });
   // Kept as a choice of text, so it follows a change of language.
   const [notice, setNotice] = useState<'retried' | 'kindChanged'>();
@@ -61,8 +61,7 @@ export default function DocumentPage() {
   const fetchFile = useMutation({ mutationFn: (version: VersionView) => download(`${base}/versions/${version.id}/download`, version.fileName) });
 
   if (!canRead) return <PageError error={new ApiError(403, 'forbidden')} />;
-  if (detail.isPending) return <ContentSkeleton />;
-  if (detail.error) return <PageError error={detail.error} onRetry={() => void detail.refetch()} />;
+  if (!detail.data) return <ReadPending query={detail} resource="document" />;
   const doc = detail.data;
 
   return (
@@ -74,10 +73,12 @@ export default function DocumentPage() {
       <PageHeader
         title={doc.name}
         description={t.detailDescription}
-        actions={canWrite && <UploadButton variant="outline" multiple={false} label={t.uploadVersion} onFiles={(files) => files.slice(0, 1).forEach((file) => void uploads.start(file, doc.id))} />}
+        actions={canWrite && <UploadButton variant="outline" multiple={false} label={t.uploadVersion} onFiles={(files) => files.slice(0, 1).forEach((file) => void uploads.start(file))} />}
       />
+      {canWrite && <UploadNote />}
 
       <div className="mt-6 grid gap-4">
+        <RefreshFailed query={detail} />
         <UploadList items={uploads.items} versions={new Map(doc.versions.map((v) => [v.id, v]))} onDismiss={uploads.dismiss} />
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
         {retry.error && <FormMessage tone="error">{errorText(m, retry.error)}</FormMessage>}

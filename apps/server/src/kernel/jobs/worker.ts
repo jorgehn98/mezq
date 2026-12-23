@@ -2,9 +2,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type pg from 'pg';
 import { schemaDb } from '../db.ts';
 import type { DB as KernelDB } from '../db/types/kernel.ts';
+import { errorCode } from '../error-code.ts';
 import {
   claim,
   complete,
+  dueKinds,
   fail,
   heartbeat,
   reconcileFailures,
@@ -100,14 +102,12 @@ interface Run {
 const abandoned = (run: Run): boolean => run.phase === 'abandoned';
 
 // Logs a code only: driver messages can quote row values.
-const logError = (error: unknown) => {
-  const code = error instanceof Error && 'code' in error ? String(error.code) : 'unknown';
-  console.error(`job worker error code=${code}`);
-};
+const logError = (error: unknown) => console.error(`job worker error code=${errorCode(error)}`);
 
 /**
- * Polls each kind in `handlers` and runs one job at a time until `stop()`; for a JobKind, each pass
- * also hands its unhandled failures to `onFailure`.
+ * Polls the kinds in `handlers` and runs one job at a time until `stop()`; for a JobKind, each pass
+ * also hands its unhandled failures to `onFailure`. A pass first asks which kinds have anything due,
+ * in one statement, and visits only those.
  */
 export function runWorker(
   db: KernelDb,
@@ -165,10 +165,12 @@ export function runWorker(
     } catch (error) {
       // Decided now: a stop() that arrives while the last heartbeat settles keeps this failure.
       shutdown = stopping.signal.aborted;
-      failure =
-        error instanceof JobError
-          ? { code: error.code, retryable: error.retryable }
-          : { code: 'unexpected', retryable: true };
+      if (error instanceof JobError) failure = { code: error.code, retryable: error.retryable };
+      else {
+        failure = { code: 'unexpected', retryable: true };
+        // The job row only says `unexpected`: this line is the one trace of what happened.
+        if (!shutdown) console.error(`job error kind=${job.kind} id=${job.id} attempt=${job.attempt}/${job.maxAttempts} code=${errorCode(error)}`);
+      }
     } finally {
       clearInterval(beat);
       stopping.signal.removeEventListener('abort', abortJob);
@@ -185,12 +187,17 @@ export function runWorker(
     else await complete(db, job);
   }
 
+  const kinds = Object.keys(handlers);
+  const withFailures = kinds.filter((kind) => typeof handlers[kind] !== 'function');
+
   async function loop(): Promise<void> {
     while (!stopping.signal.aborted) {
       let worked = false;
       try {
+        const due = new Set(await dueKinds(db, kinds, withFailures, scope));
         for (const [kind, entry] of Object.entries(handlers)) {
           if (stopping.signal.aborted) break;
+          if (!due.has(kind)) continue;
           // claim() also ends jobs whose last lease expired, which the reconciliation below hands on.
           const job = await claim(db, kind, leaseMs, scope);
           if (job) {

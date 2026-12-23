@@ -276,6 +276,31 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     }
   });
 
+  await test.step('a half-typed date is an error at its field, counts as unsaved and is never saved as blank', async () => {
+    const { page } = reviewer;
+    let saves = 0;
+    const count = (request: { url(): string; method(): string }) => {
+      if (request.method() === 'POST' && request.url().endsWith('/revisions')) saves += 1;
+    };
+    page.on('request', count);
+    const closed = page.getByLabel(c.fields['investigation.closedOn'], { exact: true });
+    const before = await closed.inputValue();
+    await closed.fill('');
+    await closed.press('1');
+    await page.getByLabel(c.fields['event.areaOrProcess'], { exact: true }).focus();
+    await expect(closed).toHaveAccessibleDescription(c.invalidDate);
+    await expect(page.getByText(c.dirty)).toBeVisible();
+    await page.getByRole('button', { name: c.save }).click();
+    await expect(closed).toBeFocused();
+    await capture(page, 'case-half-date');
+    expect(saves).toBe(0);
+    page.off('request', count);
+    await closed.fill(before);
+    await page.getByLabel(c.fields['event.areaOrProcess'], { exact: true }).focus();
+    await expect(page.getByText(c.invalidDate)).toHaveCount(0);
+    await expect(page.getByText(c.dirty)).toHaveCount(0);
+  });
+
   await test.step('leaving with unsaved changes asks first, in the app and in the browser', async () => {
     const { page, context } = reviewer;
     const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
@@ -285,13 +310,13 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByText(fill(c.saved, { number: 2 }), { exact: true })).toHaveCount(0);
     await page.getByRole('link', { name: c.tabs.history }).click();
     const leave = page.getByRole('dialog');
-    await expect(leave.getByText(c.leaveTitle)).toBeVisible();
+    await expect(leave.getByText(t.app.unsaved.title)).toBeVisible();
     await capture(page, 'case-leave-dialog');
-    await leave.getByRole('button', { name: c.stay }).click();
+    await leave.getByRole('button', { name: t.app.unsaved.stay }).click();
     await expect(page).toHaveURL(new RegExp(`${caseUrl}$`));
     await expect(area).toHaveValue('Acondicionamiento, línea 3 (turno de noche)');
     await page.locator('#main').getByRole('link', { name: c.back }).click();
-    await page.getByRole('dialog').getByRole('button', { name: c.leave }).click();
+    await page.getByRole('dialog').getByRole('button', { name: t.app.unsaved.leave }).click();
     await expect(page.getByRole('heading', { level: 1, name: c.title })).toBeVisible();
 
     // Closing a tab with unsaved changes: the browser asks (beforeunload).
@@ -496,14 +521,14 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('button', { name: c.save }).click();
     await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Área precisada');
     await page.getByRole('dialog').getByRole('button', { name: c.save }).click();
-    const failed = page.getByRole('alert').filter({ hasText: c.refreshFailed });
+    const failed = page.getByRole('alert').filter({ hasText: t.app.pageError.refreshFailed });
     await expect(failed).toBeVisible();
     await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3 (revisado)');
     await capture(page, 'case-refresh-failed');
     await page.unroute(caseApi);
     await answer(404, 'not_found');
     await failed.getByRole('button', { name: t.app.retry }).click();
-    await expect(page.getByRole('heading', { name: c.notFoundTitle })).toBeVisible();
+    await expect(page.getByRole('heading', { name: t.app.pageError.notFound.case.title })).toBeVisible();
     await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveCount(0);
     await capture(page, 'case-access-lost');
     await page.unroute(caseApi);
@@ -520,7 +545,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await other.goto('/es');
     await other.evaluate(() => localStorage.setItem('mezq.session', String(Date.now())));
     await expect(page).toHaveURL(/\/app\/login$/);
-    await expect(page.getByText(c.leaveTitle)).toHaveCount(0);
+    await expect(page.getByText(t.app.unsaved.title)).toHaveCount(0);
     await page.unroute('**/api/auth/session');
     await other.close();
 
@@ -533,14 +558,14 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('button', { name: t.app.user.menu }).first().click();
     await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
     const ask = page.getByRole('dialog');
-    await expect(ask.getByText(t.app.user.unsavedTitle)).toBeVisible();
+    await expect(ask.getByText(t.app.unsaved.title)).toBeVisible();
     await capture(page, 'sign-out-unsaved');
-    await ask.getByRole('button', { name: t.app.user.keepEditing }).click();
+    await ask.getByRole('button', { name: t.app.unsaved.stay }).click();
     await expect(area).toHaveValue('Cambio sin guardar');
     expect(logouts).toBe(0);
     await page.getByRole('button', { name: t.app.user.menu }).first().click();
     await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
-    await page.getByRole('dialog').getByRole('button', { name: t.app.user.signOutAnyway }).click();
+    await page.getByRole('dialog').getByRole('button', { name: t.app.unsaved.signOut }).click();
     await expect(page.getByText(t.auth.signIn.signedOut)).toBeVisible();
     expect(logouts).toBe(1);
   });

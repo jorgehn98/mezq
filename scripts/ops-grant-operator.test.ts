@@ -25,4 +25,9 @@ describe('pnpm ops:grant-operator', () => {
       'grant-operator: set MEZQ_GRANT_OPERATOR_DATABASE_URL, SUPABASE_URL and SUPABASE_SECRET_KEY together, or none of them for the local stack\n',
     );
   });
+
+  it('refuses a remote database whose certificate it would not check, before connecting', () => {
+    const result = grant({ MEZQ_GRANT_OPERATOR_DATABASE_URL: 'postgresql://owner:secreto@db.example.invalid:5432/postgres', SUPABASE_URL: 'https://example.invalid', SUPABASE_SECRET_KEY: 'sb_secret_x' });
+    expect([result.status, result.stderr]).toEqual([2, 'grant-operator: refusing MEZQ_GRANT_OPERATOR_DATABASE_URL: a database outside this machine needs sslmode=verify-full\n']);
+  });
 });

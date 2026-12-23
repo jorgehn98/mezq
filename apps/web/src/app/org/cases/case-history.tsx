@@ -1,18 +1,17 @@
 import type { RevisionSummary } from '@mezq/contracts/cases';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { formatDateTime } from '../../format.ts';
-import { PageError } from '../page-error.tsx';
+import { ReadPending } from '../page-error.tsx';
 import { formatField } from './content-view.tsx';
 import type { DocumentDetail } from '@mezq/contracts/documents';
 import { listRevisions, readRevision, useCaseContext } from './data.ts';
 import { getAt, pathLabel } from './fields.ts';
-import { LoadError } from '../../load-error.tsx';
+import { LoadError, RefreshFailed } from '../../load-error.tsx';
 import { useLinkedDocuments, versionName } from './linked-documents.tsx';
 
 /**
@@ -31,8 +30,7 @@ export default function CaseHistory() {
   });
   // The documents each revision linked or unlinked, read once for their names.
   const docs = useLinkedDocuments(org.slug, (revisions.data?.items ?? []).flatMap((r) => [...r.documentsAdded, ...r.documentsRemoved].map((d) => d.documentId)));
-  if (revisions.isPending) return <ContentSkeleton />;
-  if (revisions.error) return <PageError error={revisions.error} onRetry={() => void revisions.refetch()} />;
+  if (!revisions.data) return <ReadPending section query={revisions} resource="case" />;
   const items = revisions.data.items;
   return (
     <section aria-labelledby="history-title" className="grid gap-3">
@@ -40,6 +38,7 @@ export default function CaseHistory() {
         {m.app.cases.tabs.history}
       </h2>
       <p className="text-sm text-muted-foreground">{t.description}</p>
+      <RefreshFailed query={revisions} />
       <ol className="divide-y rounded-lg border bg-card">
         {items.map((revision, i) => (
           <RevisionRow key={revision.id} revision={revision} parent={items[i + 1]} docs={docs} />
@@ -93,7 +92,7 @@ function RevisionRow({ revision, parent, docs }: { revision: RevisionSummary; pa
               ))}
             </ul>
           ) : (
-            <span className="text-muted-foreground">{parent ? t.onlyDocuments : t.noChanges}</span>
+            <span className="text-muted-foreground">{!parent ? t.noChanges : revision.documentsAdded.length + revision.documentsRemoved.length > 0 ? t.onlyDocuments : t.sameContent}</span>
           )}
         </dd>
         {(

@@ -1,5 +1,5 @@
 import type { Kysely, Transaction } from 'kysely';
-import { csvField } from '../../kernel/csv.ts';
+import { csvDocument } from '../../kernel/csv.ts';
 import { canonicalJson } from '../../kernel/hash.ts';
 import { auditView, chainedFields, GENESIS_HASH, type ChainedEvent, type EventRow } from './chain.ts';
 import { AuditError } from './errors.ts';
@@ -49,8 +49,8 @@ export interface AuditEventView {
 
 export interface EventPage {
   items: AuditEventView[];
-  /** Events of the stream that match the filters, across every page. */
-  total: number;
+  /** Events of the stream that match the filters, across every page; null on every page but the first. */
+  total: number | null;
   /** Pass back as `cursor` for the next page; null on the last one. */
   nextCursor: string | null;
 }
@@ -114,9 +114,8 @@ export async function listEvents<DB>(
   if (filters.from !== undefined) matching = matching.where('occurred_at', '>=', filters.from);
   if (filters.to !== undefined) matching = matching.where('occurred_at', '<', filters.to);
 
-  const { total } = await matching
-    .select((eb) => eb.fn.countAll<string>().as('total'))
-    .executeTakeFirstOrThrow();
+  // Counted once per list: on a long stream the count costs many times what a page does.
+  const counted = page.cursor === undefined ? await matching.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirstOrThrow() : undefined;
   const rows = await (page.cursor === undefined ? matching : matching.where('seq', '<', page.cursor))
     .selectAll()
     .orderBy('seq', 'desc')
@@ -124,7 +123,7 @@ export async function listEvents<DB>(
     .execute();
   const items = rows.slice(0, limit).map(view);
   const last = items.at(-1);
-  return { items, total: Number(total), nextCursor: rows.length > limit && last ? String(last.seq) : null };
+  return { items, total: counted ? Number(counted.total) : null, nextCursor: rows.length > limit && last ? String(last.seq) : null };
 }
 
 /** Most events one export returns; ask for consecutive ranges beyond it. */
@@ -191,7 +190,7 @@ export async function exportEvents<DB>(
   if (toSeq - fromSeq + 1 > MAX_EXPORT_EVENTS) {
     throw new AuditError('audit_invalid_query', `an export holds at most ${MAX_EXPORT_EVENTS} events`);
   }
-  const rows =
+  const stored =
     toSeq < fromSeq
       ? []
       : await db
@@ -202,19 +201,16 @@ export async function exportEvents<DB>(
           .where('seq', '<=', String(toSeq))
           .orderBy('seq')
           .execute();
-  const events = rows.map((row) => ({ ...chainedFields(row), prev_hash: row.prev_hash, hash: row.hash }));
+  const events = stored.map((row) => ({ ...chainedFields(row), prev_hash: row.prev_hash, hash: row.hash }));
   const meta = { stream, fromSeq, toSeq, head };
   if (range.format === 'json') {
     return { ...meta, contentType: 'application/json', body: JSON.stringify({ ...meta, events }) };
   }
-  const lines = [COLUMNS.join(',')];
-  for (const e of events) {
-    lines.push(
-      COLUMNS.map((column) => {
-        const value = e[column];
-        return csvField(typeof value === 'object' && value !== null ? canonicalJson(value) : value);
-      }).join(','),
-    );
-  }
-  return { ...meta, contentType: 'text/csv; charset=utf-8', body: `${lines.join('\r\n')}\r\n` };
+  const rows = events.map((e) =>
+    COLUMNS.map((column) => {
+      const value = e[column];
+      return typeof value === 'object' && value !== null ? canonicalJson(value) : value;
+    }),
+  );
+  return { ...meta, contentType: 'text/csv; charset=utf-8', body: csvDocument([COLUMNS, ...rows]) };
 }

@@ -21,8 +21,6 @@
   /* Petroleum is the primary action. Accent is the quiet hover/selection tint. */
   --primary: #123b35;
   --primary-foreground: #f6f4ef;
-  --secondary: #e9e6df;
-  --secondary-foreground: #16201e;
   --accent: #e3eae7;
   --accent-foreground: #16201e;
   --destructive: #a3302a;
@@ -71,8 +69,6 @@
 
   --primary: #9ccfc2;
   --primary-foreground: #0f1614;
-  --secondary: #1f2a28;
-  --secondary-foreground: #e9e7e0;
   --accent: #22302d;
   --accent-foreground: #e9e7e0;
   --destructive: #f1a196;
@@ -115,8 +111,6 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);

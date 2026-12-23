@@ -46,9 +46,9 @@ function ping(port: number): Promise<boolean> {
 
 /**
  * Starts this run's container and waits until clamd answers. Returns its port and a stop function
- * that removes it; if anything fails on the way, the container is removed before throwing.
+ * that removes it; if anything fails on the way, `signal` included, the container is removed before throwing.
  */
-export async function startClamd(run: Docker = docker): Promise<{ name: string; port: number; stop: () => void }> {
+export async function startClamd(run: Docker = docker, signal?: AbortSignal): Promise<{ name: string; port: number; stop: () => void }> {
   const image = /^FROM\s+(\S+)/m.exec(readFileSync(dockerfile, 'utf8'))?.[1];
   if (!image) throw new Error('no FROM in infra/clamav/Dockerfile');
   const id = randomUUID();
@@ -67,8 +67,10 @@ export async function startClamd(run: Docker = docker): Promise<{ name: string; 
     const port = Number(/:(\d+)$/m.exec(run('port', name, '3310/tcp').out)?.[1]);
     if (!Number.isInteger(port) || port <= 0) throw new Error('the ClamAV container has no published port');
     // Loading the signatures takes about 20 s.
-    for (const deadline = Date.now() + 180_000; Date.now() < deadline; await sleep(1_000)) {
-      if (await ping(port)) return { name, port, stop };
+    for (const deadline = Date.now() + 180_000; Date.now() < deadline; await sleep(1_000, undefined, { signal })) {
+      const up = await ping(port);
+      signal?.throwIfAborted();
+      if (up) return { name, port, stop };
     }
     throw new Error('clamd did not answer within 180 s');
   } catch (error) {

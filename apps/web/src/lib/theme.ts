@@ -3,11 +3,12 @@ import { useSyncExternalStore } from 'react';
 /*
  * Light/dark theme. An explicit choice is stored; without one the system preference applies.
  * THEME_SCRIPT runs in <head> before first paint so prerendered pages never flash the wrong
- * theme; the server allows it by hash, like every inline script in the build.
+ * theme; the server allows it by hash, like every inline script in the build. Only the read is
+ * guarded: with storage blocked there is no explicit choice, and the system's preference applies.
  */
 const STORAGE_KEY = 'mezq.theme';
 
-export const THEME_SCRIPT = `try{var t=localStorage.getItem('${STORAGE_KEY}');document.documentElement.classList.toggle('dark',t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches))}catch(e){}`;
+export const THEME_SCRIPT = `var t;try{t=localStorage.getItem('${STORAGE_KEY}')}catch(e){}document.documentElement.classList.toggle('dark',t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches))`;
 
 const EVENT = 'mezq:theme';
 

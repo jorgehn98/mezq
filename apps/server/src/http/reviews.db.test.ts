@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationDetail, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
@@ -8,8 +9,10 @@ import { streamEvents } from '../cores/audit/testing.ts';
 import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
 import { seedEvaluation } from '../cores/evaluations/testing.ts';
+import { RENDER_JOB } from '../cores/exports/index.ts';
 import { elapseDelay } from '../cores/identity/testing.ts';
-import { urls } from '../kernel/testing/db.ts';
+import { openPool, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { harness, PASSWORD } from './auth-testing.ts';
 import { inviteMember, operator, organizationWithAdmin, type Member } from './org-testing.ts';
 
@@ -135,13 +138,17 @@ describe('the review routes', () => {
       expect((await check('corto')).body).toEqual({ verified: false, match: null, reason: 'too_short' });
       expect((await check('Una frase que no aparece en ningún pasaje del expediente')).body).toEqual({ verified: false, match: null, reason: 'not_found' });
       const manual = { section: 'impact', kind: 'gap', severity: 'high', statement: 'Falta evaluar el impacto en otros lotes.' };
-      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote: 'Una frase que no aparece en ningún pasaje del expediente' }] })).toMatchObject({
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, idempotencyKey: randomUUID(), citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote: 'Una frase que no aparece en ningún pasaje del expediente' }] })).toMatchObject({
         status: 422,
         body: { error: 'invalid_citation', citation: 0, reason: 'not_found' },
       });
-      const added = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
+      // A finding whose first answer was lost is sent again, whole: it is added once.
+      const written = { ...manual, idempotencyKey: randomUUID(), citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] };
+      const added = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, written);
       expect(added.status).toBe(201);
-      const extra = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, statement: 'Hallazgo que se retira.', citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, written)).toMatchObject({ status: 201, body: added.body });
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...written, statement: 'Otro enunciado.' })).toMatchObject({ status: 422, body: { error: 'key_reused' } });
+      const extra = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, idempotencyKey: randomUUID(), statement: 'Hallazgo que se retira.', citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
       expect(await w.reviewer.browser.call('DELETE', `${w.url}/review/manual-findings/${extra.body?.manualFindingId as string}${w.q}`)).toMatchObject({ status: 200 });
       expect(await w.reviewer.browser.call('DELETE', `${w.url}/review/manual-findings/${extra.body?.manualFindingId as string}${w.q}`)).toMatchObject({ status: 409, body: { error: 'stale' } });
 
@@ -233,6 +240,8 @@ describe('the review routes', () => {
         ['en', 'ready', false],
       ]);
       const es = reports[0] as ReportView;
+      const owner = openPool(urls.admin, 1);
+      expect((await jobsOf(owner, RENDER_JOB, es.id).finally(() => owner.end())).map((j) => j.maxAttempts)).toEqual([13]);
       const file = await h.app.request(`${w.url}/reports/${es.id}/file`, { headers: { cookie: `__Host-mezq_sid=${w.auditor.browser.cookie}`, 'x-real-ip': '192.0.2.7' } });
       expect(file.status).toBe(200);
       expect(file.headers.get('content-type')).toBe('application/pdf');
@@ -280,6 +289,8 @@ describe('the review routes', () => {
   it('opens the QA review of an evaluation with nothing to decide, which is then signed (REV-D6)', async () => {
     const w = await world({ empty: true });
     expect(await w.tab(w.reviewer)).toMatchObject({ review: null, progress: { decided: 0, total: 0 }, permissions: { decide: true, submit: false }, refusals: { submit: 'not_reviewable' } });
+    // «Cannot be sent» is no sign of another evaluation running: that is said apart, by the case's own mark.
+    expect((await w.tab(w.reviewer)).evaluationInProgress).toBe(false);
     expect((await w.auditor.browser.call('POST', `${w.url}/review/open${w.q}`, {})).status).toBe(403);
     expect((await w.admin.browser.call('POST', `${w.url}/review/open${w.q}`, {})).status).toBe(403);
     expect(await w.approver.browser.call('POST', `${w.url}/review/open${w.q}`, {})).toMatchObject({ status: 403, body: { error: 'forbidden' } });

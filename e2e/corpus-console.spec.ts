@@ -55,9 +55,8 @@ async function openConsole(page: Page, versions: () => CorpusVersionView[], extr
     const answer = extra(path, route);
     if (answer) return answer;
     if (path === '/api/auth/session') {
-      const now = Date.now();
       const user = { id: '00000000-0000-4000-8000-00000000000a', email: 'olga@example.test', displayName: 'Olga Operadora', locale: 'es' as const };
-      const session: SessionResponse = { state: 'active', user, isOperator: true, idleExpiresAt: new Date(now + 15 * 60_000).toISOString(), expiresAt: new Date(now + 12 * 3_600_000).toISOString() };
+      const session: SessionResponse = { state: 'active', user, isOperator: true, idleLeftMs: 15 * 60_000, leftMs: 12 * 3_600_000 };
       return route.fulfill({ json: session });
     }
     if (path === '/api/ops/corpus/sources') return route.fulfill({ json: { items: [source(versions())], total: 1, nextCursor: null } });

@@ -191,7 +191,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     // Inside this run's source: the database may hold other sources with an «EU Step 5» version.
     const row = page.getByRole('region', { name: title, exact: true }).getByRole('row').filter({ hasText: 'EU Step 5' });
     await expect(row.getByText(t.app.documents.failures.indexing_unavailable)).toBeVisible({ timeout: 90_000 });
-    await expect(row.getByText(fill(c.chunks, { count: 4 }))).toBeVisible();
+    await expect(row.getByText(fill(c.chunks.other, { count: 4 }))).toBeVisible();
     await expect(row.getByText(c.regulatory.current)).toBeVisible();
     await capture(page, 'corpus');
 
@@ -240,6 +240,84 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
     await expect(rejected.getByText('Eicar-Test-Signature')).toBeVisible();
     await capture(page, 'documents');
+
+    // An upload the list does not show, whose state cannot be read (simulated over HTTP): nothing is
+    // said of it but that, with a retry, until it is read.
+    const documents = `/api/orgs/${slug}/documents`;
+    const ghost = '00000000-0000-4000-8000-000000000001';
+    await page.route(`**${documents}/uploads`, (route) => route.fulfill({ status: 201, json: { documentId: ghost, versionId: ghost, uploadUrl: `${documents}/uploads/${ghost}`, expiresAt: '2099-01-01T00:00:00.000Z' } }));
+    await page.route(`**${documents}/uploads/${ghost}`, (route) => route.fulfill({ status: 204 }));
+    await page.route(`**${documents}/${ghost}`, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
+    await picker.setInputFiles({ name: 'Anexo.txt', mimeType: 'text/plain', buffer: Buffer.from('Anexo') });
+    const ghostRow = uploads.getByRole('listitem').filter({ hasText: 'Anexo.txt' });
+    await expect(ghostRow.getByRole('alert')).toContainText(t.app.documents.stateFailed);
+    await expect(ghostRow.getByText(/cuarentena/)).toHaveCount(0);
+    await page.unroute(`**${documents}/${ghost}`);
+    // Read again, it is not there: the alert stays, never a state.
+    await ghostRow.getByRole('button', { name: t.app.retry }).click();
+    await expect(ghostRow.getByRole('alert')).toContainText(t.app.documents.stateFailed);
+    await page.unroute(`**${documents}/uploads`);
+    await page.unroute(`**${documents}/uploads/${ghost}`);
+    await ghostRow.getByRole('button', { name: `${t.app.documents.dismiss}: Anexo.txt` }).click();
+
+    // A failure seen here is not announced again on the next page, not even for the instant it is drawn.
+    await picker.setInputFiles({ name: 'Vacío.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+    await expect(uploads.getByRole('alert')).toContainText(t.apiErrors.file_empty);
+    await page.evaluate(() => {
+      const said: string[] = [];
+      (window as unknown as { said: string[] }).said = said;
+      new MutationObserver((changes) => {
+        for (const node of changes.flatMap((c) => [...c.addedNodes])) if (node instanceof Element && (node.matches('[role=alert]') || node.querySelector('[role=alert]'))) said.push(node.textContent ?? '');
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByRole('link', { name: t.app.nav.cases }).first().click();
+    await expect(page.getByRole('heading', { level: 1, name: t.app.cases.title })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual([]);
+
+    // Changing the password would cut an upload on its way (simulated over HTTP): it asks before sending anything.
+    await page.getByRole('link', { name: t.app.nav.documents }).first().click();
+    await page.route(`**${documents}/uploads`, (route) => route.fulfill({ status: 201, json: { documentId: ghost, versionId: ghost, uploadUrl: `${documents}/uploads/${ghost}`, expiresAt: '2099-01-01T00:00:00.000Z' } }));
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    await page.route(`**${documents}/uploads/${ghost}`, async (route) => {
+      await slow;
+      await route.fulfill({ status: 503, json: { error: 'uploads_busy' } });
+    });
+    let changes = 0;
+    await page.route('**/api/auth/password', (route) => {
+      changes += 1;
+      return route.fulfill({ status: 401, json: { error: 'invalid_credentials' } });
+    });
+    await picker.setInputFiles({ name: 'Lento.txt', mimeType: 'text/plain', buffer: Buffer.from('Lento') });
+    await expect(uploads.getByRole('button', { name: `${t.app.documents.cancelUpload}: Lento.txt` })).toBeVisible();
+    await openUserMenu(page);
+    await page.getByRole('menuitem', { name: t.app.user.password }).click();
+    await page.getByLabel(t.app.account.current, { exact: true }).fill(PASSWORD);
+    for (const field of [t.app.account.password, t.app.account.repeat]) await page.getByLabel(field, { exact: true }).fill('otra frase de paso larga 2');
+    await page.getByLabel(t.app.account.code, { exact: true }).fill('123456');
+    const change = page.locator('#main').getByRole('button', { name: t.app.account.submit });
+    await change.click();
+    const ask = page.getByRole('dialog');
+    await expect(ask.getByText(t.app.account.uploadsCut)).toBeVisible();
+    await capture(page, 'password-uploads', { window: true });
+    await ask.getByRole('button', { name: t.app.unsaved.keepUploading }).click();
+    await expect(ask).toHaveCount(0);
+    expect(changes).toBe(0);
+    await change.click();
+    await ask.getByRole('button', { name: t.app.account.submit }).click();
+    await expect(page.getByText(t.app.account.invalid)).toBeVisible();
+    expect(changes).toBe(1);
+    await page.unroute('**/api/auth/password');
+    // It fails while the user is on a page of no organization: said without the file's name, with the way to its library.
+    answer();
+    const elsewhere = page.getByRole('alert').filter({ hasText: t.app.documents.failedInAnother });
+    await expect(elsewhere).toBeVisible();
+    await expect(page.getByText('Lento.txt')).toHaveCount(0);
+    await elsewhere.getByRole('link', { name: t.app.documents.seeInAnother }).click();
+    await expect(uploads.getByRole('alert')).toContainText('Lento.txt');
+    await expect(elsewhere).toHaveCount(0);
+    await page.unroute(`**${documents}/uploads`);
+    await page.unroute(`**${documents}/uploads/${ghost}`);
 
     await rejected.getByRole('link', { name: 'eicar.txt' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'eicar.txt' })).toBeVisible();
@@ -347,11 +425,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const trail = page.locator('main ol');
     await expect(trail.getByText(unlockLabel)).toBeVisible();
     // The unlocked account is named, not shown as an id. Its access events reach this trail through a
-    // job (ORG-D7), after those already queued on the stack, and the page does not refresh itself.
+    // job (ORG-D7), after those of the database suite still queued on the stack (17 s behind several
+    // hundred, decision 0004), and the page does not refresh itself.
     await expect(async () => {
       await page.reload();
       await expect(trail.getByText(`${t.app.audit.objectTypes.user} · ${people.reviewer.name}`).first()).toBeVisible({ timeout: 3_000 });
-    }).toPass({ timeout: 180_000 });
+    }).toPass({ timeout: 60_000 });
     await page.getByLabel(t.app.audit.action, { exact: true }).selectOption({ label: t.app.audit.actions['organizations.invitation.created'] });
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(unlockLabel)).toHaveCount(0);
@@ -451,14 +530,18 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const page = await twoTabs.newPage();
     const errors = watchConsole(page);
     let polls = 0;
-    page.on('request', (r) => {
-      if (r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === '1') polls += 1;
+    // The server says how long is left (IDN-D4): its answers are the real ones, with 90 seconds to go.
+    const poll = (url: URL) => url.pathname === '/api/auth/session';
+    await page.route(poll, async (route) => {
+      if (route.request().headers()['x-mezq-poll'] !== '1') return route.continue();
+      polls += 1;
+      const real = await route.fetch();
+      return route.fulfill({ response: real, json: { ...((await real.json()) as object), idleLeftMs: 90_000 } });
     });
     await page.clock.install();
     await page.goto(`/app/o/${slug}`);
-    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title, includeHidden: true })).toBeVisible();
     expect(polls).toBeGreaterThan(0);
-    await page.clock.fastForward('13:30');
     const dialog = page.getByRole('dialog', { name: en.app.idle.title });
     await expect(dialog).toBeVisible();
     // Count every time a dialog leaves the page: none may while the warning is due.
@@ -480,12 +563,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     expect(await page.evaluate(() => (window as unknown as { removedDialogs: number }).removedDialogs)).toBe(0);
     await capture(page, 'idle-warning');
 
-    await page.route('**/api/auth/session', (route) =>
-      route.request().headers()['x-mezq-poll'] === '1' ? route.continue() : route.fulfill(json(503, 'internal')),
-    );
+    const refusal = '**/api/auth/session';
+    await page.route(refusal, (route) => (route.request().headers()['x-mezq-poll'] === '1' ? route.fallback() : route.fulfill(json(503, 'internal'))));
     await dialog.getByRole('button', { name: en.app.idle.stay }).click();
     await expect(dialog.getByText(en.app.idle.stayFailed)).toBeVisible();
-    await page.unroute('**/api/auth/session');
+    await page.unroute(refusal);
+    await page.unroute(poll);
     const stay = page.waitForRequest((r) => r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === undefined);
     await dialog.getByRole('button', { name: en.app.idle.stay }).click();
     await stay;
