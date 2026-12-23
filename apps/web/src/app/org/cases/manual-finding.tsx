@@ -45,7 +45,12 @@ export function ManualFindingItem({ finding: f, language, onRetract }: { finding
         <Citation key={c.ordinal} citation={c} passage={c.passage} language={language} />
       ))}
       <p className="text-xs text-muted-foreground">{fill(t.writtenBy, { name: f.createdBy.displayName ?? e.none, date: utcInstant(f.createdAt) })}</p>
-      {f.retracted && <p className="text-xs font-medium">{fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: utcInstant(f.retracted.at) })}</p>}
+      {f.retracted && (
+        <p className="text-xs font-medium break-words">
+          {fill(t.retractedLine, { name: f.retracted.by.displayName ?? e.none, date: utcInstant(f.retracted.at) })}
+          {f.retracted.reason && ` ${fill(e.reasonLine, { reason: f.retracted.reason })}`}
+        </p>
+      )}
     </li>
   );
 }
@@ -67,6 +72,8 @@ interface ManualContext {
   language: string;
   /** The review takes nothing more: what was written stays, to be copied. */
   closed: boolean;
+  /** What was evaluated does not match what was recorded (not_verifiable): its passage is not shown, only what was written. */
+  refused: boolean;
   /** An order sent outside the query cache, with its refusals handled as a read's (access.ts). */
   guard: <T>(request: Promise<T>) => Promise<T>;
 }
@@ -189,7 +196,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
     <Form pending={pending} onSubmit={(ev) => void submit(ev)} className="grid gap-4">
       <DialogTitle>{t.title}</DialogTitle>
       <DialogDescription>{t.text}</DialogDescription>
-      {ctx.closed ? <FormMessage tone="info">{t.closed}</FormMessage> : failureText && <FormMessage tone="error">{failureText}</FormMessage>}
+      {ctx.closed ? <FormMessage tone="info">{ctx.refused ? t.refused : t.closed}</FormMessage> : failureText && <FormMessage tone="error">{failureText}</FormMessage>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label={t.section}>
           {(control) => (
@@ -232,9 +239,11 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
         <section aria-label={t.chosen} className="grid gap-2">
           <p className="text-sm font-medium">{t.chosen}</p>
           <p className="text-xs text-muted-foreground">{anchorOf(m, passage)}</p>
-          <div lang={passage.corpus?.language ?? ctx.language} className="max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
-            {passage.content}
-          </div>
+          {!ctx.refused && (
+            <div lang={passage.corpus?.language ?? ctx.language} className="max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
+              {passage.content}
+            </div>
+          )}
           {!ctx.closed && (
             <Button
               type="button"

@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../../kernel/hash.ts';
 import { buildReportModel, reportContentSha256, ReportModelError, type ReportInput } from './model.ts';
-import { APPROVER, DOWNGRADED, EVALUATION, evaluationView, FAILED_EVALUATION, finding, fixture, h, ICH_ATTRIBUTION, MANUAL, MODEL_FINDING, reviewed, REVIEWER, RULE_FINDING, run, signature, u } from './testing.ts';
+import { APPROVER, DOWNGRADED, EARLIER_EVALUATION, EARLIER_REVIEW, EVALUATION, evaluationView, FAILED_EVALUATION, finding, fixture, h, ICH_ATTRIBUTION, MANUAL, minimalInput, MODEL_FINDING, reviewed, REVIEWER, richInput, RULE_FINDING, run, signature, u } from './testing.ts';
 
-/** The fixture's content_sha256 for mezq.report.v1. A new value means a new model version, never an edit here. */
-const FIXTURE_CONTENT_SHA256_V1 = '424549ba349c9ae775e1da66dde2afb5534e0e302e9c7efc815998c2498e7314';
+/** The fixture's content_sha256 for mezq.report.v1, amended in place for the last time before its first use in production (EXP-D4). A new value means a new model version, never an edit here. */
+const FIXTURE_CONTENT_SHA256_V1 = 'f1c44f2aa4c1a1dfc1e33d97dbcc684410eaa19e664ec7af265eb6d490211c2c';
 
 const reordered = (input: ReportInput): ReportInput => ({
   ...input,
@@ -16,6 +16,7 @@ const reordered = (input: ReportInput): ReportInput => ({
   manifest: { ...input.manifest, runs: input.manifest.runs.map((r) => ({ ...r, calls: [...r.calls].reverse() })) },
   evaluations: [...input.evaluations].reverse(),
   submissions: [...input.submissions].reverse(),
+  runs: new Map([...input.runs].map(([id, runs]) => [id, [...runs].reverse()])),
 });
 
 /**
@@ -70,12 +71,54 @@ describe('the report model', () => {
       ['deviation_report', 'partial'],
       ['evidence', 'whole'],
     ]);
-    expect(model.evaluations.map((e) => [e.id, e.runs, e.errorCode])).toEqual([
-      [FAILED_EVALUATION, 2, 'unavailable'],
-      [EVALUATION, 1, null],
+    // Every run, with who asked for the rerun and why.
+    expect(model.evaluations.map((e) => [e.id, e.runs.map((r) => [r.number, r.requestedBy.name, r.reason, r.errorCode])])).toEqual([
+      [FAILED_EVALUATION, [[1, 'Person 1', null, 'outcome_unknown'], [2, 'Person 3', 'reason-of-rerun', 'unavailable']]],
+      [EVALUATION, [[1, 'Person 1', null, null]]],
     ]);
     // Nothing of a passage but its anchor: never its text.
     expect(canonicalJson(model)).not.toContain('passage-content');
+  });
+
+  it('says which pages of a document had no readable text, and that it is unknown when it was not recorded', () => {
+    const [report, evidence] = buildReportModel(richInput()).revision.documents;
+    expect([report?.context, report?.pagesWithoutText]).toEqual(['partial', []]);
+    expect([evidence?.context, evidence?.pagesWithoutText]).toEqual(['whole', [4, 5, 6, 9]]);
+    expect(buildReportModel(minimalInput()).revision.documents.map((d) => d.pagesWithoutText)).toEqual([null]);
+  });
+
+  it('holds each assessed section with how it ended, whatever was proposed or found', () => {
+    const model = buildReportModel(minimalInput());
+    expect([model.proposals, model.findings]).toEqual([[], []]);
+    expect(model.sections).toEqual(['classification', 'impact', 'root_cause', 'capa', 'effectiveness', 'recommendation'].map((section) => ({ section, status: 'insufficient_evidence' })));
+  });
+
+  it('holds the signed submissions of the earlier reviews of the revision, with their return', () => {
+    expect(buildReportModel(richInput()).earlierReviews).toEqual([
+      {
+        id: EARLIER_REVIEW,
+        evaluationId: EARLIER_EVALUATION,
+        submissions: [
+          {
+            number: 1,
+            signedBy: { userId: REVIEWER, name: 'María José Núñez', email: 'mj.nunez@example.test' },
+            role: 'qa_reviewer',
+            signedAt: '2026-12-18T08:45:00.000Z',
+            recordSha256: h('9'),
+            returned: { by: { userId: APPROVER, name: 'Jürgen O’Brien' }, role: 'qa_approver', reason: 'La causa raíz no se sostiene con la evidencia.', at: '2026-12-18T08:50:00.000Z' },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it.each<[string, (input: ReportInput) => ReportInput]>([
+    ['an earlier review whose last submission was not returned', (input) => ({ ...input, earlierReviews: input.earlierReviews.map((r) => ({ ...r, submissions: r.submissions.map((s) => ({ ...s, returned: null })) })) })],
+    ['an earlier review without submissions', (input) => ({ ...input, earlierReviews: input.earlierReviews.map((r) => ({ ...r, submissions: [] })) })],
+    ['an earlier review of an evaluation of another revision', (input) => ({ ...input, earlierReviews: input.earlierReviews.map((r) => ({ ...r, evaluationId: u(97) })) })],
+    ['the approved review as an earlier one', (input) => ({ ...input, earlierReviews: input.earlierReviews.map((r) => ({ ...r, id: input.record.reviewId })) })],
+  ])('refuses %s', (_, change) => {
+    expect(() => buildReportModel(change(richInput()))).toThrow(ReportModelError);
   });
 
   it('carries no quoted value of the web catalog (es.ts, template literals aside)', () => {
@@ -96,7 +139,10 @@ describe('the report model', () => {
     ['a verified quote without its passage', (input) => ({ ...input, evaluation: { ...input.evaluation, passages: input.evaluation.passages.slice(1) } })],
     ['a manual passage that changed', (input) => ({ ...input, manualPassages: input.manualPassages.map((p) => ({ ...p, contentSha256: h('x') })) })],
     ['someone without a name entry', (input) => ({ ...input, names: { [REVIEWER]: 'Person 1' } })],
+    ['an evaluation without its runs', (input) => ({ ...input, runs: new Map() })],
+    ['an evaluation with a run left out', (input) => ({ ...input, runs: new Map([...input.runs].map(([id, runs]) => [id, runs.slice(-1)])) })],
     ['a linked version without its library entry', (input) => ({ ...input, library: input.library.slice(1) })],
+    ['a result other than the signed one', (input) => ({ ...input, manifest: { ...input.manifest, runs: input.manifest.runs.map((r) => ({ ...r, resultSha256: h('x') })) } })],
     ['another evaluation than the record’s', (input) => ({ ...input, record: { ...input.record, evaluation: { ...input.record.evaluation, id: FAILED_EVALUATION } } })],
     ['no evaluations', (input) => ({ ...input, evaluations: [] })],
     ['an evaluation of the record left out', (input) => ({ ...input, evaluations: input.evaluations.filter((e) => e.id !== FAILED_EVALUATION) })],

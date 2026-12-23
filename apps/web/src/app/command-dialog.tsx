@@ -1,6 +1,6 @@
 import { reasonText } from '@mezq/contracts/auth';
 import { useMutation } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
@@ -15,13 +15,18 @@ export interface Command {
   text: string;
   submit: string;
   destructive?: boolean;
-  /** Audited commands ask for a reason (Annex 11); it goes to the audit trail. */
-  reason: boolean;
+  /** Audited commands ask for a reason (Annex 11); it goes to the audit trail. `optional`: it may be left blank. */
+  reason: boolean | 'optional';
   /** Extra controls above the reason; `valid` false keeps the dialog open. */
   extra?: ReactNode;
   valid?: () => boolean;
   run: (reason: string) => Promise<unknown>;
   onDone: (result: unknown) => void;
+  /**
+   * Whether a refusal says that what the dialog shows is no longer so: nothing more is sent from it, and
+   * it is closed to see how things are before asking again.
+   */
+  outdated?: (error: unknown) => boolean;
   /** A command's own words for a refusal; undefined leaves it to the API's code (errorText). */
   errorText?: (error: unknown) => string | undefined;
 }
@@ -56,10 +61,18 @@ function CommandForm({ command, onClose, onBusy }: { command: Command; onClose: 
     },
   });
 
+  const outdated = run.error !== null && command.outdated?.(run.error) === true;
+  const close = useRef<HTMLButtonElement>(null);
+  // The way out is where to go on.
+  useEffect(() => {
+    if (outdated) close.current?.focus();
+  }, [outdated]);
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (outdated) return;
     const extraOk = command.valid?.() ?? true;
-    const checked = command.reason ? reasonText.safeParse(reason) : undefined;
+    const checked = command.reason === true || (command.reason === 'optional' && reason.trim() !== '') ? reasonText.safeParse(reason) : undefined;
     setInvalid(checked?.success === false);
     if (extraOk && checked?.success !== false) run.mutate(checked?.data ?? '');
     else focusFirstInvalid(event.currentTarget);
@@ -72,13 +85,13 @@ function CommandForm({ command, onClose, onBusy }: { command: Command; onClose: 
       {run.error && <FormMessage tone="error">{command.errorText?.(run.error) ?? errorText(m, run.error)}</FormMessage>}
       {command.extra}
       {command.reason && (
-        <Field label={m.app.reason} hint={m.app.reasonHint} error={invalid ? (oddCharacters(reason) ? m.auth.fields.characters : m.auth.fields.reason) : undefined}>
+        <Field label={command.reason === 'optional' ? m.app.reasonOptional : m.app.reason} hint={m.app.reasonHint} error={invalid ? (oddCharacters(reason) ? m.auth.fields.characters : m.auth.fields.reason) : undefined}>
           {(control) => <Input {...control} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />}
         </Field>
       )}
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" type="button" />}>{m.app.cancel}</DialogClose>
-        <Button type="submit" variant={command.destructive ? 'destructive' : 'default'}>
+        <DialogClose ref={close} render={<Button variant="outline" type="button" />}>{outdated ? m.app.close : m.app.cancel}</DialogClose>
+        <Button type="submit" disabled={outdated} variant={command.destructive ? 'destructive' : 'default'}>
           {command.submit}
         </Button>
       </DialogFooter>

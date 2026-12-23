@@ -123,13 +123,13 @@ Antes del primer despliegue con documentos:
 
 Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
-**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación, de la biblioteca o del corpus, nunca coinciden en una instancia: van en el mismo carril de jobs, que ejecuta uno cada vez ([0004](../decisions/0004-jobs-table-skip-locked.md)), igual que los informes PDF. Cualquiera de las dos puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en su propio carril. El tercer carril, el de los correos, no arranca procesos. Suma del peor caso:
+**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación, de la biblioteca o del corpus, y el render de un informe ([EXP-D1](../decisions/exports.md)) nunca coinciden en una instancia: van en el mismo carril de jobs, que ejecuta uno cada vez ([0004](../decisions/0004-jobs-table-skip-locked.md)). Cualquiera de los tres puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en su propio carril. El tercer carril, el de los correos, no arranca procesos. Suma del peor caso:
 
 | Proceso | MiB |
 |---|---|
 | Servidor (máximo medido en el E2E) | 358 |
 | Servidor, de más al recuperar para una evaluación (medido) | 30 |
-| Hijo de la extracción o de la comprobación (su techo, no una medida) | 1 536 |
+| Hijo de la extracción o de la comprobación (su techo, no una medida); el del render de un informe pide menos (305 medidos, techo de 1 024) | 1 536 |
 | Hijo del contexto de una evaluación (máximo medido) | 236 |
 | **Total** | **2 160** |
 
@@ -179,6 +179,8 @@ supabase db push
 ```
 
 Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
+
+Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, quita el despliegue activo de `app` (*Remove*) entre los pasos 1 y 2 de «Orden de una entrega» y sigue con el 2 y el 3.
 
 ## Health checks
 

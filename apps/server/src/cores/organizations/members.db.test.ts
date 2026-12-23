@@ -5,10 +5,12 @@ import type { DB as OrganizationsDB } from '../../kernel/db/types/organizations.
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
-import { activeMemberRoles } from './index.ts';
+import { defineAction, record } from '../audit/index.ts';
+import { activeMemberRoles, createOrganizations } from './index.ts';
 import { addMember, addOrganization, deactivateMember } from './testing.ts';
 
-// activeMemberRoles, the channel cases validates its actors and assignees with (CAS-D8).
+// activeMemberRoles, the channel cases validates its actors and assignees with (CAS-D8), and the
+// snapshot a case's trail is read in (CAS-D10).
 
 const pool = new pg.Pool({ connectionString: urls.app, max: 2 });
 const app = schemaDb<OrganizationsDB>(pool, 'organizations');
@@ -29,5 +31,43 @@ describe('activeMemberRoles', () => {
       elsewhere: await activeMemberRoles(trx, org, elsewhere),
     }));
     expect(roles).toEqual({ member: ['qa_approver', 'qa_reviewer'], gone: null, stranger: null, elsewhere: null });
+  });
+});
+
+describe('auditPageAbout', () => {
+  it('reads the objects, the total and the page in one snapshot: what is recorded meanwhile is in all of them or in none', async () => {
+    const org = await addOrganization();
+    const user = randomUUID();
+    const organizations = createOrganizations({ pool, publicOrigin: 'https://mezq.test' } as never);
+    const made = defineAction('tests.thing.made', { reason: 'optional' });
+    const add = (type: string, id: string) =>
+      withTenant(app, org, user, (trx) => record(trx, { organizationId: org, actor: { userId: user, name: 'Ana', email: null, role: 'qa_reviewer' }, action: made, object: { type, id }, oldValues: null, newValues: null, reason: null, requestId: null, ip: null }));
+    await add('case', 'c1');
+    const evaluations: string[] = [];
+    const read = (meanwhile: () => Promise<void>) =>
+      organizations.auditPageAbout(
+        org,
+        user,
+        async (trx) => {
+          await activeMemberRoles(trx, org, user);
+          const objects = [{ type: 'case', id: 'c1' }, ...evaluations.map((id) => ({ type: 'evaluation', id }))];
+          await meanwhile();
+          return objects;
+        },
+        { limit: 50 },
+      );
+    // Once its evaluations are read, one is asked for and then the case is reassigned: the later event
+    // never comes without the earlier one.
+    const first = await read(async () => {
+      evaluations.push('e1');
+      await add('evaluation', 'e1');
+      await add('case', 'c1');
+    });
+    if (typeof first === 'string') throw new Error(first);
+    expect([first.total, first.items.map((e) => e.object.type)]).toEqual([1, ['case']]);
+    const second = await read(() => Promise.resolve());
+    if (typeof second === 'string') throw new Error(second);
+    expect([second.total, second.items.map((e) => e.object.type)]).toEqual([3, ['case', 'evaluation', 'case']]);
+    expect(await organizations.auditPageAbout(org, user, () => Promise.resolve(undefined), {})).toBe('not_found');
   });
 });

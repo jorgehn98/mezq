@@ -4,7 +4,8 @@ import { holdsAny, type Role } from '@mezq/contracts/orgs';
 import { passagesQuery, quoteCheckRequest, reviewCommandQuery, type QuoteCheckView, type ReviewErrorCode, type ReviewSummary, type ReviewTabView, type ReviewView } from '@mezq/contracts/reviews';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { ReviewRefusal, Reviews, Target } from '../cores/reviews/index.ts';
+import { CaseIntegrityError } from '../cores/cases/index.ts';
+import { ReviewIntegrityError, type ReviewRefusal, type Reviews, type Target } from '../cores/reviews/index.ts';
 import { readBody } from './auth.ts';
 import { readQuery } from './ops.ts';
 import type { OrgEnv } from './org.ts';
@@ -20,6 +21,7 @@ const STATUS: Record<Exclude<ReviewRefusal['error'], 'invalid' | 'too_many_attem
   stale: 409,
   superseded: 409,
   not_reviewable: 409,
+  not_verifiable: 409,
   undecided: 409,
   already_submitted: 409,
   not_submitted: 409,
@@ -65,6 +67,13 @@ const isRefusal = (value: object): value is ReviewRefusal => 'error' in value;
  */
 export function reviewRoutes(reviews: Reviews): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
+  // What was signed or evaluated no longer matches its hashes (REV-D3, EVL-D12): nothing is shown or
+  // signed, and the answer says why. The log has what does not match, by its ids.
+  routes.onError((error, c) => {
+    if (!(error instanceof ReviewIntegrityError || error instanceof CaseIntegrityError)) throw error;
+    console.error(`request error code=${error.name} request=${c.get('ctx')?.requestId ?? '-'} ${error.message}`);
+    return fail(c, 'not_verifiable', 409);
+  });
   const allow =
     (roles: readonly Role[]): MiddlewareHandler<OrgEnv> =>
     async (c, next) => {

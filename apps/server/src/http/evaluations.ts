@@ -17,7 +17,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { AiError, InvalidPseudonymTerms, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import { administratorUnderLock } from '../cores/organizations/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
-import type { EvaluationRefusal, Evaluations } from '../cores/evaluations/index.ts';
+import { EvaluationIntegrityError, type EvaluationRefusal, type Evaluations } from '../cores/evaluations/index.ts';
 import { readBody } from './auth.ts';
 import { readQuery } from './ops.ts';
 import type { OrgEnv } from './org.ts';
@@ -58,6 +58,12 @@ const scope = (c: Context<OrgEnv>) => ({ orgId: c.get('membership').organization
  */
 export function evaluationRoutes(evaluations: Evaluations, cases: Cases): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
+  // A stored evaluation without its shape (EVL-D12) is said as such; the log names it by its id.
+  routes.onError((error, c) => {
+    if (!(error instanceof EvaluationIntegrityError)) throw error;
+    console.error(`request error code=${error.name} request=${c.get('ctx')?.requestId ?? '-'} ${error.message}`);
+    return fail(c, 'not_verifiable', 409);
+  });
   const actorOf = (c: Context<OrgEnv>) => {
     const { user } = c.get('session');
     return { userId: user.id, name: user.displayName, email: user.email };

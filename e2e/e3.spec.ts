@@ -383,6 +383,10 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('menuitem', { name: c.actions.reassign }).click();
     await expect(page.getByRole('dialog').getByLabel(c.actions.reviewer, { exact: true })).toHaveValue(/.+/);
     await capture(page, 'case-reassign-dialog');
+    // Only what changes is sent: without a change there is nothing to assign.
+    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Reparto de la semana');
+    await page.getByRole('dialog').getByRole('button', { name: c.actions.reassign }).click();
+    await expect(page.getByRole('dialog').getByText(c.actions.nothingChanged)).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: t.app.cancel }).click();
   });
 
@@ -479,6 +483,17 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByText(fill(c.headerLine, { reference: 'DEV-0001', number: 4, state: c.states.ready_for_evaluation }))).toBeVisible();
   });
 
+  await test.step('the organization’s trail names the file whose upload began, before and after its bytes arrived', async () => {
+    const { page } = admin;
+    await page.goto(`/app/o/${slug}/audit`);
+    await page.getByLabel(t.app.audit.action, { exact: true }).selectOption('documents.version.created');
+    await page.getByRole('button', { name: t.app.filter }).click();
+    const rows = page.locator('main ol > li');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: REPORT }).getByText(t.app.audit.actions['documents.version.created'], { exact: true })).toBeVisible();
+    await capture(page, 'audit-uploads');
+  });
+
   await test.step('the case speaks the interface language', async () => {
     const { page } = reviewer;
     await page.goto(caseUrl);
@@ -498,6 +513,71 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByRole('heading', { name: c.readiness.title })).toBeVisible();
   });
 
+  await test.step('a command whose case changed under its dialog does nothing, says so and leaves only the way out', async () => {
+    const { page, context } = reviewer;
+    await page.getByRole('button', { name: c.actions.menu }).click();
+    await page.getByRole('menuitem', { name: c.actions.withdraw }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Registrado por duplicado');
+    // Another tab reopens it meanwhile: the same revision, in another state.
+    const other = await context.newPage();
+    await other.goto(caseUrl);
+    await other.getByRole('button', { name: c.actions.menu }).click();
+    await other.getByRole('menuitem', { name: c.actions.reopen }).click();
+    await other.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Falta precisar el área');
+    await other.getByRole('dialog').getByRole('button', { name: c.actions.reopen }).click();
+    await expect(other.getByText(c.actions.reopened)).toBeVisible();
+    await other.close();
+
+    await dialog.getByRole('button', { name: c.actions.withdraw }).click();
+    await expect(dialog.getByRole('alert').filter({ hasText: c.actions.changed.case_changed })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: c.actions.withdraw })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: t.app.close })).toBeFocused();
+    await capture(page, 'case-command-changed', { window: true });
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(fill(c.headerLine, { reference: 'DEV-0001', number: 4, state: c.states.draft }))).toBeVisible();
+  });
+
+  await test.step('what was written stays, read only, when a save is refused as stale on a case that takes no more edits', async () => {
+    const { page, context } = reviewer;
+    const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
+    await area.fill('Área que se copiará');
+    const other = await context.newPage();
+    await other.goto(caseUrl);
+    await other.getByLabel(c.fields['investigation.rootCauseStatement'], { exact: true }).fill('Cabezal de impresión desgastado y sin recambio.');
+    await other.getByRole('button', { name: c.save }).click();
+    await other.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Causa raíz precisada');
+    await other.getByRole('dialog').getByRole('button', { name: c.save }).click();
+    await expect(other.getByText(fill(c.saved, { number: 5 }), { exact: true })).toBeVisible();
+    await other.close();
+    // As the case reads once sent to approval (simulated over HTTP); the refusal is the server's own.
+    const caseApi = `**/api${caseUrl.replace('/app/o/', '/orgs/')}`;
+    await page.route(caseApi, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const real = await route.fetch();
+      const detail = (await real.json()) as { permissions: object };
+      await route.fulfill({ response: real, json: { ...detail, state: 'in_approval', permissions: { ...detail.permissions, edit: false, submit: false } } });
+    });
+    await page.getByRole('button', { name: c.save }).click();
+    await page.getByRole('dialog').getByLabel(t.app.reason, { exact: true }).fill('Área precisada');
+    await page.getByRole('dialog').getByRole('button', { name: c.save }).click();
+    const alert = page.getByRole('alert').filter({ hasText: c.staleTitle });
+    await expect(alert.getByText(c.staleTextClosed)).toBeVisible();
+    await expect(alert.getByText(c.readOnlyInApproval)).toBeVisible();
+    await expect(area).toHaveValue('Área que se copiará');
+    await expect(area).not.toBeEditable();
+    await expect(page.getByRole('button', { name: c.save })).toHaveCount(0);
+    await capture(page, 'case-conflict-closed');
+    await alert.getByRole('button', { name: c.reload }).click();
+    await expect(area).toHaveCount(0);
+    await expect(page.getByText(c.readOnlyInApproval)).toBeVisible();
+    await expect(page.getByText('Cabezal de impresión desgastado y sin recambio.')).toBeVisible();
+    await page.unroute(caseApi);
+    await page.goto(caseUrl);
+    await expect(area).toBeVisible();
+  });
+
   await test.step('a command that ends editing asks to discard the unsaved changes in its own dialog', async () => {
     const { page } = reviewer;
     await page.getByLabel(c.fields['event.areaOrProcess'], { exact: true }).fill('Acondicionamiento, línea 3 (revisado)');
@@ -510,7 +590,38 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(dialog.getByText(c.actions.discardRequired)).toBeVisible();
     await capture(page, 'case-withdraw-discard');
     await dialog.getByRole('button', { name: t.app.cancel }).click();
-    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+    const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
+    await expect(area).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+
+    // Confirmed (simulated over HTTP, for the case to go on after this): what was written is gone, and nothing asks about it again.
+    const caseApi = `**/api${caseUrl.replace('/app/o/', '/orgs/')}`;
+    let withdrawn = false;
+    await page.route(`${caseApi}/withdraw`, async (route) => {
+      withdrawn = true;
+      await route.fulfill({ json: { status: 'done' } });
+    });
+    await page.route(caseApi, async (route) => {
+      if (!withdrawn) return route.continue();
+      const real = await route.fetch();
+      const detail = (await real.json()) as { permissions: object };
+      await route.fulfill({ response: real, json: { ...detail, state: 'withdrawn', permissions: { ...detail.permissions, edit: false, submit: false, withdraw: false, reopen: false, reassign: false } } });
+    });
+    await page.getByRole('button', { name: c.actions.menu }).click();
+    await page.getByRole('menuitem', { name: c.actions.withdraw }).click();
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Duplicado');
+    await dialog.getByLabel(c.actions.discardLabel, { exact: true }).check();
+    await dialog.getByRole('button', { name: c.actions.withdraw }).click();
+    await expect(page.getByText(c.actions.withdrawn)).toBeVisible();
+    await expect(page.getByText(c.readOnlyClosed)).toBeVisible();
+    await expect(area).toHaveCount(0);
+    await expect(page.getByText(c.closedTitle)).toHaveCount(0);
+    await page.getByRole('link', { name: c.tabs.history, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${caseUrl}/history$`));
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.unroute(`${caseApi}/withdraw`);
+    await page.unroute(caseApi);
+    await page.goto(caseUrl);
+    await area.fill('Acondicionamiento, línea 3 (revisado)');
   });
 
   await test.step('a failed refresh keeps the draft on screen; a refusal that withdraws access replaces it', async () => {

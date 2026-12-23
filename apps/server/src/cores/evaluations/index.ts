@@ -5,15 +5,19 @@ export {
   estimate,
   evaluationDetail,
   evaluationForReview,
+  evaluationIdsOfCase,
   evaluationManifest,
   evaluationRequesters,
   listEvaluations,
   MAX_RESERVATION_MICRO_USD,
   PASSAGE_PAGE_MAX,
   passagesByIds,
+  runsOfRevision,
   snapshotPassages,
   verifyQuote,
 } from './channels.ts';
+export { evaluationProblem } from './integrity.ts';
+export { EvaluationIntegrityError } from './stored.ts';
 export { createEvaluations, type EvaluationRefusal, type Evaluations, type EvaluationsOptions, type Requested } from './evaluations.ts';
 export type { CorpusReader } from './snapshot.ts';
 export type { CitationCheck } from './verify.ts';

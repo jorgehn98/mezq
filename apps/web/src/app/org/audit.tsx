@@ -109,12 +109,12 @@ export default function Audit() {
 
   const items = events.data?.pages.flatMap((p) => p.items) ?? [];
   // What the loaded events themselves say: the name of each actor, the email each invitation was
-  // created for and the file name of each uploaded version (their events' new values), to name
+  // created for and the file name of each version, from when its upload began (their events' new values), to name
   // accounts, invitations and versions instead of showing ids.
   const names = new Map<string, string>();
   for (const e of items) {
     if (e.actor.userId && e.actor.name) names.set(e.actor.userId, e.actor.name);
-    const label = e.action === 'organizations.invitation.created' ? e.newValues?.email : e.action === 'documents.version.uploaded' ? e.newValues?.file_name : undefined;
+    const label = e.action === 'organizations.invitation.created' ? e.newValues?.email : e.action === 'documents.version.created' || e.action === 'documents.version.uploaded' ? e.newValues?.file_name : undefined;
     if (e.object.id && typeof label === 'string') names.set(e.object.id, label);
   }
   const text = (key: keyof Draft) => ({ value: draft[key], onChange: (e: { target: { value: string } }) => setDraft({ ...draft, [key]: e.target.value }) });

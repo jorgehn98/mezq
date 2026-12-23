@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
-import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, caseDocumentLinks, isContentPath, ruleResult } from './cases.ts';
+import { CASE_CONTENT_SCHEMA_VERSION, caseContentV1, caseDocumentLinks, caseTransitionRequest, isContentPath, reassignCaseRequest, ruleResult } from './cases.ts';
 
 const version = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -89,6 +89,29 @@ describe('the documents of a revision', () => {
   it('gives a kind to evidence and only to evidence', () => {
     expect(caseDocumentLinks.safeParse([{ role: 'evidence', versionId: version(1) }]).success).toBe(false);
     expect(caseDocumentLinks.safeParse([{ role: 'sop', versionId: version(1), evidenceKind: 'other' }]).success).toBe(false);
+  });
+});
+
+describe('the commands on a case the page showed', () => {
+  const head = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const other = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+  it('reopen and withdraw it by its head, its state and a reason', () => {
+    const request = { expectedHeadRevisionId: head, expectedState: 'evaluated', reason: 'Falta el registro de la sonda' };
+    expect(caseTransitionRequest.safeParse(request).success).toBe(true);
+    for (const key of Object.keys(request)) expect(caseTransitionRequest.safeParse({ ...request, [key]: undefined }).success).toBe(false);
+    expect(caseTransitionRequest.safeParse({ ...request, expectedState: 'approved' }).success).toBe(false);
+  });
+
+  it('assign only what changes, each with who the page showed', () => {
+    const accepted = (body: object) => reassignCaseRequest.safeParse({ ...body, reason: 'Vacaciones' }).success;
+    expect(accepted({ reviewer: { expected: head, userId: other } })).toBe(true);
+    expect(accepted({ approver: { expected: null, userId: other } })).toBe(true);
+    expect(accepted({ approver: { expected: other, userId: null } })).toBe(true);
+    expect(accepted({})).toBe(false);
+    expect(accepted({ reviewer: { expected: head, userId: null } })).toBe(false);
+    expect(accepted({ approver: { userId: other } })).toBe(false);
+    expect(accepted({ reviewerUserId: head, approverUserId: null })).toBe(false);
   });
 });
 

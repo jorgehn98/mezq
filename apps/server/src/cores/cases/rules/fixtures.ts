@@ -1,4 +1,4 @@
-import { caseContentV1 } from '@mezq/contracts/cases';
+import { caseContentV1, type CaseContentV1 } from '@mezq/contracts/cases';
 import type { LinkedVersion, RuleInput } from './rules.ts';
 
 /**
@@ -262,6 +262,12 @@ const legacyValidPackage: SyntheticCase = {
     submittedAt: new Date('2026-09-16T09:00:00Z'),
   },
 };
+
+/**
+ * The content of `es-minor-complete` without its effectiveness check: it submits and fails one rule,
+ * `capa_effectiveness`, so an evaluation of it has a rule's finding.
+ */
+export const WITHOUT_EFFECTIVENESS: CaseContentV1 = caseContentV1.parse({ ...esMinorComplete.input.content, capa: { ...esMinorComplete.input.content.capa, effectiveness: {} } });
 
 export const SYNTHETIC_CASES: readonly SyntheticCase[] = [
   esMinorComplete,

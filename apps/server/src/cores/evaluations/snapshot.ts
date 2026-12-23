@@ -261,80 +261,88 @@ export async function unchanged(trx: Trx, organizationId: string, corpus: Corpus
   return used.every((id) => marks.get(id) === texts.get(id));
 }
 
-/** Writes the snapshot of one evaluation and its passages, with both texts and their hashes, in the caller's transaction. */
-export async function freeze(trx: Trx, organizationId: string, evaluationId: string, retrieved: Retrieved): Promise<void> {
-  const { context, release, vectors, sources, pseudonymization } = retrieved;
-  const { revision, queries } = retrieved.prepared;
-  const snapshotId = randomUUID();
-  const frozenAt = now();
-  const passages = context.passages.map((p) => ({ id: randomUUID(), passage: p, sha256: passageHash(p) }));
-  const corpusRelease = { id: release.id, number: release.number, manifestSha256: release.manifestSha256, embeddingProfile: release.embeddingProfile };
-  const inputSha256 = clearInputSha256(context);
-  const snapshotSha256 = sha256Hex(
+/** Everything a snapshot's hash covers (EVL-D8), as its rows hold it: the hash is of this, whether it is being written or read back. */
+export type SnapshotContent = {
+  evaluationId: string;
+  revision: { caseId: string; revisionId: string; contentSha256: string };
+  ruleset: { runId: string; version: string; sha256: string } | null;
+  failedRules: unknown;
+  corpusRelease: { id: string; number: number; manifestSha256: string; embeddingProfile: string };
+  libraryEmbeddingProfile: string;
+  retrieval: { version: string; params: unknown };
+  sources: unknown;
+  queries: unknown;
+  embeddingCallIds: readonly string[];
+  pseudonymization: unknown;
+  language: string;
+  factsText: string;
+  rulesText: string;
+  contextTruncated: boolean;
+  partialDocuments: readonly string[];
+  omittedDocuments: readonly string[];
+  inputSha256: string;
+  tokens: unknown;
+  requestBytes: number;
+  frozenAt: Date;
+  /** In handle order. */
+  passages: readonly ContextPassage[];
+};
+
+/** A snapshot's `snapshot_sha256`: the SHA-256 of its RFC 8785 form, the two sent texts and each passage by their own hash. */
+export function snapshotSha256({ factsText, rulesText, frozenAt, passages, ...rest }: SnapshotContent): string {
+  return sha256Hex(
     canonicalJson({
-      evaluationId,
-      revision: { caseId: revision.caseId, revisionId: revision.revisionId, contentSha256: revision.contentSha256 },
-      ruleset: revision.ruleRun ? { runId: revision.ruleRun.id, version: revision.ruleRun.rulesetVersion, sha256: revision.ruleRun.rulesetSha256 } : null,
-      failedRules: context.failedRules,
-      corpusRelease,
-      libraryEmbeddingProfile: EMBEDDING_PROFILE,
-      retrieval: { version: RETRIEVAL_VERSION, params: RETRIEVAL_PARAMS },
-      sources,
-      queries,
-      embeddingCallIds: vectors.callIds,
-      pseudonymization,
-      language: context.language,
-      factsSha256: sha256Hex(context.factsText),
-      rulesSha256: sha256Hex(context.rulesText),
-      contextTruncated: context.contextTruncated,
-      partialDocuments: context.partialDocuments,
-      omittedDocuments: context.omittedDocuments,
-      inputSha256,
-      tokens: context.tokens,
-      requestBytes: context.requestBytes,
+      ...rest,
+      factsSha256: sha256Hex(factsText),
+      rulesSha256: sha256Hex(rulesText),
       frozenAt: frozenAt.toISOString(),
-      passages: passages.map((p) => ({ handle: p.passage.handle, sha256: p.sha256 })),
+      passages: passages.map((p) => ({ handle: p.handle, sha256: passageHash(p) })),
     }),
   );
+}
 
+/** Writes a snapshot with its hash and its passages in the caller's transaction, and gives each passage's id by its handle. */
+export async function writeSnapshot(trx: Trx, organizationId: string, s: SnapshotContent): Promise<Map<string, string>> {
+  const snapshotId = randomUUID();
   await trx
     .insertInto('snapshots')
     .values({
       id: snapshotId,
       organization_id: organizationId,
-      evaluation_id: evaluationId,
-      frozen_at: frozenAt,
-      failed_rules: JSON.stringify(context.failedRules),
-      corpus_release_id: release.id,
-      corpus_release_number: release.number,
-      corpus_manifest_sha256: release.manifestSha256,
-      corpus_embedding_profile: release.embeddingProfile,
-      library_embedding_profile: EMBEDDING_PROFILE,
-      retrieval_version: RETRIEVAL_VERSION,
-      retrieval_params: JSON.stringify(RETRIEVAL_PARAMS),
-      sources: JSON.stringify(sources),
-      queries: JSON.stringify(queries),
-      embedding_call_ids: vectors.callIds,
-      pseudonymization: JSON.stringify(pseudonymization),
-      language: context.language,
-      facts_sent: context.factsText,
-      rules_sent: context.rulesText,
-      context_truncated: context.contextTruncated,
-      partial_documents: context.partialDocuments,
-      omitted_documents: context.omittedDocuments,
-      tokens: JSON.stringify(context.tokens),
-      request_bytes: context.requestBytes,
-      input_sha256: inputSha256,
-      snapshot_sha256: snapshotSha256,
+      evaluation_id: s.evaluationId,
+      frozen_at: s.frozenAt,
+      failed_rules: JSON.stringify(s.failedRules),
+      corpus_release_id: s.corpusRelease.id,
+      corpus_release_number: s.corpusRelease.number,
+      corpus_manifest_sha256: s.corpusRelease.manifestSha256,
+      corpus_embedding_profile: s.corpusRelease.embeddingProfile,
+      library_embedding_profile: s.libraryEmbeddingProfile,
+      retrieval_version: s.retrieval.version,
+      retrieval_params: JSON.stringify(s.retrieval.params),
+      sources: JSON.stringify(s.sources),
+      queries: JSON.stringify(s.queries),
+      embedding_call_ids: [...s.embeddingCallIds],
+      pseudonymization: JSON.stringify(s.pseudonymization),
+      language: s.language,
+      facts_sent: s.factsText,
+      rules_sent: s.rulesText,
+      context_truncated: s.contextTruncated,
+      partial_documents: [...s.partialDocuments],
+      omitted_documents: [...s.omittedDocuments],
+      tokens: JSON.stringify(s.tokens),
+      request_bytes: s.requestBytes,
+      input_sha256: s.inputSha256,
+      snapshot_sha256: snapshotSha256(s),
     })
     .execute();
+  const ids = new Map(s.passages.map((p) => [p.handle, randomUUID() as string]));
   // Batches stay far below Postgres' 65 535 parameters.
-  for (let i = 0; i < passages.length; i += 500) {
+  for (let i = 0; i < s.passages.length; i += 500) {
     await trx
       .insertInto('passages')
       .values(
-        passages.slice(i, i + 500).map(({ id, passage: p }) => ({
-          id,
+        s.passages.slice(i, i + 500).map((p) => ({
+          id: ids.get(p.handle) as string,
           organization_id: organizationId,
           snapshot_id: snapshotId,
           handle: p.handle,
@@ -364,6 +372,37 @@ export async function freeze(trx: Trx, organizationId: string, evaluationId: str
       )
       .execute();
   }
+  return ids;
+}
+
+/** Writes the snapshot of one evaluation and its passages, with both texts and their hashes, in the caller's transaction. */
+export async function freeze(trx: Trx, organizationId: string, evaluationId: string, retrieved: Retrieved): Promise<void> {
+  const { context, release, vectors, sources, pseudonymization } = retrieved;
+  const { revision, queries } = retrieved.prepared;
+  await writeSnapshot(trx, organizationId, {
+    evaluationId,
+    revision: { caseId: revision.caseId, revisionId: revision.revisionId, contentSha256: revision.contentSha256 },
+    ruleset: revision.ruleRun ? { runId: revision.ruleRun.id, version: revision.ruleRun.rulesetVersion, sha256: revision.ruleRun.rulesetSha256 } : null,
+    failedRules: context.failedRules,
+    corpusRelease: { id: release.id, number: release.number, manifestSha256: release.manifestSha256, embeddingProfile: release.embeddingProfile },
+    libraryEmbeddingProfile: EMBEDDING_PROFILE,
+    retrieval: { version: RETRIEVAL_VERSION, params: RETRIEVAL_PARAMS },
+    sources,
+    queries,
+    embeddingCallIds: vectors.callIds,
+    pseudonymization,
+    language: context.language,
+    factsText: context.factsText,
+    rulesText: context.rulesText,
+    contextTruncated: context.contextTruncated,
+    partialDocuments: context.partialDocuments,
+    omittedDocuments: context.omittedDocuments,
+    inputSha256: clearInputSha256(context),
+    tokens: context.tokens,
+    requestBytes: context.requestBytes,
+    frozenAt: now(),
+    passages: context.passages,
+  });
 }
 
 /** A stored passage as a run sends and verifies it. */

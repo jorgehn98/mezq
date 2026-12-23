@@ -23,6 +23,7 @@
     "db:types": "node scripts/db.mjs types",
     "db:types:check": "node scripts/db.mjs types:check",
     "audit:verify": "node scripts/audit-verify.mjs",
+    "signatures:verify": "node scripts/signatures-verify.mjs",
     "ops:grant-operator": "node scripts/ops-grant-operator.mjs",
     "ai:guardrail:verify": "node scripts/ai-guardrail-verify.mjs",
     "ai:smoke": "node scripts/ai-smoke.mjs",

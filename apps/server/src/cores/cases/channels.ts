@@ -4,7 +4,8 @@ import type { Cases as CasesTable, DB as CasesDB, RevisionDocuments, Revisions, 
 import type { CaseState } from '@mezq/contracts/cases';
 import type { Role } from '@mezq/contracts/orgs';
 import { editorRole, editsAs, isEditor, rolesForWrite } from './access.ts';
-import type { LinkedVersion } from './rules/rules.ts';
+import { canonicalJson } from '../../kernel/hash.ts';
+import { RULESET_VERSION, runRules, type LinkedVersion } from './rules/rules.ts';
 import { revisionHash, sortedLinks, type RevisionLink } from './revision.ts';
 
 /**
@@ -32,6 +33,16 @@ export interface StoredRevision {
   links: RevisionLink[];
 }
 
+/** A stored revision's hash; null when its content holds a value no hash can cover (canonicalJson), which only a change outside this core writes. */
+function hashOfStored(content: unknown, links: readonly RevisionLink[]): string | null {
+  try {
+    return revisionHash(content, links);
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+}
+
 /**
  * Verifies stored revisions against their hashes (CAS-D4, CAS-D9) and gives each with its links and
  * its content parsed by the schema of its version. The hash is recomputed over the content and the
@@ -52,7 +63,7 @@ export function verifyRevisions(rows: readonly Selectable<Revisions>[], linkRows
           sha256: l.version_sha256,
         })),
     );
-    if (revisionHash(row.content, links) !== row.content_sha256) throw new CaseIntegrityError(row.id);
+    if (hashOfStored(row.content, links) !== row.content_sha256) throw new CaseIntegrityError(row.id);
     // v1 is the only schema so far; a v2 adds its parser here and v1 revisions keep this one (CAS-D2).
     if (row.content_schema_version !== CASE_CONTENT_SCHEMA_VERSION) throw new CaseIntegrityError(row.id);
     const parsed = caseContentV1.safeParse(row.content);
@@ -236,6 +247,28 @@ export async function ruleRun<DB>(trx: Transaction<DB>, organizationId: string, 
   if (!UUID.test(ruleRunId)) return undefined;
   const row = await casesView(trx).selectFrom('rule_runs').selectAll().where('organization_id', '=', organizationId).where('id', '=', ruleRunId).executeTakeFirst();
   return row ? ruleRunOf(row) : undefined;
+}
+
+/**
+ * Whether a stored run still is what the rules gave on `revision` (CAS-D6): its input hash, which a QA
+ * review's record signs, from the content, what the rules saw of each linked version and its instant;
+ * and, under the ruleset this server runs, its results, by running them again. An earlier ruleset's
+ * code is gone: its failed results are compared with the ones the evaluation froze (evaluationProblem).
+ */
+export function ruleRunStands(run: StoredRuleRun, revision: Pick<RevisionSnapshot, 'revisionId' | 'content'>): boolean {
+  if (run.revisionId !== revision.revisionId) return false;
+  // Stored as JSON: a row that lost its shape is not what the rules gave either.
+  const whole = (list: readonly unknown[]) => Array.isArray(list) && list.every((item) => typeof item === 'object' && item !== null);
+  if (!whole(run.documents) || !whole(run.results)) return false;
+  try {
+    const again = runRules({ content: revision.content, documents: run.documents, submittedAt: run.submittedAt });
+    if (again.inputSha256 !== run.inputSha256) return false;
+    return run.rulesetVersion !== RULESET_VERSION || (run.passed === again.passed && canonicalJson(run.results) === canonicalJson(again.results));
+  } catch (error) {
+    // Nor is one with a value no hash can cover (canonicalJson).
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
 }
 
 /** What E5 shows and checks of a case (CAS-D12): its reference, title, state, revisions, evaluation and assignment, as stored now. */

@@ -34,6 +34,9 @@ export function formatPages(locale: Locale, pages: readonly number[]): string {
   return new Intl.ListFormat(TAGS[locale]).format(ranges.map(([from, to]) => (from === to ? String(from) : `${from}–${to}`)));
 }
 
+/** Names joined as a sentence lists them: «Impacto, Causa raíz y CAPA». */
+export const formatList = (locale: Locale, names: readonly string[]): string => new Intl.ListFormat(TAGS[locale]).format(names);
+
 /** Whole micro-USD as dollars with cents, in the interface language. */
 export function formatUsd(locale: Locale, microUsd: number): string {
   return new Intl.NumberFormat(TAGS[locale], { style: 'currency', currency: 'USD' }).format(microUsd / 1_000_000);

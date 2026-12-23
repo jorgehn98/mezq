@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { anyPassword, reasonText, totpCode } from './auth.ts';
+import { anyPassword, hasVisibleText, reasonText, totpCode } from './auth.ts';
 import { CLASSIFICATIONS, type CaseMember } from './cases.ts';
 import {
   CAPA_ADEQUACIES,
@@ -32,7 +32,8 @@ export const REVIEW_STATES = ['open', 'submitted', 'approved'] as const;
 export type ReviewState = (typeof REVIEW_STATES)[number];
 /**
  * As a QA review is read: an `open` one whose evaluation is no longer the case's, or whose revision
- * is no longer the head, is `superseded`, derived and never written. An approved one never is.
+ * is no longer the head, or whose case was reopened, is `superseded`, derived and never written. An
+ * approved one never is.
  */
 export const REVIEW_VIEW_STATES = [...REVIEW_STATES, 'superseded'] as const;
 export type ReviewViewState = (typeof REVIEW_VIEW_STATES)[number];
@@ -84,6 +85,8 @@ export const REVIEW_ERROR_CODES = [
   'superseded',
   /** The case is not evaluated: there is nothing to review. */
   'not_reviewable',
+  /** The evaluation, its rule run or the QA review does not match its hashes, or the evaluation has none (made before they were kept): evaluate again. */
+  'not_verifiable',
   'undecided',
   'comment_required',
   'invalid_correction',
@@ -116,7 +119,8 @@ const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
 /**
  * One line of human text: NFC, trimmed, 1 to `max` code points (as the model's statements count,
- * EVL-D4), no control characters or lone surrogates. `message` names the refusal it stands for.
+ * EVL-D4), with something to see, no control characters or lone surrogates. `message` names the
+ * refusal it stands for.
  */
 const statementText = (max: number, message = `1 to ${max} characters of one line`) =>
   z
@@ -125,11 +129,11 @@ const statementText = (max: number, message = `1 to ${max} characters of one lin
     .trim()
     .refine((text) => {
       const n = [...text].length;
-      return n >= 1 && n <= max && text.isWellFormed() && !/\p{Cc}/u.test(text);
+      return n <= max && hasVisibleText(text) && text.isWellFormed() && !/\p{Cc}/u.test(text);
     }, message);
 
-/** A blank text is no text: an empty or white-space-only field is read as absent. */
-const blankAsAbsent = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+/** A blank text is no text: a field with nothing to see (hasVisibleText) is read as absent. */
+const blankAsAbsent = (value: unknown) => (typeof value === 'string' && !hasVisibleText(value) ? undefined : value);
 
 /**
  * A quote as the reviewer copies it from the passage: 20 to 240 code points, like the model's
@@ -154,8 +158,9 @@ export type DecisionTargetRef = z.infer<typeof decisionTarget>;
  * message, the refusal it stands for (REV-D2): a missing or blank comment where one is required is
  * `comment_required`; a missing, blank, too long or multi-line statement, an unknown severity or a
  * value outside the section's list is `invalid_correction`. Any other issue (a comment over 500
- * characters, a malformed target) is an invalid request. Whether the value differs from the model's,
- * and whether the finding is downgraded, only the core knows.
+ * characters, a malformed target) is an invalid request. Whether the correction changes anything,
+ * whether the finding is downgraded and whether the decision replaces one a signed submission
+ * covered (which needs a comment whatever it decides) only the core knows.
  */
 export const decisionRequest = z
   .strictObject({
@@ -202,6 +207,10 @@ export const manualFindingRequest = z.strictObject({
     .max(OUTPUT_LIMITS.citationsPerClaim),
 });
 export type ManualFindingRequest = z.infer<typeof manualFindingRequest>;
+
+/** Why a manual finding is retracted: optional until a signed submission covered it, then required (REV-D2). A blank reason is read as absent. */
+export const retractionRequest = z.strictObject({ reason: z.preprocess(blankAsAbsent, reasonText.optional()) });
+export type RetractionRequest = z.infer<typeof retractionRequest>;
 
 /**
  * Submit (the reviewer's signature) or approve (the approver's), the same body: the record hash the
@@ -279,7 +288,7 @@ const comment = z.string().min(1);
 
 /**
  * What the reviewer and the approver sign: small, by reference and in no language. Heavy content is
- * covered by its hash (the revision's `contentSha256`, the snapshot's, the run's output); comments
+ * covered by its hash (the revision's `contentSha256`, the snapshot's, the run's output and result); comments
  * and human statements go in clear, because they are what is signed. A stored record names its
  * schema: changing a field or an order is a v2 beside it (as CAS-D2), and a test pins the SHA-256 of
  * a fixture's record for v1. Every list has a fixed order that does not depend on the input.
@@ -296,6 +305,8 @@ export const reviewRecordV1 = z.strictObject({
     snapshotSha256: sha256,
     runId: uuid,
     outputSha256: sha256,
+    /** The findings, their citations and the sections people decided on, as stored (EVL-D12). */
+    resultSha256: sha256,
     profileId: z.string().min(1),
     profileHash: z.string().min(1),
     promptVersion: z.string().min(1),
@@ -415,19 +426,22 @@ export type ManualFindingView = {
   createdBy: CaseMember;
   createdRole: Role;
   createdAt: string;
-  /** Retracted before submission: kept and shown as such, out of the record. */
-  retracted: { by: CaseMember; at: string } | null;
+  /** Retracted: kept and shown as such, out of the records signed after it. Its reason is null when none was needed or given. */
+  retracted: { by: CaseMember; at: string; reason: string | null } | null;
   citations: ManualCitationView[];
 };
 
 /**
- * The manifestation of a signature (§11.50): name (copied when signing), role, meaning as shown,
- * instant in UTC, method and hashes. Never the signer's email or session.
+ * The manifestation of a signature (§11.50): name and account email (copied when signing, and both
+ * covered by the manifest), role, meaning as shown, instant in UTC, method and hashes. The email
+ * tells two people of the same name apart. Never the signer's session.
  */
 export type SignatureView = {
   id: string;
   kind: SignatureKind;
   signerName: string;
+  /** Null only in a signature made before the email was part of it (manifest v1). */
+  signerEmail: string | null;
   signerRole: Role;
   meaningCode: SignatureMeaningCode;
   meaningVersion: number;
@@ -492,6 +506,8 @@ export type ReviewView = {
   submissions: SubmissionView[];
   /** Targets to decide: every finding of the reviewed run and every proposal that kept a value. */
   progress: { decided: number; total: number };
+  /** The sections of the reviewed evaluation left as insufficient evidence: they propose nothing, so nothing of them is decided. */
+  insufficientSections: FindingSection[];
   /**
    * The SHA-256 of the record the next signature signs: of the record a submission would store
    * while open with every target decided, of the pending submission's while submitted; null otherwise.
@@ -516,6 +532,8 @@ export type ReviewSummary = {
   evaluationId: string;
   state: ReviewViewState;
   historic: boolean;
+  /** False when it no longer matches its hashes: it cannot be read, and its submissions are not listed. */
+  verifiable: boolean;
   openedAt: string;
   updatedAt: string;
   submissions: SubmissionView[];
@@ -526,13 +544,18 @@ export type ReviewSummary = {
  * QA review of; null when the case has none), the QA review the tab shows (`reviewView`: the current
  * one, else the last opened, superseded or approved; null when none was), and what the reading user
  * may do on the current evaluation's review now, opened or not, with the progress of its targets.
+ * `verifiable`: false when the current evaluation does not match its hashes, or has none: nothing of it
+ * is shown or decided, and `not_verifiable` says so to whoever could act.
  * `evaluationInProgress`: another evaluation of the case is running, which nothing else here implies.
  */
 export type ReviewTabView = {
   evaluationId: string | null;
   evaluationInProgress: boolean;
+  verifiable: boolean;
   review: ReviewView | null;
   permissions: ReviewPermissions;
   refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;
   progress: { decided: number; total: number };
+  /** The sections of the case's current evaluation left as insufficient evidence; empty without one. */
+  insufficientSections: FindingSection[];
 };
