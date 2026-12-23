@@ -3,9 +3,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { createIdentity } from '../cores/identity/index.ts';
 import { hasActiveMemberships } from '../cores/organizations/index.ts';
-import { holdAccount, lockWaiters } from '../cores/identity/testing.ts';
+import { holdAccount } from '../cores/identity/testing.ts';
 import { addPendingInvitation, ageInvitation, invitationRow, organizationState } from '../cores/organizations/testing.ts';
-import { auth, urls } from '../kernel/testing/db.ts';
+import { auth, blockedBy, urls } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, mailsTo, ORIGIN, PASSWORD } from './auth-testing.ts';
 import { acceptAsNewUser, invitationTokenFor, lockAccount, newEmail, newSlug, operator, organizationWithAdmin, pendingOrganization } from './org-testing.ts';
 
@@ -32,9 +32,9 @@ describe('the operator console', () => {
 
     // Only administrators can be the first members.
     const email = newEmail();
-    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: 'no-es-correo' })).status).toBe(400);
-    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email })).status).toBe(201);
-    expect(await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: email.toUpperCase() })).toMatchObject({ status: 409, body: { error: 'already_invited' } });
+    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: 'no-es-correo' })).status).toBe(400);
+    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Ana Admin', email })).status).toBe(201);
+    expect(await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: email.toUpperCase() })).toMatchObject({ status: 409, body: { error: 'already_invited' } });
 
     const mail = await invitationTokenFor(h, email);
     const invitee = browser(h.app);
@@ -42,15 +42,15 @@ describe('the operator console', () => {
     for (let i = 0; i < 2; i++) {
       expect(await invitee.call('POST', '/api/invitations/inspect', { token: mail })).toMatchObject({
         status: 200,
-        body: { organization: { name: 'Laboratorio Norte' }, email, roles: ['org_admin'], account: 'new' },
+        body: { organization: { name: 'Laboratorio Norte' }, displayName: 'Ana Admin', email, roles: ['org_admin'], account: 'new' },
       });
     }
     expect(await invitee.call('POST', '/api/invitations/accept', { token: mail })).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
-    expect(await invitee.call('POST', '/api/invitations/accept', { token: mail, password: 'corta', displayName: 'Ana' })).toMatchObject({ status: 400 });
-    const admin = await acceptAsNewUser(h, mail, 'Ana Admin');
+    expect(await invitee.call('POST', '/api/invitations/accept', { token: mail, password: 'corta' })).toMatchObject({ status: 400 });
+    const admin = await acceptAsNewUser(h, mail);
     expect(admin.slug).toBe(slug);
     // Single use.
-    expect(await invitee.call('POST', '/api/invitations/accept', { token: mail, password: PASSWORD, displayName: 'Otra' })).toMatchObject({
+    expect(await invitee.call('POST', '/api/invitations/accept', { token: mail, password: PASSWORD })).toMatchObject({
       status: 404,
       body: { error: 'invalid_invitation' },
     });
@@ -82,7 +82,7 @@ describe('the operator console', () => {
     const detail = (await op.browser.call('GET', `/api/ops/organizations/${id}`)).body as Record<string, unknown> & { admins: object[]; invitations: object[] };
     expect(Object.keys(detail).sort()).toEqual(['activeAdmins', 'activeMembers', 'admins', 'createdAt', 'defaultLocale', 'id', 'invitations', 'name', 'slug', 'status']);
     expect(Object.keys(detail.admins[0] ?? {}).sort()).toEqual(['accountStatus', 'displayName', 'email', 'userId']);
-    expect(Object.keys(detail.invitations[0] ?? {}).sort()).toEqual(['createdAt', 'email', 'expiresAt', 'id', 'roles', 'status']);
+    expect(Object.keys(detail.invitations[0] ?? {}).sort()).toEqual(['createdAt', 'displayName', 'email', 'expiresAt', 'id', 'mail', 'roles', 'status']);
     expect((await op.browser.call('GET', `/api/ops/organizations/${crypto.randomUUID()}`)).status).toBe(404);
   }, 30_000);
 
@@ -100,7 +100,7 @@ describe('the operator console', () => {
     expect((await op.browser.call('POST', `/api/ops/organizations/${id}/suspend`, {})).status).toBe(400);
     expect(await op.browser.call('POST', `/api/ops/organizations/${id}/suspend`, { reason: 'Impago' })).toMatchObject({ status: 200, body: { status: 'done' } });
     expect(await admin.browser.call('GET', `/api/orgs/${slug}`)).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
-    expect(await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: newEmail() })).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
+    expect(await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: newEmail() })).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
     expect(await op.browser.call('POST', `/api/ops/organizations/${id}/reactivate`, { reason: 'Pagado' })).toMatchObject({ status: 200, body: { status: 'done' } });
     expect((await admin.browser.call('GET', `/api/orgs/${slug}`)).status).toBe(200);
     const events = (await streamEvents(id)).filter((e) => e.action.startsWith('organizations.organization.'));
@@ -115,7 +115,7 @@ describe('the operator and memberships', () => {
   it('invites administrators only while the organization waits for its first one, and never becomes a member itself (ORG-D8)', async () => {
     const op = await operator(h);
     const { id } = await pendingOrganization(op);
-    const invite = (email: string) => op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email });
+    const invite = (email: string) => op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email });
     // The operator may address an invitation to itself, but an operator account cannot accept it.
     expect((await invite(op.email)).status).toBe(201);
     const own = await invitationTokenFor(h, op.email);
@@ -126,7 +126,7 @@ describe('the operator and memberships', () => {
     expect((await invite(first)).status).toBe(201);
     const secondId = (await invite(second)).body?.id as string;
     const secondToken = await invitationTokenFor(h, second);
-    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, first), 'Primera Admin');
+    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, first));
     // Once active, the other administrator invitations are void, the operator's own included.
     for (const token of [own, secondToken]) expect((await browser(h.app).call('POST', '/api/invitations/inspect', { token })).status).toBe(404);
     expect(await invitationRow(secondId)).toMatchObject({ status: 'revoked', token_hash: null });
@@ -152,11 +152,11 @@ describe('the operator in an active organization (ORG-D8)', () => {
     // A pending invitation that is not for an administrator (no route creates one before activation).
     const other = await addPendingInvitation(id, newEmail(), ['qa_reviewer'], opr.id);
     const email = newEmail();
-    expect((await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email })).status).toBe(201);
-    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email), 'Admin Activa');
+    expect((await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email })).status).toBe(201);
+    const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email));
     expect(await invitationRow(other)).toMatchObject({ status: 'pending' });
 
-    const pending = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
+    const pending = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { displayName: 'Persona Invitada', email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
     for (const command of ['resend', 'revoke']) {
       expect(await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations/${pending}/${command}`, {})).toMatchObject({
         status: 409,
@@ -169,7 +169,7 @@ describe('the operator in an active organization (ORG-D8)', () => {
   it('revokes no invitation of a suspended organization either', async () => {
     const opr = await operator(h);
     const { id } = await pendingOrganization(opr);
-    const invitation = (await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: newEmail() })).body?.id as string;
+    const invitation = (await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: newEmail() })).body?.id as string;
     expect((await opr.browser.call('POST', `/api/ops/organizations/${id}/suspend`, { reason: 'Impago' })).status).toBe(200);
     for (const command of ['resend', 'revoke']) {
       expect(await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations/${invitation}/${command}`, {})).toMatchObject({
@@ -184,7 +184,7 @@ describe('the operator in an active organization (ORG-D8)', () => {
     const opr = await operator(h);
     const { id } = await pendingOrganization(opr);
     const user = await enrolledUser(h);
-    await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: user.email });
+    await opr.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: user.email });
     const token = await invitationTokenFor(h, user.email);
     const ownerPool = new pg.Pool({ connectionString: urls.admin, max: 2 });
     try {
@@ -193,7 +193,7 @@ describe('the operator in an active organization (ORG-D8)', () => {
       const held = await holdAccount(user.id);
       const acceptance = user.browser.call('POST', '/api/invitations/accept', { token });
       const grant = asOwner.grantOperator({ email: user.email, displayName: 'X', locale: 'es' }, { ip: null, requestId: null }, { refuseIf: hasActiveMemberships });
-      await lockWaiters(2, ['mezq_app', 'postgres']);
+      await blockedBy(held.pid, 2);
       await held.end();
       const [accepted, granted] = await Promise.all([acceptance, grant]);
       if (accepted.status === 200) expect(granted.status).toBe('refused');
@@ -213,11 +213,11 @@ describe('invitations', () => {
     const { id, slug } = await pendingOrganization(op);
     const existing = await enrolledUser(h);
     const other = await enrolledUser(h);
-    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: existing.email })).status).toBe(201);
+    expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: existing.email })).status).toBe(201);
     const token = await invitationTokenFor(h, existing.email);
     expect((await browser(h.app).call('POST', '/api/invitations/inspect', { token })).body).toMatchObject({ account: 'existing' });
     // Without a session: sign in first; no account is created for an email that has one.
-    expect(await browser(h.app).call('POST', '/api/invitations/accept', { token, password: PASSWORD, displayName: 'X' })).toMatchObject({
+    expect(await browser(h.app).call('POST', '/api/invitations/accept', { token, password: PASSWORD })).toMatchObject({
       status: 401,
       body: { error: 'unauthenticated' },
     });
@@ -232,7 +232,7 @@ describe('invitations', () => {
     const { id } = await pendingOrganization(op);
     const invite = async () => {
       const email = newEmail();
-      const created = await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email });
+      const created = await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email });
       return { email, id: created.body?.id as string, token: await invitationTokenFor(h, email) };
     };
     const inspect = (token: string) => browser(h.app).call('POST', '/api/invitations/inspect', { token });
@@ -244,7 +244,7 @@ describe('invitations', () => {
     expect(hours).toBeLessThanOrEqual(72);
     await ageInvitation(expiring.id, 72);
     expect((await inspect(expiring.token)).status).toBe(404);
-    expect((await browser(h.app).call('POST', '/api/invitations/accept', { token: expiring.token, password: PASSWORD, displayName: 'X' })).status).toBe(404);
+    expect((await browser(h.app).call('POST', '/api/invitations/accept', { token: expiring.token, password: PASSWORD })).status).toBe(404);
 
     const revoked = await invite();
     expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations/${revoked.id}/revoke`, {})).status).toBe(200);
@@ -268,7 +268,7 @@ describe('invitations', () => {
       const op = await operator(h);
       const { id } = await pendingOrganization(op);
       const user = await enrolledUser(h);
-      const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email: user.email })).body?.id as string;
+      const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email: user.email })).body?.id as string;
       return { op, id, user, invitationId, token: await invitationTokenFor(h, user.email) };
     }
     const accepted = (answers: { status: number }[]) => answers.filter((a) => a.status === 200).length;
@@ -299,7 +299,7 @@ describe('invitations', () => {
     const op = await operator(h);
     const { id } = await pendingOrganization(op);
     const email = newEmail();
-    const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email })).body?.id as string;
+    const invitationId = (await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Persona Invitada', email })).body?.id as string;
     const token = await invitationTokenFor(h, email);
     let open!: () => void;
     let reached!: () => void;
@@ -316,7 +316,7 @@ describe('invitations', () => {
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      const pending = browser(slow.app).call('POST', '/api/invitations/accept', { token, password: PASSWORD, displayName: 'Tarde' });
+      const pending = browser(slow.app).call('POST', '/api/invitations/accept', { token, password: PASSWORD });
       await waiting;
       // The invitation is revoked while the account is being created.
       expect((await op.browser.call('POST', `/api/ops/organizations/${id}/invitations/${invitationId}/revoke`, {})).status).toBe(200);

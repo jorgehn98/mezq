@@ -63,7 +63,7 @@ export const ageInvitation = (invitationId: string, hours: number) =>
 
 /** The stored state of an invitation. */
 export const invitationRow = (invitationId: string) =>
-  asOwner((db) => db.selectFrom('invitations').select(['status', 'token_hash', 'expires_at', 'accepted_by']).where('id', '=', invitationId).executeTakeFirstOrThrow());
+  asOwner((db) => db.selectFrom('invitations').select(['status', 'token_hash', 'expires_at', 'accepted_by', 'mail_state', 'mail_job_id', 'invited_by']).where('id', '=', invitationId).executeTakeFirstOrThrow());
 
 /**
  * Locks the organization row as a concurrent command would and, in the same transaction, sets the
@@ -116,6 +116,17 @@ export const addPendingInvitation = (organizationId: string, email: string, role
   asOwner(async (db) => {
     const id = crypto.randomUUID();
     await db.insertInto('invitations').values({ id, organization_id: organizationId, email, roles, locale: 'es', invited_by: invitedBy }).execute();
+    return id;
+  });
+
+/**
+ * Makes a mail job of its own, in no queue, the one whose link counts for an invitation, as a send does,
+ * and returns its id: the tests that hand jobs to the core themselves need none another file's worker could take.
+ */
+export const ownMailJob = (invitationId: string) =>
+  asOwner(async (db) => {
+    const id = crypto.randomUUID();
+    await db.updateTable('invitations').set({ mail_job_id: id, mail_state: 'pending' }).where('id', '=', invitationId).execute();
     return id;
   });
 

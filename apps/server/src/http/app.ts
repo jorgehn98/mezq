@@ -81,7 +81,7 @@ export function createApp({ web, pool, operatorPool, identity, organizations, or
   app.route('/api/health', healthRoutes(pool, operatorPool));
   if (identity) {
     app.route('/api/auth', authRoutes(identity));
-    app.route('/api/ops/identity', identityOpsRoutes(identity));
+    app.route('/api/ops/identity', identityOpsRoutes(identity, organizations));
     // Reachable without a session: accepting an invitation may create the account.
     if (organizations) app.route('/api/invitations', invitationRoutes(identity, organizations));
     // Every other API route needs an active session (decision 0013); routes added below inherit it.

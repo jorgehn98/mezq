@@ -2,8 +2,10 @@ import { reasonRequest } from '@mezq/contracts/auth';
 import {
   adminInvitationRequest,
   createOrganizationRequest,
+  memberLookupRequest,
   organizationsQuery,
   type CommandResponse,
+  type OperatorMember,
   type OperatorOrganization,
   type OperatorOrganizationDetail,
   type OrgErrorCode,
@@ -128,13 +130,23 @@ export function operatorRoutes(identity: Identity, organizations: Organizations,
     });
   }
 
+  // Any active member by exact email (ORG-D8), to unlock them, reset their MFA or correct their name. A
+  // POST that changes nothing: an email in the address would stay in the proxy's logs.
+  ops.post('/:id/members/find', async (c) => {
+    const body = await readBody(c, memberLookupRequest);
+    if (!body) return failOrg(c, 'invalid_request', 400);
+    const id = idOf(c, 'id');
+    const member = id && (await organizations.findMember(id, body.email));
+    return member ? c.json<OperatorMember>(member) : failOrg(c, 'not_found', 404);
+  });
+
   // The operator invites administrators only, while the organization waits for its first one (ORG-D8).
   ops.post('/:id/invitations', async (c) => {
     const body = await readBody(c, adminInvitationRequest);
     if (!body) return failOrg(c, 'invalid_request', 400);
     const id = idOf(c, 'id');
     if (!id) return failOrg(c, 'not_found', 404);
-    const invited = await organizations.invite(actorOf(c), id, { email: body.email, roles: ['org_admin'], locale: body.locale }, c.get('ctx'));
+    const invited = await organizations.invite(actorOf(c), id, { displayName: body.displayName, email: body.email, roles: ['org_admin'], locale: body.locale }, c.get('ctx'));
     return typeof invited === 'object' ? c.json<{ id: string }>(invited, 201) : commandAnswer(c, invited);
   });
 

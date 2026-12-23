@@ -12,8 +12,8 @@ import { sessionToken, setSessionCookie, type SessionEnv } from './session.ts';
  * consumes nothing; the token travels only in POST bodies. Accepting is composed here because it
  * crosses identity and organizations (decision 0012):
  * - with an active session of the invited account, the membership is created;
- * - without an account, identity creates it (provisionUser), the membership is created and the user
- *   is signed in to a session that may enroll TOTP at once, the invitation having proved the
+ * - without an account, identity creates it (provisionUser) with the invitation's name, which the
+ *   invitee sees and cannot change (ORG-D9), the membership is created and the user is signed in to a session that may enroll TOTP at once, the invitation having proved the
  *   mailbox (IDN-D14);
  * - with an account but no active session, the user signs in first (401).
  */
@@ -30,7 +30,7 @@ export function invitationRoutes(identity: Identity, organizations: Organization
     if (!body) return failOrg(c, 'invalid_request', 400);
     const preview = await organizations.inspectInvitation(body.token);
     if (!preview) return failOrg(c, 'invalid_invitation', 404);
-    return c.json<InvitationPreview>({ organization: preview.organization, email: preview.email, roles: preview.roles, locale: preview.locale, expiresAt: preview.expiresAt.toISOString(), account: preview.account });
+    return c.json<InvitationPreview>({ organization: preview.organization, displayName: preview.displayName, email: preview.email, roles: preview.roles, locale: preview.locale, expiresAt: preview.expiresAt.toISOString(), account: preview.account });
   });
 
   routes.post('/accept', async (c) => {
@@ -51,8 +51,8 @@ export function invitationRoutes(identity: Identity, organizations: Organization
     const preview = await organizations.inspectInvitation(body.token);
     if (!preview) return failOrg(c, 'invalid_invitation', 404);
     if (preview.account === 'existing') return failOrg(c, 'unauthenticated', 401);
-    if (!body.password || !body.displayName) return failOrg(c, 'invalid_request', 400);
-    const created = await identity.provisionUser({ email: preview.email, password: body.password, displayName: body.displayName, locale: preview.locale }, ctx);
+    if (!body.password) return failOrg(c, 'invalid_request', 400);
+    const created = await identity.provisionUser({ email: preview.email, password: body.password, displayName: preview.displayName, locale: preview.locale }, ctx);
     if (!created.ok) return created.error === 'weak_password' ? failOrg(c, 'weak_password', 422) : failOrg(c, 'account_exists', 409);
     // From here the account exists: an acceptance that fails leaves it without a membership (ORG-D9),
     // so the outcome is logged with identifiers only.
@@ -60,7 +60,7 @@ export function invitationRoutes(identity: Identity, organizations: Organization
       console.warn(`invitation acceptance failed after the account was created request=${ctx.requestId ?? '-'} user=${created.userId} invitation_result=${result}`);
     let accepted: Awaited<ReturnType<Organizations['acceptInvitation']>>;
     try {
-      accepted = await organizations.acceptInvitation(body.token, { id: created.userId, email: preview.email, displayName: body.displayName }, ctx);
+      accepted = await organizations.acceptInvitation(body.token, { id: created.userId, email: preview.email, displayName: preview.displayName }, ctx);
     } catch (error) {
       failedAfterAccount('error');
       throw error;

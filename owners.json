@@ -83,7 +83,7 @@
     "identity": {
       "kind": "core",
       "level": 2,
-      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, setLocale, verifyCredentials (E5, with its credential generation), provisionUser, unlockAccount, resetMfa, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; userProfiles and userAccounts for organizations; signerStillValid for E5's signatures (IDN-D19).",
+      "description": "Users, opaque sessions, login with mandatory TOTP, lockout, recovery and platform operators (decision 0013, docs/decisions/identity.md). The only holder of the Supabase secret key. Channels: login and MFA steps, resolveSession, logout, recovery, password change, setLocale, verifyCredentials (E5, with its credential generation), provisionUser, unlockAccount, resetMfa, renameAccount, isOperator, proveMailbox, requestEnrollLink, grantOperator, unlockAccountIn and liftBan; ownerCommands, for the platform owner's scripts (IDN-D20); userProfiles, userAccounts and operatorProfiles for organizations; signerStillValid for E5's signatures (IDN-D19).",
       "paths": ["apps/server/src/cores/identity"],
       "schemas": ["identity"],
       "grants": {
@@ -101,7 +101,8 @@
           "identity.users.id": ["select"],
           "identity.users.email": ["select"],
           "identity.users.display_name": ["select"],
-          "identity.users.status": ["select"]
+          "identity.users.status": ["select"],
+          "identity.platform_operators.user_id": ["select"]
         }
       },
       "policies": {
@@ -130,6 +131,13 @@
             "permissive": true,
             "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
             "check": null
+          },
+          "platform_operators_list": {
+            "command": "select",
+            "roles": ["mezq_operator"],
+            "permissive": true,
+            "using": "true",
+            "check": null
           }
         }
       }
@@ -137,7 +145,7 @@
     "organizations": {
       "kind": "core",
       "level": 3,
-      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases: activeMemberRoles; for E5, organizationName (ORG-D10).",
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases and documents: activeMemberRoles; for ai, holdUnsuspended and administratorUnderLock (ORG-D2); for E5, organizationName (ORG-D10).",
       "paths": ["apps/server/src/cores/organizations"],
       "schemas": ["organizations"],
       "grants": {
@@ -167,7 +175,9 @@
           "organizations.invitations.roles": ["select"],
           "organizations.invitations.status": ["select"],
           "organizations.invitations.expires_at": ["select"],
-          "organizations.invitations.created_at": ["select"]
+          "organizations.invitations.created_at": ["select"],
+          "organizations.invitations.invited_name": ["select"],
+          "organizations.invitations.mail_state": ["select"]
         }
       },
       "policies": {

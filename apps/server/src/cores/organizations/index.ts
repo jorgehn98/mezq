@@ -4,6 +4,7 @@ export {
   administratorUnderLock,
   createOrganizations,
   hasActiveMemberships,
+  holdUnsuspended,
   INVITATION_MAIL_JOB,
   INVITATION_TTL_MS,
   LOCK_NOTICE_JOB,

@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { holdHead, platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
-import { elapseDelay, lockWaiters, userStatus } from '../cores/identity/testing.ts';
+import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
 import { holdMembershipEnd, periodsOf } from '../cores/organizations/testing.ts';
 import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
-import { mailpitUrl } from '../kernel/testing/db.ts';
+import { blockedBy, mailpitUrl } from '../kernel/testing/db.ts';
 import { browser, harness, signIn } from './auth-testing.ts';
 import { inviteExisting, inviteMember, operator, organizationWithAdmin, unlockMember, type Member } from './org-testing.ts';
 
@@ -99,7 +99,7 @@ describe('access events in organization streams', () => {
     await browser(h.app).call('POST', '/api/auth/login', { email: member.email, password: 'wrong password!!' });
     const after = (await platformEventsAbout(member.id)).at(-1)?.id;
     const copy = h.organizations.copyAccessEventsOf(member.id);
-    await lockWaiters(1);
+    await blockedBy(held.pid);
     await held.end();
     await copy;
     const copied = (await streamEvents(id)).map((e) => e.source_event_id);
@@ -114,10 +114,10 @@ describe('access events in organization streams', () => {
     // The copy takes the membership row, then waits for the stream's head.
     const head = await holdHead(id);
     const copy = h.organizations.copyAccessEventsOf(member.id);
-    await lockWaiters(1, ['mezq_app'], '%chain_heads%');
+    await blockedBy(head.pid);
     // The deactivation waits for the membership row; meanwhile the member acts.
     const deactivation = h.organizations.deactivateMember(actor, id, member.id, 'Baja', { ip: null, requestId: null });
-    await lockWaiters(1, ['mezq_app'], '%"memberships"%');
+    await blockedBy(head.pid, 2);
     await browser(h.app).call('POST', '/api/auth/login', { email: member.email, password: 'wrong password!!' });
     await head.end();
     await copy;
