@@ -514,7 +514,7 @@ export const CASES: CaseSpec[] = [
           format: 'txt',
           language: 'en',
           sections: [
-            { paragraphs: ['Cold room CR-2, 2026-08-14. The door was opened at 09:12 to put batch HM-26-041 away and stayed open. Product temperature was above 8.0 °C from 09:13 to 09:30, 17 minutes, with a peak of 8.4 °C. The alarm of logger CR2-L1 came at 09:29, after its programmed delay; the door sensor, which warns at once, gave no warning.', 'The door was closed at 09:29. Batch HM-26-041, the only one in the room, held pending the stability assessment.'] },
+            { paragraphs: ['Cold room CR-2, 2026-08-14. The door was opened at 09:12 to take retention samples of batch HM-26-041 and stayed open. Product temperature was above 8.0 °C from 09:13 to 09:30, 17 minutes, with a peak of 8.4 °C. The alarm of logger CR2-L1 came at 09:29, after its programmed delay; the door sensor, which warns at once, gave no warning.', 'The door was closed at 09:29. Batch HM-26-041, the only one in the room, held pending the stability assessment.'] },
           ],
         },
       },
@@ -528,7 +528,7 @@ export const CASES: CaseSpec[] = [
           sections: [
             { heading: 'Root cause', paragraphs: ['The door sensor read 2.7 °C low, against a criterion of ±0.5 °C, so it did not warn that the door was still open. It was within its calibration interval of 12 months: the interval is too long for the drift of this sensor. Access, logger, power and refrigeration causes were examined and excluded.'] },
             { heading: 'Review of earlier readings', paragraphs: ['Every reading of the door sensor since its calibration of 2025-08-20 was compared with logger CR2-L1, which does not depend on it. The logger shows no other reading above 8.0 °C, so the sensor missed no other excursion.'] },
-            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance of study ST-2024-031. Batch HM-26-041 had no earlier excursion. No impact on the batch.'] },
+            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance of study ST-2024-031. Batch HM-26-041 had no earlier excursion: the logger shows none since the batch entered the room on 2026-07-20. No impact on the batch.'] },
           ],
         },
       },
@@ -544,6 +544,8 @@ export const CASES: CaseSpec[] = [
             {
               paragraphs: [
                 'Logger CR2-L1 readings for 2026-08-14: 09:10 6.1 °C, 09:13 8.1 °C, 09:15 8.2 °C, 09:20 8.4 °C, 09:25 8.3 °C, 09:29 8.1 °C, 09:30 7.9 °C, 09:35 6.8 °C. Alarm at 09:29.',
+                'Logger CR2-L1, 2025-08-20 to 2026-08-14: no other reading above 8.0 °C.',
+                'Contents of the room on 2026-08-14: batch HM-26-041 stored in CR-2 since its manufacture on 2026-07-20, and no other batch.',
               ],
             },
           ],
@@ -651,7 +653,7 @@ export const CASES: CaseSpec[] = [
             {
               paragraphs: [
                 'Informe de desviación DESV-2026-111. En el control en proceso se ven 12 cajas con el número de lote ilegible. Las cajas no salieron de la línea.',
-                'La causa fue la falta de limpieza del cabezal de impresión en el cambio de formato, un paso que el PNT de cambio de formato ya exige. La lista que sigue la línea 2 no lo recogía, así que no es un olvido del operario; las listas de las otras líneas sí lo recogen.',
+                'La causa fue la falta de limpieza del cabezal de impresión en el cambio de formato, un paso que el PNT de cambio de formato ya exige. La lista que sigue la línea no lo recogía, así que no es un olvido del operario.',
                 'El registro de lote adjunto recoge la limpieza hecha al detectarlo, la conciliación de las etiquetas y la verificación del primer envase.',
               ],
             },
@@ -1035,6 +1037,7 @@ export const CASES: CaseSpec[] = [
               paragraphs: [
                 'Cleaning verification swabs of the granulator after product A, limit 10 µg/cm². Bowl, taken on 2026-10-08: 14 µg/cm², above the limit. Gasket of the bowl, taken on 2026-10-09 before cleaning again: 38 µg/cm². After cleaning again with the gasket removed, both taken on 2026-10-09: bowl 3 µg/cm², gasket 4 µg/cm², within the limit.',
                 'Swabs of the bowl after the six earlier product changes of 2026 on the same granulator: all within the limit, the highest 6 µg/cm². Retention samples of the first batch made after each of them, tested on 2026-10-20: no residue of the product before.',
+                'Bowl and gasket swabs of the two other granulators with the same gasket, taken on 2026-10-15: all within the limit, the highest 5 µg/cm².',
                 'Cleaning validation repeated with the gasket removed, three runs from 2026-11-03 to 2026-11-06: the highest result 4 µg/cm².',
                 'Equipment log of the granulator: no batch between the first and the last swab; batch FT2-26-101 started on 2026-10-10.',
               ],
@@ -1297,7 +1300,8 @@ export const CASES: CaseSpec[] = [
             {
               paragraphs: [
                 'Presión diferencial entre la esclusa y la sala, 2026-11-16: por debajo de 10 Pa de 10:20 a 11:00, con un mínimo de 6 Pa; 15 Pa desde las 11:01. Sonda de presión calibrada el 2026-06-02 con un intervalo de 12 meses.',
-                'Variador del ventilador de impulsión: fallo por sobrecorriente a las 10:20; conmutado al de reserva a las 10:58.',
+                'Variador del ventilador de impulsión: fallo por sobrecorriente a las 10:20; conmutado al de reserva a las 10:58. Ficha del equipo averiado: en servicio desde el 2017-10-10, sin entrada en el plan de mantenimiento preventivo.',
+                'Revisión de los otros tres variadores del mismo modelo, 2026-11-20: sin fallos.',
                 'Partículas de la sala a las 11:30, antes de reanudar el llenado: dentro de los límites de grado C. Placas expuestas de 11:00 a 12:00, leídas el 2026-11-21: dentro de los límites.',
               ],
             },
