@@ -301,6 +301,8 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await capture(page, 'evaluation-recommendation-conflict');
     await page.unroute(detail);
     await page.reload();
+    // The page read again, whole, before looking for what must not be there.
+    await expect(recommendation.getByText(v.insufficientSection)).toBeVisible();
     await expect(page.getByText(v.recommendationConflict)).toHaveCount(0);
   });
 
