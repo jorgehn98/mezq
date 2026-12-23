@@ -119,6 +119,23 @@ export async function addJob(pool: pg.Pool, job: { kind: string; organizationId:
 export async function removeJobs(ownerPool: pg.Pool, ids: readonly string[]): Promise<void> {
   if (ids.length > 0) await schemaDb<KernelDB>(ownerPool, 'kernel').deleteFrom('jobs').where('id', 'in', ids).execute();
 }
+
+/** Removes every job of the organizations a file made, as the tables' owner. */
+export async function removeJobsOf(ownerPool: pg.Pool, organizationIds: readonly string[]): Promise<void> {
+  if (organizationIds.length > 0) await schemaDb<KernelDB>(ownerPool, 'kernel').deleteFrom('jobs').where('organization_id', 'in', organizationIds).execute();
+}
+
+/** The jobs of `kinds` made since `since` that an ordinary worker would take, now or once a lease ends: not finished and not parked. */
+export async function takeableJobs(ownerPool: pg.Pool, kinds: readonly string[], since: Date): Promise<{ kind: string; organization_id: string | null }[]> {
+  return schemaDb<KernelDB>(ownerPool, 'kernel')
+    .selectFrom('jobs')
+    .select(['kind', 'organization_id'])
+    .where('kind', 'in', kinds)
+    .where('created_at', '>=', since)
+    .where((w) => w.or([w.and([w('state', '=', 'queued'), w('run_after', '<', PARKED_UNTIL)]), w.and([w('state', '=', 'running'), w('lease_until', '<', PARKED_UNTIL)])]))
+    .execute();
+}
+
 /** A job as the queue stores it, for a test to check what a core queued. */
 export interface StoredJob {
   id: string;

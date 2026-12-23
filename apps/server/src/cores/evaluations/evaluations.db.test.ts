@@ -12,7 +12,7 @@ import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
-import { claimJob, expireLease, jobRowIsFree, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
+import { claimJob, expireLease, jobRowIsFree, jobsOf, makeDue, reconcileJobFailures, removeJobsOf, takeableJobs } from '../../kernel/testing/jobs.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { PROFILES, profileHash, setPseudonymTerms } from '../ai/index.ts';
@@ -79,8 +79,23 @@ vi.mock('../../kernel/isolate.ts', async (original) => {
 
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
-afterAll(() => Promise.all([app.end(), owner.end()]));
-beforeAll(() => platformBudget(owner));
+/** The organizations of this file, and when it began by the database's clock. */
+const organizations: string[] = [];
+let began: Date;
+beforeAll(async () => {
+  began = (await owner.query<{ now: Date }>('select now()')).rows[0]?.now as Date;
+  await platformBudget(owner);
+});
+// Many tests end with a job of theirs still to run. A development server with a real OpenRouter key on
+// this database would take it and pay for it, so none stays, nor one of the files that park theirs.
+afterAll(async () => {
+  try {
+    await removeJobsOf(owner, organizations);
+    expect(await takeableJobs(owner, [RUN_JOB, RECONCILE_JOB], began)).toEqual([]);
+  } finally {
+    await Promise.all([app.end(), owner.end()]);
+  }
+});
 const db = schemaDb<EvaluationsDB>(app, 'evaluations');
 const cases = createCases({ pool: app });
 const ctx = { ip: '192.0.2.1', requestId: 'req-evaluations' };
@@ -115,6 +130,7 @@ async function indexText(organizationId: string, versionId: string, text: string
 /** An organization with a reviewer and an administrator, 10 USD of budget, a deviation report and a current SOP, and a case submitted with them. */
 async function world(options: { content?: CaseContentV1; report?: { text: string; vector: number[]; pagesWithoutText?: number[] }; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
   const org = await addOrganization();
+  organizations.push(org);
   const reviewer = randomUUID();
   const admin = randomUUID();
   await addAccount(reviewer);
