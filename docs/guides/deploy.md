@@ -68,9 +68,19 @@ Antes del primer despliegue con documentos:
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
-Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. Nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez: el servicio `app` necesita ese margen una sola vez sobre su consumo normal, así que su límite de memoria no debe bajar de 2 GB. Las evaluaciones van en otro worker y sí pueden coincidir: lo que ellas reserven se suma. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
+Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
-**Memoria del servicio `app`: 3 GB, no 2.** Las evaluaciones van en otro worker, así que su proceso hijo ([EVL-D2](../decisions/evaluations.md)) puede coincidir con el de una extracción. Suma del peor caso, en MiB: servidor, 358 (máximo medido en el E2E) y unos 30 más al recuperar; hijo del contexto, 236 (máximo medido); hijo de la extracción, 1 536 (su techo, no una medida). Son unos 2 160 MiB, más de 2 GB. El techo del hijo del contexto (`--data` de 1 024 MiB, de los que Node reserva sin usar más de 500) deja llegar la suma a unos 2 450, que caben en 3 GB. Con 2 GB, el sistema puede matar un proceso cuando coinciden los dos.
+**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez, pero cualquiera de las dos puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en otro worker. Suma del peor caso:
+
+| Proceso | MiB |
+|---|---|
+| Servidor (máximo medido en el E2E) | 358 |
+| Servidor, de más al recuperar para una evaluación (medido) | 30 |
+| Hijo de la extracción o de la comprobación (su techo, no una medida) | 1 536 |
+| Hijo del contexto de una evaluación (máximo medido) | 236 |
+| **Total** | **2 160** |
+
+El hijo del contexto puede llegar por su techo a unos 520 MiB (`--data` de 1 024, de los que Node reserva sin usar unos 500), y el total, a unos 2 450. Con menos memoria, el sistema puede matar un proceso cuando coinciden.
 
 ## Primer operador
 

@@ -61,13 +61,18 @@ import {
 
 vi.setConfig({ testTimeout: 90_000 });
 
-/** How the context's child process fails for the evaluations of an organization's case, by the case's title; the rest run it. */
+/**
+ * What the context's child process does instead, by the case's title: a task of kernel/testing that
+ * ends a real child, so the code of its death is the kernel's own. The other cases build their context.
+ */
 const crashes = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../kernel/isolate.ts', async (original) => {
   const real = await original<typeof import('../../kernel/isolate.ts')>();
   const runInProcess: typeof real.runInProcess = (task, input, limits, signal) => {
-    const code = crashes.get((input as { plan?: { content: CaseContentV1 } }).plan?.content.header.title ?? '');
-    return code ? Promise.reject(new real.IsolateError(code)) : real.runInProcess(task, input, limits, signal);
+    const crash = crashes.get((input as { plan?: { content: CaseContentV1 } }).plan?.content.header.title ?? '');
+    return crash
+      ? real.runInProcess(new URL('../../kernel/testing/isolate-tasks.ts', import.meta.url), { task: crash }, { ...limits, memoryMb: 64 }, signal)
+      : real.runInProcess(task, input, limits, signal);
   };
   return { ...real, runInProcess };
 });
@@ -909,15 +914,15 @@ describe('an evaluation', () => {
   });
 
   it.each([
-    ['isolate_crashed', 1],
-    ['isolate_out_of_memory', 1],
-    // The server's fault, not the case's: the job tries again, three times at most.
-    ['isolate_start_failed', 3],
-  ])('ends unavailable, without a generation call, when the process that builds the context fails with %s, and can be run again', async (code, attempts) => {
+    ['aborts', 'abort', 1],
+    ['runs out of heap', 'huge', 1],
+    // From outside: the server's fault, not the case's, and the job tries again, three times at most.
+    ['is killed by the host', 'killed', 3],
+  ])('ends unavailable, without a generation call, when the process that builds the context %s, and can be run again', async (_how, task, attempts) => {
     const title = `Caso ${randomUUID()}`;
     const w = await world({ content: { ...CONTENT, header: { ...CONTENT.header, title } } });
     const { fake, evaluations } = setup();
-    crashes.set(title, code);
+    crashes.set(title, task);
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const worker = laneWorker(evaluations, w.org);

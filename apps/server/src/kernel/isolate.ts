@@ -165,16 +165,20 @@ export interface ProcessLimits extends IsolateLimits {
    * the server. Node itself reserves about 600 MiB of it when it starts: use 1024 or more.
    */
   dataMb: number;
+  /** For a task of ours that imports @mezq/contracts; a parser of uploaded files leaves it out. */
+  readsContracts?: boolean;
 }
 
 /** util-linux's prlimit, in the image's base (Debian) and on development machines. */
 const PRLIMIT = '/usr/bin/prlimit';
 /**
  * What a child may read: the server's sources and the installed packages (apps/server/src,
- * apps/server/node_modules, the workspace's node_modules and its packages, which those link to). Not /proc (the server's environment
+ * apps/server/node_modules and the workspace's node_modules). Not /proc (the server's environment
  * and memory), not configuration, not the rest of the file system.
  */
-const READABLE = ['../', '../../node_modules/', '../../../../node_modules/', '../../../../packages/'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+const READABLE = ['../', '../../node_modules/', '../../../../node_modules/'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+/** @mezq/contracts, which node_modules only links to: for a task that asks for it (readsContracts). */
+const CONTRACTS = fileURLToPath(new URL('../../../../packages/contracts/', import.meta.url));
 /** The argument that tells a task module it runs in runInProcess()'s child, followed by the result's cap. */
 const CHILD_FLAG = '--mezq-isolated-task';
 /** The byte a child writes once it has its whole input: from then on a death is the task's, not a start failure. */
@@ -216,7 +220,7 @@ export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits
         '--',
         process.execPath,
         '--permission',
-        ...READABLE.map((path) => `--allow-fs-read=${path}`),
+        ...(limits.readsContracts ? [...READABLE, CONTRACTS] : READABLE).map((path) => `--allow-fs-read=${path}`),
         `--max-old-space-size=${limits.memoryMb}`,
         '--disallow-code-generation-from-strings',
         fileURLToPath(task),

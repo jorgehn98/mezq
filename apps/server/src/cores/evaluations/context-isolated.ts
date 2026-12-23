@@ -11,7 +11,7 @@ const TASK = new URL('./context-task.ts', import.meta.url);
  */
 export const PLAN_CHARS = 4_000_000;
 /** Measured (EVL-D2): with a document of 5 000 000 characters the child peaks well below this heap. */
-export const CONTEXT_PROCESS_LIMITS: ProcessLimits = { memoryMb: 256, dataMb: 1024, timeoutMs: 60_000, maxInputBytes: 32 * 1024 * 1024, maxOutputBytes: 32 * 1024 * 1024 };
+export const CONTEXT_PROCESS_LIMITS: ProcessLimits = { memoryMb: 256, dataMb: 1024, timeoutMs: 60_000, maxInputBytes: 32 * 1024 * 1024, maxOutputBytes: 32 * 1024 * 1024, readsContracts: true };
 
 /** Failures that say the case is too much: building it again gives the same. */
 const TOO_LARGE = ['isolate_input_too_large', 'isolate_output_too_large'];
