@@ -7,6 +7,8 @@ export class AiError extends Error {
   readonly code:
     /** The month's budget cannot cover the worst case of this call; nothing was sent (AI-D4). */
     | 'budget_exhausted'
+    /** The organization is suspended: nothing was sent, nor will be until it is active again (AI-D4). */
+    | 'organization_suspended'
     /** OpenRouter answered from a provider, model or region the profile does not accept, or the route could not be verified; the result was discarded (AI-D2). */
     | 'rejected_route'
     /** A completion failed after it was sent: it may have run and been charged (AI-D5). */

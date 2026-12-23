@@ -8,6 +8,8 @@ import { createPseudonymizer, type Restorer } from './pseudonymize.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { withTenant } from '../../kernel/tenant.ts';
+import { blockedBy } from '../../kernel/testing/db.ts';
+import { addOrganization, holdOrganization } from '../organizations/testing.ts';
 import type { fakeOpenRouter } from './testing/fake-openrouter.ts';
 import { aiPools, budget, callsOf, fakeAi, platformBudget } from './testing/db.ts';
 
@@ -108,6 +110,35 @@ async function rowText(id: string): Promise<string> {
   const { rows } = await pools.owner.query<{ row: string }>('select row_to_json(c)::text as row from ai.calls c where id = $1', [id]);
   return rows[0]?.row ?? '';
 }
+
+describe('a suspended organization (ORG-D2)', () => {
+  it('has nothing sent, not even the attempt that follows a refused one, and works again once it is active', async () => {
+    const id = await addOrganization();
+    await budget(pools.owner, id, GENEROUS);
+    const become = async (status: string) => (await holdOrganization(id, { status })).end();
+    const { fake, ai } = gateway();
+    await become('suspended');
+    expect((await refusal(ai.embed(embedOf(id)))).code).toBe('organization_suspended');
+    expect((await refusal(ai.complete(completionOf(id)))).code).toBe('organization_suspended');
+    expect(fake.received).toEqual([]);
+    expect(await callsOf(pools.owner, id)).toEqual([]);
+    await become('active');
+    await ai.embed(embedOf(id));
+    expect(await callsOf(pools.owner, id)).toHaveLength(1);
+  });
+
+  it('waits for a suspension in course before reserving', async () => {
+    const id = await addOrganization();
+    await budget(pools.owner, id, GENEROUS);
+    const { fake, ai } = gateway();
+    const held = await holdOrganization(id, { status: 'suspended' });
+    const call = refusal(ai.embed(embedOf(id)));
+    await blockedBy(held.pid);
+    await held.end();
+    expect((await call).code).toBe('organization_suspended');
+    expect(fake.received).toEqual([]);
+  });
+});
 
 describe('embed()', () => {
   it('fails closed while embeddings have no generation record, as the docs show them (embd- ids)', async () => {

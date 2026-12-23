@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { afterAll, describe, expect, it } from 'vitest';
 import { streamEvents } from '../audit/testing.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
@@ -7,7 +7,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { urls } from '../../kernel/testing/db.ts';
+import { blockedBy, urls } from '../../kernel/testing/db.ts';
 import { abandonDispatched, assertSeesEveryOrganization, monthlyBudget, reserve, setMonthlyBudget, staleReservations } from './calls.ts';
 import { AiError } from './errors.ts';
 import { PROFILES } from './profiles.ts';
@@ -71,16 +71,17 @@ describe('setMonthlyBudget', () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     // The first change creates the row and holds its transaction open...
+    let created!: (pid: number) => void;
+    const holder = new Promise<number>((resolve) => (created = resolve));
     const first = withTenant(app, id, actor.userId, async (trx) => {
       await setMonthlyBudget(trx, { organizationId: id, monthlyLimitMicroUsd: 1_000_000, actor });
+      created((await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(trx)).rows[0]?.pid as number);
       await held;
     });
-    await expect.poll(async () => (await pools.owner.query("select 1 from pg_stat_activity where state = 'idle in transaction' and usename = 'mezq_app' and query ilike '%audit%'")).rowCount).toBeGreaterThan(0);
+    const pid = await holder;
     // ...while the second starts and waits on it.
     const second = withTenant(app, id, actor.userId, (trx) => setMonthlyBudget(trx, { organizationId: id, monthlyLimitMicroUsd: 3_000_000, actor }));
-    await expect
-      .poll(async () => (await pools.owner.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and usename = 'mezq_app' and query ilike '%budgets%'")).rowCount)
-      .toBeGreaterThan(0);
+    await blockedBy(pid);
     release();
     await Promise.all([first, second]);
 

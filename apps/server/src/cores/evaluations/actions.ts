@@ -60,6 +60,7 @@ export const actions = {
  */
 export const AI_FAILURE: Record<AiError['code'], EvaluationErrorCode> = {
   budget_exhausted: 'budget_exhausted',
+  organization_suspended: 'organization_suspended',
   rejected_route: 'rejected_route',
   outcome_unknown: 'outcome_unknown',
   record_failed: 'outcome_unknown',
@@ -75,6 +76,7 @@ const KNOWN_CODES: readonly EvaluationErrorCode[] = [
   'case_too_large',
   'context_too_large',
   'budget_exhausted',
+  'organization_suspended',
   'lease_expired',
   'language_mismatch',
   'pseudonym_terms_changed',

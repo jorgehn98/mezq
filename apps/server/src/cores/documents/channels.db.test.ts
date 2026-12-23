@@ -6,6 +6,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
+import { addMember, addOrganization, deactivateMember } from '../organizations/testing.ts';
 import { createDocuments, currentSops, versionsForCase } from './index.ts';
 import { addVersion } from './testing.ts';
 
@@ -23,7 +24,8 @@ const documents = createDocuments({ pool, store: {} as never, clamd: {} as never
 
 describe('document kind', () => {
   it('marks a document as an SOP and back, audited with the old and new kind; the same kind changes nothing', async () => {
-    const org = randomUUID();
+    const org = await addOrganization();
+    await addMember(org, actor.userId, ['qa_reviewer']);
     const { documentId } = await addVersion(org, { state: 'indexed' });
     expect(await documents.setKind(actor, org, documentId, 'sop', ctx)).toBe('done');
     expect(await documents.setKind(actor, org, documentId, 'sop', ctx)).toBe('unchanged');
@@ -38,8 +40,20 @@ describe('document kind', () => {
 
   it("does not find another organization's document, nor one whose id is not a UUID", async () => {
     const { documentId } = await addVersion(randomUUID(), { state: 'indexed' });
-    expect(await documents.setKind(actor, randomUUID(), documentId, 'sop', ctx)).toBe('not_found');
-    expect(await documents.setKind(actor, randomUUID(), 'not-a-uuid', 'sop', ctx)).toBe('not_found');
+    const org = await addOrganization();
+    await addMember(org, actor.userId, ['qa_reviewer']);
+    expect(await documents.setKind(actor, org, documentId, 'sop', ctx)).toBe('not_found');
+    expect(await documents.setKind(actor, org, 'not-a-uuid', 'sop', ctx)).toBe('not_found');
+  });
+
+  it('is not changed by someone who is no longer a writing member, whatever the request saw', async () => {
+    const org = await addOrganization();
+    const { documentId } = await addVersion(org, { state: 'indexed' });
+    expect(await documents.setKind(actor, org, documentId, 'sop', ctx)).toBe('forbidden');
+    await addMember(org, actor.userId, ['qa_reviewer']);
+    await deactivateMember(org, actor.userId);
+    expect(await documents.setKind(actor, org, documentId, 'sop', ctx)).toBe('forbidden');
+    expect(await streamEvents(org)).toEqual([]);
   });
 });
 
