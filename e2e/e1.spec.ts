@@ -191,7 +191,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     // Inside this run's source: the database may hold other sources with an «EU Step 5» version.
     const row = page.getByRole('region', { name: title, exact: true }).getByRole('row').filter({ hasText: 'EU Step 5' });
     await expect(row.getByText(t.app.documents.failures.indexing_unavailable)).toBeVisible({ timeout: 90_000 });
-    await expect(row.getByText(fill(c.chunks, { count: 4 }))).toBeVisible();
+    await expect(row.getByText(fill(c.chunks.other, { count: 4 }))).toBeVisible();
     await expect(row.getByText(c.regulatory.current)).toBeVisible();
     await capture(page, 'corpus');
 
@@ -447,14 +447,18 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const page = await twoTabs.newPage();
     const errors = watchConsole(page);
     let polls = 0;
-    page.on('request', (r) => {
-      if (r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === '1') polls += 1;
+    // The server says how long is left (IDN-D4): its answers are the real ones, with 90 seconds to go.
+    const poll = (url: URL) => url.pathname === '/api/auth/session';
+    await page.route(poll, async (route) => {
+      if (route.request().headers()['x-mezq-poll'] !== '1') return route.continue();
+      polls += 1;
+      const real = await route.fetch();
+      return route.fulfill({ response: real, json: { ...((await real.json()) as object), idleLeftMs: 90_000 } });
     });
     await page.clock.install();
     await page.goto(`/app/o/${slug}`);
-    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: en.app.myWork.title, includeHidden: true })).toBeVisible();
     expect(polls).toBeGreaterThan(0);
-    await page.clock.fastForward('13:30');
     const dialog = page.getByRole('dialog', { name: en.app.idle.title });
     await expect(dialog).toBeVisible();
     // Count every time a dialog leaves the page: none may while the warning is due.
@@ -476,12 +480,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     expect(await page.evaluate(() => (window as unknown as { removedDialogs: number }).removedDialogs)).toBe(0);
     await capture(page, 'idle-warning');
 
-    await page.route('**/api/auth/session', (route) =>
-      route.request().headers()['x-mezq-poll'] === '1' ? route.continue() : route.fulfill(json(503, 'internal')),
-    );
+    const refusal = '**/api/auth/session';
+    await page.route(refusal, (route) => (route.request().headers()['x-mezq-poll'] === '1' ? route.fallback() : route.fulfill(json(503, 'internal'))));
     await dialog.getByRole('button', { name: en.app.idle.stay }).click();
     await expect(dialog.getByText(en.app.idle.stayFailed)).toBeVisible();
-    await page.unroute('**/api/auth/session');
+    await page.unroute(refusal);
+    await page.unroute(poll);
     const stay = page.waitForRequest((r) => r.url().endsWith('/api/auth/session') && r.headers()['x-mezq-poll'] === undefined);
     await dialog.getByRole('button', { name: en.app.idle.stay }).click();
     await stay;

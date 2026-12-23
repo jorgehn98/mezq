@@ -17,8 +17,7 @@ async function mockApi(page: Page, user: () => typeof ANA) {
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/session') {
-      const now = Date.now();
-      const session: SessionResponse = { state: 'active', user: user(), isOperator: false, idleExpiresAt: new Date(now + 15 * 60_000).toISOString(), expiresAt: new Date(now + 12 * 3_600_000).toISOString() };
+      const session: SessionResponse = { state: 'active', user: user(), isOperator: false, idleLeftMs: 15 * 60_000, leftMs: 12 * 3_600_000 };
       return route.fulfill({ json: session });
     }
     if (path === '/api/orgs') return route.fulfill({ json: { items: [] } });

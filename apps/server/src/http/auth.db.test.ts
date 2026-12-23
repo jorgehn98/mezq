@@ -308,7 +308,7 @@ describe('session lifetime', () => {
     const [after] = await openSessions(user.id);
     expect(after?.last_seen_at).toEqual(before?.last_seen_at);
     // About five minutes left, not fifteen.
-    const left = Date.parse(polled.body?.idleExpiresAt as string) - Date.now();
+    const left = polled.body?.idleLeftMs as number;
     expect(left).toBeGreaterThan(4 * 60_000);
     expect(left).toBeLessThan(6 * 60_000);
     await user.browser.call('GET', '/api/auth/session');
