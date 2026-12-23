@@ -91,8 +91,10 @@ interface Lookup {
 }
 
 /** A promise that rejects when `signal` aborts, as fetch does. */
-function untilAborted(signal: AbortSignal): Promise<never> {
+/** On the signal the client gave, never the Request's own: that one is garbage collected with the Request, and its abort would never come. */
+function untilAborted(signal: AbortSignal | null | undefined): Promise<never> {
   return new Promise((_, reject) => {
+    if (!signal) return reject(new Error('the client set no deadline'));
     const abort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
     if (signal.aborted) abort();
     else signal.addEventListener('abort', abort, { once: true });
@@ -209,19 +211,19 @@ export function fakeOpenRouter(options: { embeddingRecords?: boolean } = {}) {
     if (!request.url.startsWith(`${OPENROUTER_BASE_URL}/`)) throw new Error(`the fake refuses ${new URL(request.url).origin}`);
     if (request.method === 'GET') {
       const lookup = lookups.get(new URL(request.url).searchParams.get('id') ?? '');
-      if (lookup?.answer.generationHang) return untilAborted(request.signal);
+      if (lookup?.answer.generationHang) return untilAborted(init.signal);
       return tracked(await app.fetch(request));
     }
 
     const answer = script.shift() ?? {};
     if (answer.connectError) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
-    if (answer.hang) return untilAborted(request.signal);
+    if (answer.hang) return untilAborted(init.signal);
     await answer.gate;
     if (answer.stallBody) {
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode('{"id":"gen-'));
-          untilAborted(request.signal).catch((error: unknown) => controller.error(error));
+          untilAborted(init.signal).catch((error: unknown) => controller.error(error));
         },
       });
       return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
