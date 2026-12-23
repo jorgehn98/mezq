@@ -55,12 +55,14 @@ const MAILPIT = process.env.MEZQ_LOCAL_MAILPIT_URL ?? 'http://127.0.0.1:54324';
 
 /**
  * The newest link to `path` (`/app/enroll`, `/app/invite`, `/app/recover`) mailed to `email`,
- * waiting for the server's job worker to send it: a mail never waits for a document or for the other
- * jobs of its lane, however many are queued (decision 0004). `skip` leaves out links already used.
+ * waiting for the server's job worker to send it. Its lane runs one job at a time and takes one of
+ * each kind per pass, so a mail waits for those of its own kind before it and at most a few of the
+ * others, never for a document (decision 0004): 0.12 s at most, measured with hundreds queued. The 30 s
+ * are a margin for a slow machine. `skip` leaves out links already used.
  */
 export async function mailedLink(email: string, path: string, skip: ReadonlySet<string> = new Set()): Promise<string> {
   const pattern = new RegExp(`https?://[^\\s"<>]*${path.replace(/\//g, '\\/')}#[^\\s"<>]+`, 'g');
-  for (let attempt = 0; attempt < 15; attempt += 1) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
     const search = (await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)).json()) as { messages: { ID: string }[] };
     for (const message of search.messages) {
       const full = (await (await fetch(`${MAILPIT}/api/v1/message/${message.ID}`)).json()) as { Text: string };
