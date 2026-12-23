@@ -34,6 +34,7 @@ Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y e
 
 - Por stream, del más reciente al más antiguo (`seq` descendente), con filtros de actor, acción, objeto e intervalo de `occurred_at`, total de coincidencias y cursor.
 - El cursor es el `seq` del último evento devuelto. Si hay página siguiente se decide solo sobre los eventos que cumplen los filtros (se piden `limit + 1`), así que ni el cursor ni `nextCursor` revelan eventos que el llamante no ve. Pedir otro stream devuelve una página vacía, igual que un stream sin eventos.
+- La web enseña cada instante en UTC explícito y con segundos, como la manifestación de una firma, con la hora local al lado; los filtros «Desde» y «Hasta» se leen en UTC y lo dicen. Toda acción del stream de una organización tiene nombre en los dos catálogos (test).
 
 ## AUD-D6. Exportación
 

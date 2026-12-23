@@ -5,16 +5,16 @@ import { FolderOpen, Plus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Button, buttonVariants } from '~/components/ui/button';
 import { NativeSelect } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { ApiError } from '../../api.ts';
+import { RefreshFailed } from '../../load-error.tsx';
 import { LoadMore } from '../../load-more.tsx';
 import { useOrganization } from '../context.ts';
-import { PageError } from '../page-error.tsx';
+import { PageError, ReadPending } from '../page-error.tsx';
 import { CaseTable } from './case-table.tsx';
 import { listCases } from './data.ts';
 
@@ -75,10 +75,9 @@ export default function Cases() {
         </Button>
       </form>
       <div className="mt-6 grid gap-4">
-        {cases.isPending ? (
-          <ContentSkeleton />
-        ) : cases.error ? (
-          <PageError error={cases.error} onRetry={() => void cases.refetch()} />
+        <RefreshFailed query={cases} />
+        {!cases.data ? (
+          <ReadPending query={cases} />
         ) : items.length === 0 ? (
           state ? (
             <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.noMatch}</p>

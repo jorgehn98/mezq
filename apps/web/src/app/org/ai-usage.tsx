@@ -1,15 +1,15 @@
 import type { AiBudgetView } from '@mezq/contracts/ai';
 import { holdsAny, ORG_ADMINS } from '@mezq/contracts/orgs';
 import { useQuery } from '@tanstack/react-query';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { FormMessage } from '~/components/field';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError } from '../api.ts';
 import { formatNumber, formatUsd } from '../format.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { useOrganization } from './context.ts';
-import { PageError } from './page-error.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
 
 /** `/app/o/:slug/ai-usage`: the organization's monthly AI budget and this month's use, for its administrators (AI-D4). */
 export default function AiUsage() {
@@ -24,8 +24,7 @@ export default function AiUsage() {
     enabled: allowed,
   });
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
-  if (budget.isPending) return <ContentSkeleton />;
-  if (budget.error) return <PageError error={budget.error} onRetry={() => void budget.refetch()} />;
+  if (!budget.data) return <ReadPending query={budget} />;
   const { month, limitMicroUsd, usedMicroUsd } = budget.data;
   const [year, monthNumber] = month.split('-').map(Number);
   const monthName = new Intl.DateTimeFormat(locale === 'es' ? 'es-ES' : 'en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(year ?? 1970, (monthNumber ?? 1) - 1, 1)));
@@ -35,6 +34,7 @@ export default function AiUsage() {
     <>
       <PageHeader title={t.title} description={t.description} />
       <div className="mt-6 grid max-w-2xl gap-6">
+        <RefreshFailed query={budget} />
         {limitMicroUsd === null || limitMicroUsd === 0 ? (
           <FormMessage tone="info">{limitMicroUsd === 0 ? t.disabled : t.none}</FormMessage>
         ) : (

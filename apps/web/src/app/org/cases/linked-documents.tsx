@@ -202,7 +202,7 @@ function LinkForm({ slug, links, onClose, onAdd }: { slug: string; links: LinkRo
         )}
       </Field>
       {found.error && <LoadError text={t.searchFailed} onRetry={() => void found.refetch()} />}
-      <Field label={t.document} error={problem === 'document' ? t.documentRequired : problem === 'twice' ? t.twice : undefined}>
+      <Field label={t.document} hint={found.data && found.data.total > shownDocuments.length ? fill(t.partialList, { shown: shownDocuments.length, total: found.data.total }) : undefined} error={problem === 'document' ? t.documentRequired : problem === 'twice' ? t.twice : undefined}>
         {(c) => (
           <NativeSelect
             {...c}

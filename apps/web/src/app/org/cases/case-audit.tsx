@@ -1,10 +1,10 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
+import { RefreshFailed } from '../../load-error.tsx';
 import { LoadMore } from '../../load-more.tsx';
 import { AuditRow } from '../audit.tsx';
-import { PageError } from '../page-error.tsx';
+import { ReadPending } from '../page-error.tsx';
 import { caseAudit, useCaseContext } from './data.ts';
 
 /** `/app/o/:slug/cases/:caseId/audit`: the organization's audit trail, filtered to this case (CAS-D9). */
@@ -19,8 +19,7 @@ export default function CaseAuditTrail() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
-  if (events.isPending) return <ContentSkeleton />;
-  if (events.error) return <PageError error={events.error} onRetry={() => void events.refetch()} />;
+  if (!events.data) return <ReadPending query={events} resource="case" />;
   const items = events.data.pages.flatMap((p) => p.items);
   // The case reads as its reference; each actor by the name their events carry.
   const names = new Map<string, string>([[detail.id, detail.reference]]);
@@ -31,6 +30,7 @@ export default function CaseAuditTrail() {
         {t.tabs.audit}
       </h2>
       <p className="text-sm text-muted-foreground">{t.audit.description}</p>
+      <RefreshFailed query={events} />
       {items.length === 0 ? (
         <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.audit.empty}</p>
       ) : (

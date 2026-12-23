@@ -1,12 +1,17 @@
+import type { UseQueryResult } from '@tanstack/react-query';
+import { ContentSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
-import { useMessages } from '~/i18n';
+import { useMessages, type Messages } from '~/i18n';
 import { isApiError } from '../api.ts';
 
+/** What a page is about, to say what was not found (never whether it exists somewhere else). */
+type Resource = keyof Messages['app']['pageError']['notFound'];
+
 /** A page whose data the API refused or could not give: why, and a retry when it may help. */
-export function PageError({ error, onRetry, notFound }: { error: unknown; onRetry?: () => void; notFound?: { title: string; text: string } }) {
+export function PageError({ error, onRetry, resource = 'page' }: { error: unknown; onRetry?: () => void; resource?: Resource }) {
   const m = useMessages().app.pageError;
   const [title, text, retry] =
-    isApiError(error, 404) ? [notFound?.title ?? m.notFoundTitle, notFound?.text ?? m.notFoundText, false]
+    isApiError(error, 404) ? [m.notFound[resource].title, m.notFound[resource].text, false]
     : isApiError(error, 403) && error.code === 'organization_suspended' ? [m.suspendedTitle, m.suspendedText, false]
     : isApiError(error, 403) ? [m.forbiddenTitle, m.forbiddenText, false]
     : [m.errorTitle, m.errorText, true];
@@ -21,4 +26,13 @@ export function PageError({ error, onRetry, notFound }: { error: unknown; onRetr
       )}
     </div>
   );
+}
+
+/**
+ * A read with nothing to show yet: loading, or why it could not be read. Only without data: once read,
+ * a page keeps it whatever a later read says (RefreshFailed, load-error.tsx), and the query client
+ * takes it away when the access was withdrawn (query-client.ts).
+ */
+export function ReadPending({ query, resource }: { query: Pick<UseQueryResult, 'error' | 'refetch'>; resource?: Resource }) {
+  return query.error ? <PageError error={query.error} resource={resource} onRetry={() => void query.refetch()} /> : <ContentSkeleton />;
 }

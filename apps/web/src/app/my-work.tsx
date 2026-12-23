@@ -4,16 +4,16 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { Inbox } from 'lucide-react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { useLocale, useMessages } from '~/i18n';
 import { useAccount, useAccountKey } from './account.ts';
+import { RefreshFailed } from './load-error.tsx';
 import { LoadMore } from './load-more.tsx';
 import { CaseTable } from './org/cases/case-table.tsx';
 import { listCases } from './org/cases/data.ts';
 import { useOrganization } from './org/context.ts';
-import { PageError } from './org/page-error.tsx';
+import { ReadPending } from './org/page-error.tsx';
 
 /**
  * `/app/o/:slug`: the cases the user reviews or is to approve in this organization, from draft to
@@ -51,12 +51,11 @@ export default function MyWork() {
     <>
       <PageHeader title={m.myWork.title} description={m.myWork.description} />
       <div className="mt-8 grid gap-4">
+        <RefreshFailed query={cases} />
         {!readsCases ? (
           empty
-        ) : cases.isPending ? (
-          <ContentSkeleton />
-        ) : cases.error ? (
-          <PageError error={cases.error} onRetry={() => void cases.refetch()} />
+        ) : !cases.data ? (
+          <ReadPending query={cases} />
         ) : items.length === 0 ? (
           empty
         ) : (

@@ -7,7 +7,6 @@ import { ArrowLeft } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -19,8 +18,9 @@ import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
 import { formatDateTime, formatUsd } from '../format.ts';
 import { validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { InvitationTable } from '../org/invitation-table.tsx';
-import { PageError } from '../org/page-error.tsx';
+import { ReadPending } from '../org/page-error.tsx';
 import { organizationBadge } from './status.ts';
 
 /**
@@ -67,8 +67,7 @@ export default function OperatorOrganization() {
   type Pending = { kind: 'suspend' | 'reactivate' | 'budget' } | { kind: 'unlock' | 'resetMfa'; admin: { userId: string; displayName: string } };
   const [pending, setPending] = useState<Pending>();
 
-  if (detail.isPending) return <ContentSkeleton />;
-  if (detail.error) return <PageError error={detail.error} onRetry={() => void detail.refetch()} />;
+  if (!detail.data) return <ReadPending query={detail} />;
   const org = detail.data;
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -165,6 +164,11 @@ export default function OperatorOrganization() {
         }
       />
 
+      {detail.error && (
+        <div className="mt-6">
+          <RefreshFailed query={detail} />
+        </div>
+      )}
       <dl className="mt-6 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <dt className="text-xs text-muted-foreground">{t.slug}</dt>

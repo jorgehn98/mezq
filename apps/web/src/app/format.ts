@@ -7,6 +7,12 @@ export function formatDateTime(locale: Locale, iso: string): string {
   return new Intl.DateTimeFormat(TAGS[locale], { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 }
 
+/** An instant as the manifestation of a signature shows it (§11.50) and the audit trail repeats it: explicit UTC, to the second. */
+export function utcInstant(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : `${date.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
 /** A calendar day (YYYY-MM-DD, a case's dates) in the interface language, without any time zone shifting it. */
 export function formatDay(locale: Locale, day: string): string {
   const date = new Date(`${day}T00:00:00Z`);

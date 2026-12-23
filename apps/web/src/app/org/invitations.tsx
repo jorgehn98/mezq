@@ -3,7 +3,6 @@ import { holdsAny, invitationRequest, ORG_ADMINS, type CommandResponse, type Inv
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -12,9 +11,10 @@ import { useAccountKey } from '../account.ts';
 import { api, ApiError, query } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
-import { PageError } from './page-error.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
 import { InvitationTable } from './invitation-table.tsx';
 import { RoleChoice } from './roles.tsx';
 
@@ -124,10 +124,9 @@ export default function Invitations() {
         </div>
         {notice && <FormMessage tone="success">{fill(t[notice.text], { email: notice.email ?? '' })}</FormMessage>}
         {act.error && <FormMessage tone="error">{errorText(m, act.error)}</FormMessage>}
-        {list.isPending ? (
-          <ContentSkeleton />
-        ) : list.error ? (
-          <PageError error={list.error} onRetry={() => void list.refetch()} />
+        <RefreshFailed query={list} />
+        {!list.data ? (
+          <ReadPending query={list} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (

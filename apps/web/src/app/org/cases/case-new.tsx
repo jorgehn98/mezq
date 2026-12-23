@@ -13,6 +13,7 @@ import { useLocale, useMessages } from '~/i18n';
 import { useAccount, useAccountKey } from '../../account.ts';
 import { api, ApiError } from '../../api.ts';
 import { errorText } from '../../errors.ts';
+import { LoadError } from '../../load-error.tsx';
 import { useOrganization } from '../context.ts';
 import { PageError } from '../page-error.tsx';
 import { pathOf } from './fields.ts';
@@ -85,9 +86,10 @@ export default function NewCase() {
             </NativeSelect>
           )}
         </Field>
+        {assignees.error && !assignees.data && <LoadError text={t.approversFailed} onRetry={() => void assignees.refetch()} />}
         <Field label={t.approver} hint={t.approverHint}>
           {(c) => (
-            <NativeSelect {...c} value={values.approverUserId} onChange={set('approverUserId')}>
+            <NativeSelect {...c} disabled={!assignees.data} value={values.approverUserId} onChange={set('approverUserId')}>
               <option value="">{t.noApprover}</option>
               {approvers.map((a) => (
                 <option key={a.userId} value={a.userId}>

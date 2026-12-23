@@ -4,7 +4,6 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -15,8 +14,9 @@ import { api, query } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
-import { PageError } from '../org/page-error.tsx';
+import { ReadPending } from '../org/page-error.tsx';
 import { organizationBadge } from './status.ts';
 
 const STATUSES: OrganizationStatus[] = ['pending_admin', 'active', 'suspended'];
@@ -123,10 +123,9 @@ export default function OperatorOrganizations() {
           </Button>
         </form>
 
-        {list.isPending ? (
-          <ContentSkeleton />
-        ) : list.error ? (
-          <PageError error={list.error} onRetry={() => void list.refetch()} />
+        <RefreshFailed query={list} />
+        {!list.data ? (
+          <ReadPending query={list} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (
