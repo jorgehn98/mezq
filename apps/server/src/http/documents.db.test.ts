@@ -860,7 +860,9 @@ describe('the knowledge pipeline (SC-08)', () => {
 
       // The promoted copy goes with the refusal; its hash and reason stay in the row and the event.
       const key = `${orgId}/${up.versionId}`;
-      await expect.poll(() => real.get(DOCUMENTS_BUCKET, key)).toBeNull();
+      // until() stops its worker at the refusal, which may hand the job back before it removed the copy, as
+      // a shutdown would: the next worker finishes.
+      await seen.runJobs(async () => expect.poll(() => real.get(DOCUMENTS_BUCKET, key), { timeout: 20_000 }).toBeNull(), { organizationId: orgId });
       // Left behind by a Storage that failed: the job delivered again removes it, and so does its failure.
       const [extractJob] = await queuedJobIds(EXTRACT_JOB, up.versionId);
       const kind = seen.documents?.jobKinds()[EXTRACT_JOB];

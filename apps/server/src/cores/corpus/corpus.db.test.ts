@@ -339,7 +339,14 @@ describe('a source version', () => {
     const refusing = createCorpus({ ...services, ai, extraction: () => Promise.reject(new ExtractionError('pdf_javascript')) });
     const { versionId, version } = await loaded(refusing, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
     expect(version).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' }, sha256: sha(guidelinePdf()) });
-    await expect.poll(() => real.get(CORPUS_BUCKET, versionId)).toBeNull();
+    // settle() stops its worker as soon as the version is rejected, which may hand the job back before it
+    // removed the PDF, as a shutdown would: the next worker finishes.
+    const worker = startJobWorker(app, refusing.jobKinds(), { idleMs: 50 });
+    try {
+      await expect.poll(() => real.get(CORPUS_BUCKET, versionId), { timeout: 20_000 }).toBeNull();
+    } finally {
+      await worker.stop();
+    }
     // Left behind by a Storage that failed: the failure handler removes it.
     await real.put(CORPUS_BUCKET, versionId, Buffer.from('restos'));
     await refusing.jobKinds()[EXTRACT_JOB]?.onFailure({ id: randomUUID(), kind: EXTRACT_JOB, organizationId: null, subjectId: versionId, state: 'dead', code: 'storage_failed' });
