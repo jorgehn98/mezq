@@ -62,7 +62,13 @@ const NO_DATES: DatesDraft = { draft: false, effectiveFrom: '', effectiveTo: '' 
 const draftOf = (v: CorpusVersionView): DatesDraft => ({ draft: v.draft, effectiveFrom: v.effectiveFrom ?? '', effectiveTo: v.effectiveTo ?? '' });
 const datesOf = (d: DatesDraft) => ({ draft: d.draft, effectiveFrom: d.draft ? null : empty(d.effectiveFrom), effectiveTo: d.draft ? null : empty(d.effectiveTo) });
 
-function DateFields({ value, onChange, invalid }: { value: DatesDraft; onChange: (next: DatesDraft) => void; invalid: boolean }) {
+/** A PDF this page is sending, or why its last attempt failed. */
+interface Upload {
+  sending?: string;
+  error?: unknown;
+}
+
+function DateFields({ value, onChange, invalid }: { value: DatesDraft; onChange: (next: DatesDraft) => void; invalid: ReadonlySet<string> }) {
   const t = useMessages().corpus;
   return (
     <div className="grid gap-4">
@@ -72,10 +78,10 @@ function DateFields({ value, onChange, invalid }: { value: DatesDraft; onChange:
       </label>
       {!value.draft && (
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={t.effectiveFrom} hint={t.dateHint} error={invalid ? t.invalidDates : undefined}>
+          <Field label={t.effectiveFrom} hint={t.dateHint} error={invalid.has('effectiveFrom') ? t.invalidDates : undefined}>
             {(c) => <Input {...c} className="font-mono" inputMode="numeric" placeholder="2026-01-31" value={value.effectiveFrom} onChange={(e) => onChange({ ...value, effectiveFrom: e.target.value })} />}
           </Field>
-          <Field label={t.effectiveTo}>
+          <Field label={t.effectiveTo} error={invalid.has('effectiveTo') ? t.invalidDay : undefined}>
             {(c) => <Input {...c} className="font-mono" inputMode="numeric" value={value.effectiveTo} onChange={(e) => onChange({ ...value, effectiveTo: e.target.value })} />}
           </Field>
         </div>
@@ -99,7 +105,8 @@ export default function CorpusConsole() {
   const key = [...accountKey, 'ops', 'corpus'];
   const sources = useInfiniteQuery({
     queryKey: [...key, 'sources'],
-    queryFn: ({ pageParam }) => api<CorpusSources>(`${BASE}/sources${query({ cursor: pageParam, limit: PAGE })}`),
+    // Always a poll: this read repeats by itself, so it never counts as activity (IDN-D4), as the library's.
+    queryFn: ({ pageParam }) => api<CorpusSources>(`${BASE}/sources${query({ cursor: pageParam, limit: PAGE })}`, { poll: true }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     // Read again while a version moves through the pipeline.
@@ -181,7 +188,7 @@ export default function CorpusConsole() {
         text: t.changeDatesText,
         submit: t.changeDates,
         reason: true,
-        extra: <DateFields value={dates} onChange={setDates} invalid={dialogInvalid.has('effectiveFrom')} />,
+        extra: <DateFields value={dates} onChange={setDates} invalid={dialogInvalid} />,
         // The reason has its own check in the dialog.
         valid: check(changeDatesRequest, { ...datesOf(dates), reason: 'x' }),
         run: (reason) => api<CommandResponse>(`${BASE}/versions/${p.version.id}/dates`, { method: 'POST', body: { ...datesOf(dates), reason } }),
@@ -207,6 +214,21 @@ export default function CorpusConsole() {
     setAsOf('');
     setDialogInvalid(new Set());
     setPending(p);
+  }
+
+  // By version and here, not in its row: a refresh of the list replaces the row's button while the PDF
+  // travels, and the reason of a failure would go with it.
+  const [uploads, setUploads] = useState<Record<string, Upload>>({});
+  async function send(version: CorpusVersionView, file: File) {
+    const set = (state: Upload) => setUploads((all) => ({ ...all, [version.id]: state }));
+    set({ sending: file.name });
+    try {
+      await upload(`${BASE}/versions/${version.id}/file?fileName=${encodeURIComponent(file.name)}`, file, () => undefined);
+      set({});
+      done('uploaded')();
+    } catch (error) {
+      set({ error });
+    }
   }
 
   const retry = useMutation({ mutationFn: (id: string) => api(`${BASE}/versions/${id}/retry`, { method: 'POST', body: {} }), onSuccess: done('retried') });
@@ -377,7 +399,8 @@ export default function CorpusConsole() {
               onAddVersion={() => open({ kind: 'addVersion', source })}
               onChangeDates={(version) => open({ kind: 'changeDates', source, version })}
               onRetry={(v) => retry.mutate(v.id)}
-              onUploaded={done('uploaded')}
+              uploads={uploads}
+              onUpload={(v, file) => void send(v, file)}
             />
           ))
         )}
@@ -393,13 +416,15 @@ function SourcePanel({
   onAddVersion,
   onChangeDates,
   onRetry,
-  onUploaded,
+  uploads,
+  onUpload,
 }: {
   source: CorpusSourceView;
   onAddVersion: () => void;
   onChangeDates: (v: CorpusVersionView) => void;
   onRetry: (v: CorpusVersionView) => void;
-  onUploaded: () => void;
+  uploads: Readonly<Record<string, Upload>>;
+  onUpload: (v: CorpusVersionView, file: File) => void;
 }) {
   const m = useMessages();
   const t = m.corpus;
@@ -444,6 +469,7 @@ function SourcePanel({
             </thead>
             <tbody className="divide-y">
               {source.versions.map((v) => {
+                const failed = v.fileName ? undefined : uploads[v.id]?.error;
                 const reason = versionReason(m, { ...v, state: v.state as VersionState });
                 return (
                   <tr key={v.id} className="align-top">
@@ -487,11 +513,16 @@ function SourcePanel({
                       ) : canUpload(v, now) ? (
                         <>
                           {v.state === 'receiving' && <p className="mb-1 max-w-56 text-xs text-warning">{t.receptionExpired}</p>}
-                          <UploadButton version={v} name={`${source.title} · ${v.edition}`} again={v.state === 'receiving'} onDone={onUploaded} />
+                          <UploadButton name={`${source.title} · ${v.edition}`} again={v.state === 'receiving'} sending={uploads[v.id]?.sending} onFile={(file) => onUpload(v, file)} />
                         </>
                       ) : v.state === 'receiving' && v.receivingUntil ? (
                         <p className="max-w-56 text-xs text-muted-foreground">{fill(t.receivingUntil, { time: formatDateTime(locale, v.receivingUntil) })}</p>
                       ) : null}
+                      {failed !== undefined && (
+                        <p role="alert" className="mt-1 max-w-56 text-xs text-danger">
+                          {isApiError(failed) && failed.code === 'uploads_busy' ? t.uploadBusy : errorText(m, failed)}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap justify-end gap-2">
@@ -517,33 +548,28 @@ function SourcePanel({
 }
 
 /** The PDF of a version waiting for it: chosen on the machine, sent as it is (CRP-D3). */
-function UploadButton({ version, name, again = false, onDone }: { version: CorpusVersionView; name: string; again?: boolean; onDone: () => void }) {
-  const m = useMessages();
-  const t = m.corpus;
+function UploadButton({ name, again, sending, onFile }: { name: string; again: boolean; sending: string | undefined; onFile: (file: File) => void }) {
+  const t = useMessages().corpus;
   const input = useRef<HTMLInputElement>(null);
-  const [sending, setSending] = useState<string>();
-  const [error, setError] = useState<unknown>();
-  async function send(file: File | undefined) {
-    if (!file) return;
-    setError(undefined);
-    setSending(file.name);
-    try {
-      await upload(`${BASE}/versions/${version.id}/file?fileName=${encodeURIComponent(file.name)}`, file, () => undefined);
-      onDone();
-    } catch (e) {
-      setError(e);
-    } finally {
-      setSending(undefined);
-      if (input.current) input.current.value = '';
-    }
-  }
   return (
     <div className="grid gap-1">
-      <input ref={input} type="file" accept="application/pdf,.pdf" className="sr-only" tabIndex={-1} aria-label={fill(t.uploadPdfOf, { name })} onChange={(e) => void send(e.target.files?.[0])} />
+      <input
+        ref={input}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="sr-only"
+        tabIndex={-1}
+        aria-label={fill(t.uploadPdfOf, { name })}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // Emptied, so the same file can be chosen again after a failure.
+          e.target.value = '';
+          if (file) onFile(file);
+        }}
+      />
       <Button variant="outline" size="sm" className="justify-self-start" disabled={sending !== undefined} onClick={() => input.current?.click()}>
         {sending ? fill(t.uploading, { name: sending }) : again ? t.uploadAgain : t.uploadPdf}
       </Button>
-      {error !== undefined && <p className="text-xs text-danger">{isApiError(error) && error.code === 'uploads_busy' ? t.uploadBusy : errorText(m, error)}</p>}
     </div>
   );
 }
@@ -581,7 +607,7 @@ function VersionFields({
       <Field label={t.url} hint={t.urlHint} error={invalid.has('url') ? t.invalidUrl : undefined}>
         {(c) => <Input {...c} type="url" className="font-mono" spellCheck={false} value={value.url} onChange={(e) => onChange({ ...value, url: e.target.value })} />}
       </Field>
-      <DateFields value={dates} onChange={onDates} invalid={invalid.has('effectiveFrom')} />
+      <DateFields value={dates} onChange={onDates} invalid={invalid} />
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={value.newRevision} onChange={(e) => onChange({ ...value, newRevision: e.target.checked })} />
         <span>
@@ -625,7 +651,7 @@ function ReleasePicker({
             <label key={v.id} className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={picked.has(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
               <span>
-                {v.sourceTitle} · {v.edition}
+                {v.sourceTitle} · {v.edition} · {t.languages[v.language]}
                 {v.revision > 1 ? ` · ${fill(t.revision, { number: v.revision })}` : ''}
                 <span className="block font-mono text-xs text-muted-foreground">
                   {v.sourceCode} · {t.regulatory[v.stateToday]}
