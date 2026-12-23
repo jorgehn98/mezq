@@ -89,6 +89,16 @@ describe('the object store', () => {
   });
 });
 
+describe('an object opened and read later', () => {
+  // fetch cancels the body of a Response that was collected, and a cancelled body ends as an empty one
+  // would: a report opened before its download was recorded read as altered.
+  it('gives every byte even when garbage collection runs before it is read', () => {
+    const script = fileURLToPath(new URL('./testing/storage-body.ts', import.meta.url));
+    const child = spawnSync(process.execPath, ['--expose-gc', script], { encoding: 'utf8', timeout: 20_000 });
+    expect(child.stdout.trim()).toBe('200000 of 200000 bytes; whole');
+  }, 20_000);
+});
+
 describe('a deadline given to the object store', () => {
   // A child process with --expose-gc: garbage collections run while the request waits, as under the
   // test suite's load, where an AbortSignal.timeout() given to new Request() was collected and never fired.

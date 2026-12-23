@@ -825,6 +825,10 @@ export function createDocuments(options: DocumentsOptions) {
           const by = await acting(trx, organizationId, reader.actor, DOCUMENT_READERS);
           if (by) await audit(trx, organizationId, reader.ctx, by, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } });
           return by !== null;
+        }).catch(async (error: unknown) => {
+          // Not recorded, not delivered: nobody will read the object that is already open.
+          await body.cancel().catch(() => undefined);
+          throw error;
         });
         if (!allowed) {
           await body.cancel().catch(() => undefined);

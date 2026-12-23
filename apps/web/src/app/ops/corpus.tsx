@@ -441,7 +441,7 @@ function SourcePanel({
     return () => clearInterval(timer);
   }, []);
   return (
-    <section aria-labelledby={headingId} className="rounded-lg border bg-card">
+    <section aria-labelledby={headingId} className="min-w-0 rounded-lg border bg-card">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
         <div>
           <h3 id={headingId} className="font-medium">
@@ -458,7 +458,7 @@ function SourcePanel({
       {source.versions.length === 0 ? (
         <p className="px-4 py-4 text-sm text-muted-foreground">{t.noVersions}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b text-xs text-muted-foreground">
               <tr>

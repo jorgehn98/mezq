@@ -197,6 +197,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(row.getByText(fill(c.chunks.other, { count: 4 }))).toBeVisible();
     await expect(row.getByText(c.regulatory.current)).toBeVisible();
     await capture(page, 'corpus');
+    await expectFitsPhone(page);
 
     await page.getByRole('button', { name: c.buildRelease }).click();
     await page.getByRole('dialog').getByRole('checkbox', { name: title }).check();

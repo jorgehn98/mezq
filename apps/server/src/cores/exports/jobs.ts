@@ -26,7 +26,7 @@ import { REPORT_TEMPLATE_VERSION } from './report/render.ts';
 type ReportRow = Selectable<Reports>;
 
 /** What a row may show of a failure: its own codes, `unexpected` for any other (EXP-D5). */
-const ROW_CODES = new Set<string>(REPORT_ERROR_CODES.filter((c) => c !== 'integrity_mismatch'));
+const ROW_CODES = new Set<string>(REPORT_ERROR_CODES.filter((c) => c !== 'integrity_mismatch' && c !== 'object_missing'));
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 /** `<orgId>/<reportId>/<file_sha256>.pdf`: the same model gives the same bytes and the same key, so an abandoned handler writes the same object (deploy.md). */

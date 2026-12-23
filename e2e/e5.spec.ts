@@ -854,6 +854,15 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const { page: reader } = auditor;
     await reader.goto(tab);
     const readerPanel = reader.getByRole('region', { name: r.reports.title, exact: true });
+    // A stored copy that is missing (simulated over HTTP) is said as such, in each language, never as altered.
+    const stored = (url: URL) => url.pathname.startsWith(`/api/orgs/${slug}/cases/${caseId}/reports/`) && url.pathname.endsWith('/file');
+    for (const [where, row, texts] of [[page, panel, w.reports], [reader, readerPanel, r.reports]] as const) {
+      await where.route(stored, (route) => route.fulfill({ status: 500, json: { error: 'object_missing' } }));
+      await row.getByRole('button', { name: fill(texts.downloadLabel, { language: NAMES.en }) }).click();
+      await expect(row.getByRole('alert')).toHaveText(texts.errors.object_missing);
+      await expect(row.getByText(texts.errors.integrity_mismatch)).toHaveCount(0);
+      await where.unroute(stored);
+    }
     const english = await downloadFrom(reader, readerPanel.getByRole('button', { name: fill(r.reports.downloadLabel, { language: NAMES.en }) }), 'DEV-0001-r1-qa-review-en.pdf');
     expect((await pdfText(english)).pages.join(' ')).toContain('DEV-0001');
     await expect(reader.getByRole('button', { name: r.reports.retry })).toHaveCount(0);
