@@ -67,7 +67,7 @@ export const es = {
   // `proposals.insufficientNote` and `signatures.submissionsScope` (EXP-D4).
   disclaimer: [
     'Mezq es una herramienta de soporte a la decisión. Este informe no cierra la desviación, no aprueba la investigación ni la CAPA y no certifica ni libera ningún lote.',
-    'Lo marcado «IA» lo generó un modelo de IA. Personas de QA revisaron cada hallazgo y cada propuesta de sección, y su decisión figura al lado. Las preguntas del modelo solo orientan la revisión: no se deciden.',
+    'Lo marcado «IA» lo generó un modelo de IA. Personas de QA decidieron sobre cada hallazgo de la IA y de las reglas y sobre cada propuesta de sección con un valor, y su decisión figura al lado. Los hallazgos manuales los escribieron personas de QA: llevan su autor y no una decisión. Las preguntas del modelo solo orientan la revisión: no se deciden.',
     'Las firmas son electrónicas y están registradas en Mezq, vinculadas por su hash al registro que firman. Este PDF no lleva firma criptográfica.',
   ],
   sections: {
@@ -224,7 +224,7 @@ export const es = {
     gaps: {
       whole: { one: 'En parte: sin texto legible en la página {pages}, que el modelo no recibió', other: 'En parte: sin texto legible en las páginas {pages}, que el modelo no recibió' },
       also: { one: '{context}. Además, sin texto legible en la página {pages}', other: '{context}. Además, sin texto legible en las páginas {pages}' },
-      unknown: '{context}. No consta si tenía páginas sin texto legible',
+      unknown: { whole: 'Entró todo el texto extraído; no consta si había páginas sin texto legible', also: '{context}. No consta si había páginas sin texto legible' },
     },
     states: {
       uploading: 'Subiendo',
@@ -331,6 +331,7 @@ export const es = {
     snapshotSha256: 'SHA-256 de la instantánea',
     inputSha256: 'SHA-256 de la entrada',
     outputSha256: 'SHA-256 de la salida',
+    resultSha256: 'SHA-256 del resultado verificado',
     pseudonymization: 'Seudonimización',
     pseudonymizationOn: 'activa · {count} términos · esquema {scheme}',
     pseudonymizationOff: 'inactiva',

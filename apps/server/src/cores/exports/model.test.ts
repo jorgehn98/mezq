@@ -5,7 +5,7 @@ import { buildReportModel, reportContentSha256, ReportModelError, type ReportInp
 import { APPROVER, DOWNGRADED, EARLIER_EVALUATION, EARLIER_REVIEW, EVALUATION, evaluationView, FAILED_EVALUATION, finding, fixture, h, ICH_ATTRIBUTION, MANUAL, minimalInput, MODEL_FINDING, reviewed, REVIEWER, richInput, RULE_FINDING, run, signature, u } from './testing.ts';
 
 /** The fixture's content_sha256 for mezq.report.v1, amended in place for the last time before its first use in production (EXP-D4). A new value means a new model version, never an edit here. */
-const FIXTURE_CONTENT_SHA256_V1 = '4044e8155ed3259d6a456fa140dab6000b1bb66c3a1d9ed149e84e7a6512183b';
+const FIXTURE_CONTENT_SHA256_V1 = 'f1c44f2aa4c1a1dfc1e33d97dbcc684410eaa19e664ec7af265eb6d490211c2c';
 
 const reordered = (input: ReportInput): ReportInput => ({
   ...input,
@@ -142,6 +142,7 @@ describe('the report model', () => {
     ['an evaluation without its runs', (input) => ({ ...input, runs: new Map() })],
     ['an evaluation with a run left out', (input) => ({ ...input, runs: new Map([...input.runs].map(([id, runs]) => [id, runs.slice(-1)])) })],
     ['a linked version without its library entry', (input) => ({ ...input, library: input.library.slice(1) })],
+    ['a result other than the signed one', (input) => ({ ...input, manifest: { ...input.manifest, runs: input.manifest.runs.map((r) => ({ ...r, resultSha256: h('x') })) } })],
     ['another evaluation than the record’s', (input) => ({ ...input, record: { ...input.record, evaluation: { ...input.record.evaluation, id: FAILED_EVALUATION } } })],
     ['no evaluations', (input) => ({ ...input, evaluations: [] })],
     ['an evaluation of the record left out', (input) => ({ ...input, evaluations: input.evaluations.filter((e) => e.id !== FAILED_EVALUATION) })],

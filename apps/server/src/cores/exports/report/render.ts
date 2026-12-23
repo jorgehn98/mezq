@@ -223,7 +223,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   const contextOf = (d: ReportDocument): string => {
     const context = t.documents.contexts[d.context];
     const { gaps } = t.documents;
-    if (d.pagesWithoutText === null) return fill(gaps.unknown, { context });
+    if (d.pagesWithoutText === null) return d.context === 'whole' ? gaps.unknown.whole : fill(gaps.unknown.also, { context });
     if (d.pagesWithoutText.length === 0) return context;
     const forms = d.context === 'whole' ? gaps.whole : gaps.also;
     return fill(d.pagesWithoutText.length === 1 ? forms.one : forms.other, { context, pages: pageRanges(d.pagesWithoutText) });
@@ -457,6 +457,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   kvMono(e.snapshotSha256, ev.snapshotSha256);
   kvMono(e.inputSha256, ev.inputSha256);
   kvMono(e.outputSha256, ev.outputSha256);
+  kvMono(e.resultSha256, ev.resultSha256);
   kv(e.pseudonymization, ev.pseudonymization.enabled ? fill(e.pseudonymizationOn, { count: ev.pseudonymization.termCount, scheme: ev.pseudonymization.schemeVersion }) : e.pseudonymizationOff);
   const gaps = model.revision.documents.map((d) => d.pagesWithoutText);
   kv(e.truncated, ev.contextTruncated ? t.yes : gaps.some((pages) => pages !== null && pages.length > 0) ? e.truncatedGaps : gaps.includes(null) ? e.truncatedUnknown : t.no);

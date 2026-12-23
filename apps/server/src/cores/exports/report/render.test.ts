@@ -43,8 +43,8 @@ import { fill, REPORT_CATALOGS, renderReport, REPORT_TEMPLATE_VERSION } from './
  */
 const PINNED_BY_VERSION: Record<string, { files: Record<Locale, string>; catalog: string; assets: Record<string, string> }> = {
   'report-1.0.0': {
-    files: { es: '92777381246f0a5b716a026446d0cfe30392a1649c6d2ae7eaace7196bfad80f', en: '7ace1385b89f77a7393eb9008eb8244fdf7d852739276c84386cc747207fc581' },
-    catalog: 'b144101c6a15c72dea0a6e6446ad94752ab676c639c5766c3482ef644699e1d3',
+    files: { es: '58a02ce56052dff5a1bcf689bbd7a880231256f5fbc6817f7cabfe6b19ade14c', en: '961b590b22629a00b42c4cdfd717885b660ceaa9e62aeb920fa60ab71396e7f0' },
+    catalog: 'af0338b51b8ee1ef2e06d0b688e74367c97dcce32a43f390a28ed56d6769c2d2',
     assets: {
       'IBMPlexSans-Regular.ttf': '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5',
       'IBMPlexSans-SemiBold.ttf': 'a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1',
@@ -213,7 +213,8 @@ describe('the report PDF', () => {
     expect(gaps).toContain('Contexto truncado No por tamaño, pero el modelo no recibió las páginas sin texto legible');
     expect(await text([12])).toContain('sin texto legible en la página 12,');
     const unknown = await text(null);
-    expect(unknown).toContain('En la evaluación Entero. No consta si tenía páginas sin texto legible');
+    expect(unknown).toContain('En la evaluación Entró todo el texto extraído; no consta si había páginas sin texto legible');
+    expect(unknown.match(/En la evaluación Entero/g)).toHaveLength(1);
     expect(unknown).toContain('Contexto truncado No por tamaño; no consta');
     // Truncated and with gaps: both are said. Left out, the note does not claim the model saw its passages.
     expect(await text([4], { contextTruncated: true, partialDocumentVersionIds: [evidence] })).toContain('solo los pasajes que encontró la búsqueda. Además, sin texto legible en la página 4');
@@ -231,8 +232,11 @@ describe('the report PDF', () => {
     for (const section of ['classification', 'impact', 'root_cause', 'capa', 'effectiveness', 'recommendation'] as const) expect(text).toContain(`${t.findings.sections[section]} ${t.findings.insufficient}`);
   });
 
-  it.each(LOCALES)('claims a decision on findings and proposals only, never on the model’s questions (%s)', (locale) => {
+  it.each(LOCALES)('claims a decision on what has one: not on the manual findings, which name their author, nor on the model’s questions (%s)', (locale) => {
     const notice = flat(TEXT[locale].bodies[0] as string);
+    // The fixture has a manual finding, which carries no decision.
+    expect(buildReportModel(richInput()).findings.filter((f) => f.origin === 'manual').map((f) => [f.decision, f.author !== null])).toEqual([[null, true]]);
+    expect(notice).toContain(locale === 'es' ? 'cada hallazgo de la IA y de las reglas y sobre cada propuesta de sección con un valor, y su decisión figura al lado. Los hallazgos manuales los escribieron personas de QA: llevan su autor y no una decisión.' : 'each finding of the AI and of the rules and on each section proposal with a value, and their decision is shown beside it. Manual findings were written by QA staff: they show their author, not a decision.');
     expect(notice).toContain(locale === 'es' ? 'Las preguntas del modelo solo orientan la revisión: no se deciden.' : 'The model’s questions only guide the review: they are not decided.');
   });
 

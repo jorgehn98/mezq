@@ -227,7 +227,7 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
 
   const run = manifest.runs.find((r) => r.runId === record.evaluation.runId) ?? fail(`run ${record.evaluation.runId} is not in the manifest`);
   const snapshot = manifest.snapshot ?? fail(`evaluation ${evaluation.id} has no snapshot`);
-  if (run.outputSha256 !== record.evaluation.outputSha256 || snapshot.sha256 !== record.evaluation.snapshotSha256) fail(`manifest of evaluation ${evaluation.id} is not the record's`);
+  if (run.outputSha256 !== record.evaluation.outputSha256 || run.resultSha256 !== record.evaluation.resultSha256 || snapshot.sha256 !== record.evaluation.snapshotSha256) fail(`manifest of evaluation ${evaluation.id} is not the record's`);
 
   const passages = new Map(input.evaluation.passages.map((p) => [p.handle, p]));
   const signed = new Map(record.findings.map((f) => [f.findingId, f]));
@@ -315,6 +315,7 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
       // What this run sent; the snapshot's is of the messages in clear, under the prompt it was frozen with.
       inputSha256: run.inputSha256 ?? fail(`run ${run.runId} has no input hash`),
       outputSha256: record.evaluation.outputSha256,
+      resultSha256: record.evaluation.resultSha256,
       pseudonymization: { enabled: snapshot.pseudonymization.enabled, termCount: snapshot.pseudonymization.termCount, schemeVersion: snapshot.pseudonymization.schemeVersion },
       contextTruncated: evaluation.contextTruncated,
     },

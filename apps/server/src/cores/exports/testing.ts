@@ -127,6 +127,7 @@ export const manifest: EvaluationManifest = {
       inputSha256: h('f'),
       aiRequestId: u(12),
       outputSha256: h('4'),
+      resultSha256: h('8'),
       calls: [
         { callId: u(91), attempt: 1, status: 'failed', errorCode: 'unavailable', costMicroUsd: 0, reservedMicroUsd: 0, provider: null, model: null },
         { callId: u(92), attempt: 2, status: 'succeeded', errorCode: null, costMicroUsd: 400000, reservedMicroUsd: 0, provider: 'amazon-bedrock', model: 'anthropic/claude-sonnet-5.5' },
@@ -160,6 +161,7 @@ export const record: ReviewRecordV1 = {
     snapshotSha256: h('c'),
     runId: RUN,
     outputSha256: h('4'),
+    resultSha256: h('8'),
     profileId: 'generation-1',
     profileHash: h('1'),
     promptVersion: 'evaluation-1.0.0',
