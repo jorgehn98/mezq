@@ -12,4 +12,4 @@ export {
   type EventPage,
 } from './read.ts';
 export { record, type AuditActor, type AuditEvent, type RecordedEvent } from './record.ts';
-export { assertReadsEveryStream, listStreams, verifyStream, type ChainProblem, type StreamReport } from './verify.ts';
+export { assertReadsEveryStream, listStreams, streamsWith, verifyStream, type ChainProblem, type StreamReport } from './verify.ts';

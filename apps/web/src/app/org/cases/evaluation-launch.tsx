@@ -47,7 +47,7 @@ interface RunButtonProps {
 }
 
 /** Whether what a new run would leave behind is known, so it can be confirmed. */
-const known = (decisions: RunButtonProps['decisions']) => decisions === 'yes' || decisions === 'no';
+const known = (decisions: RunButtonProps['decisions']) => decisions !== 'loading' && decisions !== 'unknown';
 
 /** In the dialogs that ask for a run: what happens to the QA review in progress. */
 function DecisionsNotice({ decisions }: Pick<RunButtonProps, 'decisions'>) {
@@ -55,8 +55,8 @@ function DecisionsNotice({ decisions }: Pick<RunButtonProps, 'decisions'>) {
   if (decisions === 'no') return null;
   if (decisions === 'loading') return <p className="text-sm text-muted-foreground">{t.decisionsChecking}</p>;
   return (
-    <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
-      {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
+    <FormMessage tone={decisions === 'unknown' ? 'error' : 'info'} live={false}>
+      {decisions === 'yes' ? t.decisionsWarning : decisions === 'unknown' ? t.decisionsUnknown : t.decisionsNotVerifiable}
     </FormMessage>
   );
 }

@@ -180,13 +180,14 @@ describe('an upload', () => {
 
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId);
     expect(events.map((e) => [e.action, e.actor_role])).toEqual([
+      ['documents.version.created', 'qa_reviewer'],
       ['documents.version.uploaded', 'qa_reviewer'],
       ['documents.version.scanned', 'system'],
       ['documents.version.extracted', 'system'],
       ['documents.version.indexed', 'system'],
       ['documents.version.downloaded', 'qa_reviewer'],
     ]);
-    expect(events[4]).toMatchObject({ actor_user_id: reviewer.id, new_values: { document_id: up.documentId, number: 1, sha256: version.sha256 }, ip: '192.0.2.1' });
+    expect(events[5]).toMatchObject({ actor_user_id: reviewer.id, new_values: { document_id: up.documentId, number: 1, sha256: version.sha256 }, ip: '192.0.2.1' });
 
     // A second version of the same document; the library reads only the latest and the count.
     const second = await upload(reviewer, slug, clean(), up.documentId);
@@ -385,6 +386,7 @@ describe('the scan', () => {
     expect(await reviewer.browser.call('POST', retry, {})).toMatchObject({ status: 409, body: { error: 'not_retryable' } });
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId).map((e) => [e.action, e.actor_role]);
     expect(events).toEqual([
+      ['documents.version.created', 'qa_reviewer'],
       ['documents.version.uploaded', 'qa_reviewer'],
       ['documents.version.failed', 'system'],
       ['documents.version.retried', 'qa_reviewer'],
@@ -490,7 +492,9 @@ describe('the uploader', () => {
     await receiving;
     expect(await versionOf(reviewer, slug, created.documentId, created.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'upload', code: 'upload_cancelled' } });
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === created.versionId);
-    expect(events.map((e) => [e.action, e.actor_role, e.new_values])).toEqual([['documents.version.failed', 'qa_reviewer', { state: 'failed', stage: 'upload', code: 'upload_cancelled' }]]);
+    // Who started it, on which document and with which file is in the trail whether or not its bytes arrive (DOC-D3).
+    expect(events[0]).toMatchObject({ action: 'documents.version.created', actor_user_id: reviewer.id, actor_role: 'qa_reviewer', new_values: { document_id: created.documentId, number: 1, file_name: file.name, size_bytes: file.bytes.length } });
+    expect(events.slice(1).map((e) => [e.action, e.actor_role, e.new_values])).toEqual([['documents.version.failed', 'qa_reviewer', { state: 'failed', stage: 'upload', code: 'upload_cancelled' }]]);
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${created.versionId}`)).toBeNull();
     // Past cancelling once the bytes arrived.
     const done = await upload(reviewer, slug, clean());
@@ -594,7 +598,7 @@ describe('an upload that does not arrive whole', () => {
     for (const [versionId, send, status, code] of refusals) {
       const res = await send();
       expect([res.status, await res.json()]).toEqual([status, { error: code }]);
-      const failed = (await streamEvents(orgId)).filter((e) => e.object_id === versionId);
+      const failed = (await streamEvents(orgId)).filter((e) => e.object_id === versionId && e.action !== 'documents.version.created');
       expect(failed.map((e) => [e.action, e.actor_role, e.new_values])).toEqual([['documents.version.failed', 'qa_reviewer', { state: 'failed', stage: 'upload', code }]]);
       expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${versionId}`)).toBeNull();
     }
@@ -795,8 +799,8 @@ describe('the knowledge pipeline (SC-08)', () => {
     expect(await vectorsOf(up.versionId)).toBe(6);
     expect((await callsOf(ownerPool, orgId)).filter((c) => c.consumer === 'documents.index')).toHaveLength(1);
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId);
-    expect(events.map((e) => e.action)).toEqual(['documents.version.uploaded', 'documents.version.scanned', 'documents.version.extracted', 'documents.version.indexed']);
-    expect(events[2]?.new_values).toEqual({ state: 'indexing', text: 'complete', chunks: 6, pages_without_text: 0 });
+    expect(events.map((e) => e.action)).toEqual(['documents.version.created', 'documents.version.uploaded', 'documents.version.scanned', 'documents.version.extracted', 'documents.version.indexed']);
+    expect(events[3]?.new_values).toEqual({ state: 'indexing', text: 'complete', chunks: 6, pages_without_text: 0 });
   });
 
   it('indexes a DOCX with its paragraph numbers and sections', async () => {
@@ -841,7 +845,7 @@ describe('the knowledge pipeline (SC-08)', () => {
     expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null });
     expect(await vectorsOf(up.versionId)).toBe(6);
     const events = (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId).map((e) => e.action);
-    expect(events.slice(2)).toEqual(['documents.version.extracted', 'documents.version.failed', 'documents.version.retried', 'documents.version.indexed']);
+    expect(events.slice(3)).toEqual(['documents.version.extracted', 'documents.version.failed', 'documents.version.retried', 'documents.version.indexed']);
   });
 
   it('refuses for good a file whose text cannot be read, keeping it downloadable', async () => {

@@ -23,6 +23,7 @@
     "db:types": "node scripts/db.mjs types",
     "db:types:check": "node scripts/db.mjs types:check",
     "audit:verify": "node scripts/audit-verify.mjs",
+    "signatures:verify": "node scripts/signatures-verify.mjs",
     "ops:grant-operator": "node scripts/ops-grant-operator.mjs",
     "ops:revoke-operator": "node scripts/ops-account.mjs revoke-operator",
     "ops:deactivate-account": "node scripts/ops-account.mjs deactivate-account",

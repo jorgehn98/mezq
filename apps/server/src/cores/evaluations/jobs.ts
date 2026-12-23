@@ -17,6 +17,7 @@ import { EvaluationOutputError, OUTPUT_FORMAT, OUTPUT_SCHEMA_SHA256, OUTPUT_SCHE
 import { buildMessages, PROMPT_SHA256, PROMPT_VERSION, requestBytes } from './prompt.ts';
 import { embedQueries, freeze, prepare, retrieve, storedSnapshot, unchanged, type CorpusReader, type Prepared } from './snapshot.ts';
 import { applyVerification } from './verify.ts';
+import { completeRun } from './result.ts';
 
 // The run's cycle (stage E4, «Ciclo, valla y leases»; EVL-D8): freeze once per evaluation, the
 // fence to `dispatched` with a token, the one generation call, and the result written only under
@@ -117,6 +118,8 @@ export async function endRun(trx: Trx, locked: Locked, ending: Ending, jobsRunAf
       state: ending.state,
       error_code: code,
       ai_calls: calls.length,
+      // A discarded answer (truncated, invalid, another route) is charged too.
+      cost_micro_usd: calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0),
       reserved_micro_usd: calls.filter((c) => c.status === 'dispatched' || c.status === 'outcome_unknown').reduce((n, c) => n + c.reservedMicroUsd, 0),
     },
   });
@@ -337,65 +340,9 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
         await endRun(trx, locked, { state: 'failed', code: error.code }, jobsRunAfter);
         return;
       }
-      const outputSha256 = sha256Hex(canonicalJson(output));
       const finishedAt = now();
-      // First the run, completed: its findings and their citations are admitted only in the
-      // transaction that completed it (the migration's admit triggers).
-      await trx
-        .updateTable('runs')
-        .set({
-          state: 'completed',
-          finished_at: finishedAt,
-          output: JSON.stringify(output),
-          output_sha256: outputSha256,
-          sections: JSON.stringify(verification.sections),
-          counts: JSON.stringify(verification.counts),
-        })
-        .where('id', '=', runId)
-        .execute();
-      const passageId = new Map(snapshot.passages.map((p) => [p.handle, p.id]));
-      const findings = verification.findings.map((f) => ({ id: randomUUID(), f }));
-      if (findings.length > 0) {
-        await trx
-          .insertInto('findings')
-          .values(
-            findings.map(({ id, f }) => ({
-              id,
-              organization_id: organizationId,
-              run_id: runId,
-              ordinal: f.ordinal,
-              origin: f.origin,
-              section: f.section,
-              kind: f.kind,
-              severity: f.severity,
-              statement: f.statement,
-              message_key: f.messageKey,
-              params: f.params && JSON.stringify(f.params),
-              support: f.support,
-              downgraded: f.downgraded,
-              rule_id: f.ruleRef?.ruleId ?? null,
-              rule_target: f.ruleRef?.target ?? null,
-              ai_generated: f.aiGenerated,
-              claim_id: f.claimId,
-            })),
-          )
-          .execute();
-      }
-      const citations = findings.flatMap(({ id, f }) =>
-        f.citations.map((c, i) => ({
-          id: randomUUID(),
-          organization_id: organizationId,
-          finding_id: id,
-          ordinal: i + 1,
-          passage_handle: c.ref,
-          passage_id: passageId.get(c.ref) ?? null,
-          quote: c.quote,
-          verified: c.verified,
-          match_start: c.match?.start ?? null,
-          match_end: c.match?.end ?? null,
-        })),
-      );
-      if (citations.length > 0) await trx.insertInto('citations').values(citations).execute();
+      const passageIds = new Map(snapshot.passages.map((p) => [p.handle, p.id]));
+      const { outputSha256, resultSha256 } = await completeRun(trx, organizationId, runId, { output, verification, passageIds, finishedAt });
       await trx.updateTable('evaluations').set({ state: 'completed', updated_at: finishedAt }).where('id', '=', evaluation.id).execute();
       await endMark(trx, evaluation, { kind: 'completed', evaluationId: evaluation.id });
       const calls = await requestCalls(trx, organizationId, locked.run.ai_request_id);
@@ -411,6 +358,7 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
           number: locked.run.number,
           state: 'completed',
           output_sha256: outputSha256,
+          result_sha256: resultSha256,
           claims: counts.claims,
           citations: counts.citations,
           verified_citations: counts.verifiedCitations,

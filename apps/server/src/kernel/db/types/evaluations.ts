@@ -130,6 +130,7 @@ export interface Runs {
   prompt_version: string;
   reason: string | null;
   requested_by: string;
+  result_sha256: string | null;
   sections: Json | null;
   state: string;
 }

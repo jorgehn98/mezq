@@ -1,6 +1,7 @@
 import type { Locale } from '@mezq/contracts';
 import { MEANING_OF_SIGNATURE, type SignatureKind } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION } from '@mezq/contracts/signatures';
+import { sql } from 'kysely';
 import pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -10,7 +11,7 @@ import { evaluationForReview } from '../evaluations/index.ts';
 import { credentialGeneration } from '../identity/testing.ts';
 import type { Actor, ReviewRefusal } from './actions.ts';
 import { createReviews, type Target } from './reviews.ts';
-import { targetsOf } from './state.ts';
+import { signatureFields, signatureManifestSha256, targetsOf } from './state.ts';
 
 // Test support of the reviews core for the cores and the end-to-end tests above it (T29, T30): a QA
 // review of a completed evaluation in each state, made through the core's own commands as mezq_app,
@@ -72,6 +73,28 @@ export async function seedReview(
     await pool.end();
   }
 }
+
+/**
+ * Rewrites who signed a stored signature with a manifest that matches, as whoever could write the
+ * tables behind their triggers would: its rows still verify against each other, and only the chained
+ * audit event says otherwise (REV-D8).
+ */
+export async function rewriteSigner(signatureId: string, signerName: string): Promise<void> {
+  const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  try {
+    await schemaDb<ReviewsDB>(pool, 'reviews')
+      .transaction()
+      .execute(async (trx) => {
+        const row = await trx.selectFrom('signatures').selectAll().where('id', '=', signatureId).executeTakeFirstOrThrow();
+        await sql`alter table reviews.signatures disable trigger signatures_immutable`.execute(trx);
+        await trx.updateTable('signatures').set({ signer_name: signerName, manifest_sha256: signatureManifestSha256({ ...signatureFields(row), signerName }) }).where('id', '=', signatureId).execute();
+        await sql`alter table reviews.signatures enable trigger signatures_immutable`.execute(trx);
+      });
+  } finally {
+    await pool.end();
+  }
+}
+
 /**
  * Changes one decision of a QA review by hand, as the tables' owner with its immutability trigger
  * off for that one statement: a broken database, for the tests above reviews that show a record that

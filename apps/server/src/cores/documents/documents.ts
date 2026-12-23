@@ -599,18 +599,21 @@ export function createDocuments(options: DocumentsOptions) {
 
     /**
      * Step one of an upload (DOC-D2): records the coming version (a new document, or the next version
-     * of `documentId`) in `uploading` and schedules its expiry, once admitted (DOC-D5).
+     * of `documentId`) in `uploading` and schedules its expiry, once admitted (DOC-D5). Audited: if the
+     * bytes never arrive, who started it, on which document and with which file is in the trail.
      */
     async createUpload(
       actor: Actor,
       organizationId: string,
       input: { fileName: string; size: number; documentId?: string },
+      ctx: RequestContext,
     ): Promise<{ documentId: string; versionId: string; expiresAt: Date } | 'forbidden' | 'not_found' | 'unsupported_format' | 'file_too_large' | 'uploads_busy'> {
       const format = formatOf(input.fileName);
       if (!format) return 'unsupported_format';
       if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_UPLOAD_BYTES) return 'file_too_large';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
-        if (!(await acting(trx, organizationId, actor, DOCUMENT_WRITERS))) return 'forbidden';
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden';
         if (!(await admitted(trx, organizationId))) return 'uploads_busy';
         let documentId = input.documentId;
         let number = 1;
@@ -642,6 +645,7 @@ export function createDocuments(options: DocumentsOptions) {
           .returning('upload_expires_at')
           .executeTakeFirstOrThrow();
         await enqueue(trx, { kind: UPLOAD_EXPIRY_JOB, idempotencyKey: `${UPLOAD_EXPIRY_JOB}:${versionId}`, organizationId, subjectId: versionId, runAfter: created.upload_expires_at });
+        await audit(trx, organizationId, ctx, by, actions.versionCreated, versionId, { new: { document_id: documentId, number, file_name: input.fileName, size_bytes: input.size } });
         return { documentId, versionId, expiresAt: created.upload_expires_at };
       });
     },

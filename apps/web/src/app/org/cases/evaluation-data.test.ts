@@ -2,7 +2,8 @@ import { POLL_HEADER } from '@mezq/contracts/auth';
 import { EVALUATION_STATES, type EvaluationDetail, type EvaluationState, type EvaluationView, type ReadDocumentView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
-import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notReadWhole, notRerunnable, outsideEvaluations, POLL_MS, readEvaluation, statesOf, untilCompleted } from './evaluation-data.ts';
+import { ApiError } from '../../api.ts';
+import { caseDisagrees, currentEvaluation, decisionsState, endedSince, knownUnread, listEvaluations, notReadWhole, notRerunnable, outsideEvaluations, POLL_MS, readEvaluation, statesOf, untilCompleted } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -23,9 +24,11 @@ describe('the evaluation reads that are polled', () => {
 
 describe('the linked documents of an evaluation', () => {
   it('not read whole are those in part, left out or with pages without text', () => {
-    const doc = (versionId: string, entered: ReadDocumentView['entered'], pagesWithoutText: number[] = []) => ({ versionId, entered, pagesWithoutText }) as ReadDocumentView;
-    const all = [doc('whole', 'whole'), doc('partial', 'partial'), doc('omitted', 'omitted'), doc('scanned', 'whole', [2])];
-    expect(notReadWhole(all).map((d) => d.versionId)).toEqual(['partial', 'omitted', 'scanned']);
+    const doc = (versionId: string, entered: ReadDocumentView['entered'], pagesWithoutText: number[] | null = []) => ({ versionId, entered, pagesWithoutText }) as ReadDocumentView;
+    const all = [doc('whole', 'whole'), doc('partial', 'partial'), doc('omitted', 'omitted'), doc('scanned', 'whole', [2]), doc('unknown', 'whole', null)];
+    expect(notReadWhole(all).map((d) => d.versionId)).toEqual(['partial', 'omitted', 'scanned', 'unknown']);
+    // Not recorded is neither read whole nor known to be missing.
+    expect(all.filter(knownUnread).map((d) => d.versionId)).toEqual(['partial', 'omitted', 'scanned']);
   });
 });
 
@@ -98,6 +101,11 @@ describe('the decisions «Evaluate with AI» warns about', () => {
     expect(read(tab(0))).toBe('no');
     expect(read(tab(2))).toBe('yes');
     expect(read(tab(2, 'e0'))).toBe('no');
+  });
+  it('let another evaluation be asked for when the review does not verify: it is the only way out of it', () => {
+    const refused = (error: ApiError) => decisionsState({ data: tab(2), isError: true, isFetching: false, error });
+    expect(refused(new ApiError(409, 'not_verifiable'))).toBe('not_verifiable');
+    expect(refused(new ApiError(503, 'internal'))).toBe('unknown');
   });
   it('count the manual findings that stand, not the retracted ones', () => {
     expect(read(tab(0, 'e1', [{ retracted: null }]))).toBe('yes');

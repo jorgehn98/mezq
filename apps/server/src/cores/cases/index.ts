@@ -11,6 +11,7 @@ export {
   reviewAccess,
   revisionSnapshot,
   ruleRun,
+  ruleRunStands,
   type ApprovalOutcome,
   type CaseHeader,
   type EvaluationOutcome,

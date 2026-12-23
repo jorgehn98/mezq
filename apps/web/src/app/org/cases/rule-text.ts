@@ -28,6 +28,10 @@ export function ruleText(m: Messages, locale: Locale, result: Pick<RuleResult, '
     later: field(p.later),
     earlierDate: day(p.earlierDate),
     laterDate: day(p.laterDate),
+    // As stored: a mistyped year (0026) reads as a right one in the short form.
+    date: String(p.date ?? ''),
+    min: day(p.min),
+    max: day(p.max),
     from: day(p.from),
     to: day(p.to),
     days: String(p.days ?? ''),

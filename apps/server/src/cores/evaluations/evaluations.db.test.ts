@@ -20,7 +20,7 @@ import { ageDispatched, budget, callsOf, fakeAi, platformBudget, termOfEarlierRu
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
-import { holdCase } from '../cases/testing.ts';
+import { holdCase, transition } from '../cases/testing.ts';
 import type { ActiveRelease, CorpusHit } from '../corpus/index.ts';
 import { createDocuments, SCAN_JOB } from '../documents/index.ts';
 import { addVersion } from '../documents/testing.ts';
@@ -769,6 +769,10 @@ describe('an evaluation', () => {
     expect(await generations(w.org)).toEqual([]);
     expect(chats(fake)).toHaveLength(0);
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    // A rerun is refused the same way, before a run is queued or the case marked.
+    expect(await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx })).toBe('budget_exhausted');
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [requested.evaluationId])).rows[0]).toEqual({ n: 1 });
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
   });
 
   it('downgrades a claim whose quote is invented or names another passage: its section has insufficient evidence and no proposal (SC-11)', async () => {
@@ -1183,7 +1187,7 @@ describe('a rerun', () => {
     if (typeof requested === 'string') throw new Error(requested);
     expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
     // Reopened and submitted again with the same head: another rule run.
-    expect(await cases.reopen(w.actor, w.org, w.caseId, { reason: 'Revisar la clasificación' }, ctx)).toBe('done');
+    expect(await cases.reopen(w.actor, w.org, w.caseId, await transition(cases, w.org, w.caseId, 'Revisar la clasificación'), ctx)).toBe('done');
     const again = await cases.submit(w.actor, w.org, w.caseId, { expectedHeadRevisionId: w.revisionId }, ctx);
     expect(typeof again === 'object' && again.outcome).toBe('submitted');
     expect(await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx })).toBe('stale');
@@ -1369,7 +1373,12 @@ describe('what a run says it sent (EVL-D8)', () => {
     if (typeof requested === 'string') throw new Error(requested);
     expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
     expect(await runRow(requested.runId)).toMatchObject({ state: 'failed', error_code: 'invalid_output' });
-    expect((await generations(w.org)).map((c) => [c.status, c.error_code])).toEqual([['failed', 'schema_mismatch']]);
+    const calls = await generations(w.org);
+    expect(calls.map((c) => [c.status, c.error_code])).toEqual([['failed', 'schema_mismatch']]);
+    // The discarded answer was charged, and the trail says so (EVL-D8).
+    const cost = Number(calls[0]?.cost_micro_usd);
+    expect(cost).toBeGreaterThan(0);
+    expect((await evaluationEvents(w.org)).at(-1)).toMatchObject({ action: 'evaluations.evaluation.failed', new_values: { ai_calls: 1, cost_micro_usd: cost, reserved_micro_usd: 0 } });
   });
 });
 
@@ -1490,7 +1499,7 @@ describe('the evaluations lane', () => {
       await until(async () => (await evaluationRow(requested.evaluationId))?.state === 'dispatched', 'the dispatch');
       await until(() => Promise.resolve(chats(fake).length === 1), 'the generation');
       const bytes = Buffer.from(`Nota ${randomUUID()}: temperatura fuera de rango en la cámara 3.\n`);
-      const upload = await documents.createUpload(uploader, w.org, { fileName: 'nota.txt', size: bytes.length });
+      const upload = await documents.createUpload(uploader, w.org, { fileName: 'nota.txt', size: bytes.length }, ctx);
       if (typeof upload === 'string') throw new Error(upload);
       expect(await documents.receiveUpload(uploader, w.org, upload.versionId, new Response(bytes).body, ctx)).toBe('done');
       await until(async () => (await streamEvents(w.org)).some((e) => e.action === 'documents.version.scanned' && e.object_id === upload.versionId), 'the scan');

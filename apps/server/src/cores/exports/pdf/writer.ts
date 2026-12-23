@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 import { storedFlate } from './flate.ts';
 import { subsetTrueType } from './subset.ts';
+import type { SymbolUse } from './symbols.ts';
 import type { FontUse } from './text.ts';
 import { xmpPacket, type XmpFields } from './xmp.ts';
 
 // The PDF file (EXP-D1, EXP-D3): PDF 1.7, objects numbered in a fixed order, a classic xref table,
 // FlateDecode streams of stored blocks written by hand (flate.ts; the XMP aside, which stays
-// readable), and /ID from the report's content hash. Built to meet PDF/A-2u (embedded subset fonts with ToUnicode, XMP
-// in sync with /Info, an sRGB OutputIntent, DeviceRGB only, no encryption, JavaScript, attachments,
-// transparency or actions) but it does not declare it: PDFA_DECLARED (xmp.ts) is false until
+// readable), and /ID from the report's content hash. Built to meet PDF/A-2u
+// (embedded subset fonts and Type 3 symbols, both with ToUnicode, XMP in sync with /Info, an sRGB
+// OutputIntent, DeviceRGB only, no encryption, JavaScript, attachments, transparency or actions) but it does not declare it: PDFA_DECLARED (xmp.ts) is false until
 // veraPDF validates it in E7, and declaring it changes the bytes and the template version.
 
 export const A4: { width: number; height: number } = { width: 595.28, height: 841.89 };
@@ -56,11 +57,14 @@ export function writePdf(doc: PdfDocument): Uint8Array {
   };
 
   const fonts = doc.fonts.filter((f) => f.used);
+  // The symbols a font lacks and Mezq draws, one Type 3 font for each font that shows any.
+  const symbols = doc.fonts.map((f) => f.symbols).filter((s) => s.shown().length > 0);
   const pageCount = doc.pages.length;
   const FIXED = 6;
-  const fontObjects = fonts.map((f) => 5 + (f.remapped ? 1 : 0));
+  const embedded = [...fonts, ...symbols];
+  const fontObjects = [...fonts.map((f) => 5 + (f.remapped ? 1 : 0)), ...symbols.map((s) => 2 + s.shown().length)];
   const firstFont = FIXED + 1;
-  const fontRefs = fonts.map((_, i) => firstFont + fontObjects.slice(0, i).reduce((n, k) => n + k, 0));
+  const fontRefs = embedded.map((_, i) => firstFont + fontObjects.slice(0, i).reduce((n, k) => n + k, 0));
   const firstForm = firstFont + fontObjects.reduce((n, k) => n + k, 0);
   const firstPage = firstForm + doc.forms.length;
   const pageRef = (i: number) => firstPage + 2 * i;
@@ -74,10 +78,11 @@ export function writePdf(doc: PdfDocument): Uint8Array {
   add(`<< /Title ${textString(doc.title)} /Producer ${textString(doc.producer)} /CreationDate ${pdfDate(doc.createdAt)} /ModDate ${pdfDate(doc.createdAt)} >>`);
 
   fonts.forEach((f, i) => writeFont(f, fontRefs[i] as number, add, stream));
+  symbols.forEach((s, i) => writeSymbols(s, fontRefs[fonts.length + i] as number, add, stream));
   for (const form of doc.forms) add(stream(`/Type /XObject /Subtype /Form /BBox [${form.bbox.map((n) => num(n)).join(' ')}]`, Buffer.from(form.content, 'latin1')));
 
   const xobjects = doc.forms.length ? ` /XObject << ${doc.forms.map((form, i) => `/${form.name} ${firstForm + i} 0 R`).join(' ')} >>` : '';
-  const resources = `<< /Font << ${fonts.map((f, i) => `/${f.resource} ${fontRefs[i]} 0 R`).join(' ')} >>${xobjects} >>`;
+  const resources = `<< /Font << ${embedded.map((f, i) => `/${f.resource} ${fontRefs[i]} 0 R`).join(' ')} >>${xobjects} >>`;
   doc.pages.forEach((content, i) => {
     add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(A4.width)} ${num(A4.height)}] /Resources ${resources} /Contents ${pageRef(i) + 1} 0 R >>`);
     add(stream('', Buffer.from(content, 'latin1')));
@@ -126,6 +131,20 @@ function writeFont(f: FontUse, first: number, add: (body: string | Buffer) => nu
   }
 }
 
+/** The box every symbol fits in, in thousandths of the text's size. */
+const SYMBOL_BOX = '-60 -240 1100 1000';
+
+/** A Type 3 font with the symbols one font shows: each code's drawing, its width and its character. Its glyphs set no colour (`d1`): they take the text's. */
+function writeSymbols(s: SymbolUse, first: number, add: (body: string | Buffer) => number, stream: (dict: string, data: Uint8Array) => Buffer) {
+  const shown = s.shown();
+  const name = (code: number) => `s${code}`;
+  add(
+    `<< /Type /Font /Subtype /Type3 /FontBBox [${SYMBOL_BOX}] /FontMatrix [0.001 0 0 0.001 0 0] /Encoding << /Type /Encoding /Differences [1 ${shown.map(({ code }) => `/${name(code)}`).join(' ')}] >> /FirstChar 1 /LastChar ${shown.length} /Widths [${shown.map(({ glyph }) => glyph.advance).join(' ')}] /CharProcs << ${shown.map(({ code }) => `/${name(code)} ${first + 1 + code} 0 R`).join(' ')} >> /Resources << >> /ToUnicode ${first + 1} 0 R >>`,
+  );
+  add(stream('', Buffer.from(toUnicodeCMap(shown.map(({ code, text }) => ({ cid: code, text })), 1), 'latin1')));
+  for (const { glyph } of shown) add(stream('', Buffer.from(`${glyph.advance} 0 ${SYMBOL_BOX} d1\n${glyph.content}`, 'latin1')));
+}
+
 /** The /W array: runs of consecutive CIDs, each with its widths. */
 function widths(entries: [cid: number, width: number][]): string {
   const out: string[] = [];
@@ -154,11 +173,13 @@ function subsetTag(fontName: string, gids: number[]): string {
 /** UTF-16BE hex of one character (a surrogate pair for one past the BMP). */
 const utf16Hex = (text: string) => [...text].flatMap((c) => (c.length === 2 ? [c.charCodeAt(0), c.charCodeAt(1)] : [c.charCodeAt(0)])).map((u) => u.toString(16).toUpperCase().padStart(4, '0')).join('');
 
-function toUnicodeCMap(cids: { cid: number; text: string }[]): string {
+/** The character of each code, of `bytes` bytes. */
+function toUnicodeCMap(cids: { cid: number; text: string }[], bytes: 1 | 2 = 2): string {
+  const digits = 2 * bytes;
   const blocks: string[] = [];
   for (let i = 0; i < cids.length; i += 100) {
     const chunk = cids.slice(i, i + 100);
-    blocks.push(`${chunk.length} beginbfchar\n${chunk.map((c) => `<${c.cid.toString(16).toUpperCase().padStart(4, '0')}> <${utf16Hex(c.text)}>`).join('\n')}\nendbfchar`);
+    blocks.push(`${chunk.length} beginbfchar\n${chunk.map((c) => `<${c.cid.toString(16).toUpperCase().padStart(digits, '0')}> <${utf16Hex(c.text)}>`).join('\n')}\nendbfchar`);
   }
   return [
     '/CIDInit /ProcSet findresource begin',
@@ -168,7 +189,7 @@ function toUnicodeCMap(cids: { cid: number; text: string }[]): string {
     '/CMapName /Adobe-Identity-UCS def',
     '/CMapType 2 def',
     '1 begincodespacerange',
-    '<0000> <FFFF>',
+    `<${'0'.repeat(digits)}> <${'F'.repeat(digits)}>`,
     'endcodespacerange',
     ...blocks,
     'endcmap',

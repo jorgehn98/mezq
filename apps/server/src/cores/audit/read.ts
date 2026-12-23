@@ -24,6 +24,8 @@ export interface EventFilters {
   action?: string;
   objectType?: string;
   objectId?: string;
+  /** Events about any of these objects (a case with its evaluations, reviews and reports). None gives an empty page. */
+  objects?: readonly { type: string; id: string }[];
   /** Inclusive lower bound of occurred_at. */
   from?: Date;
   /** Exclusive upper bound of occurred_at. */
@@ -117,6 +119,11 @@ export async function listEvents<DB>(
   if (filters.action !== undefined) matching = matching.where('action', '=', filters.action);
   if (filters.objectType !== undefined) matching = matching.where('object_type', '=', filters.objectType);
   if (filters.objectId !== undefined) matching = matching.where('object_id', '=', filters.objectId);
+  if (filters.objects !== undefined) {
+    // By type, each with its ids: the pairs the index on (object_type, object_id) answers.
+    const ids = Map.groupBy(filters.objects, (o) => o.type);
+    matching = matching.where((w) => w.or([...ids].map(([type, objects]) => w.and([w('object_type', '=', type), w('object_id', 'in', objects.map((o) => o.id))]))));
+  }
   if (filters.from !== undefined) matching = matching.where('occurred_at', '>=', filters.from);
   if (filters.to !== undefined) matching = matching.where('occurred_at', '<', filters.to);
 
@@ -171,6 +178,16 @@ const COLUMNS = [
   'hash',
 ] as const;
 
+/** An object as the CSV prints it: canonical, or as it is when it holds a value no hash can cover, which verifying the chain reports (AUD-D7). */
+function jsonText(value: object): string {
+  try {
+    return canonicalJson(value);
+  } catch (error) {
+    if (error instanceof TypeError) return JSON.stringify(value);
+    throw error;
+  }
+}
+
 /**
  * The events `fromSeq`..`toSeq` of an organization's stream (inclusive) with its head, as JSON or CSV. The
  * head is read first and the range clamped to it, so the export is a consistent prefix even while
@@ -221,7 +238,7 @@ export async function exportEvents<DB>(
   const rows = events.map((e) =>
     COLUMNS.map((column) => {
       const value = e[column];
-      return typeof value === 'object' && value !== null ? canonicalJson(value) : value;
+      return typeof value === 'object' && value !== null ? jsonText(value) : value;
     }),
   );
   return { ...meta, contentType: 'text/csv; charset=utf-8', body: csvDocument([COLUMNS, ...rows]) };

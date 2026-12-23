@@ -50,3 +50,8 @@ export async function listReports<DB>(trx: Transaction<DB>, organizationId: stri
       historical: r.revision_id !== header.headRevisionId,
     }));
 }
+
+/** The ids of a case's reports, for its audit trail. */
+export async function reportIdsOfCase<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<string[]> {
+  return (await exportsView(trx).selectFrom('reports').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id);
+}

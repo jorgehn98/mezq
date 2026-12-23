@@ -6,7 +6,7 @@ import { utcInstant } from '../../format.ts';
 
 /**
  * The manifestation of an electronic signature (21 CFR 11.50, stage E5 «Firma»): who signed (the
- * name copied when signing) and in what role, the meaning's label in the interface's language and its
+ * name and the account's email copied when signing: two people may share a name) and in what role, the meaning's label in the interface's language and its
  * literal text as the signer was shown it, the instant in explicit UTC, the method and the hashes that
  * bind it to the record. The text is the stored one, never rebuilt here.
  */
@@ -18,7 +18,7 @@ export function SignatureManifest({ signature: s }: { signature: SignatureView }
   return (
     <section aria-label={`${label} ${s.signerName}`} className="grid gap-3 px-5 py-4">
       <p className="text-sm">
-        <span className="font-semibold">{label}</span> <span>{s.signerName}</span>
+        <span className="font-semibold">{label}</span> <span>{s.signerName}</span> <span className="break-all text-muted-foreground">{`· ${s.signerEmail ?? t.unknownEmail}`}</span>
       </p>
       <dl className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-3">
         <div className="grid gap-1">

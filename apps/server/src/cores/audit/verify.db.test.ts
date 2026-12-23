@@ -5,6 +5,7 @@ import { sql, type Transaction } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DB as AuditDB } from '../../kernel/db/types/audit.ts';
 import { chainedFields, chainHash } from './chain.ts';
+import { exportEvents } from './read.ts';
 import { record } from './record.ts';
 import type { AuditEvent } from './record.ts';
 import { actor, auditDatabase, changed, pools, Rollback, write } from './testing.ts';
@@ -67,6 +68,17 @@ describe('verifyStream', () => {
       sql`update audit.events set actor_name = 'Otra Persona' where stream_id = ${org} and seq = 2`.execute(trx),
     );
     expect(report.broken).toMatchObject({ seq: 2, problem: 'hash_mismatch' });
+  });
+
+  it('a value no hash can cover does not stop the CSV of the trail, which carries it as it is', async () => {
+    const org = await stream(2);
+    let body = '';
+    const report = await tamperAndVerify(org, async (trx) => {
+      await sql`update audit.events set new_values = '{"days": 1.5}' where stream_id = ${org} and seq = 2`.execute(trx);
+      body = (await exportEvents(trx, org, { fromSeq: 1, format: 'csv' })).body;
+    });
+    expect(report.broken).toMatchObject({ seq: 2, problem: 'non_canonical' });
+    expect(body).toContain('"{""days"":1.5}"');
   });
 
   it('finds an altered event whose own hash was recomputed, at the next one', async () => {

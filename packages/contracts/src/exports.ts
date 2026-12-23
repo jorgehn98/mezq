@@ -1,5 +1,5 @@
 import type { CaseContentV1, CaseDocumentRole, EvidenceKind, RuleId, RuleMessageKey, RuleResult } from './cases.ts';
-import type { CitedPassageView, EvaluationErrorCode, EvaluationState, FindingKind, FindingOrigin, FindingSection, FindingSeverity } from './evaluations.ts';
+import type { CitedPassageView, EvaluationErrorCode, EvaluationState, FindingKind, FindingOrigin, FindingSection, FindingSeverity, SectionStatus } from './evaluations.ts';
 import type { Locale } from './locale.ts';
 import type { Role } from './orgs.ts';
 import type { Decision, ProposalSection, SignatureView } from './reviews.ts';
@@ -63,6 +63,18 @@ export type ReportDocument = {
   versionNumber: number;
   sha256: string;
   context: 'whole' | 'partial' | 'omitted';
+  /** Its pages without readable text, which the model never received; null when the evaluation did not record it. */
+  pagesWithoutText: number[] | null;
+};
+
+/** A signed submission to approval and how it ended: who signed it, as copied in the signature, and its return if it had one. */
+export type ReportSubmission = {
+  number: number;
+  signedBy: { userId: string; name: string; email: string | null };
+  role: Role;
+  signedAt: string;
+  recordSha256: string;
+  returned: { by: ReportPerson; role: Role; reason: string; at: string } | null;
 };
 
 /** Where a quote is: the cited passage's anchor without its text (a field; a document, version, section and page; an SOP; a corpus source with its licence and attribution). */
@@ -115,7 +127,8 @@ export type ReportProposal = {
  * Everything the PDF prints (SC-15, stage E5 «Contenido») as data: codes, parameters, the
  * customer's, the model's and people's text, and hashes; never a catalog label and never the
  * language of the PDF, so the ES and the EN report print the same `content_sha256` (its RFC 8785
- * SHA-256). Changing a field or an order is a `mezq.report.v2`.
+ * SHA-256). Changing a field or an order is a `mezq.report.v2` (EXP-D4: v1 was last amended in place
+ * before its first use in production).
  */
 export type ReportModelV1 = {
   schema: typeof REPORT_MODEL_SCHEMA;
@@ -128,11 +141,24 @@ export type ReportModelV1 = {
   auditHead: { eventId: string; seq: number; hash: string };
   signatures: { review: SignatureView; approval: SignatureView };
   /** Every submission of the QA review, by number, with its return if it had one. */
-  submissions: { number: number; submittedBy: ReportPerson; submittedRole: Role; submittedAt: string; recordSha256: string; returned: { by: ReportPerson; role: Role; reason: string; at: string } | null }[];
+  submissions: ReportSubmission[];
+  /**
+   * The earlier QA reviews of the same revision that were signed and submitted, by opening: the
+   * approver returned them and the revision was evaluated again, so theirs are not in `submissions`.
+   */
+  earlierReviews: { id: string; evaluationId: string; submissions: ReportSubmission[] }[];
   /** The rule run of the submission: ruleset and its failed results, by rule. */
   ruleRun: { id: string; rulesetVersion: string; rulesetSha256: string; inputSha256: string; submittedAt: string; failed: Omit<RuleResult, 'outcome'>[] };
   /** Every evaluation of the revision, by `requestedAt` and id. */
-  evaluations: { id: string; requestedBy: ReportPerson; requestedAt: string; reason: string | null; state: EvaluationState; runs: number; errorCode: EvaluationErrorCode | null }[];
+  evaluations: {
+    id: string;
+    requestedBy: ReportPerson;
+    requestedAt: string;
+    reason: string | null;
+    state: EvaluationState;
+    /** Every run, by number: the first is the request's own; each later one, a rerun with who asked for it and why. */
+    runs: { number: number; requestedBy: ReportPerson; requestedAt: string; reason: string | null; state: EvaluationState; errorCode: EvaluationErrorCode | null }[];
+  }[];
   /** What the reviewed evaluation ran with (its manifest). */
   evaluation: {
     id: string;
@@ -149,9 +175,13 @@ export type ReportModelV1 = {
     snapshotSha256: string;
     inputSha256: string;
     outputSha256: string;
+    /** Of the findings, citations and sections shown, which the signed record covers (EVL-D12). */
+    resultSha256: string;
     pseudonymization: { enabled: boolean; termCount: number; schemeVersion: string };
     contextTruncated: boolean;
   };
+  /** Each assessed section and how it ended, in the evaluation's order: one with insufficient evidence proposes nothing. */
+  sections: { section: FindingSection; status: SectionStatus }[];
   proposals: ReportProposal[];
   findings: ReportFinding[];
   /** The model's questions for the reviewer, marked «IA». */

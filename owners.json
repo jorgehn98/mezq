@@ -622,7 +622,7 @@
     "cases": {
       "kind": "core",
       "level": 6,
-      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11), and beginApproval, endApproval, reviewAccess, caseAuthors, caseHeader and ruleRun (the approval states and reopening an approved review, CAS-D12).",
+      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11), and beginApproval, endApproval, reviewAccess, caseAuthors, caseHeader, ruleRun and ruleRunStands (the approval states and reopening an approved review, CAS-D12).",
       "paths": ["apps/server/src/cores/cases"],
       "schemas": ["cases"],
       "grants": {
@@ -686,7 +686,7 @@
     "evaluations": {
       "kind": "core",
       "level": 7,
-      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md): the order with its idempotency key, the snapshot frozen once per evaluation with its passages copied, each run of the one generation call behind its dispatch fence, findings and citations, and the reconciliation of its ai.calls. Uses cases (beginEvaluation, endEvaluation, revisionSnapshot), documents (currentSops), knowledge (chunksOf, search), corpus (searchActiveRelease), ai (embed, complete, the budget, the pseudonym terms, abandonDispatched, requestCalls), identity (userProfiles) and audit through their channels. Commands: request and rerun; jobs evaluations.run and evaluations.reconcile on their own worker lane; reads listEvaluations, evaluationDetail and estimate; for E5, evaluationForReview, evaluationManifest, evaluationRequesters, verifyQuote, snapshotPassages and passagesByIds (EVL-D11).",
+      "description": "AI evaluations of a submitted revision (decision 0016, docs/decisions/evaluations.md): the order with its idempotency key, the snapshot frozen once per evaluation with its passages copied, each run of the one generation call behind its dispatch fence, findings and citations, and the reconciliation of its ai.calls. Uses cases (beginEvaluation, endEvaluation, revisionSnapshot), documents (currentSops), knowledge (chunksOf, search), corpus (searchActiveRelease), ai (embed, complete, the budget, the pseudonym terms, abandonDispatched, requestCalls), identity (userProfiles) and audit through their channels. Commands: request and rerun; jobs evaluations.run and evaluations.reconcile on their own worker lane; reads listEvaluations, evaluationDetail and estimate; for E5, evaluationForReview, evaluationManifest, evaluationRequesters, runsOfRevision, verifyQuote, snapshotPassages and passagesByIds (EVL-D11), and evaluationProblem, whether what is shown is what was evaluated (EVL-D12).",
       "paths": ["apps/server/src/cores/evaluations"],
       "schemas": ["evaluations"],
       "grants": {
@@ -713,6 +713,7 @@
           "evaluations.runs.error_code": ["update"],
           "evaluations.runs.output": ["update"],
           "evaluations.runs.output_sha256": ["update"],
+          "evaluations.runs.result_sha256": ["update"],
           "evaluations.runs.sections": ["update"],
           "evaluations.runs.counts": ["update"],
           "evaluations.findings": ["select", "insert"],
@@ -779,7 +780,7 @@
     "reviews": {
       "kind": "core",
       "level": 8,
-      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport, approvalOf and REVIEW_APPROVED_JOB.",
+      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, ruleRunStands, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport, approvalOf and REVIEW_APPROVED_JOB; for the operator, verifySignedReviews (pnpm signatures:verify, REV-D8).",
       "paths": ["apps/server/src/cores/reviews"],
       "schemas": ["reviews"],
       "grants": {
@@ -875,7 +876,7 @@
     "exports": {
       "kind": "core",
       "level": 9,
-      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), built once per approval and stored, the hand-written PDF writer with its fonts and ICC profile, the reports and their private bucket exports, the jobs (its handler of reviews.approved, and exports.render, which renders in an isolate) and the hash-verified, audited download. Uses reviews (reviewForReport, approvalOf, REVIEW_APPROVED_JOB), cases (caseHeader, reviewAccess, revisionSnapshot, ruleRun), documents (versionsForCase), evaluations (evaluationForReview, evaluationManifest, listEvaluations), organizations (organizationName), identity (userProfiles), audit (listEvents, record) and the kernel's queue, storage, isolate and verifiedStream through their channels. Commands: retry and openReport; read listReports; jobKinds.",
+      "description": "The PDF report of an approved QA review, in Spanish and English (decision 0017, docs/decisions/exports.md): the report model (mezq.report.v1), built once per approval and stored, the hand-written PDF writer with its fonts and ICC profile, the reports and their private bucket exports, the jobs (its handler of reviews.approved, and exports.render, which renders in a child process) and the hash-verified, audited download. Uses reviews (reviewForReport, approvalOf, REVIEW_APPROVED_JOB), cases (caseHeader, reviewAccess, revisionSnapshot, ruleRun), documents (versionsForCase), evaluations (evaluationForReview, evaluationManifest, listEvaluations, runsOfRevision), organizations (organizationName), identity (userProfiles), audit (listEvents, record) and the kernel's queue, storage, isolate and verifiedStream through their channels. Commands: retry and openReport; read listReports; jobKinds.",
       "paths": ["apps/server/src/cores/exports"],
       "schemas": ["exports"],
       "grants": {

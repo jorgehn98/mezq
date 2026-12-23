@@ -1,8 +1,8 @@
-import { reasonRequest } from '@mezq/contracts/auth';
 import {
   CASE_READERS,
   CASE_WRITERS,
   casesQuery,
+  caseTransitionRequest,
   createCaseRequest,
   reassignCaseRequest,
   saveRevisionRequest,
@@ -21,7 +21,8 @@ import {
 import { auditQuery, holdsAny, ORG_READERS, type AuditEventPage, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { Actor, CaseRefusal, Cases } from '../cores/cases/index.ts';
+import type { Transaction } from 'kysely';
+import { caseHeader, type Actor, type CaseRefusal, type Cases } from '../cores/cases/index.ts';
 import type { Organizations } from '../cores/organizations/index.ts';
 import { readBody } from './auth.ts';
 import { readQuery } from './ops.ts';
@@ -46,6 +47,7 @@ const STATUS: Record<Exclude<CaseRefusal, 'invalid_reason'>, ContentfulStatusCod
   not_found: 404,
   forbidden: 403,
   stale: 409,
+  case_changed: 409,
   withdrawn: 409,
   evaluation_in_progress: 409,
   already_submitted: 409,
@@ -72,10 +74,14 @@ const refuse = (c: Context, refusal: CaseRefusal) => (refusal === 'invalid_reaso
  * case's creator, its reviewer or an approver. Administration sees none of it. A case of another
  * organization answers the same 404 as one that does not exist.
  */
-/** An event without the actor's email, the IP, the session and the request: who, what, about what, why, the values and the chain. */
-const minimised = (e: AuditEventView): AuditEventView => ({ ...e, actor: { ...e.actor, email: null }, ip: null, sessionRef: null, requestId: null, sourceEventId: null });
+/** An event without the actor's email, the IP, the session, the request and what the AI cost: who, what, about what, why, the other values and the chain. */
+const minimised = (e: AuditEventView): AuditEventView => ({ ...e, actor: { ...e.actor, email: null }, oldValues: withoutCost(e.oldValues), newValues: withoutCost(e.newValues), ip: null, sessionRef: null, requestId: null, sourceEventId: null });
+const withoutCost = (values: AuditEventView['newValues']) => values && Object.fromEntries(Object.entries(values).filter(([key]) => !key.endsWith('_micro_usd')));
 
-export function caseRoutes(cases: Cases, organizations: Organizations): Hono<OrgEnv> {
+/** A core that acts on a case and records its events on objects of its own: their type in the trail, and the ids of a case's. */
+export type CaseTrailSource = { type: string; idsOfCase: <DB>(trx: Transaction<DB>, organizationId: string, caseId: string) => Promise<string[]> };
+
+export function caseRoutes(cases: Cases, organizations: Organizations, trail: readonly CaseTrailSource[] = []): Hono<OrgEnv> {
   const routes = new Hono<OrgEnv>();
   const allow =
     (roles: readonly Role[]): MiddlewareHandler<OrgEnv> =>
@@ -158,8 +164,9 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     return c.json<RevisionView>(revision);
   });
 
-  // The case's audit trail (CAS-D9, CAS-D10): the organization's, filtered to the case object and its
-  // id. Whoever reads the organization's trail (ORG_READERS: the auditor here) sees it whole; review
+  // The case's audit trail (CAS-D9, CAS-D10): the organization's, filtered to the case and to its
+  // evaluations, QA reviews and reports, whose cores record on objects of their own. It asks for ids
+  // only, so it answers also when a revision or a review no longer verifies. Whoever reads the organization's trail (ORG_READERS: the auditor here) sees it whole; review
   // and approval get it without the contact and access data of each event (data minimisation).
   routes.get('/:caseId/audit', allow(CASE_READERS), async (c) => {
     const [caseId] = ids(c, 'caseId') ?? [];
@@ -167,8 +174,20 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     const query = readQuery(c, auditQuery.pick({ cursor: true, limit: true }));
     if (!query) return fail(c, 'invalid_request', 400);
     const { orgId, userId } = scope(c);
-    if (!(await cases.caseDetail(orgId, userId, caseId))) return fail(c, 'not_found', 404);
-    const page = await organizations.auditPage(orgId, userId, c.get('membership').roles, { objectType: 'case', objectId: caseId }, { cursor: query.cursor, limit: query.limit });
+    // The case, the ids of its objects and the events in one snapshot: read apart, an evaluation asked
+    // for in between was missing from a page that already had a later event.
+    const page = await organizations.auditPageAbout(
+      orgId,
+      userId,
+      async (trx) => {
+        if (!(await caseHeader(trx, orgId, caseId))) return undefined;
+        const objects = [{ type: 'case', id: caseId }];
+        for (const { type, idsOfCase } of trail) for (const id of await idsOfCase(trx, orgId, caseId)) objects.push({ type, id });
+        return objects;
+      },
+      { cursor: query.cursor, limit: query.limit },
+    );
+    if (page === 'not_found') return fail(c, 'not_found', 404);
     if (page === 'invalid') return fail(c, 'invalid_request', 400);
     if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<AuditEventPage>(page);
     return c.json<AuditEventPage>({ ...page, items: page.items.map(minimised) });
@@ -200,7 +219,7 @@ export function caseRoutes(cases: Cases, organizations: Organizations): Hono<Org
     ['/:caseId/withdraw', 'withdraw'],
   ] as const) {
     routes.post(path, allow(CASE_WRITERS), async (c) => {
-      const body = await readBody(c, reasonRequest);
+      const body = await readBody(c, caseTransitionRequest);
       const [caseId] = ids(c, 'caseId') ?? [];
       if (!body) return fail(c, 'invalid_request', 400);
       if (!caseId) return fail(c, 'not_found', 404);
