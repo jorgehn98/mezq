@@ -29,7 +29,7 @@ import type { Identity } from '../cores/identity/index.ts';
 import type { Actor, Membership, Organizations } from '../cores/organizations/index.ts';
 import type { Reviews } from '../cores/reviews/index.ts';
 import { readBody } from './auth.ts';
-import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes } from './cases.ts';
+import { CASE_BODY_LIMIT, CASE_CONTENT_PATH, caseRoutes, type CaseTrailSource } from './cases.ts';
 import { DOCUMENT_UPLOAD_PATH, documentRoutes } from './documents.ts';
 import { evaluationRoutes, PSEUDONYM_TERMS_BODY_LIMIT, PSEUDONYM_TERMS_PATH, pseudonymTermRoutes } from './evaluations.ts';
 import { commandAnswer, failOrg, readQuery } from './ops.ts';
@@ -253,7 +253,13 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
   if (cases && evaluations) org.route('/:slug/cases/:caseId/evaluations', evaluationRoutes(evaluations, cases));
   if (cases && reviews) org.route('/:slug/cases/:caseId', reviewRoutes(reviews));
   if (cases && reports) org.route('/:slug/cases/:caseId', reportRoutes(reports));
-  if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations));
+  type CaseIds = Parameters<CaseTrailSource['idsOfCase']>;
+  const trail: CaseTrailSource[] = [
+    ...(evaluations ? [{ type: 'evaluation', idsOfCase: (...of: CaseIds) => evaluations.idsOfCase(...of) }] : []),
+    ...(reviews ? [{ type: 'review', idsOfCase: (...of: CaseIds) => reviews.idsOfCase(...of) }] : []),
+    ...(reports ? [{ type: 'report', idsOfCase: (...of: CaseIds) => reports.idsOfCase(...of) }] : []),
+  ];
+  if (cases) org.route('/:slug/cases', caseRoutes(cases, organizations, trail));
 
   return org as unknown as Hono<SessionEnv>;
 }

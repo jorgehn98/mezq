@@ -104,9 +104,12 @@ describe('the case routes', () => {
     const changed = { ...complete, header: { ...complete!.header, title: 'Título corregido' } };
     const resave = { expectedHeadRevisionId: head, content: changed, documents };
     expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/revisions`, resave)).toMatchObject({ status: 422, body: { error: 'reason_required' } });
-    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, {})).toMatchObject({ status: 400 });
-    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { reason: 'Falta un lote' })).toMatchObject({ status: 200, body: { status: 'done' } });
-    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { reason: 'Otra vez' })).toMatchObject({ status: 409, body: { error: 'not_submitted' } });
+    const shown = { expectedHeadRevisionId: head, expectedState: 'ready_for_evaluation' };
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, shown)).toMatchObject({ status: 400 });
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { reason: 'Falta un lote' })).toMatchObject({ status: 400 });
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { ...shown, expectedState: 'evaluated', reason: 'Falta un lote' })).toMatchObject({ status: 409, body: { error: 'case_changed' } });
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { ...shown, reason: 'Falta un lote' })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/reopen`, { ...shown, expectedState: 'draft', reason: 'Otra vez' })).toMatchObject({ status: 409, body: { error: 'not_submitted' } });
     // Reopened, a save still needs its reason (CAS-D8).
     expect((await l.reviewer.browser.call('POST', `${l.base}/${caseId}/revisions`, resave)).status).toBe(422);
     expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/revisions`, { ...resave, reason: 'Título corregido tras reabrir' })).toMatchObject({ status: 201, body: { number: 3 } });
@@ -121,8 +124,10 @@ describe('the case routes', () => {
     const first = history.items[2]?.id as string;
     expect((await l.auditor.browser.call('GET', `${l.base}/${caseId}/revisions/${first}`)).body).toMatchObject({ number: 1, documents: [] });
 
-    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/withdraw`, { reason: 'Duplicado de DEV-0002' })).toMatchObject({ status: 200 });
-    expect((await l.reviewer.browser.call('POST', `${l.base}/${caseId}/withdraw`, { reason: 'Otra vez' })).body).toEqual({ error: 'withdrawn' });
+    const last = { expectedHeadRevisionId: history.items[0]?.id, expectedState: 'draft' };
+    expect((await l.reviewer.browser.call('POST', `${l.base}/${caseId}/withdraw`, { ...last, expectedHeadRevisionId: head, reason: 'Duplicado' })).body).toEqual({ error: 'stale' });
+    expect(await l.reviewer.browser.call('POST', `${l.base}/${caseId}/withdraw`, { ...last, reason: 'Duplicado de DEV-0002' })).toMatchObject({ status: 200 });
+    expect((await l.reviewer.browser.call('POST', `${l.base}/${caseId}/withdraw`, { ...last, expectedState: 'withdrawn', reason: 'Otra vez' })).body).toEqual({ error: 'withdrawn' });
 
     // The case's own trail: its events only, newest first, without content.
     const trail = (await l.auditor.browser.call('GET', `${l.base}/${caseId}/audit`)).body as Page<AuditEventView>;
@@ -173,10 +178,13 @@ describe('the case routes', () => {
     expect((await l.auditor.browser.call('GET', `${l.base}/assignees`)).status).toBe(403);
 
     const url = `${l.base}/${caseId}/assignment`;
-    expect((await l.approver.browser.call('POST', url, { reviewerUserId: l.reviewer.id, approverUserId: l.approver.id })).status).toBe(400);
-    expect(await l.approver.browser.call('POST', url, { reviewerUserId: l.approver.id, approverUserId: l.approver.id, reason: 'Una persona' })).toMatchObject({ status: 422, body: { error: 'same_person' } });
-    expect(await l.approver.browser.call('POST', url, { reviewerUserId: l.reviewer.id, approverUserId: l.approver.id, reason: 'Aprobación asignada' })).toMatchObject({ status: 200, body: { status: 'done' } });
-    expect(await l.approver.browser.call('POST', url, { reviewerUserId: l.reviewer.id, approverUserId: l.approver.id, reason: 'Igual' })).toMatchObject({ body: { status: 'unchanged' } });
+    const approver = { expected: null, userId: l.approver.id };
+    expect((await l.approver.browser.call('POST', url, { approver })).status).toBe(400);
+    expect((await l.approver.browser.call('POST', url, { reason: 'Nada que asignar' })).status).toBe(400);
+    expect(await l.approver.browser.call('POST', url, { approver: { expected: null, userId: l.reviewer.id }, reason: 'Una persona' })).toMatchObject({ status: 422, body: { error: 'same_person' } });
+    expect(await l.approver.browser.call('POST', url, { approver, reason: 'Aprobación asignada' })).toMatchObject({ status: 200, body: { status: 'done' } });
+    expect(await l.approver.browser.call('POST', url, { approver, reason: 'Desde la página de antes' })).toMatchObject({ status: 409, body: { error: 'case_changed' } });
+    expect(await l.approver.browser.call('POST', url, { approver: { ...approver, expected: l.approver.id }, reason: 'Igual' })).toMatchObject({ body: { status: 'unchanged' } });
     expect((await l.reviewer.browser.call('GET', `${l.base}/${caseId}`)).body).toMatchObject({ approver: { userId: l.approver.id, displayName: 'Abel Aprobador' } });
     // Now the approver follows it in «Mi trabajo», and the assignment was recorded as approval (CAS-D8).
     expect(((await mine(l.approver)).body as Page<CaseSummary>).items.map((c) => c.id)).toEqual([caseId]);

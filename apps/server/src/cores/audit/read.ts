@@ -24,6 +24,8 @@ export interface EventFilters {
   action?: string;
   objectType?: string;
   objectId?: string;
+  /** Events about any of these objects (a case with its evaluations, reviews and reports). None gives an empty page. */
+  objects?: readonly { type: string; id: string }[];
   /** Inclusive lower bound of occurred_at. */
   from?: Date;
   /** Exclusive upper bound of occurred_at. */
@@ -111,6 +113,11 @@ export async function listEvents<DB>(
   if (filters.action !== undefined) matching = matching.where('action', '=', filters.action);
   if (filters.objectType !== undefined) matching = matching.where('object_type', '=', filters.objectType);
   if (filters.objectId !== undefined) matching = matching.where('object_id', '=', filters.objectId);
+  if (filters.objects !== undefined) {
+    // By type, each with its ids: the pairs the index on (object_type, object_id) answers.
+    const ids = Map.groupBy(filters.objects, (o) => o.type);
+    matching = matching.where((w) => w.or([...ids].map(([type, objects]) => w.and([w('object_type', '=', type), w('object_id', 'in', objects.map((o) => o.id))]))));
+  }
   if (filters.from !== undefined) matching = matching.where('occurred_at', '>=', filters.from);
   if (filters.to !== undefined) matching = matching.where('occurred_at', '<', filters.to);
 

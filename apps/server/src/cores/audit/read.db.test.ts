@@ -46,6 +46,9 @@ describe('listEvents', () => {
     ['a role nobody acted in', { actorRole: 'system' }, []],
     ['action', { action: changed.name }, [4, 3, 2]],
     ['object', { objectType: 'thing', objectId: 'thing-1' }, [4, 2]],
+    ['several objects', { objects: [{ type: 'thing', id: 'thing-1' }, { type: 'thing', id: 'thing-2' }, { type: 'other', id: 'thing-2' }] }, [4, 3, 2, 1]],
+    ['an object of another type with the same id', { objects: [{ type: 'other', id: 'thing-1' }] }, []],
+    ['no object at all', { objects: [] }, []],
     ['an interval that ends before now', { to: new Date(Date.now() - 60_000) }, []],
     ['an interval that holds now', { from: new Date(Date.now() - 600_000), to: new Date(Date.now() + 60_000) }, [4, 3, 2, 1]],
   ])('filters by %s', async (_name, filters, seqs) => {
