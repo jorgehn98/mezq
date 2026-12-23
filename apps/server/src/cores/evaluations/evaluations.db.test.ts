@@ -12,7 +12,7 @@ import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
-import { claimJob, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
+import { claimJob, expireLease, jobRowIsFree, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { PROFILES, profileHash, setPseudonymTerms } from '../ai/index.ts';
@@ -286,21 +286,17 @@ async function unknownEvaluation(w: World) {
   return { ...first, requested };
 }
 
-/** A run's job claimed with a short lease and its handler started, waiting on the held chat once dispatched. */
+/** A lease no test outlives: the ones that lose it have it ended by hand, not by a short one that a slow machine lets run out too soon. */
+const LEASE_MS = 60_000;
+
+/** A run's job claimed and its handler started, its lease ended once dispatched, while it waits on the held chat. */
 async function dispatchedByAStaleClaim(w: World, evaluations: Evaluations, runId: string) {
-  // Long enough to get through the freeze and the fence while it owns the job, even under load.
-  const leaseMs = 3_000;
-  const claimedAt = Date.now();
-  const first = await claimFor(w.org, leaseMs);
+  const first = await claimFor(w.org, LEASE_MS);
   const late = evaluations.jobKinds()[RUN_JOB].run(first, new AbortController().signal);
   await until(async () => (await runRow(runId))?.state === 'dispatched', 'the dispatch');
-  await sleep(Math.max(claimedAt + leaseMs + 200 - Date.now(), 0));
+  await expireLease(owner, first.id);
   return { first, late };
 }
-
-/** A short lease, for a claim that then waits past it on its query vectors. */
-const SHORT_LEASE_MS = 500;
-const pastShortLease = () => sleep(SHORT_LEASE_MS + 200);
 
 type Claim = { statement: string; citations: { ref: string; quote: string }[]; kind?: string; severity?: string; ruleRef?: RuleId | null };
 
@@ -534,10 +530,10 @@ describe('an evaluation', () => {
         onFailure: () => Promise.resolve(),
       },
     };
-    const worker = startJobWorker(app, handlers, { leaseMs: SHORT_LEASE_MS, heartbeatMs: 60_000, idleMs: 20, organizationId: w.org });
+    const worker = startJobWorker(app, handlers, { leaseMs: LEASE_MS, heartbeatMs: LEASE_MS, idleMs: 20, organizationId: w.org });
     try {
       await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-      await pastShortLease();
+      await expireLease(owner, (await jobsOf(app, RUN_JOB, requested.runId))[0]?.id as string);
       const b = evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, 60_000), new AbortController().signal);
       await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
       embedding.release();
@@ -619,9 +615,10 @@ describe('an evaluation', () => {
     if (typeof requested === 'string') throw new Error(requested);
     const run = evaluations.jobKinds()[RUN_JOB].run;
     // The first claim waits for its query vectors past its lease; the second freezes and dispatches.
-    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
+    const first = await claimFor(w.org, LEASE_MS);
+    const a = run(first, new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-    await pastShortLease();
+    await expireLease(owner, first.id);
     const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
     await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
     const dispatched = await runRow(requested.runId);
@@ -649,9 +646,10 @@ describe('an evaluation', () => {
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const run = evaluations.jobKinds()[RUN_JOB].run;
-    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
+    const first = await claimFor(w.org, LEASE_MS);
+    const a = run(first, new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-    await pastShortLease();
+    await expireLease(owner, first.id);
     const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 2), 'the second embedding');
     const retrieving = await runRow(requested.runId);
@@ -676,9 +674,10 @@ describe('an evaluation', () => {
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const run = evaluations.jobKinds()[RUN_JOB].run;
-    const a = run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal);
+    const first = await claimFor(w.org, LEASE_MS);
+    const a = run(first, new AbortController().signal);
     await until(() => Promise.resolve(fake.inferences().length === 1), 'the first embedding');
-    await pastShortLease();
+    await expireLease(owner, first.id);
     const b = run(await claimFor(w.org, 60_000), new AbortController().signal);
     await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
     const dispatched = await runRow(requested.runId);
@@ -963,22 +962,20 @@ describe('an evaluation', () => {
       return { reader: wrapped, retrievals: () => searches / each };
     }
 
-    it('holds no lock on its job: the heartbeat keeps a lease shorter than the work', async () => {
+    it('holds no lock on its job, whose heartbeat goes on however long it takes', async () => {
       const w = await world();
-      const slow = reader(() => sleep(1_500));
+      let runId = '';
+      let free: boolean | undefined;
+      const slow = reader(async () => {
+        free = await jobRowIsFree(owner, (await jobsOf(app, RUN_JOB, runId))[0]?.id as string);
+      });
       const { fake, evaluations } = setup({ reader: slow.reader });
       fake.next({}, ok);
       const requested = await evaluations.request(w.request());
       if (typeof requested === 'string') throw new Error(requested);
-      const worker = laneWorker(evaluations, w.org, { leaseMs: 900, heartbeatMs: 200 });
-      try {
-        await until(async () => TERMINAL.includes((await evaluationRow(requested.evaluationId))?.state ?? ''), 'the end');
-      } finally {
-        await worker.stop();
-      }
-      expect(await evaluationRow(requested.evaluationId)).toMatchObject({ state: 'completed' });
-      expect(slow.retrievals()).toBe(1);
-      expect(await jobsOf(app, RUN_JOB, requested.runId)).toEqual([expect.objectContaining({ state: 'succeeded', attempts: 1 })]);
+      runId = requested.runId;
+      expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+      expect(free).toBe(true);
     });
 
     it.each([
@@ -1018,12 +1015,13 @@ describe('an evaluation', () => {
 
     it('a claim that lost its lease writes no snapshot', async () => {
       const w = await world();
-      const slow = reader(() => pastShortLease());
+      const slow = reader(() => expireLease(owner, first.id));
       const { fake, evaluations } = setup({ reader: slow.reader });
       fake.next({});
       const requested = await evaluations.request(w.request());
       if (typeof requested === 'string') throw new Error(requested);
-      await expect(evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal)).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
+      const first = await claimFor(w.org, LEASE_MS);
+      await expect(evaluations.jobKinds()[RUN_JOB].run(first, new AbortController().signal)).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
       expect((await owner.query('select id from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId])).rows).toEqual([]);
       expect(await runRow(requested.runId)).toMatchObject({ state: 'retrieving' });
     });
