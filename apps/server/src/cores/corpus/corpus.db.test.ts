@@ -16,6 +16,7 @@ import { localClamd } from '../../kernel/testing/clamd.ts';
 import { queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
+import { dayOf, startOfDay } from './rules.ts';
 import { ExtractionError } from '../knowledge/index.ts';
 import { CORPUS_BUCKET, createCorpus, DATE_CHECK_JOB, EXTRACT_JOB, QUARANTINE_BUCKET, quarantineKey, RECEIVE_STALE_MS, SCAN_JOB, UPLOAD_CLEANUP_JOB, searchActiveRelease, type Actor, type Corpus } from './index.ts';
 import type { RegressionQuery } from './regression.ts';
@@ -122,11 +123,24 @@ async function sourceOf(c: Corpus, actor: Actor, code: string, profile: 'eudrale
   return source.id;
 }
 
+/**
+ * Uploads a version's PDF. The corpus takes one upload at a time across the platform (CRP-D3) and
+ * http/corpus-ops.db.test.ts uploads meanwhile: a busy answer is waited out (at most 30 s). It cancels
+ * the body it was given, so each attempt sends a stream of its own. Every upload of this file goes through here but the one that must find it busy.
+ */
+async function receive(c: Corpus, actor: Actor, versionId: string, body: Uint8Array | (() => ReadableStream<Uint8Array>)) {
+  for (let tries = 0; ; tries++) {
+    const answer = await c.receiveFile(actor, versionId, 'test.pdf', typeof body === 'function' ? body() : stream(body), ctx);
+    if (answer !== 'uploads_busy' || tries >= 300) return answer;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 /** A version of `sourceId` with its PDF uploaded and settled. */
 async function versionWith(c: Corpus, actor: Actor, sourceId: string, bytes: Buffer, dates: Dates = CURRENT, edition = 'Test edition', newRevision = false) {
   const version = await c.createVersion(actor, sourceId, { edition, language: 'en', url: 'https://health.ec.europa.eu/test.pdf', newRevision, ...dates }, ctx);
   if (typeof version !== 'object') throw new Error(version);
-  expect(await c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx)).toBe('done');
+  expect(await receive(c, actor, version.id, bytes)).toBe('done');
   return { versionId: version.id, version: await settle(c, actor, version.id) };
 }
 
@@ -184,12 +198,12 @@ describe('a source version', () => {
     const actor = operator();
     const sourceId = await sourceOf(corpus, actor, unique('dir'), 'eurlex-articles');
     const version = (await corpus.createVersion(actor, sourceId, { edition: 'E', language: 'en', url: 'https://eur-lex.europa.eu/x', draft: true, effectiveFrom: null, effectiveTo: null }, ctx)) as { id: string };
-    expect(await corpus.receiveFile(actor, version.id, 'x.pdf', stream(Buffer.from('Article 1\n\nNot a PDF.')), ctx)).toBe('unsupported_format');
+    expect(await receive(corpus, actor, version.id, Buffer.from('Article 1\n\nNot a PDF.'))).toBe('unsupported_format');
     // The refused upload gave the version back.
     expect(await versionOf(corpus, actor, version.id)).toMatchObject({ state: 'awaiting_file' });
     const active = pdf({ catalogExtra: '/OpenAction << /S /JavaScript /JS (app.alert(1)) >>' });
-    expect(await corpus.receiveFile(actor, version.id, 'x.pdf', stream(active), ctx)).toBe('done');
-    expect(await corpus.receiveFile(actor, version.id, 'x.pdf', stream(active), ctx)).toBe('conflict');
+    expect(await receive(corpus, actor, version.id, active)).toBe('done');
+    expect(await receive(corpus, actor, version.id, active)).toBe('conflict');
     expect(await settle(corpus, actor, version.id)).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' } });
     expect(await quarantined(version.id)).toBe(false);
     expect(await store.get(CORPUS_BUCKET, version.id)).toBeNull();
@@ -198,6 +212,26 @@ describe('a source version', () => {
     expect(await corpus.createVersion(actor, sourceId, again, ctx)).toBe('version_exists');
     const revision = (await corpus.createVersion(actor, sourceId, { ...again, newRevision: true }, ctx)) as { id: string };
     expect(await versionOf(corpus, actor, revision.id)).toMatchObject({ edition: 'E', revision: 2, state: 'awaiting_file' });
+  });
+
+  it('is written once: not even the table’s owner changes its file, its promotion or its text (CRP-D3)', async () => {
+    const actor = operator();
+    const { versionId } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
+    // The application holds UPDATE on all of these columns: the trigger is what stops it too.
+    const db = schemaDb(app, 'corpus');
+    for (const change of [
+      "sha256 = repeat('0', 64)",
+      "file_name = 'otro.pdf'",
+      'size_bytes = size_bytes + 1',
+      'upload_token = gen_random_uuid()',
+      "promoted_at = promoted_at - interval '1 day'",
+      "content_sha256 = repeat('0', 64)",
+      'chunks = chunks + 1',
+    ]) {
+      await expect(owner.query(`update corpus.source_versions set ${change} where id = $1`, [versionId]), change).rejects.toThrow(/immutable/);
+      await expect(withPlatform(db, actor.userId, (trx) => sql`update corpus.source_versions set ${sql.raw(change)} where id = ${versionId}`.execute(trx)), change).rejects.toThrow(/immutable/);
+    }
+    await expect(owner.query("update corpus.source_versions set url = 'https://health.ec.europa.eu/otro.pdf' where id = $1", [versionId])).rejects.toThrow(/immutable/);
   });
 
   it('receives one PDF of the corpus at a time, without locking its version while the bytes travel', async () => {
@@ -210,18 +244,25 @@ describe('a source version', () => {
     const bytes = guidelinePdf();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    let step = 0;
-    const slow = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (step === 0) controller.enqueue(bytes.subarray(0, 100));
-        else if (step === 1) {
-          await gate;
-          controller.enqueue(bytes.subarray(100));
-        } else controller.close();
-        step++;
-      },
-    });
-    const uploading = corpus.receiveFile(actor, first.id, 'a.pdf', slow, ctx);
+    const slow = () => {
+      let step = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (step === 0) controller.enqueue(bytes.subarray(0, 100));
+          else if (step === 1) {
+            await gate;
+            controller.enqueue(bytes.subarray(100));
+          } else controller.close();
+          step++;
+        },
+      });
+    };
+    // Another upload holds the corpus when this one starts, as another file's may: it waits, whole.
+    await owner.query("update corpus.source_versions set state = 'receiving', receive_token = gen_random_uuid(), receiving_since = now() where id = $1", [second.id]);
+    const uploading = receive(corpus, actor, first.id, slow);
+    expect(await pendingAfter(uploading, 400)).toBe(true);
+    expect((await versionOf(corpus, actor, first.id))?.state).toBe('awaiting_file');
+    await owner.query("update corpus.source_versions set state = 'awaiting_file', receive_token = null, receiving_since = null where id = $1", [second.id]);
     await expect.poll(async () => (await versionOf(corpus, actor, first.id))?.state, { timeout: 10_000 }).toBe('receiving');
     // The console shows until when the reservation holds: RECEIVE_STALE_MS after it was taken.
     const until = Date.parse((await versionOf(corpus, actor, first.id))?.receivingUntil ?? '');
@@ -232,7 +273,7 @@ describe('a source version', () => {
     expect(await corpus.changeDates(actor, first.id, { draft: false, effectiveFrom: '2021-01-01', effectiveTo: null }, 'Fecha de aplicación', ctx)).toBe('done');
     release();
     expect(await uploading).toBe('done');
-    expect(await corpus.receiveFile(actor, second.id, 'b.pdf', stream(bytes), ctx)).toBe('done');
+    expect(await receive(corpus, actor, second.id, bytes)).toBe('done');
     await settle(corpus, actor, second.id);
     await settle(corpus, actor, first.id);
   });
@@ -244,19 +285,21 @@ describe('a source version', () => {
     const bytes = guidelinePdf();
     let cut!: () => void;
     const gate = new Promise<void>((resolve) => (cut = resolve));
-    let step = 0;
-    const dying = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (step++ === 0) return controller.enqueue(bytes.subarray(0, 100));
-        await gate;
-        controller.error(new Error('connection lost'));
-      },
-    });
-    const first = corpus.receiveFile(actor, version.id, 'a.pdf', dying, ctx);
+    const dying = () => {
+      let step = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (step++ === 0) return controller.enqueue(bytes.subarray(0, 100));
+          await gate;
+          controller.error(new Error('connection lost'));
+        },
+      });
+    };
+    const first = receive(corpus, actor, version.id, dying);
     await expect.poll(async () => (await versionOf(corpus, actor, version.id))?.state, { timeout: 10_000 }).toBe('receiving');
     // The first attempt looks dead: a second one takes the reservation over and finishes.
     await owner.query("update corpus.source_versions set receiving_since = now() - interval '20 minutes' where id = $1", [version.id]);
-    expect(await corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx)).toBe('done');
+    expect(await receive(corpus, actor, version.id, bytes)).toBe('done');
     // Then the first one fails: it cleans only what it wrote.
     cut();
     expect(await first).toBe('upload_interrupted');
@@ -275,7 +318,7 @@ describe('a source version', () => {
     };
     let deadKey: string;
     try {
-      void corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx);
+      void receive(corpus, actor, version.id, bytes);
       await expect.poll(async () => (await owner.query<{ token: string | null }>('select receive_token as token from corpus.source_versions where id = $1', [version.id])).rows[0]?.token, { timeout: 10_000 }).toBeTruthy();
       const token = (await owner.query<{ token: string }>('select receive_token as token from corpus.source_versions where id = $1', [version.id])).rows[0]?.token as string;
       deadKey = quarantineKey(version.id, token);
@@ -285,7 +328,7 @@ describe('a source version', () => {
     }
     // Its reservation expires; a new attempt takes it and finishes.
     await owner.query("update corpus.source_versions set receiving_since = now() - interval '20 minutes' where id = $1", [version.id]);
-    expect(await corpus.receiveFile(actor, version.id, 'a.pdf', stream(bytes), ctx)).toBe('done');
+    expect(await receive(corpus, actor, version.id, bytes)).toBe('done');
     // The cleanup due for the dead attempt removes its key, and only its key.
     await corpus.jobKinds()[UPLOAD_CLEANUP_JOB]?.run({ id: randomUUID(), kind: UPLOAD_CLEANUP_JOB, organizationId: null, subjectId: version.id, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
     expect(await real.get(QUARANTINE_BUCKET, deadKey)).toBeNull();
@@ -464,6 +507,8 @@ describe('releases', () => {
     const later = (await corpus.buildRelease(actor, { versionIds: [set.dir, set.future], asOf: '2028-12-24' }, ctx)) as { id: string };
     expect(Object.fromEntries(((await corpus.releaseDetail(actor.userId, later.id)) as ReleaseDetail).itemsDetail.map((i) => [i.versionId, i.state]))).toEqual({ [set.dir]: 'superseded', [set.future]: 'current' });
     expect(await corpus.buildRelease(actor, { versionIds: [randomUUID()] }, ctx)).toBe('not_found');
+    // The picker tells an edition's languages apart.
+    expect((await corpus.readyVersions(actor.userId)).find((v) => v.id === set.dir)).toMatchObject({ edition: 'Test edition', language: 'en', revision: 1 });
   });
 
   it('takes its items only in the transaction that creates it, and only versions of the item’s source', async () => {
@@ -542,6 +587,20 @@ describe('releases', () => {
     expect((await platformEventsAbout(second.id)).at(-1)).toMatchObject({ old_values: { active_release_id: first.id } });
   });
 
+  it('asks more questions than the gateway embeds in one call, in batches of one run', async () => {
+    const calls: number[] = [];
+    const counting = { embed: (input: Parameters<typeof ai.embed>[0]) => (calls.push(input.texts.length), ai.embed(input)) };
+    // The last one has the only anchor that is not there: its vector and its answer are its own.
+    const many: RegressionQuery[] = Array.from({ length: 65 }, (_, i) => ({ source: CODES.q9, query: `identification of hazards and evaluation of risks, question ${i}`, anchor: i === 64 ? '9.9' : '4.3' }));
+    const c = createCorpus({ ...services, ai: counting, regression: many });
+    const release = (await c.buildRelease(actor, { versionIds: [set.q9] }, ctx)) as { id: string };
+    const run = await c.runRegression(actor, release.id, ctx);
+    expect(calls).toEqual([64, 1]);
+    expect(typeof run === 'object' && run.results.map((r) => r.query)).toEqual(many.map((q) => q.query));
+    expect(typeof run === 'object' && run.results.filter((r) => r.rank === null).map((r) => r.anchor)).toEqual(['9.9']);
+    expect((await platformEventsAbout(release.id)).filter((e) => e.action === 'corpus.release.regression_run')).toHaveLength(1);
+  });
+
   it('is not activated when a question misses its anchor, a source has no question, or the query set changed', async () => {
     const missing: RegressionQuery[] = [...QUERIES.slice(0, 2), { source: CODES.dir, query: 'qualified person ensures each batch', anchor: 'Article 99' }];
     const strict = createCorpus({ ...services, ai, regression: missing });
@@ -581,6 +640,9 @@ describe('releases', () => {
     // The successor turns out to apply earlier: two current versions of the directive, no release yet.
     expect(await corpus.changeDates(actor, set.future, { draft: false, effectiveFrom: '2026-12-01', effectiveTo: null }, 'Aplicable antes de lo previsto', ctx)).toBe('done');
     expect(await corpus.alerts(actor.userId)).toEqual([{ kind: 'outdated', releaseId: active.id, number: frozen.number, items: 1, draftReleaseId: null, conflict: 'duplicate_state' }]);
+    // Correcting something else while the conflict lasts warns again: nothing says the first warning was recorded (CRP-D5).
+    const unrelated = (await corpus.createVersion(actor, await sourceOf(corpus, actor, unique('unrelated'), 'ich-decimal'), { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    expect(await corpus.changeDates(actor, unrelated.id, { ...CURRENT, effectiveFrom: '2021-01-01' }, 'Corregida', ctx)).toBe('done');
     expect(await corpus.changeDates(actor, set.dir, { draft: false, effectiveFrom: '2005-01-01', effectiveTo: '2026-12-01' }, 'Fecha de derogación corregida', ctx)).toBe('done');
     expect(await corpus.changeDates(actor, set.future, { draft: false, effectiveFrom: '2026-12-01', effectiveTo: null }, 'Igual', ctx)).toBe('unchanged');
 
@@ -593,8 +655,8 @@ describe('releases', () => {
       ]),
     );
     const warnings = (await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated');
-    expect(warnings.map((w) => (w.new_values as { conflict: string | null }).conflict)).toEqual(['duplicate_state', null]);
-    const draftId = (warnings[1]?.new_values as { draft_release_id: string }).draft_release_id;
+    expect(warnings.map((w) => (w.new_values as { conflict: string | null }).conflict)).toEqual(['duplicate_state', 'duplicate_state', null]);
+    const draftId = (warnings[2]?.new_values as { draft_release_id: string }).draft_release_id;
     expect(await corpus.alerts(actor.userId)).toEqual([{ kind: 'outdated', releaseId: active.id, number: frozen.number, items: 2, draftReleaseId: draftId, conflict: null }]);
     const listed = await corpus.listReleases(actor.userId, { limit: 100 });
     expect(listed !== 'invalid' && listed.items.find((r) => r.id === active.id)).toMatchObject({ status: 'active', outdated: true });
@@ -604,7 +666,21 @@ describe('releases', () => {
 
     // The date check finds nothing more to do the same day: no second draft, no second warning.
     await corpus.jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: active.id, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
-    expect((await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated')).toHaveLength(2);
+    expect((await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated')).toHaveLength(3);
+
+    // Nor on a later day: the console still links that draft, and correcting a version outside the
+    // active release makes no second one.
+    const tomorrow = createCorpus({ ...services, ai, regression: QUERIES, today: () => '2026-12-19' });
+    expect(await tomorrow.alerts(actor.userId)).toEqual([{ kind: 'outdated', releaseId: active.id, number: frozen.number, items: 2, draftReleaseId: draftId, conflict: null }]);
+    const outside = await sourceOf(corpus, actor, unique('out'), 'ich-decimal');
+    const other = (await corpus.createVersion(actor, outside, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
+    expect(await tomorrow.changeDates(actor, other.id, { ...CURRENT, effectiveFrom: '2021-01-01' }, 'Corregida', ctx)).toBe('done');
+    expect((await platformEventsAbout(active.id)).filter((e) => e.action === 'corpus.release.outdated')).toHaveLength(3);
+    // The same states with another date in the manifest are another release: the draft no longer is today's.
+    expect(await tomorrow.changeDates(actor, set.dir, { draft: false, effectiveFrom: '2005-01-02', effectiveTo: '2026-12-01' }, 'Un día después', ctx)).toBe('done');
+    expect((await tomorrow.alerts(actor.userId))[0]?.draftReleaseId).not.toBe(draftId);
+    expect(await tomorrow.changeDates(actor, set.dir, { draft: false, effectiveFrom: '2005-01-01', effectiveTo: '2026-12-01' }, 'Como estaba', ctx)).toBe('done');
+    expect((await tomorrow.alerts(actor.userId))[0]?.draftReleaseId).toBe(draftId);
 
     // Activating the draft of today's states clears the alert.
     await corpus.runRegression(actor, draftId, ctx);
@@ -654,6 +730,45 @@ describe('releases', () => {
     expect((await found(50, ['current']))?.hits.every((h) => h.sourceId === inForce.versionId)).toBe(true);
     expect((await found(50, ['superseded']))?.hits).toEqual([]);
   });
+
+  /** Made active as the tables' owner, as readyDraft's tests do: what is tested is the check. */
+  const activate = async (releaseId: string) => {
+    const held = await holdingLock();
+    await held.query("update corpus.releases set status = 'retired', retired_at = clock_timestamp() where status = 'active'");
+    await held.query("update corpus.releases set status = 'active', activated_at = clock_timestamp(), activated_by = $2 where id = $1", [releaseId, actor.userId]);
+    await held.release();
+  };
+  const warnings = async (releaseId: string) => (await platformEventsAbout(releaseId)).filter((e) => e.action === 'corpus.release.outdated');
+
+  it('records the warning once per active release and drift, also when the operator had already made that draft', async () => {
+    const { versionId } = await loaded(corpus, actor, { code: unique('early'), profile: 'ich-decimal', bytes: guidelinePdf(), dates: { ...CURRENT, effectiveTo: '2027-01-10' } });
+    const build = async (asOf: string) => ((await corpus.buildRelease(actor, { versionIds: [versionId], asOf }, ctx)) as { id: string }).id;
+    const [first, second, prepared] = [await build(day), await build(day), await build('2027-01-15')];
+    const check = (today: string) =>
+      createCorpus({ ...services, today: () => today }).jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: first, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
+    await activate(first);
+    for (const today of ['2027-01-10', '2027-01-10', '2027-01-11']) await check(today);
+    expect((await warnings(first)).map((w) => w.new_values)).toEqual([expect.objectContaining({ day: '2027-01-10', outdated: 1, conflict: null })]);
+    expect((await warnings(first))[0]?.new_values).not.toMatchObject({ draft_release_id: prepared });
+    // Another release that becomes active with the same drift has its own warning.
+    await activate(second);
+    for (const today of ['2027-01-12', '2027-01-13']) await check(today);
+    expect(await warnings(second)).toHaveLength(1);
+    expect(await warnings(first)).toHaveLength(1);
+  });
+
+  it('never loses the warning of a conflict to a job that comes late: a correction made before it records it', async () => {
+    const { sourceId, versionId } = await loaded(corpus, actor, { code: unique('late'), profile: 'ich-decimal', bytes: guidelinePdf() });
+    const successor = await versionWith(corpus, actor, sourceId, guidelinePdf(), { ...CURRENT, effectiveFrom: '2027-03-01' }, 'Successor');
+    const other = (await corpus.createVersion(actor, sourceId, { edition: 'Other', language: 'en', url: 'https://www.ema.europa.eu/o', ...CURRENT }, ctx)) as { id: string };
+    const release = (await corpus.buildRelease(actor, { versionIds: [versionId, successor.versionId] }, ctx)) as { id: string };
+    await activate(release.id);
+    // The day both apply has come and its job has not run yet: an unrelated correction, then the one that solves it.
+    const late = createCorpus({ ...services, today: () => '2027-03-01' });
+    expect(await late.changeDates(actor, other.id, { ...CURRENT, effectiveFrom: '2021-01-01' }, 'Ajena', ctx)).toBe('done');
+    expect(await late.changeDates(actor, versionId, { ...CURRENT, effectiveTo: '2027-03-01' }, 'Derogada por su sucesora', ctx)).toBe('done');
+    expect((await warnings(release.id)).map((w) => (w.new_values as { conflict: string | null }).conflict)).toEqual(['duplicate_state', null]);
+  });
 });
 
 describe('the releases’ lock (CRP-D5)', () => {
@@ -696,6 +811,28 @@ describe('the releases’ lock (CRP-D5)', () => {
     await held.release();
     await checking;
     expect((await platformEventsAbout(draftId)).map((e) => e.action)).toContain('corpus.release.outdated');
+  });
+
+  it('decides the day of the check with the database’s clock, so a server behind it at midnight loses none', async () => {
+    const { versionId, draftId } = await readyDraft();
+    const databaseDay = async () => dayOf((await owner.query<{ at: Date }>('select clock_timestamp() as at')).rows[0]?.at as Date);
+    const today = await databaseDay();
+    const held = await holdingLock();
+    await activateIn(held, draftId);
+    await held.query('update corpus.source_versions set effective_to = $2 where id = $1', [versionId, today]);
+    await held.release();
+    // The server is a moment behind: for it, the day has not come.
+    vi.useFakeTimers({ toFake: ['Date'], now: startOfDay(today).getTime() - 300 });
+    try {
+      const behind = createCorpus({ pool: app, store, clamd: localClamd(), ai });
+      await behind.jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: draftId, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
+    } finally {
+      vi.useRealTimers();
+    }
+    const warning = (await platformEventsAbout(draftId)).find((e) => e.action === 'corpus.release.outdated');
+    expect(warning?.new_values).toMatchObject({ outdated: 1, conflict: null });
+    // The database's day, which may have changed meanwhile, and never the server's, the one before.
+    expect([today, await databaseDay()]).toContain((warning?.new_values as { day: string }).day);
   });
 
   it('makes an activation wait, then see the dates corrected meanwhile', async () => {

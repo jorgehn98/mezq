@@ -10,6 +10,7 @@ import { sha256Hex } from '../../../kernel/hash.ts';
 import { urls } from '../../../kernel/testing/db.ts';
 import { claimParkedJob, completeParkedJob, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../../../kernel/testing/jobs.ts';
 import { withTenant } from '../../../kernel/tenant.ts';
+import { firstTermIn } from '../../ai/pseudonymize.ts';
 import { createAi, createPseudonymizer, PROFILES, profileHash, requestCalls, setPseudonymTerms, type Ai, type Fetch } from '../../ai/index.ts';
 import { budget, callsOf } from '../../ai/testing/db.ts';
 import { fakeOpenRouter, type Answer } from '../../ai/testing/fake-openrouter.ts';
@@ -259,14 +260,49 @@ export async function setUpOrganization(app: pg.Pool, owner: pg.Pool, terms: rea
   return { org, reviewer };
 }
 
-const MARKER = /\[\[TERM-\d{3}\]\]/g;
-const occurrences = (text: string, term: string) => text.toLowerCase().split(term.toLowerCase()).length - 1;
+type SentMessage = { role: string; content: string };
 
-/** What the generation request carried: its messages' text, from the body the gateway sends. */
-function messagesOf(body: RequestInit['body']): string {
-  if (typeof body !== 'string') return '';
-  const parsed = JSON.parse(body) as { messages?: { content?: unknown }[] };
-  return (parsed.messages ?? []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+/** What the generation request carried: its messages, from the body the gateway sends. */
+function messagesOf(body: RequestInit['body']): SentMessage[] {
+  if (typeof body !== 'string') return [];
+  const parsed = JSON.parse(body) as { messages?: { role: string; content?: unknown }[] };
+  return (parsed.messages ?? []).map((m) => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' }));
+}
+
+/** Every string of an answer's JSON, as the gateway reads it; none of one that is not JSON, which it discards. */
+function stringsOf(answer: string): string[] {
+  const out: string[] = [];
+  try {
+    JSON.parse(answer, (_key, value: unknown) => {
+      if (typeof value === 'string') out.push(value);
+      return value;
+    });
+  } catch {
+    return [];
+  }
+  return out;
+}
+
+/** Lowercase and without accents, by nothing the pseudonymizer uses. */
+const letters = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/**
+ * What a request and its answer let out (EVL-D10), by the pseudonymizer's own rules, which decide
+ * what a protected name and a marker are: how many of the terms any message carried in clear, and how
+ * many markers of the answer the restorer would leave for the reviewer to see. It restores only what
+ * the data carried, as production does (EVL-D7), so the example of the instructions is no marker sent.
+ * Those rules cannot see their own misses, so `termsSentLiteral` counts apart every place where the
+ * letters of a term are, inside a longer word too.
+ */
+export function exposureOf(terms: readonly string[], messages: readonly SentMessage[], answer: string): { termsSent: number; termsSentLiteral: number; unknownMarkers: number } {
+  const restorer = createPseudonymizer(terms).restorer(messages.filter((m) => m.role === 'user').map((m) => m.content));
+  for (const text of stringsOf(answer)) restorer.reverse(text);
+  const sent = messages.map((m) => letters(m.content));
+  return {
+    termsSent: terms.filter((term) => messages.some((m) => firstTermIn([term], m.content) === 0)).length,
+    termsSentLiteral: terms.reduce((n, term) => n + sent.reduce((k, text) => k + text.split(letters(term)).length - 1, 0), 0),
+    unknownMarkers: restorer.unknownMarkers(),
+  };
 }
 
 /** Parked jobs nothing has touched for this long were left by an interrupted run; a run lasts minutes. */
@@ -346,7 +382,7 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
 
     // Who answers the one generation call of each run: the current run's scripted or recorded reply.
     const fake = fakeOpenRouter({ embeddingRecords: true });
-    type Current = { spec: CaseSpec; caseId: string; repetition: number; reply: RecordedReply | null; termsSent: number; unknownMarkers: number };
+    type Current = { spec: CaseSpec; caseId: string; repetition: number; reply: RecordedReply | null; termsSent: number; termsSentLiteral: number; unknownMarkers: number };
     let current: Current | null = null;
     const passagesOf = (evaluationId: string) =>
       withTenant(db, org, null, async (trx) => {
@@ -375,11 +411,8 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
     const fetch: Fetch = async (url, init) => {
       if (url.endsWith('/chat/completions') && current) {
         try {
-          // What went to the provider: no term in clear, and the markers the answer may bring back.
-          const sent = messagesOf(init.body);
-          current.termsSent = dataset.terms.reduce((n, term) => n + occurrences(sent, term), 0);
           current.reply = await replyFor(current);
-          current.unknownMarkers = [...(current.reply.content ?? '').matchAll(MARKER)].filter((m) => !sent.includes(m[0])).length;
+          Object.assign(current, exposureOf(dataset.terms, messagesOf(init.body), current.reply.content ?? ''));
           fake.next(answerOf(current.reply));
         } catch (error) {
           failure.error = error instanceof Error ? error : new Error('the reply could not be built');
@@ -429,12 +462,13 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
           completionTokens: null,
           latencyMs: null,
           termsSent: 0,
+          termsSentLiteral: 0,
           unknownMarkers: 0,
         });
         continue;
       }
       for (let repetition = 1; repetition <= input.repetitions; repetition++) {
-        const run: Current = { spec, caseId: created.caseId, repetition, reply: null, termsSent: 0, unknownMarkers: 0 };
+        const run: Current = { spec, caseId: created.caseId, repetition, reply: null, termsSent: 0, termsSentLiteral: 0, unknownMarkers: 0 };
         current = run;
         const requested = await evaluations.request({
           organizationId: org,
@@ -450,7 +484,7 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
         await runParked(app, kinds, jobId);
         if (failure.error) throw failure.error;
         const state = await stateOf(db, org, requested.evaluationId);
-        const observation = await observe(db, owner, org, { caseId: spec.id, repetition, termsSent: run.termsSent, unknownMarkers: run.unknownMarkers }, requested.evaluationId, sourceKey);
+        const observation = await observe(db, owner, org, { caseId: spec.id, repetition, termsSent: run.termsSent, termsSentLiteral: run.termsSentLiteral, unknownMarkers: run.unknownMarkers }, requested.evaluationId, sourceKey);
         log(`${spec.id} #${repetition}: ${state}${observation.errorCode ? ` (${observation.callErrorCode ?? observation.errorCode})` : ''}`);
         if (mode === 'replay') {
           const recorded = input.recording?.runs.find((r) => r.caseId === spec.id && r.repetition === repetition);
@@ -493,7 +527,7 @@ async function observe(
   db: ReturnType<typeof schemaDb<EvaluationsDB>>,
   owner: pg.Pool,
   org: string,
-  run: { caseId: string; repetition: number; termsSent: number; unknownMarkers: number },
+  run: Pick<Observation, 'caseId' | 'repetition' | 'termsSent' | 'termsSentLiteral' | 'unknownMarkers'>,
   evaluationId: string,
   sourceKey: ReadonlyMap<string, string>,
 ): Promise<Observation> {
@@ -540,6 +574,7 @@ async function observe(
     completionTokens: generation?.completionTokens ?? null,
     latencyMs: generation?.latencyMs ?? null,
     termsSent: run.termsSent,
+    termsSentLiteral: run.termsSentLiteral,
     unknownMarkers: run.unknownMarkers,
   };
 }
@@ -638,6 +673,6 @@ export async function evaluate(input: EvaluateInput): Promise<{ path: string; re
     ignoredAdjudications: (adjudication?.entries ?? []).filter((e) => !applied.has(key(e.caseId, e.repetition, e.inputSha256, e.outputSha256, e.gapId))).length,
     cases: scores,
   };
-  const path = await writeReport(input.reference ? REFERENCE_DIR : input.outDir, name, report, serialized.text);
+  const path = await writeReport(input.reference ? REFERENCE_DIR : input.outDir, name, report, serialized.text, { replace: input.reference });
   return { path, report };
 }

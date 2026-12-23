@@ -8,9 +8,11 @@
 //   pnpm knowledge:measure [--chunks 300000] [--org-chunks 20000] [--runs 200]
 //
 // Manual, never in CI: it writes about 1.5 GB to the local database for a few minutes and removes
-// everything it wrote when it ends, also on failure. It rebuilds the corpus' HNSW index after the bulk
-// load (with the migration's exact definition), as a first load of a real corpus would. Only the
-// local stack: localUrls() refuses anything else. Synthetic text and random vectors: nothing real.
+// everything it wrote when it ends, also on failure or when interrupted (Ctrl-C or SIGTERM: it stops
+// what it is loading and cleans up first). If it is killed outright, run it again: it removes what the
+// earlier run left too. It rebuilds the corpus' HNSW index after the bulk load (with the migration's
+// exact definition), as a first load of a real corpus would. Only the local stack: localUrls() refuses
+// anything else. Synthetic text and random vectors: nothing real.
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import pg from '../apps/server/node_modules/pg/lib/index.js';
@@ -33,6 +35,32 @@ const urls = localUrls();
 const admin = new pg.Pool({ connectionString: urls.admin, max: 1 });
 const app = new pg.Pool({ connectionString: urls.app, max: 2 });
 const org = randomUUID();
+
+/** Set by Ctrl-C or SIGTERM: no further step starts, and what is running is cancelled. */
+let interrupted = false;
+const stopIfInterrupted = () => {
+  if (interrupted) throw new Error('interrupted');
+};
+/** A statement of the measurement, on its one connection. The cleanup never uses it: it has its own. */
+let backend;
+const run = async (text, values) => {
+  stopIfInterrupted();
+  return admin.query(text, values);
+};
+const interrupt = () => {
+  if (interrupted) return;
+  interrupted = true;
+  console.log('interrupted: stopping and cleaning up, please wait');
+  const canceller = new pg.Client({ connectionString: urls.admin });
+  canceller
+    .connect()
+    .then(() => canceller.query('select pg_cancel_backend($1)', [backend]))
+    .catch(() => undefined) // The statement then runs to its end, and the next one does not start.
+    .finally(() => canceller.end().catch(() => undefined));
+};
+process.on('SIGINT', interrupt);
+process.on('SIGTERM', interrupt);
+
 const ms = (start) => Number(process.hrtime.bigint() - start) / 1e6;
 const step = async (label, fn) => {
   const start = process.hrtime.bigint();
@@ -58,12 +86,12 @@ async function load(table, organizationId, total) {
   const orgVal = organizationId === null ? '' : ', $2::uuid';
   for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
-    await admin.query(
+    await run(
       `insert into knowledge.${prefix}texts (source_kind, source_id, pipeline_version, format, title, status, content, content_sha256${orgCol})
        select '${KIND}', id, 2, 'pdf', 'Synthetic source', 'complete', 'x', repeat('0', 64)${orgVal} from unnest($1::uuid[]) id`,
       [batch, ...org],
     );
-    await admin.query(
+    await run(
       `insert into knowledge.${prefix}chunks (id, source_kind, source_id, ordinal, content, char_start, char_end, tokens${orgCol})
        select gen_random_uuid(), '${KIND}', s.id, o, w.content, 0, 1, 120${orgVal}
        from unnest($1::uuid[]) s (id) cross join generate_series(0, ${PER_SOURCE - 1}) o
@@ -73,10 +101,10 @@ async function load(table, organizationId, total) {
     );
   }
   // Vectors in batches from the client: random, unit-free, as many as chunks.
-  const { rows } = await admin.query(`select id, source_id from knowledge.${prefix}chunks where source_kind = $1 ${organizationId === null ? '' : 'and organization_id = $2'}`, [KIND, ...org]);
+  const { rows } = await run(`select id, source_id from knowledge.${prefix}chunks where source_kind = $1 ${organizationId === null ? '' : 'and organization_id = $2'}`, [KIND, ...org]);
   for (let i = 0; i < rows.length; i += 1000) {
     const batch = rows.slice(i, i + 1000);
-    await admin.query(
+    await run(
       `insert into knowledge.${prefix}embeddings (chunk_id, profile, source_kind, source_id, embedding${orgCol})
        select c, '${PROFILE}', '${KIND}', s, v::extensions.vector${orgVal} from unnest($1::uuid[], $${org.length + 2}::uuid[], $${org.length + 3}::text[]) as x (c, s, v)`,
       [batch.map((r) => r.id), ...org, batch.map((r) => r.source_id), batch.map(() => randomVector())],
@@ -85,12 +113,28 @@ async function load(table, organizationId, total) {
   return ids;
 }
 
+/** Builds the index in the backend's own memory: a parallel build needs shared memory the local container does not have. */
+async function buildIndex(query) {
+  await query("set maintenance_work_mem = '1536MB'");
+  await query('set max_parallel_maintenance_workers = 0');
+  await query(HNSW);
+}
+
+/** Leaves the database as it was: without the synthetic rows and, even if they could not be removed, with the index. */
 async function cleanup() {
-  await admin.query('delete from knowledge.corpus_texts where source_kind = $1', [KIND]);
-  await admin.query('delete from knowledge.texts where source_kind = $1', [KIND]);
-  await admin.query(`select 1 from pg_indexes where indexname = 'corpus_embeddings_hnsw_idx'`).then(async ({ rowCount }) => {
-    if (rowCount === 0) await admin.query(HNSW);
-  });
+  const client = new pg.Client({ connectionString: urls.admin });
+  await client.connect();
+  try {
+    await client.query('delete from knowledge.corpus_texts where source_kind = $1', [KIND]);
+    await client.query('delete from knowledge.texts where source_kind = $1', [KIND]);
+  } finally {
+    try {
+      const { rowCount } = await client.query("select 1 from pg_indexes where indexname = 'corpus_embeddings_hnsw_idx'");
+      if (rowCount === 0) await buildIndex((text) => client.query(text));
+    } finally {
+      await client.end();
+    }
+  }
 }
 
 /** A plan's lines without the long literals (vectors, id lists). */
@@ -98,18 +142,15 @@ const short = (plan) => plan.replace(/'\[[^\]]{40,}\]'/g, "'[…]'").replace(/'\
 const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 
 try {
-  const existing = await admin.query('select count(*)::int as n from knowledge.corpus_chunks');
+  backend = (await run('select pg_backend_pid() as pid')).rows[0].pid;
+  const existing = await run('select count(*)::int as n from knowledge.corpus_chunks');
   console.log(`corpus chunks before: ${existing.rows[0].n}; loading ${CHUNKS} corpus chunks and ${ORG_CHUNKS} of one organization`);
-  await admin.query('drop index knowledge.corpus_embeddings_hnsw_idx');
+  // Missing already if an earlier run was killed.
+  await run('drop index if exists knowledge.corpus_embeddings_hnsw_idx');
   const corpusSources = await step('corpus load', () => load('corpus', null, CHUNKS));
   await step('organization load', () => load('organization', org, ORG_CHUNKS));
-  await step('HNSW rebuild', async () => {
-    // In the backend's own memory: a parallel build needs shared memory the local container does not have.
-    await admin.query("set maintenance_work_mem = '1536MB'");
-    await admin.query('set max_parallel_maintenance_workers = 0');
-    await admin.query(HNSW);
-  });
-  await admin.query('analyze knowledge.corpus_chunks, knowledge.corpus_embeddings, knowledge.chunks, knowledge.embeddings');
+  await step('HNSW rebuild', () => buildIndex(run));
+  await run('analyze knowledge.corpus_chunks, knowledge.corpus_embeddings, knowledge.chunks, knowledge.embeddings');
 
   const db = schemaDb(app, 'knowledge');
   const release25 = corpusSources.slice(0, 25);
@@ -140,6 +181,7 @@ try {
   ]) {
     const times = { combined: [], organization: [], corpus: [] };
     for (let i = 0; i < RUNS; i++) {
+      stopIfInterrupted();
       const query = queries[i % queries.length];
       const start = process.hrtime.bigint();
       await withTenant(db, org, null, async (trx) => {
@@ -158,6 +200,9 @@ try {
       console.log(`  ${part}: p50 ${percentile(list, 50).toFixed(1)} ms, p95 ${percentile(list, 95).toFixed(1)} ms, p99 ${percentile(list, 99).toFixed(1)} ms`);
     }
   }
+} catch (error) {
+  if (!interrupted) throw error;
+  process.exitCode = 130;
 } finally {
   await step('cleanup', cleanup);
   await Promise.all([admin.end(), app.end()]);

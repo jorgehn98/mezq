@@ -100,6 +100,32 @@ const cases: (Violation & { setup: string })[] = [
     to: 'audit.loose',
   },
   {
+    // A grant on some columns reaches every row all the same.
+    rule: 'live-table-without-rls',
+    setup: 'create table kernel.by_column (id int, email text); grant select (id, email) on kernel.by_column to mezq_app',
+    from: 'kernel',
+    to: 'kernel.by_column',
+  },
+  {
+    rule: 'live-view-without-rls',
+    setup: 'create view audit.probe_v as select * from audit.events; grant select on audit.probe_v to mezq_app',
+    from: 'audit',
+    to: 'audit.probe_v',
+  },
+  {
+    rule: 'live-view-without-rls',
+    setup:
+      'create view audit.probe_off with (security_invoker = off) as select * from audit.events; grant select (id) on audit.probe_off to mezq_operator',
+    from: 'audit',
+    to: 'audit.probe_off',
+  },
+  {
+    rule: 'live-view-without-rls',
+    setup: 'create materialized view audit.probe_m as select id from audit.events; grant select on audit.probe_m to mezq_app',
+    from: 'audit',
+    to: 'audit.probe_m',
+  },
+  {
     rule: 'live-grantable-privilege',
     setup: 'grant select on audit.events to mezq_app with grant option',
     from: 'mezq_app',
@@ -178,6 +204,14 @@ const cases: (Violation & { setup: string })[] = [
 describe('live guardian rules', () => {
   it.each(cases)('$rule fires on its fixture ($to)', async ({ setup, rule, from, to }) => {
     expect(await violationsAfter(setup)).toContainEqual({ rule, from, to });
+  });
+
+  it('accept a view that reads with the privileges of who asks, and one no Mezq role can use', async () => {
+    const found = await violationsAfter(
+      'create view audit.probe_i with (security_invoker = on) as select * from audit.events; grant select on audit.probe_i to mezq_app;' +
+        ' create view audit.probe_n as select * from audit.events',
+    );
+    expect(found.filter((v) => v.rule === 'live-view-without-rls')).toEqual([]);
   });
 
   it('have a fixture for every rule', () => {
