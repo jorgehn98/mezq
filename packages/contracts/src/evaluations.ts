@@ -444,6 +444,8 @@ export type EvaluationManifest = {
     inputSha256: string | null;
     aiRequestId: string;
     outputSha256: string | null;
+    /** SHA-256 of its findings, their citations and its sections as stored (EVL-D12); null in a run that did not complete, or completed before it was kept. */
+    resultSha256: string | null;
     calls: ManifestCall[];
   }[];
   costMicroUsd: number;

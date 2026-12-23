@@ -243,7 +243,7 @@ export async function ruleRun<DB>(trx: Transaction<DB>, organizationId: string, 
  * Whether a stored run still is what the rules gave on `revision` (CAS-D6): its input hash, which a QA
  * review's record signs, from the content, what the rules saw of each linked version and its instant;
  * and, under the ruleset this server runs, its results, by running them again. An earlier ruleset's
- * code is gone: its results are only covered by the evaluation's snapshot.
+ * code is gone: its failed results are compared with the ones the evaluation froze (evaluationProblem).
  */
 export function ruleRunStands(run: StoredRuleRun, revision: Pick<RevisionSnapshot, 'revisionId' | 'content'>): boolean {
   if (run.revisionId !== revision.revisionId) return false;

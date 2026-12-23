@@ -5,6 +5,7 @@ export {
   estimate,
   evaluationDetail,
   evaluationForReview,
+  evaluationIdsOfCase,
   evaluationManifest,
   evaluationRequesters,
   listEvaluations,

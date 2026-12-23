@@ -264,11 +264,6 @@ export function createEvaluations(options: EvaluationsOptions) {
       return withTenant(db, organizationId, userId, (trx) => listEvaluations(trx, organizationId, caseId, revisionId));
     },
 
-    /** The ids of a case's evaluations, for its audit trail. */
-    idsOfCase(organizationId: string, userId: string, caseId: string): Promise<string[]> {
-      return withTenant(db, organizationId, userId, async (trx) => (await trx.selectFrom('evaluations').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id));
-    },
-
     /** One evaluation with its runs, findings, cited passages, versions and cost; undefined when it is not there. */
     evaluationDetail(organizationId: string, userId: string, evaluationId: string): Promise<EvaluationDetail | undefined> {
       return withTenant(db, organizationId, userId, (trx) => evaluationDetail(trx, organizationId, evaluationId));

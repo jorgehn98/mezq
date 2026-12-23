@@ -206,8 +206,7 @@ export function verifyCitation(passages: readonly CitablePassage[], ref: string,
 
 /**
  * The section a rule's finding belongs to: contradictions and missing evidence by their type, gaps
- * by what the rule looks at (EVL-D5). Stored findings are compared with it on every read of a QA
- * review (integrity.ts): moving a rule needs the earlier map kept for the rulesets that used it.
+ * by what the rule looks at (EVL-D5).
  */
 export const RULE_SECTION: Record<RuleId, FindingSection> = {
   required_fields: 'missing_evidence',

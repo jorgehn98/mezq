@@ -85,6 +85,8 @@ export const REVIEW_ERROR_CODES = [
   'superseded',
   /** The case is not evaluated: there is nothing to review. */
   'not_reviewable',
+  /** The evaluation, its rule run or the QA review does not match its hashes, or the evaluation has none (made before they were kept): evaluate again. */
+  'not_verifiable',
   'undecided',
   'comment_required',
   'invalid_correction',
@@ -280,7 +282,7 @@ const comment = z.string().min(1);
 
 /**
  * What the reviewer and the approver sign: small, by reference and in no language. Heavy content is
- * covered by its hash (the revision's `contentSha256`, the snapshot's, the run's output); comments
+ * covered by its hash (the revision's `contentSha256`, the snapshot's, the run's output and result); comments
  * and human statements go in clear, because they are what is signed. A stored record names its
  * schema: changing a field or an order is a v2 beside it (as CAS-D2), and a test pins the SHA-256 of
  * a fixture's record for v1. Every list has a fixed order that does not depend on the input.
@@ -297,6 +299,8 @@ export const reviewRecordV1 = z.strictObject({
     snapshotSha256: sha256,
     runId: uuid,
     outputSha256: sha256,
+    /** The findings, their citations and the sections people decided on, as stored (EVL-D12). */
+    resultSha256: sha256,
     profileId: z.string().min(1),
     profileHash: z.string().min(1),
     promptVersion: z.string().min(1),
@@ -522,6 +526,8 @@ export type ReviewSummary = {
   evaluationId: string;
   state: ReviewViewState;
   historic: boolean;
+  /** False when it no longer matches its hashes: it cannot be read, and its submissions are not listed. */
+  verifiable: boolean;
   openedAt: string;
   updatedAt: string;
   submissions: SubmissionView[];

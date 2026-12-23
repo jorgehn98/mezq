@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-import type { EvaluationReview } from '@mezq/contracts/evaluations';
 import type { Role } from '@mezq/contracts/orgs';
 import { hasVisibleText } from '@mezq/contracts/auth';
 import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, retractionRequest, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
@@ -13,8 +12,8 @@ import { sha256Hex } from '../../kernel/hash.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { record, type AuditAction, type AuditEvent } from '../audit/index.ts';
-import { beginApproval, endApproval, revisionSnapshot, type ReviewAccess } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, listEvaluations, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
+import { beginApproval, endApproval, type ReviewAccess } from '../cases/index.ts';
+import { evaluationForReview, listEvaluations, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
 import { IdentityError, signerStillValid, userProfiles, type Identity, type RequestContext } from '../identity/index.ts';
 import { actions, refuse, REVIEW_APPROVED_JOB, UUID, type Actor, type ReviewRefusal, type Trx } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
@@ -26,17 +25,21 @@ import {
   currentDecisions,
   evaluated,
   recordOf,
+  isCompleted,
   reviewRows,
   signatureManifestSha256,
   targetKey,
+  targetOfRow,
   targetsOf,
   undecided,
+  verifiedEvaluation,
   verifiedManualPassages,
   verifySubmissions,
   type Evaluated,
   type ReviewRow,
   type ReviewRows,
   type SignatureFields,
+  type VerifiedEvaluation,
   type VerifiedSubmission,
 } from './state.ts';
 
@@ -123,21 +126,25 @@ export function createReviews(options: ReviewsOptions) {
     }
   }
 
-  /** The case's current evaluation as a QA review needs it: completed, with its completed run; undefined otherwise. */
-  async function reviewable(trx: Trx, t: Target): Promise<EvaluationReview | undefined> {
+  /**
+   * The case's current evaluation as a QA review needs it: completed (`not_reviewable` otherwise) and
+   * verified against its hashes, so nobody decides on something other than what was evaluated
+   * (`not_verifiable`; also one completed before its result had a hash).
+   */
+  async function reviewable(trx: Trx, t: Target): Promise<VerifiedEvaluation | ReviewRefusal> {
     const evaluation = await evaluationForReview(trx, t.organizationId, t.evaluationId);
-    return evaluation?.evaluation.state === 'completed' && evaluation.evaluation.currentRun.state === 'completed' ? evaluation : undefined;
+    if (!isCompleted(evaluation)) return refuse('not_reviewable');
+    const checked = await verifiedEvaluation(trx, t.organizationId, t.evaluationId);
+    return typeof checked === 'string' ? refuse('not_verifiable') : checked;
   }
 
   /**
    * Opens the QA review of the case's current evaluation (REV-D1), under the case's lock: on the run
    * that is current now, with the revision's number and hash. Its event joins `events`.
    */
-  async function open(trx: Trx, t: Target, access: ReviewAccess, evaluation: EvaluationReview, events: AuditEvent[]): Promise<ReviewRow> {
-    const manifest = await evaluationManifest(trx, t.organizationId, t.evaluationId);
-    const run = manifest?.runs.find((r) => r.runId === evaluation.evaluation.currentRun.id);
-    const revision = await revisionSnapshot(trx, t.organizationId, access.case.headRevisionId);
-    if (!run?.outputSha256 || !revision || revision.revisionId !== evaluation.evaluation.revisionId) throw new Refused(refuse('not_reviewable'));
+  async function open(trx: Trx, t: Target, access: ReviewAccess, { evaluation, manifest, revision }: VerifiedEvaluation, events: AuditEvent[]): Promise<ReviewRow> {
+    const run = manifest.runs.find((r) => r.runId === evaluation.evaluation.currentRun.id);
+    if (!run?.outputSha256 || !run.resultSha256 || revision.revisionId !== access.case.headRevisionId) throw new Refused(refuse('not_reviewable'));
     const row = await trx
       .insertInto('reviews')
       .values({
@@ -157,21 +164,20 @@ export function createReviews(options: ReviewsOptions) {
       .executeTakeFirstOrThrow();
     events.push(
       event(t, access.editsAs as Role, actions.opened, row.id, {
-        new: { case_id: t.caseId, revision_id: row.revision_id, revision_number: row.revision_number, evaluation_id: row.evaluation_id, run_id: row.run_id, output_sha256: row.output_sha256 },
+        new: { case_id: t.caseId, revision_id: row.revision_id, revision_number: row.revision_number, evaluation_id: row.evaluation_id, run_id: row.run_id, output_sha256: row.output_sha256, result_sha256: run.resultSha256 },
       }),
     );
     return row;
   }
 
   /** The common start of the commands that write on an open QA review: locked, checked, and the evaluation it reviews. */
-  async function editable(trx: Trx, t: Target): Promise<{ located: Located; evaluation: EvaluationReview } | ReviewRefusal> {
+  async function editable(trx: Trx, t: Target): Promise<{ located: Located; checked: VerifiedEvaluation } | ReviewRefusal> {
     const located = await locate(trx, t.organizationId, t.caseId, t.evaluationId, t.actor.userId, true);
     if (!located) return refuse('not_found');
     const refusal = editRefusal(located.access, located.review, t.evaluationId);
     if (refusal) return refuse(refusal);
-    const evaluation = await reviewable(trx, t);
-    if (!evaluation) return refuse('not_reviewable');
-    return { located, evaluation };
+    const checked = await reviewable(trx, t);
+    return isRefusal(checked) ? checked : { located, checked };
   }
 
   /** Password and TOTP of the signer, outside any transaction (IDN-D13): the credential generation they were checked at, or the refusal. */
@@ -213,8 +219,9 @@ export function createReviews(options: ReviewsOptions) {
     if (refusal) return refuse(refusal);
     if (!located.review) {
       // Nothing decided yet: the review opens with the first decision or manual finding.
-      const evaluation = await reviewable(trx, t);
-      const total = evaluation ? targetsOf(evaluation).length : 0;
+      const checked = await reviewable(trx, t);
+      if (isRefusal(checked)) return checked;
+      const total = targetsOf(checked.evaluation).length;
       return total > 0 ? { error: 'undecided', undecided: total } : refuse('not_reviewable');
     }
     const p = await prepared(trx, t, located as Located & { review: ReviewRow });
@@ -340,7 +347,7 @@ export function createReviews(options: ReviewsOptions) {
         if (isRefusal(start)) return start;
         if (start.located.review) return { reviewId: start.located.review.id, opened: false };
         const events: AuditEvent[] = [];
-        const review = await open(trx, t, start.located.access, start.evaluation, events);
+        const review = await open(trx, t, start.located.access, start.checked, events);
         await audit(trx, events);
         return { reviewId: review.id, opened: true };
       });
@@ -352,7 +359,8 @@ export function createReviews(options: ReviewsOptions) {
      * downgraded finding is accepted or rejected, never corrected; a correction changes something: a
      * proposal's value, or the statement or the severity of a finding of the model (a rule's text is
      * the catalog's, so any statement changes it). Rejecting and correcting need a comment, and so
-     * does whatever replaces a decision a signed submission covered: the reason of undoing it.
+     * does every decision on a target once a signed submission covered one of it, until the case has
+     * another evaluation: the reason of undoing what was signed, also in several steps.
      * Opens the QA review if needed.
      */
     async decide(t: Target & { request: unknown }): Promise<{ reviewId: string; decisionId: string } | ReviewRefusal> {
@@ -362,7 +370,8 @@ export function createReviews(options: ReviewsOptions) {
       return command(t, async (trx) => {
         const start = await editable(trx, t);
         if (isRefusal(start)) return start;
-        const { located, evaluation } = start;
+        const { located, checked } = start;
+        const { evaluation } = checked;
         const target = targetsOf(evaluation).find((x) => x.key === targetKey(request.target));
         if (!target) return refuse('not_found');
         if (request.decision === 'corrected' && (target.downgraded || (target.aiValue !== null && request.correctedValue === target.aiValue))) return refuse('invalid_correction');
@@ -372,9 +381,12 @@ export function createReviews(options: ReviewsOptions) {
         const decisions = located.review ? await trx.selectFrom('decisions').selectAll().where('organization_id', '=', t.organizationId).where('review_id', '=', located.review.id).execute() : [];
         const current = currentDecisions(decisions).get(target.key) ?? null;
         if ((current?.id ?? null) !== request.expectedDecisionId) return refuse('stale');
-        if (current && request.comment === undefined && covered(await submissionsOf(trx, t, current.review_id), current.decided_at)) return refuse('comment_required');
+        if (current && request.comment === undefined) {
+          const submissions = await submissionsOf(trx, t, current.review_id);
+          if (decisions.some((d) => targetKey(targetOfRow(d)) === target.key && covered(submissions, d.decided_at))) return refuse('comment_required');
+        }
         const events: AuditEvent[] = [];
-        const review = located.review ?? (await open(trx, t, located.access, evaluation, events));
+        const review = located.review ?? (await open(trx, t, located.access, checked, events));
         const role = located.access.editsAs as Role;
         const decisionId = randomUUID();
         await trx
@@ -431,7 +443,7 @@ export function createReviews(options: ReviewsOptions) {
       return command(t, async (trx) => {
         const start = await editable(trx, t);
         if (isRefusal(start)) return start;
-        const { located, evaluation } = start;
+        const { located, checked } = start;
         const cited = [];
         for (const [index, c] of request.citations.entries()) {
           // Only the reviewed snapshot is citable: a quote of another evaluation names no passage of it.
@@ -445,7 +457,7 @@ export function createReviews(options: ReviewsOptions) {
           cited.push({ ...c, passage, match: check.match });
         }
         const events: AuditEvent[] = [];
-        const review = located.review ?? (await open(trx, t, located.access, evaluation, events));
+        const review = located.review ?? (await open(trx, t, located.access, checked, events));
         const role = located.access.editsAs as Role;
         const manualFindingId = randomUUID();
         await trx
@@ -687,11 +699,6 @@ export function createReviews(options: ReviewsOptions) {
     /** One QA review of the case by its id, read only: an earlier cycle's decisions and manual findings (cycleView). */
     cycleView(organizationId: string, userId: string, caseId: string, reviewId: string) {
       return withTenant(db, organizationId, userId, (trx) => cycleView(trx, organizationId, caseId, reviewId, userId), { snapshot: true });
-    },
-
-    /** The ids of a case's QA reviews, for its audit trail: unverified, so the trail also reads when one no longer verifies. */
-    idsOfCase(organizationId: string, userId: string, caseId: string): Promise<string[]> {
-      return withTenant(db, organizationId, userId, async (trx) => (await trx.selectFrom('reviews').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id));
     },
 
     /** Every QA review of the case, oldest first, approved ones of reopened revisions marked historic. */

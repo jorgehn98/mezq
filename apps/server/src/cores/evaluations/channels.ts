@@ -129,6 +129,11 @@ export async function listEvaluations<DB>(trx: Transaction<DB>, organizationId: 
   return evaluationViews(trx, organizationId, await query.orderBy('requested_at', 'desc').orderBy('id').execute());
 }
 
+/** The ids of a case's evaluations, for its audit trail. */
+export async function evaluationIdsOfCase<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<string[]> {
+  return (await view(trx).selectFrom('evaluations').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id);
+}
+
 async function evaluationRow<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string) {
   if (!UUID.test(evaluationId)) return undefined;
   return view(trx).selectFrom('evaluations').selectAll().where('organization_id', '=', organizationId).where('id', '=', evaluationId).executeTakeFirst();
@@ -297,6 +302,7 @@ export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationI
       inputSha256: run.input_sha256,
       aiRequestId: run.ai_request_id,
       outputSha256: run.output_sha256,
+      resultSha256: run.result_sha256,
       calls: calls.map((c) => ({ callId: c.callId, attempt: c.attempt, status: c.status, errorCode: c.errorCode, costMicroUsd: c.costMicroUsd, reservedMicroUsd: c.reservedMicroUsd, provider: c.provider, model: c.model })),
     });
   }

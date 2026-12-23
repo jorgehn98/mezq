@@ -175,6 +175,8 @@ export type ReportModelV1 = {
     snapshotSha256: string;
     inputSha256: string;
     outputSha256: string;
+    /** Of the findings, citations and sections shown, which the signed record covers (EVL-D12). */
+    resultSha256: string;
     pseudonymization: { enabled: boolean; termCount: number; schemeVersion: string };
     contextTruncated: boolean;
   };

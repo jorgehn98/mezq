@@ -1,5 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { CaseContentV1 } from '@mezq/contracts/cases';
+import { fileURLToPath } from 'node:url';
+import { hasVisibleText } from '@mezq/contracts/auth';
+import type { RuleResult } from '@mezq/contracts/cases';
 import { INSTANT, type ReviewView, type SignatureKind } from '@mezq/contracts/reviews';
 import { signatureMeaningText } from '@mezq/contracts/signatures';
 import pg from 'pg';
@@ -8,18 +11,20 @@ import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { auth, queuedJobs, urls } from '../../kernel/testing/db.ts';
+import { record as recordEvent } from '../audit/index.ts';
 import { streamEvents } from '../audit/testing.ts';
-import { caseHeader, createCases } from '../cases/index.ts';
-import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
+import { caseHeader, createCases, ruleRun } from '../cases/index.ts';
+import { WITHOUT_EFFECTIVENESS } from '../cases/rules/fixtures.ts';
 import { assignment, holdCase, transition } from '../cases/testing.ts';
 import { addVersion } from '../documents/testing.ts';
-import { evaluationForReview, snapshotPassages } from '../evaluations/index.ts';
-import { addFailedRerun, seedEvaluation, tamperEvaluation, tamperPassageContent } from '../evaluations/testing.ts';
+import { evaluationForReview, evaluationManifest, evaluationProblem, snapshotPassages } from '../evaluations/index.ts';
+import { addFailedRerun, completedBeforeItsHash, seedEvaluation, tamperEvaluation, tamperPassageContent } from '../evaluations/testing.ts';
 import { createIdentity, type Identity } from '../identity/index.ts';
 import { accountFailures, addAccount, bumpGeneration, elapseDelay, enrolledAccount, openSessions, setAccountLocale, userStatus } from '../identity/testing.ts';
 import { claimJob } from '../../kernel/testing/jobs.ts';
 import { addMember, addOrganization } from '../organizations/testing.ts';
-import { createReviews, REVIEW_APPROVED_JOB, reviewedOrganizations, ReviewIntegrityError, reviewForReport, verifySignedReviews, type Reviews } from './index.ts';
+import { actions } from './actions.ts';
+import { createReviews, REVIEW_APPROVED_JOB, ReviewIntegrityError, reviewForReport, signedOrganizations, verifySignedReviews, type Reviews } from './index.ts';
 import { acceptingIdentity, ok, rewriteSigner, SEEDED_SECRETS, shownMeaning } from './testing.ts';
 
 // The reviews core on the local stack as mezq_app (stage E5, SC-14; REV-D1 to REV-D5): decisions,
@@ -37,7 +42,6 @@ afterAll(() => Promise.all([app.end(), owner.end()]));
 const db = schemaDb<ReviewsDB>(app, 'reviews');
 const identity = createIdentity({ pool: app, auth, publicOrigin: 'https://mezq.test', failureFloorMs: 0 });
 const cases = createCases({ pool: app });
-const CONTENT = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content as CaseContentV1;
 /** A documentation-range IPv6 address in a /64 of its own, so tests never share an IP guard. */
 const randomIp = () => `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}::1`;
 const sha = (c: string) => c.repeat(64);
@@ -91,7 +95,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 async function submittedCase(org: string, reviewer: Person, approver: Person, ctx: { ip: string; requestId: string }) {
   const report = await addVersion(org, { state: 'indexed', name: 'registro.txt' });
-  const created = await cases.create(reviewer, org, { content: CONTENT, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.userId }, ctx);
+  const created = await cases.create(reviewer, org, { content: WITHOUT_EFFECTIVENESS, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.userId }, ctx);
   if (typeof created === 'string') throw new Error(created);
   const submitted = await cases.submit(reviewer, org, created.caseId, { expectedHeadRevisionId: created.revisionId }, ctx);
   if (typeof submitted === 'string' || submitted.outcome !== 'submitted') throw new Error('not submitted');
@@ -539,9 +543,11 @@ describe('returning and evaluating again', () => {
     const current = v.decisions[0] as ReviewView['decisions'][number];
     expect(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: current.target, expectedDecisionId: current.id, decision: 'accepted' } })).toEqual({ error: 'comment_required' });
     ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: current.target, expectedDecisionId: current.id, decision: 'rejected', comment: TEXT.rejectionComment } }));
-    // That one no submission covered yet: replacing it again needs a comment only to reject or correct.
+    // That one no submission covered, but the target was signed: a second step needs its reason too.
     const replaced = (await view(w, w.reviewer)).decisions.find((d) => d.supersedesId === current.id) as ReviewView['decisions'][number];
-    ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: current.target, expectedDecisionId: replaced.id, decision: 'accepted' } }));
+    const back = { target: current.target, expectedDecisionId: replaced.id, decision: 'accepted' };
+    expect(await w.reviews.decide({ ...w.as(w.reviewer), request: back })).toEqual({ error: 'comment_required' });
+    ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { ...back, comment: 'El registro de la línea lo sostiene' } }));
     const second = ok(await submit(w, w.reviewer));
     expect(second.recordSha256).not.toBe(first.recordSha256);
     v = await view(w, w.approver);
@@ -618,6 +624,44 @@ describe('returning and evaluating again', () => {
     expect(await read()).toEqual(['superseded', null, false, 'not_reviewable', 'superseded']);
     expect(await cases.submit(w.reviewer, w.org, w.caseId, { expectedHeadRevisionId: w.revisionId }, w.ctx)).toMatchObject({ outcome: 'submitted' });
     expect(await read()).toEqual(['superseded', null, false, 'not_reviewable', 'superseded']);
+    // Withdrawn without a new evaluation, it never becomes the case's again.
+    expect(await cases.withdraw(w.reviewer, w.org, w.caseId, await transition(cases, w.org, w.caseId, 'Registrada por duplicado'), w.ctx)).toBe('done');
+    expect(await read()).toEqual(['superseded', null, false, 'not_reviewable', 'superseded']);
+  });
+
+  it('an earlier cycle that no longer verifies is listed as such, and stops neither the next one nor its report', async () => {
+    const w = await world();
+    const evaluation = await reviewed(w);
+    const claim = evaluation.findings.find((f) => f.origin === 'model') as (typeof evaluation.findings)[number];
+    ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: finding(claim.id), expectedDecisionId: null, decision: 'accepted' } }));
+    await tamperEvaluation('findings', claim.id, "severity = 'high'");
+    // On the current evaluation nothing is shown or decided.
+    await expect(w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).rejects.toBeInstanceOf(ReviewIntegrityError);
+    expect(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: finding(evaluation.findings[0]?.id as string), expectedDecisionId: null, decision: 'accepted' } })).toEqual({ error: 'not_verifiable' });
+    const { evaluationId } = await seedEvaluation(urls.app, { organizationId: w.org, caseId: w.caseId, revisionId: w.revisionId, userId: w.reviewer.userId, state: 'completed' });
+    expect(await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).toMatchObject({ evaluationId, review: null, permissions: { decide: true } });
+    ok(await w.reviews.open(w.as(w.reviewer, evaluationId)));
+    await decideAll(w, w.reviewer, evaluationId);
+    ok(await submit(w, w.reviewer, w.reviews, evaluationId));
+    const approved = ok(await approve(w, w.approver, w.reviews, evaluationId));
+    expect((await w.reviews.listReviews(w.org, w.reviewer.userId, w.caseId))?.map((r) => [r.evaluationId, r.state, r.verifiable, r.submissions.length])).toEqual([
+      [w.evaluationId, 'superseded', false, 0],
+      [evaluationId, 'approved', true, 1],
+    ]);
+    expect((await withTenant(db, w.org, null, (trx) => reviewForReport(trx, w.org, approved.reviewId)))?.earlierReviews).toEqual([]);
+  });
+
+  it('an evaluation completed before results had a hash is not reviewed: not_verifiable, until the case is evaluated again', async () => {
+    const w = await world();
+    const target = finding((await reviewed(w)).findings[0]?.id as string);
+    await completedBeforeItsHash(w.evaluationId);
+    const tab = await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId);
+    expect(tab).toMatchObject({ review: null, permissions: { decide: false, submit: false }, refusals: { decide: 'not_verifiable', addManualFinding: 'not_verifiable', submit: 'not_verifiable' } });
+    expect(await w.reviews.open(w.as(w.reviewer))).toEqual({ error: 'not_verifiable' });
+    expect(await w.reviews.decide({ ...w.as(w.reviewer), request: { target, expectedDecisionId: null, decision: 'accepted' } })).toEqual({ error: 'not_verifiable' });
+    expect(await w.reviews.listReviews(w.org, w.reviewer.userId, w.caseId)).toEqual([]);
+    const { evaluationId } = await seedEvaluation(urls.app, { organizationId: w.org, caseId: w.caseId, revisionId: w.revisionId, userId: w.reviewer.userId, state: 'completed' });
+    ok(await w.reviews.open(w.as(w.reviewer, evaluationId)));
   });
 
   it('an approved QA review stays as it is, as history, once the case is reopened', async () => {
@@ -693,6 +737,7 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
       [() => tamperEvaluation('findings', claim.id, "statement = 'La causa raíz está plenamente apoyada'"), () => tamperEvaluation('findings', claim.id, `statement = ${quoted(claim.statement as string)}`)],
       [() => tamperEvaluation('findings', claim.id, "severity = 'medium'"), () => tamperEvaluation('findings', claim.id, `severity = '${claim.severity}'`)],
       [() => tamperEvaluation('citations', claim.citations[0]?.id as string, "quote = 'otra frase que nadie escribió nunca'"), () => tamperEvaluation('citations', claim.citations[0]?.id as string, `quote = ${quoted(claim.citations[0]?.quote as string)}`)],
+      [() => tamperEvaluation('citations', claim.citations[0]?.id as string, 'verified = false, match_start = null, match_end = null'), () => tamperEvaluation('citations', claim.citations[0]?.id as string, `verified = true, match_start = ${claim.citations[0]?.match?.start}, match_end = ${claim.citations[0]?.match?.end}`)],
       // A passage nobody cites: only the snapshot's own hash covers it.
       [() => tamperPassageContent(passage?.id as string, 'Otro título'), () => tamperPassageContent(passage?.id as string, passage?.content as string)],
       [() => tamperEvaluation('snapshots', w.evaluationId, 'context_truncated = true'), () => tamperEvaluation('snapshots', w.evaluationId, 'context_truncated = false')],
@@ -704,6 +749,11 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
       await restore();
       expect((await read())?.state).toBe('submitted');
     }
+    // The rule run's failed results are the ones the evaluation froze, whatever ruleset gave them.
+    const problem = (ruleResults: RuleResult[]) => withTenant(db, w.org, null, (trx) => evaluationProblem(trx, w.org, w.evaluationId, { snapshot: true, ruleResults }));
+    const failed = await withTenant(db, w.org, null, async (trx) => (await ruleRun(trx, w.org, (await evaluationManifest(trx, w.org, w.evaluationId))?.ruleset.runId as string))?.results ?? []);
+    expect(await problem(failed)).toBeNull();
+    expect(await problem(failed.filter((r) => r.outcome !== 'failed'))).toBe('its failed rules are not the ones of its rule run');
     const approved = ok(await approve(w, w.approver));
     await tamperEvaluation('findings', claim.id, "statement = 'La causa raíz está plenamente apoyada'");
     await expect(withTenant(db, w.org, null, (trx) => reviewForReport(trx, w.org, approved.reviewId))).rejects.toBeInstanceOf(ReviewIntegrityError);
@@ -724,10 +774,44 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
 
     ok(await returnIt(w, 'Falta valorar el impacto'));
     const signed = (await owner.query<{ id: string; finding_id: string }>("select id, finding_id from reviews.decisions where review_id = $1 and target_kind = 'finding' limit 1", [submitted.reviewId])).rows[0];
-    await expect(
-      owner.query("insert into reviews.decisions (id, organization_id, review_id, target_kind, finding_id, decision, decided_by, decided_role, supersedes_id) values ($1, $2, $3, 'finding', $4, 'accepted', $5, 'qa_reviewer', $6)", [randomUUID(), w.org, submitted.reviewId, signed?.finding_id, w.reviewer.userId, signed?.id]),
-    ).rejects.toThrow(/needs a comment/);
-    await expect(owner.query('insert into reviews.manual_finding_retractions (id, organization_id, manual_finding_id, retracted_by) values ($1, $2, $3, $4)', [randomUUID(), w.org, manual.manualFindingId, w.reviewer.userId])).rejects.toThrow(/needs a reason/);
+    const decide = (id: string, supersedes: string | undefined, comment: string | null) =>
+      owner.query("insert into reviews.decisions (id, organization_id, review_id, target_kind, finding_id, decision, decided_by, decided_role, supersedes_id, comment) values ($1, $2, $3, 'finding', $4, 'accepted', $5, 'qa_reviewer', $6, $7)", [id, w.org, submitted.reviewId, signed?.finding_id, w.reviewer.userId, supersedes, comment]);
+    const retract = (reason: string | null) => owner.query('insert into reviews.manual_finding_retractions (id, organization_id, manual_finding_id, retracted_by, reason) values ($1, $2, $3, $4, $5)', [randomUUID(), w.org, manual.manualFindingId, w.reviewer.userId, reason]);
+    for (const nothing of [null, '  ', '\u200B', '\u2060\u2800 \u00AD']) {
+      await expect(decide(randomUUID(), signed?.id, nothing)).rejects.toThrow(/needs its reason/);
+      await expect(retract(nothing)).rejects.toThrow(/needs its reason/);
+    }
+    // In a second step, on a decision nobody signed, the target still needs it.
+    const step = randomUUID();
+    await decide(step, signed?.id, 'El registro lo sostiene');
+    await expect(decide(randomUUID(), step, null)).rejects.toThrow(/needs its reason/);
+    await retract('漢字');
+
+    // A submission nobody signed as its reviewer takes no approval, whoever signs it.
+    const client = await owner.connect();
+    try {
+      await client.query('begin');
+      const unsigned = randomUUID();
+      await client.query('insert into reviews.submissions (id, organization_id, review_id, number, submitted_by, submitted_role, submitted_at, record, record_sha256) select $1, organization_id, review_id, 2, submitted_by, submitted_role, clock_timestamp(), record, record_sha256 from reviews.submissions where id = $2', [unsigned, submitted.submissionId]);
+      await expect(
+        client.query(
+          `insert into reviews.signatures (id, organization_id, submission_id, kind, signer_user_id, signer_name, signer_email, signer_role, meaning_code, meaning_version, meaning_locale, meaning_text, declaration_version, signed_at, method, record_sha256, previous_signature_sha256, manifest_sha256)
+           select $1, organization_id, $4, 'approval', $2, signer_name, signer_email, 'qa_approver', 'qa_review_approved', 1, 'es', meaning_text, 1, signed_at, method, record_sha256, manifest_sha256, manifest_sha256 from reviews.signatures where id = $3`,
+          [randomUUID(), w.approver.userId, submitted.signatureId, unsigned],
+        ),
+      ).rejects.toThrow(/someone other than who signed the review/);
+    } finally {
+      await client.query('rollback');
+      client.release();
+    }
+  });
+
+  it('the database and the contract agree on which characters show something, unassigned ones aside', async () => {
+    const { rows: definition } = await owner.query<{ source: string }>("select prosrc as source from pg_proc where oid = 'reviews.admit_while_open()'::regprocedure");
+    const pattern = /!~ '([^']+)'/.exec(definition[0]?.source as string)?.[1];
+    const { rows } = await owner.query<{ cp: number }>('select cp from generate_series(1, 1114111) cp where cp not between 55296 and 57343 and chr(cp) !~ $1', [pattern]);
+    const contract = Array.from({ length: 0x10ffff }, (_, i) => i + 1).filter((cp) => (cp < 0xd800 || cp > 0xdfff) && !hasVisibleText(String.fromCodePoint(cp)) && !/[\p{Cn}--\p{Default_Ignorable_Code_Point}]/v.test(String.fromCodePoint(cp)));
+    expect(rows.map((r) => r.cp)).toEqual(contract);
   });
 
   it('a submission must say who signed it, in what role and when, as its review signature does', async () => {
@@ -785,9 +869,10 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
   });
 });
 
-describe('the operator’s check of what was signed (REV-D7)', () => {
+describe('the operator’s check of what was signed (REV-D8)', () => {
   const asOperator = schemaDb<ReviewsDB>(owner, 'reviews');
   const check = (org: string) => asOperator.transaction().execute((trx) => verifySignedReviews(trx, org));
+  const organizations = () => asOperator.transaction().execute((trx) => signedOrganizations(trx));
 
   it('finds every signature and return in the audit chain, and says which one is not what its event recorded', async () => {
     const w = await world();
@@ -796,8 +881,8 @@ describe('the operator’s check of what was signed (REV-D7)', () => {
     ok(await returnIt(w, 'Falta valorar el impacto'));
     ok(await submit(w, w.reviewer));
     const approved = ok(await approve(w, w.approver));
-    expect(await check(w.org)).toEqual({ reviews: 1, signatures: 3, problems: [] });
-    expect(await asOperator.transaction().execute((trx) => reviewedOrganizations(trx))).toContain(w.org);
+    expect(await check(w.org)).toEqual({ reviews: 1, signatures: 3, events: 4, problems: [] });
+    expect(await organizations()).toContain(w.org);
 
     // Another reason of the return: nothing signs it, so every read still verifies.
     await behind('returns', "update reviews.returns set reason = 'Otro motivo' where submission_id in (select id from reviews.submissions where review_id = $1)", [approved.reviewId]);
@@ -812,6 +897,29 @@ describe('the operator’s check of what was signed (REV-D7)', () => {
     // Only the hash: the rows no longer stand on their own.
     await behind('signatures', 'update reviews.signatures set manifest_sha256 = $2 where id = $1', [approved.signatureId, sha('0')]);
     expect((await check(w.org)).problems).toEqual([{ reviewId: approved.reviewId, problem: `QA review ${approved.reviewId}: signature ${approved.signatureId} does not match its manifest` }]);
+  });
+
+  it('an organization that lost every QA review and kept its audit trail is checked, and fails', async () => {
+    const org = await addOrganization();
+    const person = await plainPerson(org, ['qa_reviewer'], 'Rita Revisora');
+    const reviewId = randomUUID();
+    await withTenant(db, org, person.userId, (trx) =>
+      recordEvent(trx, { organizationId: org, actor: { ...person, role: 'qa_reviewer' }, action: actions.submitted, object: { type: 'review', id: reviewId }, newValues: { signature_id: randomUUID() }, oldValues: null, reason: null, requestId: null, ip: null }),
+    );
+    expect(await organizations()).toContain(org);
+    expect(await check(org)).toEqual({ reviews: 0, signatures: 0, events: 1, problems: [{ reviewId, problem: expect.stringMatching(/names a submitted review that is not there$/) as string }] });
+
+    const script = fileURLToPath(new URL('../../../../../scripts/signatures-verify.mjs', import.meta.url));
+    const run = (...args: string[]) => {
+      const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { MEZQ_AUDIT_VERIFY_DATABASE_URL: urls.admin } });
+      return { status, stdout, stderr };
+    };
+    expect(run('--org', org)).toMatchObject({ status: 1, stdout: expect.stringContaining('compared organizations=1 reviews=0 signatures=0 events=1') as string });
+    expect(run('--org', randomUUID())).toEqual({ status: 2, stdout: '', stderr: 'signatures-verify: unknown_organization\n' });
+    const w = await world();
+    await decideAll(w, w.reviewer);
+    ok(await submit(w, w.reviewer));
+    expect(run('--org', w.org)).toEqual({ status: 0, stdout: `${w.org} ok reviews=1 signatures=1 events=1\ncompared organizations=1 reviews=1 signatures=1 events=1\n`, stderr: '' });
   });
 });
 
@@ -1010,7 +1118,7 @@ describe('review fixes of PR #24', () => {
       y,
       w.org,
       w.caseId,
-      { expectedHeadRevisionId: w.revisionId, content: { ...CONTENT, header: { ...CONTENT.header, title: `${CONTENT.header.title ?? 'Desviación'} (rev. 2)` } }, documents: [{ role: 'deviation_report', versionId: w.reportVersionId }], reason: 'Corrige el título' },
+      { expectedHeadRevisionId: w.revisionId, content: { ...WITHOUT_EFFECTIVENESS, header: { ...WITHOUT_EFFECTIVENESS.header, title: `${WITHOUT_EFFECTIVENESS.header.title ?? 'Desviación'} (rev. 2)` } }, documents: [{ role: 'deviation_report', versionId: w.reportVersionId }], reason: 'Corrige el título' },
       w.ctx,
     );
     if (typeof saved === 'string') throw new Error(saved);

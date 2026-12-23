@@ -758,6 +758,7 @@ export const en: Messages = {
         stale: 'The QA review has changed meanwhile: reload to see the latest.',
         superseded: 'This QA review was superseded by a new evaluation: it no longer changes.',
         not_reviewable: 'The record has no completed evaluation to review now.',
+        not_verifiable: 'The evaluation or the review does not match what was recorded, or predates that check. Evaluate the record again.',
         undecided: 'Some findings or proposals are still undecided.',
         already_submitted: 'The QA review has already been sent for approval.',
         not_submitted: 'The QA review has not been sent for approval.',

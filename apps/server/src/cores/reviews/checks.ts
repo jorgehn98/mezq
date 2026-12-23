@@ -32,12 +32,13 @@ const isReplaced = (header: Pick<CaseHeader, 'evaluationId' | 'headRevisionId'>,
 
 /**
  * Derived, never written (REV-D1): an open QA review that was replaced (isReplaced), or whose case was
- * reopened from `evaluated`, is superseded: the case only gets back there with another evaluation.
- * A submitted or approved one never is. The commands tell the two apart: on a reopened case they
+ * reopened from `evaluated` or withdrawn, is superseded: the case only gets back there with another
+ * evaluation, or never.
+ * A submitted or approved one never is. The commands tell the two apart: on such a case they
  * answer `not_reviewable`, because no new evaluation took its place yet.
  */
 export const isSuperseded = (header: Pick<CaseHeader, 'evaluationId' | 'headRevisionId' | 'state'>, review: Pick<ReviewRow, 'state' | 'evaluation_id' | 'revision_id'>) =>
-  isReplaced(header, review) || (review.state === 'open' && (header.state === 'draft' || header.state === 'ready_for_evaluation'));
+  isReplaced(header, review) || (review.state === 'open' && ['draft', 'ready_for_evaluation', 'withdrawn'].includes(header.state));
 
 /**
  * Whether the user may decide, write or retract on the QA review of `evaluationId` now: an editor of

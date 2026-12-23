@@ -6,9 +6,9 @@ import type { ReviewSummary, ReviewTabView, ReviewView } from '@mezq/contracts/r
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION } from '@mezq/contracts/signatures';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { streamEvents } from '../cores/audit/testing.ts';
-import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
+import { SYNTHETIC_CASES, WITHOUT_EFFECTIVENESS } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
-import { seedEvaluation } from '../cores/evaluations/testing.ts';
+import { seedEvaluation, tamperEvaluation } from '../cores/evaluations/testing.ts';
 import { elapseDelay } from '../cores/identity/testing.ts';
 import { urls } from '../kernel/testing/db.ts';
 import { harness, PASSWORD } from './auth-testing.ts';
@@ -53,10 +53,10 @@ async function world(options: { empty?: boolean } = {}) {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-/** A case `reviewer` created with `approver` assigned, submitted and evaluated (seeded; `empty`: nothing to decide). */
+/** A case `reviewer` created with `approver` assigned, submitted and evaluated (seeded; `empty`: no rule failed and nothing claimed, so nothing to decide). */
 async function evaluatedCase(orgId: string, base: string, reviewer: Member, approver: Member, empty = false) {
   const report = await addVersion(orgId, { state: 'indexed' });
-  const created = await reviewer.browser.call('POST', base, { content: complete, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.id });
+  const created = await reviewer.browser.call('POST', base, { content: empty ? complete : WITHOUT_EFFECTIVENESS, documents: [{ role: 'deviation_report', versionId: report.versionId }], approverUserId: approver.id });
   const { caseId, revisionId } = created.body as { caseId: string; revisionId: string };
   expect(await reviewer.browser.call('POST', `${base}/${caseId}/submit`, { expectedHeadRevisionId: revisionId })).toMatchObject({ status: 200, body: { outcome: 'submitted' } });
   const { evaluationId } = await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewer.id, state: 'completed', empty });
@@ -299,6 +299,26 @@ describe('the review routes', () => {
     expect(record).toMatch(/^[0-9a-f]{64}$/);
     expect((await w.reviewer.browser.call('POST', `${w.url}/review/submission${w.q}`, sign('review', record, PASSWORD, await w.reviewer.code()))).status).toBe(200);
     expect(((await w.approver.browser.call('GET', w.url)).body as CaseDetail).state).toBe('in_approval');
+  });
+
+  it('answers not_verifiable once what was evaluated no longer matches its hash; the list of cycles and the trail still answer', async () => {
+    const w = await world();
+    await acceptAll(w);
+    await tamperEvaluation('findings', w.detail.findings[1]?.id as string, "statement = 'Otra afirmación'");
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await w.reviewer.browser.call('GET', `${w.url}/review`)).toMatchObject({ status: 409, body: { error: 'not_verifiable' } });
+      expect(await w.reviewer.browser.call('PUT', `${w.url}/review/decisions${w.q}`, { target: targets(w)[0], expectedDecisionId: null, decision: 'accepted' })).toMatchObject({ status: 409, body: { error: 'not_verifiable' } });
+      const lines = log.mock.calls.map((call) => call.map(String).join(' '));
+      expect(lines.some((l) => l.includes('ReviewIntegrityError') && l.includes(w.evaluationId))).toBe(true);
+      expect(lines.join(' ')).not.toContain('Otra afirmación');
+    } finally {
+      log.mockRestore();
+    }
+    const cycles = await w.auditor.browser.call('GET', `${w.url}/reviews`);
+    expect(cycles.status).toBe(200);
+    expect((cycles.body?.items as ReviewSummary[]).map((r) => [r.state, r.verifiable])).toEqual([['open', false]]);
+    expect((await w.auditor.browser.call('GET', `${w.url}/audit`)).status).toBe(200);
   });
 
   it('refuses the approval of whoever decided in the review (same_person), even once reassigned as the approver', async () => {

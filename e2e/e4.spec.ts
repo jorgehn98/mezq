@@ -1,7 +1,7 @@
 import type { CaseAssignee, CaseDetail } from '../packages/contracts/src/cases.ts';
 import type { EvaluationDetail, EvaluationState, EvaluationView } from '../packages/contracts/src/evaluations.ts';
 import { expect, test, type Page } from '@playwright/test';
-import { SYNTHETIC_CASES } from '../apps/server/src/cores/cases/rules/fixtures.ts';
+import { WITHOUT_EFFECTIVENESS } from '../apps/server/src/cores/cases/rules/fixtures.ts';
 import { addVersion } from '../apps/server/src/cores/documents/testing.ts';
 import { openPool, urls } from '../apps/server/src/kernel/testing/db.ts';
 import { en } from '../apps/web/src/i18n/en.ts';
@@ -33,7 +33,7 @@ const people = {
 };
 const t = es;
 const v = t.app.evaluation;
-const content = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content;
+const content = WITHOUT_EFFECTIVENESS;
 /** What seedEvaluation cites: the description's first sentence. */
 const QUOTE = (content?.event.description as string).split('. ')[0] as string;
 const REPORT = `Registro de desviación E4 ${run}.txt`;

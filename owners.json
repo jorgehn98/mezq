@@ -703,6 +703,7 @@
           "evaluations.runs.error_code": ["update"],
           "evaluations.runs.output": ["update"],
           "evaluations.runs.output_sha256": ["update"],
+          "evaluations.runs.result_sha256": ["update"],
           "evaluations.runs.sections": ["update"],
           "evaluations.runs.counts": ["update"],
           "evaluations.findings": ["select", "insert"],
@@ -769,7 +770,7 @@
     "reviews": {
       "kind": "core",
       "level": 8,
-      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, ruleRunStands, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport, approvalOf and REVIEW_APPROVED_JOB; for the operator, verifySignedReviews (pnpm signatures:verify, REV-D7).",
+      "description": "The AI-assisted QA review of an evaluated revision (decision 0017, docs/decisions/reviews.md): decisions on every finding and section proposal, manual findings with verified quotes, submissions with the canonical record (mezq.review-record.v1), returns and the two electronic signatures, verified on every read. Uses cases (reviewAccess, caseAuthors, caseHeader, revisionSnapshot, ruleRun, ruleRunStands, beginApproval, endApproval), evaluations (evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, verifyQuote, snapshotPassages, passagesByIds), identity (verifyCredentials, signerStillValid, userProfiles), audit and the kernel's queue through their channels. Commands: open, decide, addManualFinding, retractManualFinding, submit (the reviewer's signature), return and approve (the approver's signature, which queues reviews.approved for exports); reads reviewView and listReviews; for exports, reviewForReport, approvalOf and REVIEW_APPROVED_JOB; for the operator, verifySignedReviews (pnpm signatures:verify, REV-D8).",
       "paths": ["apps/server/src/cores/reviews"],
       "schemas": ["reviews"],
       "grants": {

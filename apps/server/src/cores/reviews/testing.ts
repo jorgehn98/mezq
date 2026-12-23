@@ -77,7 +77,7 @@ export async function seedReview(
 /**
  * Rewrites who signed a stored signature with a manifest that matches, as whoever could write the
  * tables behind their triggers would: its rows still verify against each other, and only the chained
- * audit event says otherwise (REV-D7).
+ * audit event says otherwise (REV-D8).
  */
 export async function rewriteSigner(signatureId: string, signerName: string): Promise<void> {
   const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });

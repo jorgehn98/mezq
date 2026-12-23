@@ -51,6 +51,7 @@ const manifest: EvaluationManifest = {
       inputSha256: h('f'),
       aiRequestId: u(12),
       outputSha256: h('4'),
+      resultSha256: h('8'),
       calls: [],
     },
   ],
@@ -153,7 +154,7 @@ const fixture = (): ReviewRecordInput => ({
 });
 
 /** The fixture's record hash for mezq.review-record.v1. A new value means a new schema version beside v1 (CAS-D2), never an edit here. */
-const FIXTURE_SHA256_V1 = '148a56dd65b60d85421f62eb7ceb5b9af9820ace608b56c5b08b72a07790891c';
+const FIXTURE_SHA256_V1 = '636ac21fd7ac932cdc41fca9ee95652789b82a9dd634b4892204092231a24021';
 
 const reversed = (input: ReviewRecordInput): ReviewRecordInput => ({
   ...input,

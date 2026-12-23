@@ -757,6 +757,7 @@ export const es = {
         stale: 'La revisión QA ha cambiado mientras tanto: recarga para ver la última.',
         superseded: 'Esta revisión QA quedó sustituida por una evaluación nueva: ya no se cambia.',
         not_reviewable: 'El expediente no tiene una evaluación completada que revisar ahora.',
+        not_verifiable: 'La evaluación o la revisión no coincide con lo que se registró, o es anterior a esa comprobación. Vuelve a evaluar el expediente.',
         undecided: 'Quedan hallazgos o propuestas sin decidir.',
         already_submitted: 'La revisión QA ya está enviada a aprobación.',
         not_submitted: 'La revisión QA no está enviada a aprobación.',

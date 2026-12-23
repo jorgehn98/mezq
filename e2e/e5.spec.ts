@@ -3,7 +3,7 @@ import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
 import type { ReportView } from '../packages/contracts/src/exports.ts';
 import { signatureDeclaration, signatureMeaningText } from '../packages/contracts/src/signatures.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { SYNTHETIC_CASES } from '../apps/server/src/cores/cases/rules/fixtures.ts';
+import { WITHOUT_EFFECTIVENESS } from '../apps/server/src/cores/cases/rules/fixtures.ts';
 import { addVersion } from '../apps/server/src/cores/documents/testing.ts';
 import { openPool, urls } from '../apps/server/src/kernel/testing/db.ts';
 import { en } from '../apps/web/src/i18n/en.ts';
@@ -39,7 +39,7 @@ const people = {
 const t = es;
 const r = t.app.review;
 const w = en.app.review;
-const content = SYNTHETIC_CASES.find((c) => c.id === 'es-minor-complete')?.input.content;
+const content = WITHOUT_EFFECTIVENESS;
 const REPORT = `Registro de desviación E5 ${run}.txt`;
 /** What seedEvaluation states and cites, in Spanish (cores/evaluations/testing.ts). */
 const SEEDED = {

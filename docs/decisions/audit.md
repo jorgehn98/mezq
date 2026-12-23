@@ -47,5 +47,5 @@ Log del core `audit` (nivel 1, decisión 0012). Desarrolla la decisión 0008 y e
 - `--stream` acepta el UUID en cualquier capitalización y lo normaliza a minúsculas. Un stream que no existe sale con código 2 y `unknown_stream`.
 - Usa `MEZQ_AUDIT_VERIFY_DATABASE_URL` o, si no está, la base local. Se niega a correr con un rol que no salte la RLS, porque con `mezq_app` vería las cabezas sin sus eventos.
 - Solo imprime identificadores y hashes. Sale con 0 si todo está íntegro, 1 si algo está roto y 2 ante un error de uso o de conexión.
-- A su lado, `pnpm signatures:verify` compara cada firma y cada devolución de una revisión QA con el evento encadenado que la registró (REV-D7). Se ejecutan juntos: uno dice si la cadena está intacta y el otro, si lo firmado es lo que dice la cadena.
+- A su lado, `pnpm signatures:verify` compara cada firma y cada devolución de una revisión QA con el evento encadenado que la registró (REV-D8). Se ejecutan juntos: uno dice si la cadena está intacta y el otro, si lo firmado es lo que dice la cadena.
 - El ancla diaria de las cabezas en el bucket con Object Lock se programa en E7.

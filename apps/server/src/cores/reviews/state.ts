@@ -17,7 +17,7 @@ import type { SignatureMeaningCode } from '@mezq/contracts/signatures';
 import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Decisions, ManualCitations, ManualFindingRetractions, ManualFindings, Returns, Reviews, Signatures, Submissions } from '../../kernel/db/types/reviews.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { revisionSnapshot, ruleRun, ruleRunStands, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
+import { CaseIntegrityError, revisionSnapshot, ruleRun, ruleRunStands, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
 import { evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
 import { ReviewIntegrityError, reviewsView } from './actions.ts';
 import { buildReviewRecord, proposalsOf, ReviewRecordError, reviewRecordSha256, type RecordDecision, type RecordManualFinding } from './record.ts';
@@ -88,29 +88,43 @@ export interface Evaluated {
   requesters: string[];
 }
 
+/** An evaluation checked whole, with the revision and the rule run it evaluated. */
+export type VerifiedEvaluation = Pick<Evaluated, 'evaluation' | 'manifest' | 'revision' | 'ruleRun'>;
+
 /**
- * The reviewed evaluation and its context, checked: what it shows is what its hashes say
- * (evaluationProblem: the output, the findings, citations and sections that come from it, and the
- * snapshot, passage by passage), and the rule run is what the rules gave. ReviewIntegrityError
- * otherwise, or when a core below no longer has a piece of it. `snapshot: false` leaves out the
- * snapshot's own hash, the one check whose cost grows with the documents, for a list that shows
- * nothing of the evaluation.
+ * An evaluation with what it evaluated, checked: the revision against its hash, the rule run against
+ * what the rules gave (ruleRunStands), and what people read of the evaluation against its hashes and
+ * that run (evaluationProblem). What does not match otherwise, by its ids. `snapshot: false` leaves
+ * out the snapshot's own hash, the one check whose cost grows with the documents, for a list that
+ * shows nothing of the evaluation.
  */
-export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string, review: Pick<ReviewRow, 'id' | 'case_id' | 'revision_id' | 'evaluation_id'>, options: { snapshot: boolean } = { snapshot: true }): Promise<Evaluated> {
-  const [evaluation, manifest, revision, evaluationsOfRevision, requesters] = await Promise.all([
-    evaluationForReview(trx, organizationId, review.evaluation_id),
-    evaluationManifest(trx, organizationId, review.evaluation_id),
-    revisionSnapshot(trx, organizationId, review.revision_id),
+export async function verifiedEvaluation<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string, options: { snapshot: boolean } = { snapshot: true }): Promise<VerifiedEvaluation | string> {
+  const [evaluation, manifest] = await Promise.all([evaluationForReview(trx, organizationId, evaluationId), evaluationManifest(trx, organizationId, evaluationId)]);
+  if (!evaluation || !manifest) return `evaluation ${evaluationId} is missing`;
+  let revision: RevisionSnapshot | undefined;
+  try {
+    revision = await revisionSnapshot(trx, organizationId, manifest.revisionId);
+  } catch (error) {
+    if (!(error instanceof CaseIntegrityError)) throw error;
+    return error.message;
+  }
+  const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
+  if (!revision || !run) return `the revision or the rule run of evaluation ${evaluationId} is missing`;
+  if (!ruleRunStands(run, revision)) return `rule run ${run.id} is not what the rules gave`;
+  const problem = await evaluationProblem(trx, organizationId, evaluationId, { ...options, ruleResults: run.results });
+  return problem === null ? { evaluation, manifest, revision, ruleRun: run } : `evaluation ${evaluationId}: ${problem}`;
+}
+
+/** The evaluation a QA review reviews (verifiedEvaluation) and the others of its revision. ReviewIntegrityError when it does not verify. */
+export async function evaluated<DB>(trx: Transaction<DB>, organizationId: string, review: Pick<ReviewRow, 'id' | 'case_id' | 'revision_id' | 'evaluation_id'>, options?: { snapshot: boolean }): Promise<Evaluated> {
+  const checked = await verifiedEvaluation(trx, organizationId, review.evaluation_id, options);
+  if (typeof checked === 'string') throw new ReviewIntegrityError(review.id, checked);
+  if (checked.revision.revisionId !== review.revision_id) throw new ReviewIntegrityError(review.id, `evaluation ${review.evaluation_id} is of another revision`);
+  const [evaluationsOfRevision, requesters] = await Promise.all([
     listEvaluations(trx, organizationId, review.case_id, review.revision_id),
     evaluationRequesters(trx, organizationId, review.case_id, review.revision_id),
   ]);
-  if (!evaluation || !manifest || !revision) throw new ReviewIntegrityError(review.id, 'its evaluation or revision is missing');
-  const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
-  if (!run) throw new ReviewIntegrityError(review.id, `the rule run of evaluation ${review.evaluation_id} is missing`);
-  if (!ruleRunStands(run, revision)) throw new ReviewIntegrityError(review.id, `rule run ${run.id} is not what the rules gave`);
-  const problem = await evaluationProblem(trx, organizationId, review.evaluation_id, options);
-  if (problem !== null) throw new ReviewIntegrityError(review.id, `evaluation ${review.evaluation_id}: ${problem}`);
-  return { revision, ruleRun: run, evaluation, manifest, evaluationsOfRevision, requesters };
+  return { ...checked, evaluationsOfRevision, requesters };
 }
 
 /**
@@ -131,6 +145,9 @@ export async function verifiedManualPassages<DB>(trx: Transaction<DB>, organizat
   }
   return byId;
 }
+
+/** Whether an evaluation ended with a result to review. */
+export const isCompleted = (evaluation: EvaluationReview | undefined): evaluation is EvaluationReview => evaluation?.evaluation.state === 'completed' && evaluation.evaluation.currentRun.state === 'completed';
 
 /** What a reviewer decides: every finding of the reviewed run and every proposal that kept a value (REV-D2). */
 export function targetsOf(evaluation: EvaluationReview): { key: string; target: DecisionTargetRef; downgraded: boolean; aiValue: string | null }[] {

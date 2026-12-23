@@ -1,22 +1,30 @@
 import type { Transaction } from 'kysely';
-import { listEvents, type AuditEventView } from '../audit/index.ts';
+import { listEvents, streamsWith, type AuditEventView } from '../audit/index.ts';
 import { caseHeader, CaseIntegrityError } from '../cases/index.ts';
 import { actions, ReviewIntegrityError, reviewsView } from './actions.ts';
 import { loaded } from './reads.ts';
 import { verifiedManualPassages, type ReviewRows, type VerifiedSubmission } from './state.ts';
 
-// The operator's check of what was signed (REV-D7), run beside the audit chain's (audit.verifyStream):
+// The operator's check of what was signed (REV-D8), run beside the audit chain's (audit.verifyStream):
 // every read verifies a QA review against its own rows, so whoever could rewrite all of them alike
 // would pass; the chain of audit events holds the hashes of what was signed, and nothing else
 // compares the two.
 
 /** One thing wrong with a QA review: ids and codes only, never a text. */
 export type SignedProblem = { reviewId: string | null; problem: string };
-export type SignedReport = { reviews: number; signatures: number; problems: SignedProblem[] };
+/** What was compared: signed QA reviews, their signatures and the audit events of submissions, returns and approvals. */
+export type SignedReport = { reviews: number; signatures: number; events: number; problems: SignedProblem[] };
 
-/** The organizations with a QA review, for a role that reads every one. */
-export async function reviewedOrganizations<DB>(trx: Transaction<DB>): Promise<string[]> {
-  return (await reviewsView(trx).selectFrom('reviews').select('organization_id').distinct().orderBy('organization_id').execute()).map((r) => r.organization_id);
+const KINDS = ['submitted', 'returned', 'approved'] as const;
+type Kind = (typeof KINDS)[number];
+
+/**
+ * The organizations to check, for a role that reads every one: those with a QA review and those whose
+ * audit stream has a submission, a return or an approval, so one that lost all its reviews is checked too.
+ */
+export async function signedOrganizations<DB>(trx: Transaction<DB>): Promise<string[]> {
+  const reviewed = await reviewsView(trx).selectFrom('reviews').select('organization_id').distinct().execute();
+  return [...new Set([...reviewed.map((r) => r.organization_id), ...(await streamsWith(trx, KINDS.map((k) => actions[k].name)))])].sort();
 }
 
 /** Every event of one action in the organization's stream. */
@@ -34,7 +42,7 @@ async function eventsOf<DB>(trx: Transaction<DB>, organizationId: string, action
 /** What an event of a submission, a return or an approval has to say, from the rows. */
 type Expected = { key: string; reviewId: string; actor: string; values: Record<string, string>; reason: string | null };
 
-function expectedOf(rows: ReviewRows, submissions: readonly VerifiedSubmission[]): Record<'submitted' | 'returned' | 'approved', Expected[]> {
+function expectedOf(rows: ReviewRows, submissions: readonly VerifiedSubmission[]): Record<Kind, Expected[]> {
   const reviewId = rows.review.id;
   const signed = (s: VerifiedSubmission, signature: VerifiedSubmission['reviewSignature']): Expected => ({
     key: signature.id,
@@ -69,7 +77,7 @@ export async function verifySignedReviews<DB>(trx: Transaction<DB>, organization
     .orderBy('id')
     .execute();
   const problems: SignedProblem[] = [];
-  const expected: Record<'submitted' | 'returned' | 'approved', Expected[]> = { submitted: [], returned: [], approved: [] };
+  const expected: Record<Kind, Expected[]> = { submitted: [], returned: [], approved: [] };
   /** Reviews whose rows do not stand: their events are not compared, so one problem is not told as several. */
   const broken = new Set<string>();
   let signatures = 0;
@@ -81,15 +89,18 @@ export async function verifySignedReviews<DB>(trx: Transaction<DB>, organization
       await verifiedManualPassages(trx, organizationId, rows);
       signatures += rows.signatures.length;
       const own = expectedOf(rows, submissions);
-      for (const kind of ['submitted', 'returned', 'approved'] as const) expected[kind].push(...own[kind]);
+      for (const kind of KINDS) expected[kind].push(...own[kind]);
     } catch (error) {
       if (!(error instanceof ReviewIntegrityError || error instanceof CaseIntegrityError)) throw error;
       broken.add(review.id);
       problems.push({ reviewId: review.id, problem: error.message });
     }
   }
-  for (const kind of ['submitted', 'returned', 'approved'] as const) {
-    const events = (await eventsOf(trx, organizationId, actions[kind].name)).filter((e) => e.object.id === null || !broken.has(e.object.id));
+  let compared = 0;
+  for (const kind of KINDS) {
+    const all = await eventsOf(trx, organizationId, actions[kind].name);
+    compared += all.length;
+    const events = all.filter((e) => e.object.id === null || !broken.has(e.object.id));
     const keyOf = (e: AuditEventView) => {
       const key = e.newValues?.[kind === 'returned' ? 'return_id' : 'signature_id'];
       return typeof key === 'string' ? key : '';
@@ -106,5 +117,5 @@ export async function verifySignedReviews<DB>(trx: Transaction<DB>, organization
     const known = new Set(expected[kind].map((r) => r.key));
     for (const e of events) if (!known.has(keyOf(e))) problems.push({ reviewId: e.object.id, problem: `audit event ${e.id} names a ${kind} review that is not there` });
   }
-  return { reviews: reviews.length, signatures, problems };
+  return { reviews: reviews.length, signatures, events: compared, problems };
 }

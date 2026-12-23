@@ -1,5 +1,5 @@
-import { sql } from 'kysely';
-import { chainedFields, chainHash, GENESIS_HASH, type AuditDb, type ChainedEvent, type EventRow } from './chain.ts';
+import { sql, type Transaction } from 'kysely';
+import { auditView, chainedFields, chainHash, GENESIS_HASH, type AuditDb, type ChainedEvent, type EventRow } from './chain.ts';
 
 export type ChainProblem =
   /** The event's content no longer produces its hash: it was altered. */
@@ -104,12 +104,19 @@ function exactJson(text: string | null): ChainedEvent['old_values'] {
   }) as ChainedEvent['old_values'];
 }
 
+/** The streams with an event of any of these actions, for a role that reads every stream. */
+export async function streamsWith<DB>(trx: Transaction<DB>, actions: readonly string[]): Promise<string[]> {
+  if (actions.length === 0) return [];
+  return (await auditView(trx).selectFrom('events').select('stream_id').distinct().where('action', 'in', actions).orderBy('stream_id').execute()).map((r) => r.stream_id);
+}
+
 /** Every stream with a head or an event, platform included. */
 export async function listStreams(db: AuditDb): Promise<string[]> {
-  const rows = await db
+  const audit = auditView(db);
+  const rows = await audit
     .selectFrom('chain_heads')
     .select('stream_id')
-    .union(db.selectFrom('events').select('stream_id'))
+    .union(audit.selectFrom('events').select('stream_id'))
     .orderBy('stream_id')
     .execute();
   return rows.map((r) => r.stream_id);

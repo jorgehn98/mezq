@@ -18,7 +18,7 @@ import {
 } from '@mezq/contracts/reviews';
 import type { Selectable, Transaction } from 'kysely';
 import type { Decisions } from '../../kernel/db/types/reviews.ts';
-import { caseHeader, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
+import { caseHeader, CaseIntegrityError, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
 import { evaluationForReview } from '../evaluations/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { ReviewIntegrityError, reviewsView, UUID } from './actions.ts';
@@ -29,12 +29,14 @@ import {
   currentDecisions,
   evaluated,
   insufficientSections,
+  isCompleted,
   recordOf,
   reviewRows,
   signatureView,
   targetOfRow,
   targetsOf,
   undecided,
+  verifiedEvaluation,
   verifiedManualPassages,
   verifySubmissions,
   type Evaluated,
@@ -48,6 +50,8 @@ import {
 // verifies it against its rows (REV-D3): a mismatch throws ReviewIntegrityError and nothing is served.
 
 const iso = (d: Date) => instantText(d) as string;
+/** What a read throws when the QA review, or the revision it reviews, does not match its hashes. */
+const isIntegrityError = (error: unknown) => error instanceof ReviewIntegrityError || error instanceof CaseIntegrityError;
 
 /** The state a QA review is read in: an open one no longer on the case's evaluation or head is superseded. */
 const viewState = (header: CaseHeader, review: ReviewRow): ReviewViewState => (isSuperseded(header, review) ? 'superseded' : (review.state as ReviewViewState));
@@ -258,23 +262,33 @@ async function viewOf<DB>(trx: Transaction<DB>, organizationId: string, access: 
  * case's current evaluation, what the reading user may do and the progress of its targets. When that
  * evaluation's review is the one shown, they are its own; when none was opened on it yet, they are
  * what the first command would meet (REV-D1: a decision or a manual finding opens it), from the same
- * checks. Undefined when the organization has no such case.
+ * checks. An earlier QA review that no longer verifies is not shown; the current evaluation's throws
+ * ReviewIntegrityError. Undefined when the organization has no such case.
  */
 export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string): Promise<ReviewTabView | undefined> {
   const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
   if (!access) return undefined;
-  const review = (await reviewView(trx, organizationId, caseId, userId)) ?? null;
   const evaluationId = access.case.evaluationId;
+  const shown = await shownReview(trx, organizationId, access.case);
+  let review: ReviewView | null = null;
+  try {
+    review = shown ? await viewOf(trx, organizationId, access, shown, userId) : null;
+  } catch (error) {
+    // An earlier cycle that no longer verifies is not shown (listReviews says so), and does not keep
+    // anyone from reviewing the evaluation that took its place.
+    if (!isIntegrityError(error) || shown?.evaluation_id === evaluationId) throw error;
+  }
   if (review && evaluationId !== null && review.evaluationId === evaluationId) {
     return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
   }
   // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
   const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
   const evaluation = evaluationId === null ? undefined : await evaluationForReview(trx, organizationId, evaluationId);
-  const completed = evaluation?.evaluation.state === 'completed' && evaluation.evaluation.currentRun.state === 'completed';
+  const completed = isCompleted(evaluation);
   const total = completed ? targetsOf(evaluation).length : 0;
-  const decide = editing ?? (completed ? null : 'not_reviewable');
-  const submit = evaluationId === null ? decide : (submitStateRefusal(access, undefined, evaluationId) ?? (total > 0 ? 'undecided' : 'not_reviewable'));
+  const broken = completed && typeof (await verifiedEvaluation(trx, organizationId, evaluation.evaluation.id)) === 'string' ? ('not_verifiable' as const) : null;
+  const decide = editing ?? (completed ? broken : 'not_reviewable');
+  const submit = evaluationId === null ? decide : (submitStateRefusal(access, undefined, evaluationId) ?? broken ?? (total > 0 ? 'undecided' : 'not_reviewable'));
   const approval = approvalStateRefusal(access, undefined);
   const answers: Record<keyof ReviewPermissions, ReviewErrorCode | null> = { decide, addManualFinding: decide, retractManualFinding: decide, submit, return: approval, approve: approval };
   const keys = Object.keys(answers) as (keyof ReviewPermissions)[];
@@ -288,7 +302,11 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   };
 }
 
-/** Every QA review of the case, oldest first, each verified; an approved one whose revision is no longer the head is historic (it was reopened). */
+/**
+ * Every QA review of the case, oldest first, each verified; an approved one whose revision is no
+ * longer the head is historic (it was reopened). One that does not verify is listed as such, without
+ * its submissions, and does not hide the others.
+ */
 export async function listReviews<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<ReviewSummary[] | undefined> {
   const header = await caseHeader(trx, organizationId, caseId);
   if (!header) return undefined;
@@ -296,8 +314,13 @@ export async function listReviews<DB>(trx: Transaction<DB>, organizationId: stri
   const out: ReviewSummary[] = [];
   for (const review of reviews) {
     // A list of cycles shows nothing of their evaluations: reading one (cycleView) checks its snapshot too.
-    const { rows, submissions } = await loaded(trx, organizationId, header, review, { snapshot: false });
-    const member = await namer(trx, peopleOf(rows));
+    let submissions: SubmissionView[] | null = null;
+    try {
+      const load = await loaded(trx, organizationId, header, review, { snapshot: false });
+      submissions = submissionViews(load.submissions, await namer(trx, peopleOf(load.rows)));
+    } catch (error) {
+      if (!isIntegrityError(error)) throw error;
+    }
     out.push({
       id: review.id,
       revisionId: review.revision_id,
@@ -305,9 +328,10 @@ export async function listReviews<DB>(trx: Transaction<DB>, organizationId: stri
       evaluationId: review.evaluation_id,
       state: viewState(header, review),
       historic: review.state === 'approved' && review.revision_id !== header.headRevisionId,
+      verifiable: submissions !== null,
       openedAt: iso(review.opened_at),
       updatedAt: iso(review.updated_at),
-      submissions: submissionViews(submissions, member),
+      submissions: submissions ?? [],
     });
   }
   return out;
@@ -323,6 +347,11 @@ export interface SubmissionReport {
   recordSha256: string;
   previousRecordSha256: string | null;
   returned: { by: string; role: Role; reason: string; at: string } | null;
+}
+
+/** The ids of a case's QA reviews, for its audit trail: unverified, so the trail also reads when one no longer verifies. */
+export async function reviewIdsOfCase<DB>(trx: Transaction<DB>, organizationId: string, caseId: string): Promise<string[]> {
+  return (await reviewsView(trx).selectFrom('reviews').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id);
 }
 
 /** What exports draws the report of an approved QA review from (EXP-D*), verified against the rows. */
@@ -377,11 +406,22 @@ export async function reviewForReport<DB>(trx: Transaction<DB>, organizationId: 
   const approved = submissions.at(-1) as VerifiedSubmission;
   const member = await namer(trx, peopleOf(rows));
   const manual = await manualFindingViews(trx, organizationId, rows, member);
-  const others = await reviewsView(trx).selectFrom('reviews').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', review.case_id).where('revision_id', '=', review.revision_id).where('id', '!=', review.id).orderBy('opened_at').orderBy('id').execute();
+  // Only the ones someone signed: nothing of an unsigned one is reported, so it cannot stop the report either.
+  const others = await reviewsView(trx)
+    .selectFrom('reviews')
+    .selectAll()
+    .where('organization_id', '=', organizationId)
+    .where('case_id', '=', review.case_id)
+    .where('revision_id', '=', review.revision_id)
+    .where('id', '!=', review.id)
+    .where((w) => w.exists(w.selectFrom('submissions').select('submissions.id').whereRef('submissions.review_id', '=', 'reviews.id')))
+    .orderBy('opened_at')
+    .orderBy('id')
+    .execute();
   const earlierReviews: ReviewReport['earlierReviews'] = [];
   for (const other of others) {
     const { submissions: signed } = await loaded(trx, organizationId, header, other);
-    if (signed.length > 0) earlierReviews.push({ id: other.id, evaluationId: other.evaluation_id, submissions: submissionReports(signed) });
+    earlierReviews.push({ id: other.id, evaluationId: other.evaluation_id, submissions: submissionReports(signed) });
   }
   return {
     review: {
