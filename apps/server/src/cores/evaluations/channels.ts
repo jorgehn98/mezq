@@ -42,11 +42,20 @@ const view = <DB>(trx: Transaction<DB>) => (trx as unknown as Kysely<Evaluations
 /** The most one evaluation reserves against the month: the hard ceiling of the body and its two messages (stage E4). */
 export const MAX_RESERVATION_MICRO_USD = maxReservationMicroUsd(COMPLETION_PROFILE, MAX_REQUEST_BYTES, 2);
 
-function runView(r: Selectable<Runs>): RunView {
+type Member = (userId: string) => RunView['requestedBy'];
+/** The people who asked for these runs and evaluations, by id, as the reads show them. */
+async function membersOf<DB>(trx: Transaction<DB>, userIds: readonly string[]): Promise<Member> {
+  const profiles = await userProfiles(trx, [...new Set(userIds)]);
+  return (userId) => ({ userId, displayName: profiles.get(userId)?.displayName ?? null });
+}
+
+function runView(r: Selectable<Runs>, member: Member): RunView {
   return {
     id: r.id,
     number: r.number,
     state: r.state as RunState,
+    requestedBy: member(r.requested_by),
+    requestedAt: r.created_at.toISOString(),
     reason: r.reason,
     profileId: r.profile_id,
     promptVersion: r.prompt_version,
@@ -73,7 +82,7 @@ async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string,
         .execute()
     ).map((s) => [s.evaluation_id, s]),
   );
-  const profiles = await userProfiles(trx, [...new Set(rows.map((r) => r.requested_by))]);
+  const member = await membersOf(trx, [...rows.map((r) => r.requested_by), ...[...runs.values()].map((r) => r.requested_by)]);
   return rows.map((r) => {
     const snapshot = snapshots.get(r.id);
     return {
@@ -82,11 +91,11 @@ async function evaluationViews<DB>(trx: Transaction<DB>, organizationId: string,
       revisionId: r.revision_id,
       revisionSha256: r.revision_sha256,
       state: r.state as EvaluationState,
-      requestedBy: { userId: r.requested_by, displayName: profiles.get(r.requested_by)?.displayName ?? null },
+      requestedBy: member(r.requested_by),
       requestedAt: r.requested_at.toISOString(),
       reason: r.reason,
       language: r.language as Locale,
-      currentRun: runView(runs.get(r.current_run_id) as Selectable<Runs>),
+      currentRun: runView(runs.get(r.current_run_id) as Selectable<Runs>, member),
       rulesetVersion: r.ruleset_version ?? '',
       corpusReleaseNumber: snapshot?.corpus_release_number ?? null,
       retrievalVersion: snapshot?.retrieval_version ?? RETRIEVAL_VERSION,
@@ -209,6 +218,23 @@ async function runsOf<DB>(trx: Transaction<DB>, organizationId: string, evaluati
   return view(trx).selectFrom('runs').selectAll().where('organization_id', '=', organizationId).where('evaluation_id', '=', evaluationId).orderBy('number').execute();
 }
 
+/** Every run of each evaluation of a revision, oldest first, by evaluation: the first of each is the request's own, the rest its reruns, with who asked for each and why (SC-15). */
+export async function runsOfRevision<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, revisionId: string): Promise<Map<string, RunView[]>> {
+  if (!UUID.test(caseId) || !UUID.test(revisionId)) return new Map();
+  const rows = await view(trx)
+    .selectFrom('runs')
+    .innerJoin('evaluations', 'evaluations.id', 'runs.evaluation_id')
+    .selectAll('runs')
+    .where('runs.organization_id', '=', organizationId)
+    .where('evaluations.organization_id', '=', organizationId)
+    .where('evaluations.case_id', '=', caseId)
+    .where('evaluations.revision_id', '=', revisionId)
+    .orderBy('runs.number')
+    .execute();
+  const member = await membersOf(trx, rows.map((r) => r.requested_by));
+  return new Map([...Map.groupBy(rows, (r) => r.evaluation_id)].map(([id, runs]) => [id, runs.map((r) => runView(r, member))]));
+}
+
 async function snapshotOf<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<Selectable<Snapshots> | undefined> {
   return view(trx).selectFrom('snapshots').selectAll().where('organization_id', '=', organizationId).where('evaluation_id', '=', evaluationId).executeTakeFirst();
 }
@@ -230,10 +256,11 @@ export async function evaluationDetail<DB>(trx: Transaction<DB>, organizationId:
     }
   }
   const current = runs.at(-1) as Selectable<Runs>;
+  const member = await membersOf(trx, runs.map((r) => r.requested_by));
   const { evaluation } = review;
   return {
     ...review,
-    runs: runs.map(runView),
+    runs: runs.map((r) => runView(r, member)),
     versions: {
       profileId: current.profile_id,
       promptVersion: current.prompt_version,
@@ -288,6 +315,7 @@ export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationI
           libraryEmbeddingProfile: snapshot.library_embedding_profile,
           corpusRelease: { id: snapshot.corpus_release_id, number: snapshot.corpus_release_number, manifestSha256: snapshot.corpus_manifest_sha256, embeddingProfile: snapshot.corpus_embedding_profile },
           embeddingCallIds: snapshot.embedding_call_ids,
+          linkedDocuments: (snapshot.sources as unknown as { documents: { versionId: string; pagesWithoutText?: number[] }[] }).documents.map((d) => ({ versionId: d.versionId, pagesWithoutText: d.pagesWithoutText ?? null })),
           pseudonymization: snapshot.pseudonymization as NonNullable<EvaluationManifest['snapshot']>['pseudonymization'],
           inputSha256: snapshot.input_sha256,
         }

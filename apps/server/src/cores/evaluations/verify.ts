@@ -206,13 +206,15 @@ export function verifyCitation(passages: readonly CitablePassage[], ref: string,
 
 /**
  * The section a rule's finding belongs to: contradictions and missing evidence by their type, gaps
- * by what the rule looks at (EVL-D5).
+ * by what the rule looks at (EVL-D5). Stored findings are compared with it on every read of a QA
+ * review (integrity.ts): moving a rule needs the earlier map kept for the rulesets that used it.
  */
 export const RULE_SECTION: Record<RuleId, FindingSection> = {
   required_fields: 'missing_evidence',
   deviation_report: 'missing_evidence',
   documents_ready: 'missing_evidence',
   date_order: 'contradictions',
+  date_range: 'contradictions',
   capa_action_complete: 'capa',
   capa_effectiveness: 'effectiveness',
   capa_present: 'capa',
@@ -227,6 +229,16 @@ export const RULE_SECTION: Record<RuleId, FindingSection> = {
 
 /** The value each section carries besides its claims. */
 const VALUE_OF: Partial<Record<OutputSection, string>> = { classification: 'proposed', rootCause: 'strength', capa: 'adequacy', recommendation: 'proposal' };
+
+/** A section of the answer after abstention, by how many of its claims stand on a verified citation. */
+export function sectionAfter(output: Pick<EvaluationOutputV1, 'sections'>, key: OutputSection, supported: number): SectionView {
+  const section = output.sections[key];
+  const declared = 'status' in section ? section.status : null;
+  const status = declared === 'assessed' && supported === 0 ? 'insufficient_evidence' : declared;
+  const field = VALUE_OF[key];
+  const value = field === undefined ? null : ((section as Record<string, unknown>)[field] as string | null);
+  return { section: SECTION_OF_OUTPUT[key], status, value: status === 'assessed' ? value : null };
+}
 
 /**
  * Verifies every citation of a validated answer and applies abstention (stage E4): a claim without a
@@ -302,11 +314,7 @@ export function applyVerification(
         citations,
       });
     }
-    const declared = 'status' in section ? section.status : null;
-    const status = declared === 'assessed' && supported === 0 ? 'insufficient_evidence' : declared;
-    const field = VALUE_OF[key];
-    const value = field === undefined ? null : ((section as Record<string, unknown>)[field] as string | null);
-    sections.push({ section: SECTION_OF_OUTPUT[key], status, value: status === 'assessed' ? value : null });
+    sections.push(sectionAfter(output, key, supported));
   }
   return { findings, sections, counts };
 }

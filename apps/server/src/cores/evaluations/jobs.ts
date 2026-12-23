@@ -117,6 +117,8 @@ export async function endRun(trx: Trx, locked: Locked, ending: Ending, jobsRunAf
       state: ending.state,
       error_code: code,
       ai_calls: calls.length,
+      // A discarded answer (truncated, invalid, another route) is charged too.
+      cost_micro_usd: calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0),
       reserved_micro_usd: calls.filter((c) => c.status === 'dispatched' || c.status === 'outcome_unknown').reduce((n, c) => n + c.reservedMicroUsd, 0),
     },
   });

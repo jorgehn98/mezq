@@ -96,6 +96,12 @@ export function createEvaluations(options: EvaluationsOptions) {
     }
   }
 
+  /** Whether what is left of the organization's month does not cover the largest reservation: said before queuing a run, though the reservation in ai still decides (AI-D4). */
+  async function budgetSpent(trx: Trx, organizationId: string): Promise<boolean> {
+    const budget = await monthlyBudget(trx, organizationId);
+    return (budget.limitMicroUsd ?? 0) - budget.usedMicroUsd < MAX_RESERVATION_MICRO_USD;
+  }
+
   /** Queues run `number` of an evaluation: its job (RUN_ATTEMPTS attempts) and its row. */
   async function queueRun(trx: Trx, organizationId: string, evaluationId: string, run: { id: string; number: number; idempotencyKey: string | null; reason: string | null; requestedBy: string }) {
     const job = await enqueue(trx, { kind: RUN_JOB, idempotencyKey: `${RUN_JOB}:${run.id}`, organizationId, subjectId: run.id, maxAttempts: RUN_ATTEMPTS, ...(options.jobsRunAfter ? { runAfter: options.jobsRunAfter } : {}) });
@@ -147,8 +153,7 @@ export function createEvaluations(options: EvaluationsOptions) {
         async (trx) => {
           const existing = await again(trx);
           if (existing) return existing;
-          const budget = await monthlyBudget(trx, organizationId);
-          if ((budget.limitMicroUsd ?? 0) - budget.usedMicroUsd < MAX_RESERVATION_MICRO_USD) return 'budget_exhausted';
+          if (await budgetSpent(trx, organizationId)) return 'budget_exhausted';
           const start = await beginEvaluation(trx, organizationId, caseId, revisionId, actor.userId);
           if (typeof start === 'string') {
             // A request with the same key that committed while this one waited for the case.
@@ -202,8 +207,8 @@ export function createEvaluations(options: EvaluationsOptions) {
     /**
      * Runs a failed or unknown evaluation again, with a reason (stage E4, «Ciclo, valla y leases»
      * 10): its next run on the same snapshot, straight to dispatch, while the revision is still the
-     * case's submission, by the same rule run (`stale` once it was submitted again), and the actor may
-     * write it (beginEvaluation). The same key for the same evaluation gives back the same run, also
+     * case's submission, by the same rule run (`stale` once it was submitted again), what is left of the
+     * month covers it as it would a request (`budget_exhausted`), and the actor may write it (beginEvaluation). The same key for the same evaluation gives back the same run, also
      * when two arrive at once.
      */
     async rerun(input: { organizationId: string; evaluationId: string; idempotencyKey: string; reason: string; actor: Actor; ctx: RequestContext }): Promise<Requested | EvaluationRefusal> {
@@ -226,6 +231,7 @@ export function createEvaluations(options: EvaluationsOptions) {
           const raced = await again(trx);
           if (raced) return raced;
           if (evaluation.state !== 'failed' && evaluation.state !== 'outcome_unknown') return 'not_rerunnable';
+          if (await budgetSpent(trx, organizationId)) return 'budget_exhausted';
           const start = await beginEvaluation(trx, organizationId, evaluation.case_id, evaluation.revision_id, actor.userId);
           if (typeof start === 'string') return start;
           // The case was submitted again since (reopened and resubmitted: another rule run). Its rules
@@ -256,6 +262,11 @@ export function createEvaluations(options: EvaluationsOptions) {
     /** The evaluations of a case, or of one revision, newest first. */
     listEvaluations(organizationId: string, userId: string, caseId: string, revisionId?: string): Promise<EvaluationView[]> {
       return withTenant(db, organizationId, userId, (trx) => listEvaluations(trx, organizationId, caseId, revisionId));
+    },
+
+    /** The ids of a case's evaluations, for its audit trail. */
+    idsOfCase(organizationId: string, userId: string, caseId: string): Promise<string[]> {
+      return withTenant(db, organizationId, userId, async (trx) => (await trx.selectFrom('evaluations').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id));
     },
 
     /** One evaluation with its runs, findings, cited passages, versions and cost; undefined when it is not there. */

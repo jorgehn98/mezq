@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RULE_META, type RuleResult } from '@mezq/contracts/cases';
 import type { EvaluationErrorCode, EvaluationOutputV1, RunCounts, SectionView } from '@mezq/contracts/evaluations';
 import pg from 'pg';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
@@ -14,7 +15,8 @@ import { COMPLETION_PROFILE } from './actions.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
-import { RETRIEVAL_PARAMS } from './snapshot.ts';
+import type { ContextPassage } from './context.ts';
+import { RETRIEVAL_PARAMS, writeSnapshot } from './snapshot.ts';
 
 // For the end-to-end tests of the evaluation tab (T23): a finished evaluation of a submitted case
 // without the model, the worker or the corpus. It goes through the case's channels as the core does
@@ -76,7 +78,7 @@ export const SEEDED_CORPUS = {
   },
 } as const;
 
-type Passage = { handle: string; kind: 'case_field' | 'case_document' | 'sop' | 'corpus'; content: string; path?: string; role?: string; sourceId?: string; sectionPath?: string[]; page?: string; corpus?: object };
+type Passage = Pick<ContextPassage, 'handle' | 'kind' | 'content'> & { path?: string; role?: ContextPassage['role']; sourceId?: string; sectionPath?: string[]; page?: string; corpus?: ContextPassage['corpus'] };
 
 /**
  * Seeds one evaluation of the case's submitted revision in `state`, requested by `userId` (who must
@@ -96,6 +98,8 @@ export async function seedEvaluation(
     errorCode?: EvaluationErrorCode;
     /** A completed one with nothing to decide: no finding (of the rules or the model) and no section value (REV-D6's `open`). */
     empty?: boolean;
+    /** The pages of every linked document whose text could not be read (KNW-D3); none by default. */
+    pagesWithoutText?: number[];
   },
 ): Promise<{ evaluationId: string; runId: string }> {
   const pool = new pg.Pool({ connectionString: appUrl, max: 1 });
@@ -106,7 +110,6 @@ export async function seedEvaluation(
       if (typeof start === 'string') throw new Error(`the case cannot be evaluated: ${start}`);
       const evaluationId = randomUUID();
       const runId = randomUUID();
-      const snapshotId = randomUUID();
       const language = start.content.header.language;
       const text = SEEDED[language];
       const title = start.content.header.title ?? 'Synthetic deviation title for the tests';
@@ -123,12 +126,12 @@ export async function seedEvaluation(
         { handle: 'P001', kind: 'case_field', path: 'header.title', content: title },
         { handle: 'P002', kind: 'case_field', path: 'event.description', content: description },
         ...(link ? [{ handle: 'P003', kind: 'case_document' as const, role: link.role, sourceId: link.versionId, sectionPath: [text.documentSection], page: '2', content: text.document }] : []),
-        ...(sop ? [{ handle: 'P004', kind: 'sop' as const, role: 'sop', sourceId: sop.versionId, sectionPath: [text.sopSection], content: text.sop }] : []),
+        ...(sop ? [{ handle: 'P004', kind: 'sop' as const, role: 'sop' as const, sourceId: sop.versionId, sectionPath: [text.sopSection], content: text.sop }] : []),
         { handle: 'P005', kind: 'corpus', sourceId: randomUUID(), sectionPath: ['4'], content: SEEDED_CORPUS.content, corpus: SEEDED_CORPUS.corpus },
       ];
-      const ids = new Map(passages.map((p) => [p.handle, randomUUID()]));
+      const handles = new Set(passages.map((p) => p.handle));
       const contentOf = new Map(passages.map((p) => [p.handle, p.content]));
-      const cites = (handle: string, q: string) => (ids.has(handle) ? [{ ref: handle, quote: q }] : []);
+      const cites = (handle: string, q: string) => (handles.has(handle) ? [{ ref: handle, quote: q }] : []);
 
       const claim = { id: 'c01', kind: 'observation' as const, severity: 'low' as const, statement: text.supported, citations: cites('P002', quote), ruleRef: null };
       const weak = { id: 'c02', kind: 'risk' as const, severity: 'medium' as const, statement: text.downgraded, citations: [{ ref: 'P002', quote: text.unverifiedQuote }], ruleRef: null };
@@ -220,71 +223,63 @@ export async function seedEvaluation(
           counts: completed ? JSON.stringify(counts) : null,
         })
         .execute();
-      await trx
-        .insertInto('snapshots')
-        .values({
-          id: snapshotId,
-          organization_id: input.organizationId,
-          evaluation_id: evaluationId,
-          frozen_at: finishedAt,
-          failed_rules: '[]',
-          corpus_release_id: randomUUID(),
-          corpus_release_number: 1,
-          corpus_manifest_sha256: sha256Hex('seed-release'),
-          corpus_embedding_profile: 'embedding-titan-v2-1024',
-          library_embedding_profile: 'embedding-titan-v2-1024',
-          retrieval_version: RETRIEVAL_VERSION,
-          retrieval_params: JSON.stringify(RETRIEVAL_PARAMS),
-          sources: JSON.stringify({
-            documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: [] })),
-            sops: sop ? [{ documentId: sop.documentId, versionId: sop.versionId, number: sop.number, sha256: sop.sha256 }] : [],
-          }),
-          queries: '[]',
-          embedding_call_ids: [],
-          pseudonymization: JSON.stringify({ enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: PSEUDONYM_SCHEME_VERSION }),
-          language,
-          facts_sent: '{}',
-          rules_sent: '',
-          context_truncated: false,
-          partial_documents: [],
-          omitted_documents: [],
-          tokens: '{}',
-          request_bytes: 1,
-          input_sha256: sha256Hex('seed'),
-          snapshot_sha256: sha256Hex(`seed-${evaluationId}`),
-        })
-        .execute();
-      await trx
-        .insertInto('passages')
-        .values(
-          passages.map((p) => ({
-            id: ids.get(p.handle) as string,
-            organization_id: input.organizationId,
-            snapshot_id: snapshotId,
-            handle: p.handle,
-            kind: p.kind,
-            path: p.path ?? null,
-            role: p.role ?? null,
-            source_id: p.sourceId ?? null,
-            ordinal: 0,
-            section_path: p.sectionPath ?? [],
-            page_label_start: p.page ?? null,
-            page_label_end: p.page ?? null,
-            content: p.content,
-            content_sha256: sha256Hex(p.content),
-            sent: p.content,
-            sent_sha256: sha256Hex(p.content),
-            corpus: p.corpus ? JSON.stringify(p.corpus) : null,
-            provenance: '[]',
-            tokens: Math.ceil(p.content.length / 4),
-          })),
-        )
-        .execute();
+      // What the rule's finding comes from, as the snapshot keeps it: the failed result, word for word.
+      const failedRules: RuleResult[] = completed && !input.empty ? [{ ruleId: 'capa_effectiveness', outcome: 'failed', ...RULE_META.capa_effectiveness, target: null, messageKey: 'cases.rules.capa_effectiveness.failed', params: {} }] : [];
+      // Written as freeze writes it, so its hash is the one its rows give and the seed verifies as a real one does.
+      const ids = await writeSnapshot(trx, input.organizationId, {
+        evaluationId,
+        revision: { caseId: start.caseId, revisionId: start.revisionId, contentSha256: start.contentSha256 },
+        ruleset: start.ruleRun && { runId: start.ruleRun.id, version: start.ruleRun.rulesetVersion, sha256: start.ruleRun.rulesetSha256 },
+        failedRules,
+        corpusRelease: { id: randomUUID(), number: 1, manifestSha256: sha256Hex('seed-release'), embeddingProfile: 'embedding-titan-v2-1024' },
+        libraryEmbeddingProfile: 'embedding-titan-v2-1024',
+        retrieval: { version: RETRIEVAL_VERSION, params: RETRIEVAL_PARAMS },
+        sources: {
+          documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: input.pagesWithoutText ?? [] })),
+          sops: sop ? [{ documentId: sop.documentId, versionId: sop.versionId, number: sop.number, sha256: sop.sha256 }] : [],
+        },
+        queries: [],
+        embeddingCallIds: [],
+        pseudonymization: { enabled: false, termCount: 0, termsSha256: sha256Hex('[]'), schemeVersion: PSEUDONYM_SCHEME_VERSION },
+        language,
+        factsText: '{}',
+        rulesText: '',
+        contextTruncated: false,
+        partialDocuments: [],
+        omittedDocuments: [],
+        inputSha256: sha256Hex('seed'),
+        tokens: {},
+        requestBytes: 1,
+        frozenAt: finishedAt,
+        passages: passages.map((p) => ({
+          handle: p.handle,
+          kind: p.kind,
+          path: p.path ?? null,
+          role: p.role ?? null,
+          sourceId: p.sourceId ?? null,
+          chunkId: null,
+          ordinal: 0,
+          content: p.content,
+          sent: p.content,
+          sectionPath: p.sectionPath ?? [],
+          pageStart: null,
+          pageEnd: null,
+          pageLabelStart: p.page ?? null,
+          pageLabelEnd: p.page ?? null,
+          paragraphStart: null,
+          paragraphEnd: null,
+          charStart: null,
+          charEnd: null,
+          corpus: p.corpus ?? null,
+          provenance: [],
+          tokens: Math.ceil(p.content.length / 4),
+        })),
+      });
       if (completed && !input.empty) {
         const base = { organization_id: input.organizationId, run_id: runId };
         const rows = [
           // A rule's finding comes first, with its catalog key and no statement (EVL-D5).
-          { ...base, id: randomUUID(), ordinal: 1, origin: 'rule', section: 'effectiveness', kind: 'gap', severity: 'medium', statement: null, message_key: 'cases.rules.capa_effectiveness.failed', params: '{}', rule_id: 'capa_effectiveness', rule_target: null, support: 'supported', downgraded: false, ai_generated: false, claim_id: null },
+          { ...base, id: randomUUID(), ordinal: 1, origin: 'rule', section: 'effectiveness', kind: 'gap', severity: 'medium', statement: null, message_key: 'cases.rules.capa_effectiveness.failed', params: JSON.stringify({}), rule_id: 'capa_effectiveness', rule_target: null, support: 'supported', downgraded: false, ai_generated: false, claim_id: null },
           ...modelFindings.map((f, i) => ({
             ...base,
             id: randomUUID(),
@@ -400,6 +395,14 @@ export const queuedByAnotherRelease = (runId: string) =>
       [runId],
     ],
     ['alter table evaluations.runs enable trigger runs_versions', []],
+  ]);
+
+/** Changes a stored finding, citation or run behind its trigger, as a tampering or a bad restore would. */
+export const tamperEvaluation = (table: 'findings' | 'citations' | 'runs' | 'snapshots', id: string, set: string) =>
+  asOwner([
+    [`alter table evaluations.${table} disable trigger user`, []],
+    [`update evaluations.${table} set ${set} where id = $1`, [id]],
+    [`alter table evaluations.${table} enable trigger user`, []],
   ]);
 
 /** Leaves an evaluation's snapshot as one frozen under an earlier pseudonymization scheme, with the same terms. */
