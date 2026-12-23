@@ -117,18 +117,36 @@ export const liveRecoveryLink = (userId: string) =>
     return token;
   });
 
-/** Moves the user's last recovery request and its link `minutes` into the past. */
-export const ageRecovery = (userId: string, minutes: number) =>
+/** Moves the user's last recovery request and its link `minutes` into the past, or only the request. */
+export const ageRecovery = (userId: string, minutes: number, only?: 'request') =>
   asOwner((db) =>
     db
       .updateTable('users')
       .set({
         recovery_requested_at: sql`recovery_requested_at - make_interval(mins => ${minutes})`,
-        recovery_token_until: sql`recovery_token_until - make_interval(mins => ${minutes})`,
+        ...(only ? {} : { recovery_token_until: sql`recovery_token_until - make_interval(mins => ${minutes})` }),
       })
       .where('id', '=', userId)
       .execute(),
   );
+
+/** An operator of its own, without Auth's API, as the audited actor of the commands a test calls on the core. */
+export async function operatorActor() {
+  const userId = randomUUID();
+  await addAccount(userId);
+  await makeOperator(userId);
+  return { userId, name: 'Olga', email: `${userId}@example.test`, role: 'operator' };
+}
+
+/** Withdraws the operator role as a concurrent command would (account row first), in a transaction left open until `end()`. */
+export const holdOperatorEnd = (userId: string) =>
+  holding([
+    ['select id from identity.users where id = $1 for update', [userId]],
+    ['delete from identity.platform_operators where user_id = $1', [userId]],
+  ]);
+
+/** Sets an account's status in a transaction left open until `end()`. */
+export const holdAccountStatus = (userId: string, status: 'active' | 'locked' | 'deactivated') => holding([['update identity.users set status = $2 where id = $1', [userId, status]]]);
 
 export const makeOperator = (userId: string) =>
   asOwner((db) => db.insertInto('platform_operators').values({ user_id: userId }).execute());
@@ -143,6 +161,14 @@ export const accountFailures = (email: string) =>
 /** Refused login answers counted on the email by the throttle. */
 export const refusals = (email: string) =>
   asOwner(async (db) => (await db.selectFrom('login_guards').select('failures').where('key', '=', accountKey(email)).executeTakeFirst())?.failures ?? 0);
+
+/** When the email was last refused, as the wait counts it. */
+export const lastRefusalAt = (email: string) =>
+  asOwner(async (db) => (await db.selectFrom('login_guards').select('last_failure_at').where('key', '=', accountKey(email)).executeTakeFirst())?.last_failure_at ?? null);
+
+/** Takes the factor of the user's sessions waiting to enroll, as another session's enrollment does. */
+export const forgetFactors = (userId: string) =>
+  asOwner((db) => db.updateTable('sessions').set({ factor_id: null }).where('user_id', '=', userId).where('state', '=', 'mfa_enroll').execute());
 
 /** Moves the email's last refusal one hour back, so its progressive delay has passed (the count stays). */
 export const elapseDelay = (email: string) =>

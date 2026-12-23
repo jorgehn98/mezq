@@ -33,7 +33,8 @@ export interface Mailer {
  * - `mail_unavailable`: the provider answered a rate limit or an error (429, 5xx): it did not take the
  *   message; retry later.
  * - `mail_unanswered`: no answer (a timeout, a redirect, the network): retry later too, but it may hide
- *   a send that went through, so a retry can deliver the message twice.
+ *   a send that went through, so a retry can deliver the message twice. A mail with a link is not
+ *   retried after it (sendLinkFromJob).
  */
 export class MailError extends Error {
   readonly code: 'mail_invalid' | 'mail_rejected' | 'mail_unconfirmed' | 'mail_unavailable' | 'mail_unanswered';
@@ -55,6 +56,30 @@ export async function sendFromJob(mailer: Mailer, message: MailMessage): Promise
     await mailer.send(message);
   } catch (error) {
     if (error instanceof MailError) throw new JobError(error.code, error.retryable);
+    throw error;
+  }
+}
+
+/** The codes with which the provider, or the mailer before it, said that it did not take the mail. */
+export const MAIL_NOT_TAKEN: readonly string[] = ['mail_invalid', 'mail_rejected', 'mail_unavailable'];
+
+/** Ends, for good, a job that cannot know whether the link it minted was delivered: another would void it. */
+export const linkUnconfirmed = () => new JobError('mail_unconfirmed', false);
+
+/**
+ * Sends from a job handler a mail whose single-use link the job has just minted. A provider that says it
+ * did not take the mail leaves nobody with that link: `withdraw` voids it, and the next attempt mints
+ * another. When nobody can tell, the job ends there, because another attempt would void a link that may
+ * have arrived. An attempt cut in the middle is the same case: the next one finds the link of its own
+ * job still there and ends with linkUnconfirmed.
+ */
+export async function sendLinkFromJob(mailer: Mailer, message: MailMessage, withdraw: () => Promise<unknown>): Promise<void> {
+  try {
+    await sendFromJob(mailer, message);
+  } catch (error) {
+    if (!(error instanceof JobError)) throw error;
+    if (!MAIL_NOT_TAKEN.includes(error.code)) throw new JobError(error.code, false);
+    await withdraw();
     throw error;
   }
 }

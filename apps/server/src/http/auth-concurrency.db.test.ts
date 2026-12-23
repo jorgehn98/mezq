@@ -13,6 +13,7 @@ import {
   ipFailures,
   makeOperator,
   openSessions,
+  operatorActor,
   refusals,
   setFailures,
   takeLease,
@@ -128,7 +129,7 @@ describe('the account lease', () => {
     const slow = slowAuth((path) => /\/factors\/[0-9a-f-]{36}$/.test(path));
     try {
       const user = await enrolledUser(h);
-      const actor = { userId: null, name: null, email: null, role: 'operator' };
+      const actor = await operatorActor();
       const reset = slow.identity.resetMfa(actor, user.id, 'Móvil perdido', { ip: null, requestId: null });
       await slow.reached;
       // Longer than the lease taken for the revocation alone (the 5 s margin).

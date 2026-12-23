@@ -41,8 +41,8 @@ export function enrollMail(to: Recipient, link: string): MailMessage {
 export function lockedMail(to: Recipient): MailMessage {
   const text =
     to.locale === 'es'
-      ? `Hola, ${to.name}:\n\nHemos bloqueado tu cuenta de Mezq tras cinco intentos de acceso fallidos seguidos. Para recuperar el acceso, pide a un administrador de tu organización que la desbloquee. Si no hay otro administrador, el equipo de Mezq ya ha recibido un aviso. Si no perteneces a ninguna organización, escribe al equipo de Mezq.\n\nSi esos intentos no fueron tuyos, dilo también: alguien puede estar intentando entrar con tu cuenta.\n`
-      : `Hello ${to.name},\n\nWe locked your Mezq account after five failed sign-in attempts in a row. To get access back, ask an administrator of your organization to unlock it. If there is no other administrator, the Mezq team has already been told. If you belong to no organization, write to the Mezq team.\n\nIf those attempts were not yours, say so too: someone may be trying to sign in with your account.\n`;
+      ? `Hola, ${to.name}:\n\nHemos bloqueado tu cuenta de Mezq tras cinco intentos de acceso fallidos seguidos. Para recuperar el acceso, pide a un administrador de tu organización que la desbloquee. Si no hay otro administrador, o no perteneces a ninguna organización, escribe al equipo de Mezq.\n\nSi esos intentos no fueron tuyos, dilo también: alguien puede estar intentando entrar con tu cuenta.\n`
+      : `Hello ${to.name},\n\nWe locked your Mezq account after five failed sign-in attempts in a row. To get access back, ask an administrator of your organization to unlock it. If there is no other administrator, or you belong to no organization, write to the Mezq team.\n\nIf those attempts were not yours, say so too: someone may be trying to sign in with your account.\n`;
   return {
     to: [{ email: to.email, name: to.name }],
     subject: to.locale === 'es' ? 'Tu cuenta de Mezq está bloqueada' : 'Your Mezq account is locked',

@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
-import { accountFailures, holdAccount, liveRecoveryLink, openSessions, refusals, supabaseSessions, totpCodes } from '../cores/identity/testing.ts';
-import { auth } from '../kernel/testing/db.ts';
+import { accountFailures, forgetFactors, holdAccount, lastRefusalAt, liveRecoveryLink, openSessions, operatorActor, refusals, supabaseSessions, totpCodes } from '../cores/identity/testing.ts';
+import { auth, blockedBy } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, newUser } from './auth-testing.ts';
 
 // Supabase Auth failing or limiting while Mezq answers (IDN-D5, IDN-D13).
 
 const NEW_PASSWORD = 'la contraseña nueva y larga';
+const ctx0 = { ip: null, requestId: null };
 const authError = (status: number, code: string) =>
   new Response(JSON.stringify({ code: status, error_code: code, msg: 'simulated' }), { status, headers: { 'content-type': 'application/json' } });
 
@@ -229,10 +230,31 @@ describe('two browsers enrolling the same account', () => {
     expect(await accountFailures(user.email)).toBe(0);
     expect(await second.b.call('POST', '/api/auth/mfa/verify', { code: await second.code() })).toMatchObject({ status: 200, body: { state: 'active' } });
   }, 30_000);
-});
 
+  it('end it too when the second enrolls while the first one’s code waits its turn: Auth is not asked about the factor it deleted', async () => {
+    const user = await newUser(healthy);
+    const start = async () => {
+      const login = await healthy.identity.login(user.email, user.password, ctx0, { mailboxProven: true });
+      return login.ok ? login.token : '';
+    };
+    const [first, second] = [await start(), await start()];
+    const enrolled = await healthy.identity.enrollTotp(first, ctx0);
+    const code = await totpCodes((enrolled as { secret: string }).secret)();
+    // The attempt has read its session and factor, and waits for the account's row.
+    const held = await holdAccount(user.id);
+    const before = healthy.authCalls();
+    const verifying = healthy.identity.verifyTotp(first, code, ctx0);
+    await blockedBy(held.pid);
+    await forgetFactors(user.id);
+    await held.end();
+    expect(await verifying).toBeUndefined();
+    expect([healthy.authCalls(), await accountFailures(user.email)]).toEqual([before, 0]);
+    expect((await platformEventsAbout(user.id)).at(-1)).toMatchObject({ action: 'identity.login.failed', new_values: { stage: 'session_ended' } });
+    expect(await healthy.identity.enrollTotp(second, ctx0)).toMatchObject({ secret: expect.any(String) as string });
+  }, 30_000);
+});
 describe('what was started and what came of it (IDN-D13)', () => {
-  const operator = { userId: null, name: 'Olga', email: 'olga@example.test', role: 'operator' };
+  const operator = operatorActor();
   const ctx = { ip: null, requestId: null };
   const trail = async (userId: string, prefix: string) => (await platformEventsAbout(userId)).filter((e) => e.action.startsWith(prefix)).map((e) => [e.action, e.new_values, e.reason]);
   const deleteFactor = /\/factors\/[0-9a-f-]{36}$/;
@@ -248,7 +270,7 @@ describe('what was started and what came of it (IDN-D13)', () => {
       },
     });
     try {
-      await expect(lost.identity.resetMfa(operator, user.id, 'Móvil perdido', ctx)).rejects.toMatchObject({ code: 'auth_unavailable' });
+      await expect(lost.identity.resetMfa(await operator, user.id, 'Móvil perdido', ctx)).rejects.toMatchObject({ code: 'auth_unavailable' });
     } finally {
       await lost.end();
     }
@@ -258,7 +280,7 @@ describe('what was started and what came of it (IDN-D13)', () => {
       ['identity.mfa.reset_failed', { stage: 'unavailable' }, 'Móvil perdido'],
     ]);
     // The retry finds nothing left to delete, and the trail explains why.
-    expect(await healthy.identity.resetMfa(operator, user.id, 'Segundo intento', ctx)).toBe('reset');
+    expect(await healthy.identity.resetMfa(await operator, user.id, 'Segundo intento', ctx)).toBe('reset');
     expect((await trail(user.id, 'identity.mfa.reset')).slice(-2)).toEqual([
       ['identity.mfa.reset_started', { sessions: 0 }, 'Segundo intento'],
       ['identity.mfa.reset', { factors: 0 }, 'Segundo intento'],
@@ -328,12 +350,12 @@ describe('an Auth user left without its Mezq account', () => {
     expect((await browser(healthy.app).call('POST', '/api/auth/login', { email: person.email, password: NEW_PASSWORD })).body?.state).toBe('mfa_enroll');
   }, 30_000);
 
-  it('is adopted too when the row could not be written nor Auth’s user deleted, and the first error is the one answered', async () => {
+  it('is adopted too when the row could not be written nor Auth’s user deleted: the answer is to try again', async () => {
     const person = input();
     const h = harness({ lockTimeoutOn: /^insert into "identity"."users"/, fault: (path) => (/\/admin\/users\/[0-9a-f-]{36}$/.test(path) ? authError(503, 'service_unavailable') : undefined) });
     const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      await expect(h.identity.provisionUser(person, ctx)).rejects.toMatchObject({ code: '55P03' });
+      await expect(h.identity.provisionUser(person, ctx)).rejects.toMatchObject({ code: 'state_conflict' });
     } finally {
       logged.mockRestore();
       await h.end();
@@ -369,8 +391,86 @@ describe('an Auth user left without its Mezq account', () => {
     // The one that lost deleted nothing.
     expect((await browser(healthy.app).call('POST', '/api/auth/login', { email: person.email, password: NEW_PASSWORD })).body?.state).toBe('mfa_enroll');
   }, 30_000);
-});
 
+  /** An app whose calls to Auth on `path` run `meanwhile` first, once. */
+  const interrupted = (path: RegExp, meanwhile: () => Promise<void>) => {
+    let done = false;
+    return harness({
+      fault: async (p) => {
+        if (done || !path.test(p)) return undefined;
+        done = true;
+        await meanwhile();
+        return undefined;
+      },
+    });
+  };
+  const signsIn = async (email: string, password: string) => (await browser(healthy.app).call('POST', '/api/auth/login', { email, password })).status === 200;
+  /** What a sign-up cut in between leaves: a user of Auth without its account. */
+  const leftover = (person: ReturnType<typeof input>) =>
+    createClient(auth.url, auth.secretKey, { auth: { persistSession: false, autoRefreshToken: false } }).auth.admin.createUser({ email: person.email, password: 'la de un alta cortada', email_confirm: true });
+
+  it('is not adopted from under an attempt that ends its account first: the later one changes nothing', async () => {
+    const person = input();
+    let owner!: Promise<unknown>;
+    // The later attempt finds the Auth user and no account; the earlier one, still running, writes it then.
+    const later = interrupted(/\/admin\/generate_link$/, async () => {
+      release();
+      await owner;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let created!: () => void;
+    const waiting = new Promise<void>((resolve) => (created = resolve));
+    const earlier = harness({
+      fault: async (path) => {
+        if (!path.endsWith('/admin/users')) return undefined;
+        const { data } = await createClient(auth.url, auth.secretKey, { auth: { persistSession: false, autoRefreshToken: false } }).auth.admin.createUser({ email: person.email, password: person.password, email_confirm: true });
+        created();
+        await gate;
+        return new Response(JSON.stringify(data.user), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    try {
+      owner = earlier.identity.provisionUser(person, ctx);
+      await waiting;
+      expect(await later.identity.provisionUser({ ...person, password: NEW_PASSWORD }, ctx)).toEqual({ ok: false, error: 'email_exists' });
+      expect(await owner).toMatchObject({ ok: true });
+    } finally {
+      await Promise.all([earlier.end(), later.end()]);
+    }
+    expect([await signsIn(person.email, person.password), await signsIn(person.email, NEW_PASSWORD)]).toEqual([true, false]);
+  }, 30_000);
+
+  it('goes to one of two attempts that would adopt it at once, with that one’s password', async () => {
+    const person = input();
+    await leftover(person);
+    let second!: Promise<unknown>;
+    // The first is held in the middle of its adoption, its account written and not committed.
+    const first = interrupted(/\/admin\/users\/[0-9a-f-]{36}\/factors$/, async () => {
+      second = healthy.identity.provisionUser({ ...person, password: NEW_PASSWORD }, ctx).catch((e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 1_000));
+    });
+    try {
+      expect(await first.identity.provisionUser(person, ctx)).toMatchObject({ ok: true });
+      expect(await second).toEqual({ ok: false, error: 'email_exists' });
+    } finally {
+      await first.end();
+    }
+    expect([await signsIn(person.email, person.password), await signsIn(person.email, NEW_PASSWORD)]).toEqual([true, false]);
+  }, 30_000);
+
+  it('stays free for the next attempt when Auth fails in the middle of an adoption', async () => {
+    const person = input();
+    await leftover(person);
+    const h = harness({ fault: (path) => (path.endsWith('/factors') ? authError(503, 'service_unavailable') : undefined) });
+    try {
+      await expect(h.identity.provisionUser(person, ctx)).rejects.toMatchObject({ code: 'auth_unavailable' });
+    } finally {
+      await h.end();
+    }
+    expect(await healthy.identity.provisionUser(person, ctx)).toMatchObject({ ok: true });
+  }, 30_000);
+});
 describe('when a lock is held for longer than lock_timeout', () => {
   it('refuses a wrong secret it cannot count or record, known account or not, counts it on the throttle and logs it', async () => {
     // The head of the platform stream, which every access event goes through, stays locked by another transaction.
@@ -422,6 +522,27 @@ describe('when a lock is held for longer than lock_timeout', () => {
 });
 
 describe('the throttle', () => {
+  it('starts the wait when the attempt starts, however long Auth takes to refuse: a known account gives no later turn', async () => {
+    const user = await newUser(healthy);
+    // Below the floor, so the answers take the same.
+    const h = harness({
+      failureFloorMs: 900,
+      fault: async (path) => {
+        if (path.endsWith('/token')) await new Promise((r) => setTimeout(r, 600));
+        return undefined;
+      },
+    });
+    try {
+      const late = async (email: string) => {
+        const started = Date.now();
+        expect((await browser(h.app).call('POST', '/api/auth/login', { email, password: 'no es la contraseña' })).status).toBe(401);
+        return ((await lastRefusalAt(email))?.getTime() ?? 0) - started;
+      };
+      for (const email of [user.email, `nobody-${user.email}`]) expect(await late(email)).toBeLessThan(400);
+    } finally {
+      await h.end();
+    }
+  });
   it('answers a known account while Auth is down exactly like an unknown email, attempt after attempt', async () => {
     const h = harness({ fault: (path) => (path.endsWith('/token') ? authError(500, 'unexpected_failure') : undefined) });
     try {

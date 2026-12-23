@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout, platformEventsFrom } from '../cores/audit/testing.ts';
-import { accountFailures, ageRecovery, elapseDelay, expireLease, liveRecoveryLink, openSessions, takeLease } from '../cores/identity/testing.ts';
+import { accountFailures, ageRecovery, elapseDelay, expireLease, liveRecoveryLink, openSessions, operatorActor, takeLease } from '../cores/identity/testing.ts';
 import { RECOVERY_MAIL_JOB } from '../cores/identity/index.ts';
+import { MailError } from '../kernel/mail/mailer.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { auth, mailpitUrl, openPool, queuedJobIds, urls } from '../kernel/testing/db.ts';
 import { jobsOf } from '../kernel/testing/jobs.ts';
@@ -33,7 +34,7 @@ describe('password recovery', () => {
     const unknown = await b.call('POST', '/api/auth/recovery', { email: `nobody-${user.email}` });
     expect([known.status, known.body]).toEqual([202, null]);
     expect([unknown.status, unknown.body]).toEqual([202, null]);
-    // A second request in the same five minutes sends nothing more.
+    // A second request in the same fifteen minutes sends nothing more.
     await b.call('POST', '/api/auth/recovery', { email: user.email });
 
     // An hour without the mail provider does not lose it.
@@ -162,7 +163,7 @@ describe('a recovery link (IDN-D8)', () => {
     expect((await confirm(h, token)).status).toBe(204);
   });
 
-  it('is mailed again at once after one was used or refused; otherwise once every five minutes', async () => {
+  it('is mailed again at once after one was used or refused; otherwise once every fifteen minutes', async () => {
     const user = await enrolledUser(h);
     const ask = () => browser(h.app).call('POST', '/api/auth/recovery', { email: user.email });
     const queued = async () => (await jobsOf(owner, RECOVERY_MAIL_JOB, user.id)).length;
@@ -175,7 +176,7 @@ describe('a recovery link (IDN-D8)', () => {
     expect(await queued()).toBe(2);
     await ask();
     expect(await queued()).toBe(2);
-    await ageRecovery(user.id, 5);
+    await ageRecovery(user.id, 15);
     await ask();
     expect(await queued()).toBe(3);
   });
@@ -186,7 +187,7 @@ describe('a recovery link (IDN-D8)', () => {
     const run = (id: string) => handlers[RECOVERY_MAIL_JOB]?.({ id, kind: RECOVERY_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 5, token: randomUUID() }, new AbortController().signal);
     const links = async () => (await mailsTo(user.email)).flatMap((m) => /#token=([A-Za-z0-9_-]{43})/.exec(m.text)?.[1] ?? []);
     await browser(h.app).call('POST', '/api/auth/recovery', { email: user.email });
-    await ageRecovery(user.id, 5);
+    await ageRecovery(user.id, 15);
     await browser(h.app).call('POST', '/api/auth/recovery', { email: user.email });
     const [older, newer] = await queuedJobIds(RECOVERY_MAIL_JOB, user.id);
     await run(newer as string);
@@ -199,10 +200,52 @@ describe('a recovery link (IDN-D8)', () => {
     expect(await links()).toHaveLength(1);
   });
 
+  it.each(['mail_unanswered', 'mail_unconfirmed'] as const)('is never voided by its own job when nobody can tell whether it arrived (%s), and is by an explicit no', async (code) => {
+    const user = await newUser(h);
+    await browser(h.app).call('POST', '/api/auth/recovery', { email: user.email });
+    const [id] = await queuedJobIds(RECOVERY_MAIL_JOB, user.id);
+    const links: string[] = [];
+    const run = (fail?: MailError | Error) => {
+      const handlers = h.identity.jobHandlers({
+        send(message) {
+          links.push(/#token=([A-Za-z0-9_-]{43})/.exec(message.text)?.[1] as string);
+          return fail ? Promise.reject(fail) : Promise.resolve({ ids: ['1'] });
+        },
+      });
+      return handlers[RECOVERY_MAIL_JOB]?.({ id: id as string, kind: RECOVERY_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 13, token: randomUUID() }, new AbortController().signal);
+    };
+    // The provider did not take it: nobody has that link, and the next attempt mails another.
+    await expect(run(new MailError('mail_unavailable', 'x'))).rejects.toMatchObject({ code: 'mail_unavailable', retryable: true });
+    expect((await confirm(h, links[0] as string)).status).toBe(400);
+    await expect(run(new MailError(code, 'x'))).rejects.toMatchObject({ code, retryable: false });
+    // Another attempt, as after a process that stopped before saying so: it mails nothing and the link stands.
+    await expect(run()).rejects.toMatchObject({ code: 'mail_unconfirmed', retryable: false });
+    expect(links).toHaveLength(2);
+    expect((await confirm(h, links[1] as string)).status).toBe(204);
+  });
+
+  it('lives at least fifteen minutes whoever asks for another, also when its mail was late', async () => {
+    const user = await newUser(h);
+    const ask = () => browser(h.app).call('POST', '/api/auth/recovery', { email: user.email });
+    const queued = async () => (await jobsOf(owner, RECOVERY_MAIL_JOB, user.id)).length;
+    const token = await liveRecoveryLink(user.id);
+    // Asked for twenty minutes ago, minted now.
+    await ageRecovery(user.id, 20, 'request');
+    await ask();
+    expect(await queued()).toBe(0);
+    await ageRecovery(user.id, 14);
+    await ask();
+    expect(await queued()).toBe(0);
+    await ageRecovery(user.id, 1);
+    await ask();
+    expect(await queued()).toBe(1);
+    // It stands until the new one is minted.
+    expect((await confirm(h, token)).status).toBe(204);
+  });
   it('dies with a new generation of credentials: a password change, a lock or an MFA reset', async () => {
     const user = await newUser(h);
     const token = await liveRecoveryLink(user.id);
-    expect(await h.identity.resetMfa({ userId: null, name: null, email: null, role: 'operator' }, user.id, 'Móvil perdido', { ip: null, requestId: null })).toBe('reset');
+    expect(await h.identity.resetMfa(await operatorActor(), user.id, 'Móvil perdido', { ip: null, requestId: null })).toBe('reset');
     expect((await confirm(h, token)).body).toEqual({ error: 'invalid_recovery' });
   });
 });

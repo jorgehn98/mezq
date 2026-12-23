@@ -51,6 +51,7 @@ export function identityOpsRoutes(identity: Identity, organizations?: Organizati
     const status = await identity.unlockAccount(input.actor, input.userId, input.body.reason, input.ctx, input.actingFor);
     if (status === 'invalid_reason') return fail(c, 'invalid_request', 400);
     if (status === 'busy') return fail(c, 'conflict', 409);
+    if (status === 'forbidden') return fail(c, 'forbidden', 403);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<OperatorCommandResponse>({ status });
   });
 
@@ -60,6 +61,7 @@ export function identityOpsRoutes(identity: Identity, organizations?: Organizati
     const status = await identity.resetMfa(input.actor, input.userId, input.body.reason, input.ctx, input.actingFor);
     if (status === 'invalid_reason') return fail(c, 'invalid_request', 400);
     if (status === 'busy') return fail(c, 'conflict', 409);
+    if (status === 'forbidden') return fail(c, 'forbidden', 403);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<OperatorCommandResponse>({ status });
   });
 
@@ -69,6 +71,7 @@ export function identityOpsRoutes(identity: Identity, organizations?: Organizati
     if (input instanceof Response) return input;
     const status = await identity.renameAccount(input.actor, input.userId, input.body.displayName, input.body.reason, input.ctx, input.actingFor);
     if (status === 'invalid') return fail(c, 'invalid_request', 400);
+    if (status === 'forbidden') return fail(c, 'forbidden', 403);
     return status === 'not_found' ? fail(c, 'not_found', 404) : c.json<CommandResponse>({ status });
   });
 

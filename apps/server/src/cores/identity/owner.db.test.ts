@@ -1,72 +1,61 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
-import { blockedBy, urls } from '../../kernel/testing/db.ts';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { blockedBy, ownDatabase } from '../../kernel/testing/db.ts';
 import { ownerCommands } from './index.ts';
-import { addAccount, makeOperator } from './testing.ts';
 
 // The last platform operator (IDN-D20): the rule needs the whole operator list, which every test file
-// shares, so it runs inside a transaction of its own that is rolled back.
+// shares, so it runs on a database of its own, with a stand-in for Auth's users.
 
-const pool = new pg.Pool({ connectionString: urls.admin, max: 4 });
-const owner = ownerCommands(pool);
-afterAll(() => pool.end());
+let database: Awaited<ReturnType<typeof ownDatabase>>;
+let pool: pg.Pool;
+beforeAll(async () => {
+  database = await ownDatabase(/_(?:kernel__(?:jobs|claim_token|job_failures)|audit__\w+|identity__\w+)\.sql$/, 'create schema auth; create table auth.users (id uuid primary key)');
+  pool = new pg.Pool({ connectionString: database.admin, max: 4 });
+});
+afterAll(async () => {
+  await pool.end();
+  await database.drop();
+});
+beforeEach(() => pool.query('delete from identity.platform_operators'));
 
-/** An account, and the email addAccount gives it. */
-async function account() {
+/** A platform operator and their email. */
+async function operator() {
   const id = randomUUID();
-  await addAccount(id);
-  return { id, email: `${id}@example.test` };
+  const email = `${id}@example.test`;
+  await pool.query('insert into auth.users (id) values ($1)', [id]);
+  await pool.query("insert into identity.users (id, email, display_name, locale) values ($1, $2, 'Op', 'es')", [id, email]);
+  await pool.query('insert into identity.platform_operators (user_id) values ($1)', [id]);
+  return { id, email };
 }
+const revoke = async (email: string, allowLast = false) => (await ownerCommands(pool).revokeOperator(email, 'x', { allowLast })).status;
 
 describe('withdrawing the operator role', () => {
-  it('refuses the last one that still works, also when the last two are withdrawn at once, unless told to', async () => {
-    // Inside a transaction of its own the list is only these two; the other files' operators come back with the rollback.
-    const client = await pool.connect();
-    const [a, b] = [await account(), await account()];
-    try {
-      await client.query('begin');
-      await client.query('delete from identity.platform_operators');
-      await client.query('insert into identity.platform_operators (user_id) values ($1), ($2)', [a.id, b.id]);
-      // One connection for both commands: each of their transactions is a savepoint of this one.
-      const nested = nestedPool(client);
-      const commands = ownerCommands(nested);
-      expect((await commands.revokeOperator(a.email, 'x', { allowLast: false })).status).toBe('revoked');
-      expect((await commands.revokeOperator(b.email, 'x', { allowLast: false })).status).toBe('last_operator');
-      // One whose account is deactivated does not count as someone left.
-      await client.query('insert into identity.platform_operators (user_id) values ($1)', [a.id]);
-      await client.query("update identity.users set status = 'deactivated' where id = $1", [a.id]);
-      expect((await commands.revokeOperator(b.email, 'x', { allowLast: false })).status).toBe('last_operator');
-      expect((await commands.revokeOperator(b.email, 'Cierre', { allowLast: true })).status).toBe('revoked');
-    } finally {
-      await client.query('rollback');
-      client.release();
-    }
+  it('refuses the last one that still works, unless told to; one whose account is deactivated is nobody left', async () => {
+    const [a, b] = [await operator(), await operator()];
+    expect(await revoke(a.email)).toBe('revoked');
+    expect(await revoke(b.email)).toBe('last_operator');
+    await pool.query('insert into identity.platform_operators (user_id) values ($1)', [a.id]);
+    await pool.query("update identity.users set status = 'deactivated' where id = $1", [a.id]);
+    expect(await revoke(b.email)).toBe('last_operator');
+    expect(await revoke(b.email, true)).toBe('revoked');
   });
 
-  it('waits for another withdrawal in course before counting who is left', async () => {
-    const [a, b] = [await account(), await account()];
-    for (const id of [a.id, b.id]) await makeOperator(id);
+  it('never takes the last two when they are withdrawn at once', async () => {
+    const [a, b] = [await operator(), await operator()];
+    // Both commands wait for the same row, so they go on together.
     const holder = await pool.connect();
     try {
       const pid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
       await holder.query('begin');
-      await holder.query('delete from identity.platform_operators where user_id = $1', [a.id]);
-      const second = owner.revokeOperator(b.email, 'x', { allowLast: true });
-      await blockedBy(pid);
+      await holder.query('select user_id from identity.platform_operators for update');
+      const both = [revoke(a.email), revoke(b.email)];
+      await blockedBy(pid, 2);
       await holder.query('commit');
-      expect((await second).status).toBe('revoked');
+      expect((await Promise.all(both)).sort()).toEqual(['last_operator', 'revoked']);
     } finally {
       holder.release();
     }
+    expect((await pool.query('select 1 from identity.platform_operators')).rowCount).toBe(1);
   });
 });
-
-/** A pool of one connection already in a transaction, whose transactions become savepoints. */
-function nestedPool(client: pg.PoolClient): pg.Pool {
-  const query = (text: string, values?: unknown[]) => {
-    const statement = text === 'begin' ? 'savepoint nested' : text === 'commit' ? 'release savepoint nested' : text === 'rollback' ? 'rollback to savepoint nested' : text;
-    return client.query(statement, values);
-  };
-  return { connect: () => Promise.resolve({ query, release: () => undefined }), end: () => Promise.resolve() } as unknown as pg.Pool;
-}

@@ -16,6 +16,7 @@ import {
   ageIpGuard,
   ipFailures,
   ipRefusedAt,
+  operatorActor,
   openSessions,
   setAccountStatus,
   supabaseSessions,
@@ -23,6 +24,7 @@ import {
   totpCodes,
 } from '../cores/identity/testing.ts';
 import { ENROLL_MAIL_JOB, signerStillValid } from '../cores/identity/index.ts';
+import { MailError } from '../kernel/mail/mailer.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl, queuedJobs, urls } from '../kernel/testing/db.ts';
 import { jobsOf } from '../kernel/testing/jobs.ts';
@@ -356,7 +358,7 @@ describe('the enrollment link (IDN-D14)', () => {
     const user = await newUser(h);
     await browser(h.app).call('POST', '/api/auth/login', { email: user.email, password: user.password });
     const link = await linkIn(user.email);
-    const actor = { userId: null, name: null, email: null, role: 'operator' };
+    const actor = await operatorActor();
     expect(await h.identity.resetMfa(actor, user.id, 'Móvil perdido', { ip: null, requestId: null })).toBe('reset');
     const again = browser(h.app);
     expect((await again.call('POST', '/api/auth/login', { email: user.email, password: user.password })).body?.state).toBe('mfa_enroll');
@@ -402,7 +404,30 @@ describe('the enrollment link (IDN-D14)', () => {
     expect((await mailsTo(user.email)).filter((m) => m.subject === 'Activa la verificación en dos pasos de Mezq')).toHaveLength(1);
     expect((await b.call('POST', '/api/auth/mfa/proof', { token: link.token })).status).toBe(204);
   });
-});
+
+  it('is never voided by its own job when nobody can tell whether it arrived, and is by an explicit no', async () => {
+    const user = await newUser(h);
+    const b = browser(h.app);
+    await b.call('POST', '/api/auth/login', { email: user.email, password: user.password });
+    const job = { id: crypto.randomUUID(), kind: ENROLL_MAIL_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 13, token: crypto.randomUUID() };
+    const links: string[] = [];
+    const run = (fail?: MailError) => {
+      const handlers = h.identity.jobHandlers({
+        send(message) {
+          links.push(/#token=([A-Za-z0-9_-]{43})/.exec(message.text)?.[1] as string);
+          return fail ? Promise.reject(fail) : Promise.resolve({ ids: ['1'] });
+        },
+      });
+      return handlers[ENROLL_MAIL_JOB]?.(job, new AbortController().signal);
+    };
+    await expect(run(new MailError('mail_unavailable', 'x'))).rejects.toMatchObject({ retryable: true });
+    await expect(run(new MailError('mail_unanswered', 'x'))).rejects.toMatchObject({ code: 'mail_unanswered', retryable: false });
+    await expect(run()).rejects.toMatchObject({ code: 'mail_unconfirmed', retryable: false });
+    expect(links).toHaveLength(2);
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: links[0] })).status).toBe(400);
+    expect((await b.call('POST', '/api/auth/mfa/proof', { token: links[1] })).status).toBe(204);
+  });});
+
 describe('password change', () => {
   it('needs the current password and a TOTP code, and ends every session of the user', async () => {
     const user = await enrolledUser(h);

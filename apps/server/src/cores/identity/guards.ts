@@ -14,7 +14,8 @@ import { sha256Hex } from '../../kernel/hash.ts';
  *   counts per /64; a request without a client IP counts under one fixed `unknown` key.
  * - Both forget refusals once 15 minutes pass without another one; a complete login clears the email.
  * - An attempt is counted before it starts, by the statement that checks the guard (`admit`), so a
- *   burst sent together never passes on the same count; one that does not end refused gives its count
+ *   burst sent together never passes on the same count, and the wait runs from that start: what Auth took
+ *   to refuse a known account must not show in when the next attempt is admitted; one that does not end refused gives its count
  *   back (`release`). A process that dies in between leaves one refusal too many, for 15 minutes.
  * - A recovery link nobody has counts on a network key of its own (`recoveryGuards`), so old links
  *   opened from an office never delay its sign-ins.
@@ -159,10 +160,6 @@ export async function release(db: Kysely<IdentityDB>, attempt: Attempt): Promise
   }
 }
 
-/** The attempt was refused at `at`: its count stands, and the wait runs from this answer. */
-export async function refusedAt(db: Kysely<IdentityDB>, attempt: Attempt, at: Date): Promise<void> {
-  await db.updateTable('login_guards').set({ last_failure_at: at }).where('key', 'in', attempt.taken.map((t) => t.key)).execute();
-}
 /** Counts a refused secret outside a counted attempt (a recovery's TOTP code) on the email and on the network. */
 export async function countRefusal(db: Kysely<IdentityDB>, email: string, ip: string | null, at: Date): Promise<void> {
   const since = new Date(at.getTime() - WINDOW_MS);

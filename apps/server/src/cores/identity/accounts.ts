@@ -36,7 +36,7 @@ export const SYSTEM: AuditActor = { userId: null, name: null, email: null, role:
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 /** The columns of a recovery link, once it is spent or void (IDN-D8). */
-export const NO_RECOVERY_LINK = { recovery_requested_at: null, recovery_job: null, recovery_token_hash: null, recovery_token_until: null };
+export const NO_RECOVERY_LINK = { recovery_requested_at: null, recovery_job: null, recovery_token_hash: null, recovery_token_until: null, recovery_token_job: null };
 /** The columns of an enrollment link, once it is spent or void (IDN-D14). */
 export const NO_ENROLL_LINK = { enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null };
 

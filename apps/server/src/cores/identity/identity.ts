@@ -11,15 +11,16 @@ import { errorCode } from '../../kernel/error-code.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
 import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler } from '../../kernel/jobs/worker.ts';
-import { sendFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
+import { linkUnconfirmed, sendFromJob, sendLinkFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
 import { withUser } from '../../kernel/tenant.ts';
 import type { AuditActor, AuditEvent } from '../audit/index.ts';
 import { audit, NO_ENROLL_LINK, NO_RECOVERY_LINK, normalizeEmail, reopenAccount, revokeAll, scheduleBanSync, SYNC_BAN_JOB, SYSTEM, type RequestContext, type Trx } from './accounts.ts';
 import { actions } from './actions.ts';
 import { authGateway, type AuthConfig, type AuthSession } from './auth-client.ts';
 import { IdentityError } from './errors.ts';
-import { admit, clearRefusals, countRefusal, INVALID, LOCK_AFTER, loginGuards, recoveryGuards, refusedAt, release, type Refusal } from './guards.ts';
+import { admit, clearRefusals, countRefusal, INVALID, LOCK_AFTER, loginGuards, recoveryGuards, release, type Refusal } from './guards.ts';
 import { enrollMail, lockedMail, recoveryMail, type Locale } from './mail.ts';
+import { accountStandings } from './profiles.ts';
 import { newSessionToken, seal, sessionTokenHash, unseal } from './tokens.ts';
 
 /** Inactivity and absolute limits of an active session, and the life of a pending one (decision 0013). */
@@ -28,8 +29,13 @@ export const ABSOLUTE_MS = 12 * 60 * 60_000;
 export const PENDING_MS = 10 * 60_000;
 /** Supabase accepts a TOTP code for up to 90 s (the current step and its neighbours): spent codes are refused for longer (IDN-D7). */
 const TOTP_REUSE_MS = 2 * 60_000;
-/** At most one recovery mail per user in this time, unless its link was spent (IDN-D8), and one enrollment link per window (IDN-D14). */
+/** At most one enrollment mail per user and window (IDN-D14). */
 const MAIL_WINDOW_MS = 5 * 60_000;
+/**
+ * A new request for a recovery changes nothing for this long after the last one, nor while its link is
+ * younger, unless it was spent (IDN-D8): anybody may ask for anybody's, and each new link voids the last.
+ */
+const RECOVERY_WINDOW_MS = 15 * 60_000;
 /** How long an enrollment link (IDN-D14) and a recovery link (IDN-D8) work. */
 const LINK_MS = 60 * 60_000;
 /** How long after a link was mailed the user may ask for a new one, which voids it (IDN-D14). */
@@ -87,6 +93,9 @@ export interface SessionView {
 
 export type { Refusal };
 export type StepResult = { ok: true; token: string; state: SessionState } | Refusal;
+
+/** The platform operator who runs a command (IDN-D10). */
+export type OperatorActor = AuditActor & { userId: string };
 
 const ANONYMOUS: AuditActor = { userId: null, name: null, email: null, role: 'anonymous' };
 
@@ -198,9 +207,9 @@ export function createIdentity(options: IdentityOptions) {
 
   /**
    * Runs one attempt already counted on `guards` (IDN-D5), or answers what is left to wait. INVALID
-   * from `attempt` is a refusal: its count stands and the answer waits the floor. Any other outcome
+   * from `attempt` is a refusal: its count stands, from when it started, and the answer waits the floor. Any other outcome
    * gives the count back, an error included: an incident is recorded, never held against the user.
-   * The count was written before, so failing to time it again or to give it back is only logged.
+   * The count was written before, so failing to give it back is only logged.
    */
   async function counted<T>(started: number, guards: ReturnType<typeof loginGuards>, ctx: RequestContext, attempt: () => Promise<T>): Promise<T | Refusal> {
     const taken = await admit(db, guards, now());
@@ -211,8 +220,8 @@ export function createIdentity(options: IdentityOptions) {
       refused = answer === INVALID;
       return answer;
     } finally {
-      await bestEffort('throttle_not_updated', ctx, null, () => (refused ? refusedAt(db, taken, now()) : release(db, taken)));
       if (refused) await padded(started, INVALID);
+      else await bestEffort('throttle_not_updated', ctx, null, () => release(db, taken));
     }
   }
 
@@ -467,6 +476,12 @@ export function createIdentity(options: IdentityOptions) {
       return 'refused';
     }
     return opened;
+  }
+
+  /** Whether the operator who runs a command still is one, their account held to its end: a withdrawal, a deactivation or a lock in course is waited for. */
+  async function stillOperator(trx: Trx, actor: OperatorActor): Promise<boolean> {
+    const standing = (await accountStandings(trx, [actor.userId], true)).get(actor.userId);
+    return standing?.status === 'active' && standing.operator;
   }
 
   const openSession = (trx: Trx | Kysely<IdentityDB>, hash: string) =>
@@ -732,6 +747,9 @@ export function createIdentity(options: IdentityOptions) {
       return counted(started, loginGuards(user.email, ctx.ip), ctx, async (): Promise<StepResult | undefined> => {
         const supabase = auth.resume(user.id, unseal(token, session.pending_auth), factorId, ctx.ip);
         const outcome = await leased(user.id, CALLS.upgrade, async (lease) => {
+          // Read again under the lease: an enrollment in another browser may have deleted this factor
+          // while the attempt waited, and Auth's answer about it would pass for a wrong code.
+          if ((await pendingSession(token))?.factor_id !== factorId) return 'replaced' as const;
           const verified = await viaAuth(user, ctx, actions.loginFailed, () => supabase.upgrade(factorId, code, () => spendCode(user.id, code)));
           if (verified === false) {
             await confirmWrongSecret(lease, ctx, actions.loginFailed, 'totp');
@@ -763,7 +781,8 @@ export function createIdentity(options: IdentityOptions) {
           );
         });
         if (outcome === 'refused') return INVALID;
-        if (typeof outcome !== 'object') await recordRefusal(user, user.email, ctx, outcome ?? 'fenced');
+        if (typeof outcome !== 'object') await recordRefusal(user, user.email, ctx, outcome === 'replaced' ? 'session_ended' : (outcome ?? 'fenced'));
+        if (outcome === 'replaced') return undefined;
         if (outcome === 'busy') throw busy();
         await bestEffort('auth_sign_out_failed', ctx, user.id, () => supabase.signOut('local'));
         return typeof outcome === 'object' ? { ok: true, token: outcome.token, state: 'active' } : undefined;
@@ -884,9 +903,11 @@ export function createIdentity(options: IdentityOptions) {
     },
 
     /**
-     * Queues the mail of a recovery link for an active account, at most one every five minutes; a
-     * request after the last link was spent, whatever came of it, is answered at once (IDN-D8). The
-     * job of the request replaces any earlier one, and its link the earlier link once it is minted.
+     * Queues the mail of a recovery link for an active account, at most one every RECOVERY_WINDOW_MS,
+     * counted from the last request and from when its link was minted, so nobody can void somebody
+     * else's link sooner by asking for another; a request after the last link was spent, whatever came of
+     * it, is answered at once (IDN-D8). The job of the request replaces any earlier one, and its link the
+     * earlier link once it is minted.
      * Answers the same, in at least `floorMs`, whether or not the account exists.
      */
     async requestRecovery(rawEmail: string, ctx: RequestContext): Promise<void> {
@@ -894,13 +915,15 @@ export function createIdentity(options: IdentityOptions) {
       await db.transaction().execute(async (trx) => {
         const user = await trx
           .selectFrom('users')
-          .select([...USER_COLUMNS, 'recovery_requested_at'])
+          .select([...USER_COLUMNS, 'recovery_requested_at', 'recovery_token_until'])
           .where('email', '=', normalizeEmail(rawEmail))
           .where('status', '=', 'active')
           .forUpdate()
           .executeTakeFirst();
         const at = now();
-        if (!user || (user.recovery_requested_at && at.getTime() - user.recovery_requested_at.getTime() < MAIL_WINDOW_MS)) return;
+        if (!user) return;
+        const last = Math.max(user.recovery_requested_at?.getTime() ?? 0, user.recovery_token_until ? user.recovery_token_until.getTime() - LINK_MS : 0);
+        if (at.getTime() - last < RECOVERY_WINDOW_MS) return;
         const job = await enqueue(trx, { kind: RECOVERY_MAIL_JOB, idempotencyKey: `${RECOVERY_MAIL_JOB}:${user.id}:${randomUUID()}`, subjectId: user.id, maxAttempts: HOUR_OF_ATTEMPTS });
         await trx.updateTable('users').set({ recovery_requested_at: at, recovery_job: job.id }).where('id', '=', user.id).execute();
         await audit(trx, ctx, { actor: actorOf(user), action: actions.recoveryRequested, object: { type: 'user', id: user.id } });
@@ -1056,9 +1079,14 @@ export function createIdentity(options: IdentityOptions) {
      * Creates an account: the Supabase user (after Mezq's password policy) and its identity row, in
      * that order. Used when an invitation is accepted (composed in http). An Auth user without a row is
      * what an earlier attempt left when it was cut in between (Auth's answer lost, the process gone, a
-     * clean-up that failed): the Auth project is Mezq's alone (deploy.md), so it is adopted, once
-     * nothing of that attempt can still open it: its factors go and its password is the one given now.
-     * Of two attempts at once one writes the row, and the other answers `email_exists`.
+     * clean-up that failed): the Auth project is Mezq's alone (deploy.md), so it is adopted, and nothing
+     * of that attempt can open it: its factors go and its password is the one given now.
+     *
+     * The row decides whose the account is, whatever attempts run at once, in whatever order: it is
+     * written before an adoption touches Auth, in the same transaction, so an attempt that finds it taken
+     * answers `email_exists` having changed nothing. That transaction is the one that stays open while Auth
+     * is called (IDN-D13): all it holds is the row nobody else sees yet, for which only another attempt
+     * with the same email waits.
      */
     async provisionUser(input: { email: string; password: string; displayName: string; locale: Locale }, ctx: RequestContext) {
       const email = normalizeEmail(input.email);
@@ -1075,9 +1103,6 @@ export function createIdentity(options: IdentityOptions) {
         if (await findUser(db, { email })) return exists;
         const orphan = await auth.userIdOf(email);
         if (orphan === null) throw new IdentityError('auth_unavailable', 'the user of the email is gone');
-        if (await findUser(db, { id: orphan })) return exists;
-        if ((await auth.resetUser(orphan, input.password)) !== 'ok') return { ok: false as const, error: 'weak_password' as const };
-        warn('auth_user_adopted', ctx, orphan);
         userId = orphan;
       }
       const user: UserRow = { id: userId, email, display_name: name, locale: input.locale, status: 'active' };
@@ -1085,16 +1110,24 @@ export function createIdentity(options: IdentityOptions) {
       try {
         await db.transaction().execute(async (trx) => {
           await trx.insertInto('users').values(user).execute();
+          if (adopted && (await auth.resetUser(userId, input.password)) !== 'ok') throw new Rollback();
           await clearRefusals(trx, email);
           await audit(trx, ctx, { actor: actorOf(user), action: actions.userCreated, object: { type: 'user', id: user.id }, newValues: adopted ? { adopted } : null });
         });
       } catch (error) {
+        if (error instanceof Rollback) return { ok: false as const, error: 'weak_password' as const };
+        const code = errorCode(error);
         // Another attempt wrote the row first: the Auth user is its own now.
-        if ((error as { code?: unknown } | null)?.code === '23505') return exists;
-        // Best effort: what is left behind is adopted by the next attempt.
+        if (code === '23505') return exists;
+        // Best effort, and refused by Auth's database if the account is another attempt's: what is left
+        // behind is adopted by the next one.
         if (!adopted) await bestEffort('auth_user_left', ctx, userId, () => auth.deleteUser(userId));
-        throw error;
+        // Another attempt still holds the email (55P03), or its clean-up took the Auth user (23503).
+        if (code !== '55P03' && code !== '23503') throw error;
+        warn('account_not_written', ctx, userId, error);
+        throw busy();
       }
+      if (adopted) warn('auth_user_adopted', ctx, userId);
       return { ok: true as const, userId };
     },
     /**
@@ -1120,6 +1153,8 @@ export function createIdentity(options: IdentityOptions) {
       if (!valid.success) return 'invalid_reason';
       // The caller's transaction seen through this schema: same connection, so it commits with the caller.
       const view = (trx as unknown as Trx).withoutPlugins().withSchema('identity');
+      // An account that is not locked needs no lock to say so: two people who unlock each other never wait in a circle.
+      if ((await findUser(view, { id: userId }))?.status === 'active') return 'not_locked';
       const user = await view
         .selectFrom('users')
         .select([...USER_COLUMNS, sql<boolean>`lease_until is not null and lease_until > clock_timestamp()`.as('leased')])
@@ -1164,12 +1199,11 @@ export function createIdentity(options: IdentityOptions) {
 
     /**
      * The operator's unlock (IDN-D10): unlockAccountIn in its own transaction, in the operator's
-     * scope, then the immediate unban.
+     * scope, then the immediate unban. As the operator's other commands, `forbidden` to who is one no
+     * longer when it commits.
      */
-    async unlockAccount(actor: AuditActor, userId: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy'> {
-      if (actor.userId === null) throw new TypeError('an unlock is done by a user');
-      const by = { ...actor, userId: actor.userId };
-      const outcome = await withUser(db, by.userId, (trx) => this.unlockAccountIn(trx, by, userId, reason, ctx, actingFor));
+    async unlockAccount(actor: OperatorActor, userId: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy' | 'forbidden'> {
+      const outcome = await withUser(db, actor.userId, async (trx) => ((await stillOperator(trx, actor)) ? this.unlockAccountIn(trx, actor, userId, reason, ctx, actingFor) : ('forbidden' as const)));
       // Postgres writes UUIDs in lowercase; the caller's spelling may differ.
       if (outcome === 'unlocked') await this.liftBan(userId.toLowerCase(), ctx);
       return outcome;
@@ -1182,16 +1216,17 @@ export function createIdentity(options: IdentityOptions) {
      * unknown whether Auth removed any (IDN-D13). The next login asks to enroll again. `actingFor` is
      * the organization the operator acts for (IDN-D10).
      */
-    async resetMfa(actor: AuditActor, userId: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'reset' | 'not_found' | 'invalid_reason' | 'busy'> {
+    async resetMfa(actor: OperatorActor, userId: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'reset' | 'not_found' | 'invalid_reason' | 'busy' | 'forbidden'> {
       const valid = reasonText.safeParse(reason);
       if (!valid.success) return 'invalid_reason';
       const user = await findUser(db, { id: userId });
       if (!user) return 'not_found';
       const by = { actor, object: { type: 'user', id: user.id }, reason: valid.data };
       return leased(user.id, 0, async (lease) => {
-        const revoked = await settle(
+        const revoked = await settle<boolean | 'forbidden'>(
           lease,
           async (trx) => {
+            if (!(await stillOperator(trx, actor))) return 'forbidden';
             const sessions = await revokeAll(trx, user.id, now());
             // A pending enrollment link dies with the factors it would replace (IDN-D14).
             await trx.updateTable('users').set(NO_ENROLL_LINK).where('id', '=', user.id).execute();
@@ -1200,6 +1235,7 @@ export function createIdentity(options: IdentityOptions) {
           },
           false,
         );
+        if (revoked === 'forbidden') return revoked;
         if (!revoked) return 'busy';
         const failed = (stage: string) => recordFailure(user, ctx, { ...by, action: actions.mfaResetFailed, newValues: { stage, ...acting(actingFor) } });
         await renew(lease, CALLS.deleteFactors).catch(async (error: unknown) => {
@@ -1221,13 +1257,14 @@ export function createIdentity(options: IdentityOptions) {
      * made with. Locks the account row before the platform head (IDN-D13); takes no lease, since it
      * touches no secret.
      */
-    async renameAccount(actor: AuditActor, userId: string, newName: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'done' | 'unchanged' | 'not_found' | 'invalid'> {
+    async renameAccount(actor: OperatorActor, userId: string, newName: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'done' | 'unchanged' | 'not_found' | 'invalid' | 'forbidden'> {
       const valid = reasonText.safeParse(reason);
       const name = displayName.safeParse(newName);
       if (!valid.success || !name.success) return 'invalid';
       return db.transaction().execute(async (trx) => {
         const user = await trx.selectFrom('users').select(USER_COLUMNS).where('id', '=', userId).forUpdate().executeTakeFirst();
         if (!user) return 'not_found';
+        if (!(await stillOperator(trx, actor))) return 'forbidden';
         if (user.display_name === name.data) return 'unchanged';
         await trx.updateTable('users').set({ display_name: name.data, updated_at: now() }).where('id', '=', user.id).execute();
         await audit(trx, ctx, {
@@ -1247,7 +1284,7 @@ export function createIdentity(options: IdentityOptions) {
      * account if it does not exist, with an unguessable password and a recovery mail to choose a real
      * one (IDN-D16). Needs a pool whose role may write identity.platform_operators (the migrator):
      * mezq_app may only read it, so the application itself can never grant it. `refuseIf` runs in the
-     * granting transaction with the account row locked (the lock lockOperatorRole takes): the command
+     * granting transaction with the account row locked (accountStandings waits for it): the command
      * passes the organizations' check that the account is no active member (ORG-D8). A deactivated
      * account gets no role.
      */
@@ -1336,25 +1373,29 @@ export function createIdentity(options: IdentityOptions) {
           const to = await recipient(job.subjectId);
           if (to?.status !== 'active') return;
           const factors = await auth.hasTotp(job.subjectId as string).catch(unavailable);
-          // The job mints the token it sends and keeps only its hash; a retry replaces its own. Once a
-          // newer request took its place or its link was spent, it mints and sends nothing (IDN-D8).
+          // The job mints the token it sends and keeps only its hash. Once a newer request took its place
+          // or its link was spent, it mints and sends nothing; one that finds the link of an earlier
+          // attempt of its own ends there, because it may have been delivered (IDN-D8).
+          const mine = () => db.updateTable('users').where('id', '=', job.subjectId as string).where('recovery_job', '=', job.id);
           const token = newSessionToken();
-          const minted = await db
-            .updateTable('users')
-            .set({ recovery_token_hash: sessionTokenHash(token), recovery_token_until: sql<Date>`clock_timestamp() + ${LINK_MS}::int * interval '1 millisecond'` })
-            .where('id', '=', job.subjectId as string)
-            .where('recovery_job', '=', job.id)
+          const minted = await mine()
+            .set({ recovery_token_hash: sessionTokenHash(token), recovery_token_until: sql<Date>`clock_timestamp() + ${LINK_MS}::int * interval '1 millisecond'`, recovery_token_job: job.id })
+            .where('recovery_token_job', 'is distinct from', job.id)
             .returning('id')
             .executeTakeFirst();
           // The fragment never reaches a server log; `totp=1` tells the page to ask for the code.
-          if (minted) await sendFromJob(mailer, recoveryMail(to, `${origin}/app/recover#token=${token}${factors ? '&totp=1' : ''}`));
+          if (minted) {
+            await sendLinkFromJob(mailer, recoveryMail(to, `${origin}/app/recover#token=${token}${factors ? '&totp=1' : ''}`), () =>
+              mine().set({ recovery_token_hash: null, recovery_token_until: null, recovery_token_job: null }).where('recovery_token_job', '=', job.id).execute(),
+            );
+          } else if (await db.selectFrom('users').select('id').where('id', '=', job.subjectId as string).where('recovery_token_job', '=', job.id).executeTakeFirst()) throw linkUnconfirmed();
         },
         async [ENROLL_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);
           if (to?.status !== 'active') return;
           // The job mints the token it sends and keeps only its hash. While another job's link is
           // live it mints and sends nothing, so a sign-in never voids the link the user is about to
-          // open; a retry of this job replaces its own token (IDN-D14).
+          // open; nor while one of its own is, which an earlier attempt may have delivered (IDN-D14).
           const token = newSessionToken();
           const minted = await db
             .updateTable('users')
@@ -1364,10 +1405,15 @@ export function createIdentity(options: IdentityOptions) {
               enroll_token_job: job.id,
             })
             .where('id', '=', job.subjectId as string)
-            .where((w) => w.or([w('enroll_token_until', 'is', null), w('enroll_token_until', '<=', sql<Date>`clock_timestamp()`), w('enroll_token_job', '=', job.id)]))
+            .where((w) => w.or([w('enroll_token_until', 'is', null), w('enroll_token_until', '<=', sql<Date>`clock_timestamp()`)]))
             .returning('id')
             .executeTakeFirst();
-          if (minted) await sendFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`));
+          const own = db.selectFrom('users').select('id').where('id', '=', job.subjectId as string).where('enroll_token_job', '=', job.id);
+          if (minted) {
+            await sendLinkFromJob(mailer, enrollMail(to, `${origin}/app/enroll#token=${token}`), () =>
+              db.updateTable('users').set(NO_ENROLL_LINK).where('id', '=', job.subjectId as string).where('enroll_token_job', '=', job.id).execute(),
+            );
+          } else if (await own.executeTakeFirst()) throw linkUnconfirmed();
         },
         async [LOCKED_MAIL_JOB](job) {
           const to = await recipient(job.subjectId);

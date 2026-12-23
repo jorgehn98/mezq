@@ -18,9 +18,9 @@ const MIGRATIONS = new URL('../../../../../supabase/migrations/', import.meta.ur
  * A database of its own on the local server, with the migrations whose file name matches and nothing
  * else, for tests that need a whole table to themselves. Roles belong to the server, so the migrations
  * find theirs; never match one that alters a role. `drop()` it when the suite ends, after closing the
- * pools on it.
+ * pools on it. `before` runs first: what those migrations expect of the platform (Auth's schema).
  */
-export async function ownDatabase(migrations: RegExp) {
+export async function ownDatabase(migrations: RegExp, before = '') {
   const name = `mezq_test_${randomUUID().replaceAll('-', '')}`;
   const on = (url: string) => {
     const target = new URL(url);
@@ -39,6 +39,7 @@ export async function ownDatabase(migrations: RegExp) {
   const drop = () => as(urls.admin, `drop database if exists ${name}`);
   await as(urls.admin, `create database ${name}`);
   try {
+    if (before) await as(on(urls.admin), before);
     for (const file of readdirSync(MIGRATIONS).filter((f) => migrations.test(f)).sort()) await as(on(urls.admin), readFileSync(new URL(file, MIGRATIONS), 'utf8'));
   } catch (error) {
     await drop();
