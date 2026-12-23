@@ -347,11 +347,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const trail = page.locator('main ol');
     await expect(trail.getByText(unlockLabel)).toBeVisible();
     // The unlocked account is named, not shown as an id. Its access events reach this trail through a
-    // job (ORG-D7), after those already queued on the stack, and the page does not refresh itself.
+    // job (ORG-D7), after those of the database suite still queued on the stack (17 s behind several
+    // hundred, decision 0004), and the page does not refresh itself.
     await expect(async () => {
       await page.reload();
       await expect(trail.getByText(`${t.app.audit.objectTypes.user} · ${people.reviewer.name}`).first()).toBeVisible({ timeout: 3_000 });
-    }).toPass({ timeout: 180_000 });
+    }).toPass({ timeout: 60_000 });
     await page.getByLabel(t.app.audit.action, { exact: true }).selectOption({ label: t.app.audit.actions['organizations.invitation.created'] });
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(unlockLabel)).toHaveCount(0);
