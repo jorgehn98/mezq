@@ -84,6 +84,8 @@ export default function CasePage() {
   };
   // About the head the command acted on and the state it left, not whatever is read next.
   const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
+    // Confirmed in the command's dialog: these decisions are not kept in sight as those another session leaves behind.
+    if (discards) unsaved.discard('decisions');
     setNotice({ kind, headId: kind === 'reopenedApproved' ? null : c.head.id, state });
     void refreshAll();
   };

@@ -13,7 +13,7 @@ export const en: Messages = {
   site: {
     title: 'Mezq · Decision support for pharmaceutical QA',
     description:
-      'Mezq reviews drafted deviations, investigations and CAPA and flags gaps, contradictions and missing evidence, and where each one comes from. The decision always stays with QA.',
+      'Mezq reviews drafted deviations, investigations and CAPA and flags gaps, contradictions and missing evidence, raised by rules or by AI. The decision always stays with QA.',
     nav: {
       label: 'Sections',
       how: 'How it works',
@@ -25,7 +25,7 @@ export const en: Messages = {
       eyebrow: 'Decision support · Pharmaceutical QA',
       title: 'Decision support for deviations, investigations and CAPA.',
       titleAccent: 'The decision stays human.',
-      lede: 'Mezq reads the records your team has already drafted and flags gaps, contradictions and missing evidence. Every finding says where it comes from: the quote in the document, or the rule and the field it checks. QA reviews, decides and signs.',
+      lede: 'Mezq reads the records your team has already drafted and flags gaps, contradictions and missing evidence. Every finding says whether a rule or the AI raised it, and what it stands on; if the AI does not support it with real text, it says that too. QA reviews, decides and signs.',
       primary: 'See how it works',
       secondary: 'Sign in',
       note: 'Closed pilot with QA teams in the European Union.',
@@ -49,8 +49,8 @@ export const en: Messages = {
         },
         {
           type: 'Contradiction',
-          text: 'Date of detection (12 Mar 2026) cannot be later than Date recorded (11 Mar 2026).',
-          source: 'Record · Date of detection',
+          text: 'The classification is minor, but Impact on the patient says otherwise (impact “yes” or a distributed batch of an affected product).',
+          source: 'Record · Impact on the patient',
         },
         {
           type: 'Missing evidence',
@@ -73,11 +73,11 @@ export const en: Messages = {
         },
         {
           title: 'Mezq cross-checks it',
-          text: 'It applies deterministic rules and an assisted review against your procedures and the applicable regulations. Every finding states where it comes from.',
+          text: 'It applies deterministic rules and an assisted review against your procedures and the applicable regulations. Every finding states whether it comes from a rule or from the AI.',
         },
         {
           title: 'QA decides',
-          text: 'You accept, correct or reject each finding, with a reason when you correct or reject it. Who decided, when and on which version is kept on record.',
+          text: 'You decide on each finding, with a reason when you correct or reject it. Who decided, when and on which version is kept on record.',
         },
       ],
     },
@@ -91,7 +91,7 @@ export const en: Messages = {
         },
         {
           title: 'Verifiable evidence',
-          text: 'A finding from the AI carries the exact quote and its place in the document; one from a rule says what it checks and in which field.',
+          text: 'Quotes from the AI are checked against the original text and say where they come from. What the AI does not support with real text is marked as having no evidence. A finding from a rule says what it checks and where.',
         },
         {
           title: 'Traceability',
@@ -178,9 +178,10 @@ export const en: Messages = {
       signOutText: 'If you sign out now, they are lost. Save them first, or keep editing.',
       signOut: 'Sign out without saving',
       uploadsTitle: 'Files are still uploading',
-      uploadsText: 'If you sign out now, those uploads are cut and have to be repeated.',
+      uploadsText: 'If you leave now, those uploads are cut and have to be repeated.',
       uploadsToo: 'Files are also still uploading: those uploads are cut and have to be repeated.',
-      keepSession: 'Stay signed in',
+      keepUploading: 'Keep uploading',
+      leaveUploads: 'Leave and cut the uploads',
       signOutUploads: 'Sign out and cut the uploads',
     },
     home: {
@@ -194,7 +195,7 @@ export const en: Messages = {
       description: 'Records assigned to you for review or decision.',
       emptyTitle: 'No records assigned to you',
       emptyText:
-        'When a deviation, investigation or CAPA is assigned to you, it will appear here with its status and due date.',
+        'When you are assigned the review or the approval of a deviation record, it will appear here with its status and your part in it.',
       emptyAction: 'How Mezq works',
     },
     idle: {
@@ -432,8 +433,11 @@ export const en: Messages = {
       emptyReader: 'When someone in the organisation uploads a document, it will appear here with its status.',
       noMatch: 'No document matches the search.',
       progress: 'Uploading {name}',
-      sent: '{name} has been uploaded. It is now being scanned in quarantine.',
+      sent: '{name} has been uploaded; its status will show here.',
+      stateFailed: 'The status of this file could not be read.',
       failed: '{name} could not be uploaded.',
+      failedElsewhere: { one: '{names} could not be uploaded.', other: '{count} files could not be uploaded: {names}.' },
+      seeUploads: 'See why in Documents',
       dismiss: 'Dismiss',
       uploadsTitle: 'Uploads',
       cancelUpload: 'Cancel upload',
@@ -535,10 +539,10 @@ export const en: Messages = {
     },
     evaluation: {
       title: 'AI evaluation',
-      description: 'Mezq proposes findings on the submitted revision, each with its literal citation. QA decides.',
+      description: 'Mezq proposes findings on the submitted revision. Each one carries the literal quote that supports it or the rule that is not met; what the model does not support with real text is marked as having no evidence. QA decides.',
       launch: 'Evaluate with AI',
       launchTitle: 'Evaluate {reference} with AI',
-      launchText: 'Mezq will send revision {number} and its documents to the model and propose findings with citations. It is a proposal for human review: it does not close the deviation or release batches.',
+      launchText: 'Mezq will send revision {number} and its documents to the model and propose findings. It is a proposal for human review: it does not close the deviation or release batches.',
       reservation: 'Maximum reservation',
       remaining: 'Available this month',
       reservationHint: 'The reservation counts against the budget while the evaluation runs; once it ends, only its actual cost counts.',
@@ -723,6 +727,13 @@ export const en: Messages = {
       saved: 'Decision saved. {decided} of {total} decided.',
       conflict: 'Someone else changed this decision while you were editing it. Your draft was not saved: check the decision there is now.',
       discardDraft: 'Discard my draft',
+      closedDraft: 'It can no longer be saved in this QA review. What you had written stays here for you to copy.',
+      movedOn: {
+        replaced: 'The other evaluation has completed and replaces this one: nothing is saved here any more, and everything has to be decided again in the new one. What you had written stays in its place for you to copy.',
+        closed: 'This QA review takes no more changes: someone has sent it, or the record has changed. What you had written stays in its place for you to copy.',
+        next: 'Discard what I wrote and see the new one',
+        discard: 'Discard what I wrote',
+      },
       decidedBy: '{name} · {date}',
       earlierDecisions: 'Earlier decisions ({count})',
       signedIn: 'Signed in submission {numbers}.',
@@ -772,6 +783,9 @@ export const en: Messages = {
           not_found: 'The quote is not in the passage: copy it exactly.',
         },
         submit: 'Add finding',
+        closed: 'This QA review takes no more findings: another evaluation has replaced it, someone has sent it or the record has changed. Copy what you want to keep before closing.',
+        discardText: 'If you close the dialog, what you have written is lost.',
+        discard: 'Close without adding it',
         loadFailed: 'The passages could not be read.',
       },
       submit: 'Sign and send for approval',

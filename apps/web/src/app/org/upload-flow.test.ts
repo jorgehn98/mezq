@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runUpload, type UploadItem } from './upload-flow.ts';
+import { failedElsewhere, runUpload, type UploadItem } from './upload-flow.ts';
 
 // The cancellation of an upload against a server that answers it each way (DOC-D2). The bytes go by
 // XMLHttpRequest and the commands by fetch, both simulated: the test decides when each answers.
@@ -160,6 +160,17 @@ describe('cancelling an upload', () => {
     await run.done;
     expect(xhr.aborted).toBe(true);
     expect(item.status).toBe('stopped');
+  });
+});
+
+describe('an upload that failed', () => {
+  const item = (patch: Partial<UploadItem>): UploadItem => ({ key: 1, slug: 'lab', name: 'informe.pdf', sent: 0, total: 1, status: 'failed', ...patch });
+
+  it('is said on every page but the ones that list it', () => {
+    const items = [item({}), item({ name: 'anexo.pdf', target: 'd1' }), item({ name: 'en curso.pdf', status: 'sending' }), item({ name: 'otra.pdf', slug: 'norte' })];
+    expect([...failedElsewhere(items, '/app/o/lab/cases')]).toEqual([['lab', ['informe.pdf', 'anexo.pdf']], ['norte', ['otra.pdf']]]);
+    expect([...failedElsewhere(items, '/app/o/lab/documents')]).toEqual([['norte', ['otra.pdf']]]);
+    expect(failedElsewhere(items, '/app/o/lab/documents/d1').get('lab')).toEqual(['informe.pdf']);
   });
 });
 

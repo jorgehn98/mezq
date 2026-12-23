@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
@@ -56,7 +57,7 @@ export default function Login() {
 
   return (
     <AuthPage title={t.title} text={t.text}>
-      <form noValidate onSubmit={submit} className="grid gap-5">
+      <Form pending={login.isPending} onSubmit={submit} className="grid gap-5">
         {notice && !failure && <FormMessage tone="info">{notice}</FormMessage>}
         {failure && <FormMessage tone="error">{failure}</FormMessage>}
         <Field label={t.email} error={invalid.has('email') ? m.auth.fields.email : undefined}>
@@ -76,13 +77,13 @@ export default function Login() {
             />
           )}
         </Field>
-        <Button type="submit" size="lg" disabled={login.isPending}>
+        <Button type="submit" size="lg">
           {t.submit}
         </Button>
         <Link to="/app/recover" className="justify-self-start text-sm text-link underline underline-offset-4 hover:decoration-2">
           {t.forgot}
         </Link>
-      </form>
+      </Form>
     </AuthPage>
   );
 }

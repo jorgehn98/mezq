@@ -19,7 +19,7 @@ export default function CaseAuditTrail() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
-  if (!events.data) return <ReadPending query={events} resource="case" />;
+  if (!events.data) return <ReadPending section query={events} resource="case" />;
   const items = events.data.pages.flatMap((p) => p.items);
   // The case reads as its reference; each actor by the name their events carry.
   const names = new Map<string, string>([[detail.id, detail.reference]]);

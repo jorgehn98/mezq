@@ -55,7 +55,7 @@ export default function MyWork() {
         {!readsCases ? (
           empty
         ) : !cases.data ? (
-          <ReadPending query={cases} />
+          <ReadPending section query={cases} />
         ) : items.length === 0 ? (
           empty
         ) : (

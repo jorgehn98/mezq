@@ -3,6 +3,7 @@ import { holdsAny, invitationRequest, ORG_ADMINS, type CommandResponse, type Inv
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -81,7 +82,7 @@ export default function Invitations() {
         <h2 id="invite-title" className="text-base font-semibold">
           {t.newTitle}
         </h2>
-        <form noValidate onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
+        <Form pending={invite.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
           {invite.error && <FormMessage tone="error">{errorText(m, invite.error)}</FormMessage>}
           <Field label={t.email} error={invalid.has('email') ? m.auth.fields.email : undefined}>
             {(control) => <Input {...control} type="email" autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />}
@@ -99,10 +100,10 @@ export default function Invitations() {
               </NativeSelect>
             )}
           </Field>
-          <Button type="submit" className="justify-self-start" disabled={invite.isPending}>
+          <Button type="submit" className="justify-self-start">
             {t.send}
           </Button>
-        </form>
+        </Form>
       </section>
 
       <section aria-labelledby="sent-title" className="mt-10 grid gap-4">
@@ -126,7 +127,7 @@ export default function Invitations() {
         {act.error && <FormMessage tone="error">{errorText(m, act.error)}</FormMessage>}
         <RefreshFailed query={list} />
         {!list.data ? (
-          <ReadPending query={list} />
+          <ReadPending section query={list} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (

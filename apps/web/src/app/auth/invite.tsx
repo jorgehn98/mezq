@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Badge } from '~/components/ui/badge';
 import { Button, buttonVariants } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
@@ -14,6 +15,7 @@ import { passwordFits, validate } from '../forms.ts';
 import { formatDateTime } from '../format.ts';
 import { announceSessionChange, useSession, useSignOut } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
+import { saidBySigningIn } from './flow.ts';
 import { holdLink, releaseLink, useLinkFragment } from './link-fragment.ts';
 
 /**
@@ -105,7 +107,7 @@ function InviteFlow({ token }: { token: string }) {
     : code === 'wrong_account' ? t.wrongAccount
     : code === 'already_member' ? t.alreadyMember
     : code === 'operator_account' ? t.operatorAccount
-    : accept.error && !hasAccount ? errorText(m, accept.error)
+    : accept.error && !saidBySigningIn(code, signedIn) ? errorText(m, accept.error)
     : undefined;
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -181,7 +183,7 @@ function InviteFlow({ token }: { token: string }) {
             </Link>
           </div>
         ) : (
-          <form noValidate onSubmit={create} className="grid gap-5">
+          <Form pending={accept.isPending} onSubmit={create} className="grid gap-5">
             <p className="text-sm">{t.newAccount}</p>
             <Field label={t.displayName} error={invalid.has('displayName') ? m.auth.fields.displayName : undefined}>
               {(control) => (
@@ -198,10 +200,10 @@ function InviteFlow({ token }: { token: string }) {
                 <Input {...control} type="password" autoComplete="new-password" value={values.repeat} onChange={(e) => setValues({ ...values, repeat: e.target.value })} />
               )}
             </Field>
-            <Button type="submit" size="lg" disabled={accept.isPending}>
+            <Button type="submit" size="lg">
               {t.create}
             </Button>
-          </form>
+          </Form>
         )}
       </div>
     </AuthPage>

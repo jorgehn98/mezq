@@ -26,5 +26,11 @@ export function afterStep(state: SessionState, next: string | undefined): string
   return next && !/^\/app\/(login|verify|enroll)(\/|#|\?|$)/.test(next) ? next : '/app';
 }
 
+/**
+ * Whether what refused an invitation's acceptance is already said by the way on the page offers
+ * instead: signing in, which only someone without a session here is offered.
+ */
+export const saidBySigningIn = (code: string | undefined, signedIn: boolean) => !signedIn && (code === 'account_exists' || code === 'unauthenticated');
+
 /** The parameters of a link's fragment (`#token=…&totp=1`), which never reaches a server log. */
 export const fragment = (hash: string) => new URLSearchParams(hash.replace(/^#/, ''));

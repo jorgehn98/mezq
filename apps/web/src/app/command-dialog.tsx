@@ -2,6 +2,7 @@ import { reasonText } from '@mezq/contracts/auth';
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
@@ -65,7 +66,7 @@ function CommandForm({ command, onClose, onBusy }: { command: Command; onClose: 
   }
 
   return (
-    <form noValidate onSubmit={submit} className="grid gap-4">
+    <Form pending={run.isPending} onSubmit={submit} className="grid gap-4">
       <DialogTitle>{command.title}</DialogTitle>
       <DialogDescription>{command.text}</DialogDescription>
       {run.error && <FormMessage tone="error">{command.errorText?.(run.error) ?? errorText(m, run.error)}</FormMessage>}
@@ -77,10 +78,10 @@ function CommandForm({ command, onClose, onBusy }: { command: Command; onClose: 
       )}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" type="button" />}>{m.app.cancel}</DialogClose>
-        <Button type="submit" variant={command.destructive ? 'destructive' : 'default'} disabled={run.isPending}>
+        <Button type="submit" variant={command.destructive ? 'destructive' : 'default'}>
           {command.submit}
         </Button>
       </DialogFooter>
-    </form>
+    </Form>
   );
 }

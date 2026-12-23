@@ -1,8 +1,9 @@
 import { passwordChangeRequest, type PasswordChangeRequest } from '@mezq/contracts/auth';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { use, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
@@ -12,6 +13,7 @@ import { TotpField } from '../auth/totp-field.tsx';
 import { errorText } from '../errors.ts';
 import { passwordFits, validate } from '../forms.ts';
 import { announceSessionChange, readSession } from '../session.ts';
+import { UnsavedChangesContext } from '../unsaved.ts';
 
 /**
  * `/app/account/password` (IDN-D8): the current password and a TOTP code re-authenticate the
@@ -27,7 +29,10 @@ export default function ChangePassword() {
   const [values, setValues] = useState({ currentPassword: '', newPassword: '', repeat: '', code: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
 
+  const unsaved = use(UnsavedChangesContext);
   const leave = async (notice: 'passwordChanged' | 'passwordUnchanged' | 'passwordUnknown') => {
+    // The server has ended the session already: nothing holds the way to the login back.
+    unsaved.end();
     await navigate('/app/login', { replace: true, state: { notice } });
     queryClient.clear();
     announceSessionChange();
@@ -64,7 +69,7 @@ export default function ChangePassword() {
   return (
     <>
       <PageHeader title={t.title} description={t.description} />
-      <form noValidate onSubmit={submit} className="mt-8 grid max-w-md gap-5">
+      <Form pending={change.isPending} onSubmit={submit} className="mt-8 grid max-w-md gap-5">
         {failure && <FormMessage tone="error">{failure}</FormMessage>}
         <Field label={t.current} error={invalid.has('currentPassword') ? m.auth.fields.currentPassword : undefined}>
           {(c) => (
@@ -78,10 +83,10 @@ export default function ChangePassword() {
           {(c) => <Input {...c} type="password" autoComplete="new-password" value={values.repeat} onChange={(e) => setValues({ ...values, repeat: e.target.value })} />}
         </Field>
         <TotpField label={t.code} value={values.code} onChange={(code) => setValues({ ...values, code })} error={invalid.has('code') ? m.auth.fields.code : undefined} />
-        <Button type="submit" className="justify-self-start" disabled={change.isPending}>
+        <Button type="submit" className="justify-self-start">
           {t.submit}
         </Button>
-      </form>
+      </Form>
     </>
   );
 }

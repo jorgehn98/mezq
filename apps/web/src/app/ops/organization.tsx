@@ -7,6 +7,7 @@ import { ArrowLeft } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -275,7 +276,7 @@ export default function OperatorOrganization() {
             {t.inviteTitle}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">{t.inviteText}</p>
-          <form noValidate onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
+          <Form pending={invite.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
             {invite.error && <FormMessage tone="error">{errorText(m, invite.error)}</FormMessage>}
             <Field label={m.app.invitations.email} error={invalid ? m.auth.fields.email : undefined}>
               {(c) => <Input {...c} type="email" autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />}
@@ -292,10 +293,10 @@ export default function OperatorOrganization() {
                 </NativeSelect>
               )}
             </Field>
-            <Button type="submit" className="justify-self-start" disabled={invite.isPending}>
+            <Button type="submit" className="justify-self-start">
               {t.invite}
             </Button>
-          </form>
+          </Form>
         </section>
       )}
 

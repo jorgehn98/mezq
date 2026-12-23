@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -191,7 +192,7 @@ export default function Audit() {
       <div className="mt-6 grid gap-4">
         <RefreshFailed query={events} />
         {!events.data ? (
-          <ReadPending query={events} />
+          <ReadPending section query={events} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (
@@ -209,7 +210,7 @@ export default function Audit() {
           {t.exportTitle}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.exportText}</p>
-        <form noValidate onSubmit={submitExport} className="mt-4 grid gap-4">
+        <Form pending={exported.isPending} onSubmit={submitExport} className="mt-4 grid gap-4">
           {exported.error && <FormMessage tone="error">{`${m.app.downloadFailed} ${errorText(m, exported.error)}`}</FormMessage>}
           <div className="flex flex-wrap items-start gap-3">
             <Field label={t.format}>
@@ -244,12 +245,12 @@ export default function Audit() {
                 />
               )}
             </Field>
-            <Button type="submit" className="mt-7" disabled={exported.isPending}>
+            <Button type="submit" className="mt-7">
               <Download aria-hidden data-icon="inline-start" />
               {t.download}
             </Button>
           </div>
-        </form>
+        </Form>
       </section>
     </>
   );

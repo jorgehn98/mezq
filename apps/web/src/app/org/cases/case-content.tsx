@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RotateCcw, X } from 'lucide-react';
 import { createContext, use, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect, Textarea } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
@@ -11,7 +12,7 @@ import { api, isApiError } from '../../api.ts';
 import { CommandDialog } from '../../command-dialog.tsx';
 import { errorText } from '../../errors.ts';
 import { badDates } from '../../forms.ts';
-import { LeaveGuard } from '../../leave-guard.tsx';
+import { useUnsaved } from '../../unsaved.ts';
 import { ReadView } from './content-view.tsx';
 import { caseBase, readReadiness, useCaseContext } from './data.ts';
 import {
@@ -95,6 +96,7 @@ export default function CaseContent() {
 
   const normalized = caseContentV1.safeParse(draft);
   const dirty = editable && (badDate || !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents));
+  useUnsaved('content', dirty);
   const newer = detail.head.id !== base.id;
   // Someone saved a newer head: without local changes, and outside a conflict the user must see, the editor follows it.
   if (newer && !dirty && !conflict) reset(detail.head);
@@ -252,7 +254,7 @@ export default function CaseContent() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-      <form ref={form} noValidate onSubmit={onSave} className="grid content-start gap-4" aria-label={t.tabs.content}>
+      <Form ref={form} pending={busy} onSubmit={onSave} className="grid content-start gap-4" aria-label={t.tabs.content}>
         {conflict && (
           <div role="alert" className="grid gap-3 rounded-md border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
             <p className="font-medium">{conflict === 'save' ? t.staleTitle : t.staleSubmitTitle}</p>
@@ -271,57 +273,53 @@ export default function CaseContent() {
         )}
         {invalid && errors.size > 0 && <FormMessage tone="error">{t.invalidForm}</FormMessage>}
         {failure !== undefined && <FormMessage tone="error">{errorText(m, failure)}</FormMessage>}
-        {/* Locked while a save or a submission runs: nothing typed meanwhile is lost when the saved head comes back. */}
-        <fieldset disabled={busy} className="contents">
-          <DateControls value={{ version: dateKey, onLeave: checkDate }}>
-            {SECTIONS.map((section) => (
-              <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
-                <div>
-                  <h2 id={`section-${section.id}`} className="text-base font-semibold">
-                    {t.sections[section.id]}
-                  </h2>
-                  <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.sectionHints[section.id]}</p>
-                </div>
-                {groupRows(section.rows).map((group, g) =>
-                  'list' in group ? (
-                    <ListEditor key={group.list} spec={group} keys={rowKeys[group.list]} draft={draft} errors={errors} onChange={change} onAdd={addRow} onRemove={removeRow} />
-                  ) : (
-                    <div key={g} className="grid gap-4 sm:grid-cols-2">
-                      {group.fields.map((spec) => (
-                        <FieldControl key={spec.path} spec={spec} path={spec.path} draft={draft} errors={errors} onChange={change} />
-                      ))}
-                    </div>
-                  ),
-                )}
-              </section>
-            ))}
-          </DateControls>
-          <LinkedDocuments
-            slug={org.slug}
-            links={links}
-            docs={docs}
-            editable
-            onChange={(next) => {
-              setLinks(next);
-              edited();
-            }}
-          />
-        </fieldset>
+        <DateControls value={{ version: dateKey, onLeave: checkDate }}>
+          {SECTIONS.map((section) => (
+            <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
+              <div>
+                <h2 id={`section-${section.id}`} className="text-base font-semibold">
+                  {t.sections[section.id]}
+                </h2>
+                <p className="mt-1 max-w-[38rem] text-xs text-muted-foreground">{t.sectionHints[section.id]}</p>
+              </div>
+              {groupRows(section.rows).map((group, g) =>
+                'list' in group ? (
+                  <ListEditor key={group.list} spec={group} keys={rowKeys[group.list]} draft={draft} errors={errors} onChange={change} onAdd={addRow} onRemove={removeRow} />
+                ) : (
+                  <div key={g} className="grid gap-4 sm:grid-cols-2">
+                    {group.fields.map((spec) => (
+                      <FieldControl key={spec.path} spec={spec} path={spec.path} draft={draft} errors={errors} onChange={change} />
+                    ))}
+                  </div>
+                ),
+              )}
+            </section>
+          ))}
+        </DateControls>
+        <LinkedDocuments
+          slug={org.slug}
+          links={links}
+          docs={docs}
+          editable
+          onChange={(next) => {
+            setLinks(next);
+            edited();
+          }}
+        />
         <div data-save-bar className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t bg-background px-1 py-3">
           <span role="status" className="text-sm text-muted-foreground">
             {save.isPending ? t.saving : dirty ? t.dirty : shown?.kind === 'saved' ? fill(t.saved, { number: shown.number ?? base.number }) : shown?.kind === 'unchanged' ? t.unchanged : fill(t.clean, { number: base.number })}
           </span>
-          <Button type="submit" disabled={busy}>
+          <Button type="submit">
             {save.isPending ? t.saving : t.save}
           </Button>
         </div>
-      </form>
+      </Form>
       <div>{panel}</div>
       <CommandDialog
         command={askReason ? { title: t.reasonTitle, text: t.reasonText, submit: t.save, reason: true, extra: detail.state === 'evaluated' ? <FormMessage tone="info">{t.saveEvaluated}</FormMessage> : undefined, run: (reason) => save.mutateAsync(reason), onDone: () => undefined } : undefined}
         onClose={() => setAskReason(false)}
       />
-      <LeaveGuard kind="content" dirty={dirty} />
     </div>
   );
 }

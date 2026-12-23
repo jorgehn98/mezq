@@ -77,14 +77,15 @@ export function useSessionChanges(): void {
 
 /**
  * Ends the session on the server. Only once the server confirms does the app leave for the login
- * and drop everything it cached; a failure stays on screen to try again.
+ * and drop everything it cached; a failure stays on screen to try again. `onEnded` runs before leaving.
  */
-export function useSignOut(then: { next?: string; notice: 'signedOut' | 'invite' } = { notice: 'signedOut' }) {
+export function useSignOut(then: { next?: string; notice: 'signedOut' | 'invite' } = { notice: 'signedOut' }, onEnded?: () => void) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
     mutationFn: () => api('/api/auth/logout', { method: 'POST' }),
     onSuccess: async () => {
+      onEnded?.();
       // Leave the shell first: cleared while it is mounted, its session query would report an ended session.
       await navigate('/app/login', { state: then });
       queryClient.clear();

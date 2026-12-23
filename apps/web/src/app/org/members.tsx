@@ -154,7 +154,7 @@ export default function Members() {
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
         <RefreshFailed query={members} />
         {!members.data ? (
-          <ReadPending query={members} />
+          <ReadPending section query={members} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (

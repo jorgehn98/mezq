@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import { focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageSkeleton } from '~/components/page-skeleton';
 import { Button } from '~/components/ui/button';
 import { Skeleton } from '~/components/ui/skeleton';
@@ -234,7 +235,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
   const failure = prepare.error ? errorText(m, prepare.error) : verify.error && (isApiError(verify.error, 401) ? m.auth.verify.invalid : errorText(m, verify.error));
   return (
     <AuthPage title={t.title} text={t.text}>
-      <form noValidate onSubmit={submit} className="grid gap-5">
+      <Form pending={verify.isPending} onSubmit={submit} className="grid gap-5">
         {failure && <FormMessage tone="error">{failure}</FormMessage>}
         {enrollment ? (
           <>
@@ -249,7 +250,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
               </code>
             </div>
             <TotpField label={t.code} value={code} onChange={setCode} error={invalidCode ? m.auth.fields.code : undefined} />
-            <Button type="submit" size="lg" disabled={verify.isPending}>
+            <Button type="submit" size="lg">
               {t.submit}
             </Button>
           </>
@@ -271,7 +272,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
             <Skeleton aria-hidden className="h-4 w-64" />
           </div>
         )}
-      </form>
+      </Form>
     </AuthPage>
   );
 }

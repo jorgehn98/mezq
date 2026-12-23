@@ -26,6 +26,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -258,7 +259,7 @@ export default function CorpusConsole() {
           {t.newSource}
         </h2>
         <p className="mt-1 max-w-[38rem] text-sm text-muted-foreground">{t.newSourceText}</p>
-        <form noValidate onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
+        <Form pending={create.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
           {create.error && <FormMessage tone="error">{errorText(m, create.error)}</FormMessage>}
           <Field label={t.code} hint={t.codeHint} error={invalid.has('code') ? t.invalidField : undefined}>
             {(c) => <Input {...c} className="font-mono" autoCapitalize="none" spellCheck={false} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />}
@@ -297,10 +298,10 @@ export default function CorpusConsole() {
               </NativeSelect>
             )}
           </Field>
-          <Button type="submit" className="justify-self-start" disabled={create.isPending}>
+          <Button type="submit" className="justify-self-start">
             {t.createSource}
           </Button>
-        </form>
+        </Form>
       </section>
 
       <PlatformBudget onChanged={() => setNotice('budgetChanged')} />
@@ -311,7 +312,7 @@ export default function CorpusConsole() {
         </h2>
         <RefreshFailed query={releases} />
         {!releases.data ? (
-          <ReadPending query={releases} />
+          <ReadPending section query={releases} />
         ) : releaseItems.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-8 text-center text-sm text-muted-foreground">
             {t.noReleasesTitle}. {t.noReleasesText}
@@ -369,7 +370,7 @@ export default function CorpusConsole() {
         </div>
         <RefreshFailed query={sources} />
         {!sources.data ? (
-          <ReadPending query={sources} />
+          <ReadPending section query={sources} />
         ) : sourceItems.length === 0 ? (
           <EmptyState icon={Library} title={t.noSourcesTitle} text={t.noSourcesText} />
         ) : (

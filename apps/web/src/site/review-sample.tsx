@@ -2,7 +2,8 @@ import { Badge } from '~/components/ui/badge';
 import type { Messages } from '~/i18n';
 
 // Synthetic sample: identifiers and citations are the same in every language. The rule's finding is
-// one the rules give (date_order): it names a field, in each language, and no document.
+// one QA can really be given (minor_with_impact, which does not block a submission), in the rule's
+// own words (catalog.test.ts): it names a field, in each language, and no document.
 const FINDINGS = [
   { variant: 'warning', origin: 'assisted', source: 'INV-0142 §4.2' },
   { variant: 'danger', origin: 'rule', source: undefined },

@@ -30,7 +30,7 @@ export default function CaseHistory() {
   });
   // The documents each revision linked or unlinked, read once for their names.
   const docs = useLinkedDocuments(org.slug, (revisions.data?.items ?? []).flatMap((r) => [...r.documentsAdded, ...r.documentsRemoved].map((d) => d.documentId)));
-  if (!revisions.data) return <ReadPending query={revisions} resource="case" />;
+  if (!revisions.data) return <ReadPending section query={revisions} resource="case" />;
   const items = revisions.data.items;
   return (
     <section aria-labelledby="history-title" className="grid gap-3">

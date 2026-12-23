@@ -6,6 +6,7 @@ import { ArrowLeft } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
@@ -67,7 +68,7 @@ export default function NewCase() {
         {t.back}
       </Link>
       <PageHeader title={t.newTitle} description={t.newDescription} />
-      <form ref={form} noValidate onSubmit={submit} className="mt-6 grid max-w-[38rem] gap-4">
+      <Form ref={form} pending={create.isPending} onSubmit={submit} className="mt-6 grid max-w-[38rem] gap-4">
         {create.error && <FormMessage tone="error">{errorText(m, create.error)}</FormMessage>}
         <Field label={t.fields['header.title']} error={invalid.has('content.header.title') ? t.invalidField : undefined}>
           {(c) => <Input {...c} value={values.title} onChange={set('title')} />}
@@ -100,11 +101,11 @@ export default function NewCase() {
           )}
         </Field>
         <div>
-          <Button type="submit" size="lg" disabled={create.isPending}>
+          <Button type="submit" size="lg">
             {t.create}
           </Button>
         </div>
-      </form>
+      </Form>
     </>
   );
 }

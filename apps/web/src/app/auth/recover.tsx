@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
@@ -57,18 +58,18 @@ function RequestRecovery() {
           </Link>
         </div>
       ) : (
-        <form noValidate onSubmit={submit} className="grid gap-5">
+        <Form pending={request.isPending} onSubmit={submit} className="grid gap-5">
           {request.error && <FormMessage tone="error">{errorText(m, request.error)}</FormMessage>}
           <Field label={t.email} error={invalid ? m.auth.fields.email : undefined}>
             {(control) => <Input {...control} type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}
           </Field>
-          <Button type="submit" size="lg" disabled={request.isPending}>
+          <Button type="submit" size="lg">
             {t.send}
           </Button>
           <Link to="/app/login" className={linkClass}>
             {m.auth.signIn.title}
           </Link>
-        </form>
+        </Form>
       )}
     </AuthPage>
   );
@@ -132,7 +133,7 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
           {again}
         </div>
       ) : (
-        <form noValidate onSubmit={submit} className="grid gap-5">
+        <Form pending={confirm.isPending} onSubmit={submit} className="grid gap-5">
           {confirm.error && (
             <div className="grid gap-3">
               <FormMessage tone="error">{isApiError(confirm.error, 429) ? errorText(m, confirm.error) : `${errorText(m, confirm.error)} ${t.maybeSpent}`}</FormMessage>
@@ -150,10 +151,10 @@ function ConfirmRecovery({ token, totp, onRestart }: { token: string; totp: bool
             )}
           </Field>
           {totp && <TotpField label={t.code} value={values.code} onChange={(code) => setValues({ ...values, code })} error={invalid.has('code') ? m.auth.fields.code : undefined} />}
-          <Button type="submit" size="lg" disabled={confirm.isPending}>
+          <Button type="submit" size="lg">
             {t.submit}
           </Button>
-        </form>
+        </Form>
       )}
     </AuthPage>
   );

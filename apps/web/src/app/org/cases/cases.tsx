@@ -77,7 +77,7 @@ export default function Cases() {
       <div className="mt-6 grid gap-4">
         <RefreshFailed query={cases} />
         {!cases.data ? (
-          <ReadPending query={cases} />
+          <ReadPending section query={cases} />
         ) : items.length === 0 ? (
           state ? (
             <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.noMatch}</p>

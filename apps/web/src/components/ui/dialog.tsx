@@ -1,23 +1,18 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
-import { createContext, use, type ComponentProps } from 'react';
+import type { ComponentProps } from 'react';
 import { cn } from '~/lib/utils';
 
 // Modal dialog on Base UI (DESIGN.md §8): focus is trapped and returned, Escape closes it, and the
 // title and description name it for assistive technology. A dialog taller than the window scrolls
 // inside itself, so its buttons are always within reach (200% zoom). The only other surface with a shadow.
 
-const Busy = createContext(false);
-
 /**
  * `busy` while the dialog waits for an answer it asked for: nothing closes it (Escape, a click
- * outside, Cancel), since closing would not take the request back and its answer would be lost.
+ * outside), since closing would not take the request back and its answer would be lost. Its controls,
+ * «Cancel» included, are locked by its `Form`.
  */
 function Dialog({ busy = false, onOpenChange, ...props }: DialogPrimitive.Root.Props & { busy?: boolean }) {
-  return (
-    <Busy value={busy}>
-      <DialogPrimitive.Root data-slot="dialog" onOpenChange={(open, details) => (busy && !open ? details.cancel() : onOpenChange?.(open, details))} {...props} />
-    </Busy>
-  );
+  return <DialogPrimitive.Root data-slot="dialog" onOpenChange={(open, details) => (busy && !open ? details.cancel() : onOpenChange?.(open, details))} {...props} />;
 }
 
 function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
@@ -51,7 +46,7 @@ function DialogFooter({ className, ...props }: ComponentProps<'div'>) {
 }
 
 function DialogClose(props: DialogPrimitive.Close.Props) {
-  return <DialogPrimitive.Close disabled={use(Busy)} {...props} />;
+  return <DialogPrimitive.Close {...props} />;
 }
 
 export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle };

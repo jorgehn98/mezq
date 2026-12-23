@@ -80,7 +80,7 @@ export default function Documents() {
 
         <RefreshFailed query={documents} />
         {!documents.data ? (
-          <ReadPending query={documents} />
+          <ReadPending section query={documents} />
         ) : items.length === 0 ? (
           q ? (
             <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.noMatch}</p>

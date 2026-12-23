@@ -2,14 +2,16 @@ import type { VersionView } from '@mezq/contracts/documents';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Upload, X } from 'lucide-react';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router';
 import { Button } from '~/components/ui/button';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, plural, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { errorText } from '../errors.ts';
 import { formatBytes } from '../format.ts';
+import { LoadError } from '../load-error.tsx';
 import { useUnsaved } from '../unsaved.ts';
-import { nextPoll, readDocument, type PollMemory } from './library.ts';
-import { runUpload, type UploadItem } from './upload-flow.ts';
+import { nextPoll, POLL_MAX_MS, readDocument, type PollMemory } from './library.ts';
+import { failedElsewhere, runUpload, type UploadItem } from './upload-flow.ts';
 import { reasonTone, versionReason } from './version-reason.ts';
 import { VersionBadge } from './version-status.tsx';
 
@@ -71,6 +73,22 @@ export function useUploads(slug: string, documentId?: string) {
   });
   useEffect(() => () => dismiss(seen.current), [dismiss]);
   return { items, start: (file: File) => start(slug, file, documentId), dismiss: (key: number) => dismiss([key]) };
+}
+
+/** In the shell: the uploads that failed while the user was on another page, with the way to the library, which says why. */
+export function FailedUploads() {
+  const t = useMessages().app.documents;
+  const locale = useLocale();
+  const { pathname } = useLocation();
+  const failed = failedElsewhere(use(UploadsContext)?.items ?? [], pathname);
+  return [...failed].map(([slug, names]) => (
+    <div key={slug} role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
+      <span className="min-w-0 break-words">{fill(plural(locale, t.failedElsewhere, names.length), { names: names.join(', ') })}</span>
+      <Link to={`/app/o/${slug}/documents`} className="font-medium underline underline-offset-4 hover:decoration-2">
+        {t.seeUploads}
+      </Link>
+    </div>
+  ));
 }
 
 /** The button that opens the file picker; each chosen file starts its own upload. */
@@ -140,7 +158,8 @@ function UploadRow({ item, listed, onDismiss }: { item: UploadItem; listed: Vers
     queryKey: [...accountKey, 'org', item.slug, 'documents', 'detail', item.documentId],
     queryFn: () => readDocument(item.slug, item.documentId as string),
     enabled: arrived && !listed && item.documentId !== undefined,
-    refetchInterval: (q) => nextPoll(poll.current, q.state, q.state.data?.versions.filter((v) => v.id === item.versionId) ?? []),
+    // Until it is read once its state is not known, so it is asked for again.
+    refetchInterval: (q) => (q.state.data ? nextPoll(poll.current, q.state, q.state.data.versions.filter((v) => v.id === item.versionId)) : POLL_MAX_MS),
   });
   const version = listed ?? own.data?.versions.find((v) => v.id === item.versionId);
   const reason = version && versionReason(m, version);
@@ -173,6 +192,7 @@ function UploadRow({ item, listed, onDismiss }: { item: UploadItem; listed: Vers
           {reason && version && <span className={reasonTone(version.state)}>{reason}</span>}
         </div>
       )}
+      {arrived && !listed && own.error && <LoadError text={t.stateFailed} onRetry={() => void own.refetch()} />}
       {item.status === 'cancelled' && (
         <p role="status" className="text-muted-foreground">
           {t.cancelled}

@@ -241,6 +241,25 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(rejected.getByText('Eicar-Test-Signature')).toBeVisible();
     await capture(page, 'documents');
 
+    // An upload the list does not show, whose state cannot be read (simulated over HTTP): nothing is
+    // said of it but that, with a retry, until it is read.
+    const documents = `/api/orgs/${slug}/documents`;
+    const ghost = '00000000-0000-4000-8000-000000000001';
+    await page.route(`**${documents}/uploads`, (route) => route.fulfill({ status: 201, json: { documentId: ghost, versionId: ghost, uploadUrl: `${documents}/uploads/${ghost}`, expiresAt: '2099-01-01T00:00:00.000Z' } }));
+    await page.route(`**${documents}/uploads/${ghost}`, (route) => route.fulfill({ status: 204 }));
+    await page.route(`**${documents}/${ghost}`, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
+    await picker.setInputFiles({ name: 'Anexo.txt', mimeType: 'text/plain', buffer: Buffer.from('Anexo') });
+    const ghostRow = uploads.getByRole('listitem').filter({ hasText: 'Anexo.txt' });
+    await expect(ghostRow.getByRole('alert')).toContainText(t.app.documents.stateFailed);
+    await expect(ghostRow.getByText(/cuarentena/)).toHaveCount(0);
+    await page.unroute(`**${documents}/${ghost}`);
+    // Read again, it is not there: the alert stays, never a state.
+    await ghostRow.getByRole('button', { name: t.app.retry }).click();
+    await expect(ghostRow.getByRole('alert')).toContainText(t.app.documents.stateFailed);
+    await page.unroute(`**${documents}/uploads`);
+    await page.unroute(`**${documents}/uploads/${ghost}`);
+    await ghostRow.getByRole('button', { name: `${t.app.documents.dismiss}: Anexo.txt` }).click();
+
     await rejected.getByRole('link', { name: 'eicar.txt' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'eicar.txt' })).toBeVisible();
     // Quarantine is never downloadable.

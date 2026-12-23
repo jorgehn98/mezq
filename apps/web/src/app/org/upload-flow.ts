@@ -24,6 +24,17 @@ export interface UploadItem {
   cancel?: () => void;
 }
 
+/** The names of the uploads that failed and that the page at `pathname` does not list, by organization: the library lists its own, a document's page those started from it. */
+export function failedElsewhere(items: readonly UploadItem[], pathname: string): Map<string, string[]> {
+  const failed = new Map<string, string[]>();
+  for (const i of items) {
+    const library = `/app/o/${i.slug}/documents`;
+    if (i.status !== 'failed' || pathname === library || (i.target !== undefined && pathname === `${library}/${i.target}`)) continue;
+    failed.set(i.slug, [...(failed.get(i.slug) ?? []), i.name]);
+  }
+  return failed;
+}
+
 type Change = Partial<Pick<UploadItem, 'sent' | 'total' | 'status' | 'documentId' | 'versionId' | 'error' | 'cancel'>>;
 
 /** Why a file is refused before anything is sent, with the contract's own rules. */
