@@ -41,7 +41,7 @@ const json = (status: number, error: string) => ({ status, contentType: 'applica
 /** Accepts the mailed invitation as a new account, enrolls TOTP and lands in the organization. */
 async function acceptInvitation(page: Page, email: string, name: string) {
   await page.goto(await mailedLink(email, '/app/invite'));
-  await page.getByLabel(t.auth.invite.displayName, { exact: true }).fill(name);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
   await page.getByLabel(t.auth.invite.password, { exact: true }).fill(PASSWORD);
   await page.getByLabel(t.auth.invite.repeat, { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: t.auth.invite.create }).click();
@@ -110,6 +110,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByLabel(t.ops.slug, { exact: true }).fill(slug);
     await page.getByRole('button', { name: t.ops.create }).click();
     await expect(page.getByRole('heading', { level: 1, name: orgName })).toBeVisible();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.admin.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.admin.email);
     await page.getByRole('button', { name: t.ops.invite }).click();
     await expect(page.getByRole('status').filter({ hasText: people.admin.email })).toBeVisible();
@@ -123,6 +124,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
       [people.approver, t.app.roles.qa_approver],
     ] as const) {
       await page.goto(`/app/o/${slug}/invitations`);
+      await page.getByLabel(t.app.invitations.name, { exact: true }).fill(who.name);
       await page.getByLabel(t.app.invitations.email, { exact: true }).fill(who.email);
       await page.getByLabel(role, { exact: true }).check();
       await page.getByRole('button', { name: t.app.invitations.send }).click();

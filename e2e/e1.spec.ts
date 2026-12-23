@@ -47,7 +47,7 @@ async function acceptAsNewUser(page: Page, email: string, name: string) {
   // The invitation is still there after the skip link: its token was not a fragment to replace.
   await expect(page.getByText(email)).toBeVisible();
   await capture(page, `invite-${name.split(' ')[0]?.toLowerCase()}`);
-  await page.getByLabel(t.auth.invite.displayName, { exact: true }).fill(name);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
   await page.getByLabel(t.auth.invite.password, { exact: true }).fill(PASSWORD);
   await page.getByLabel(t.auth.invite.repeat, { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: t.auth.invite.create }).click();
@@ -108,6 +108,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.getByLabel(t.ops.slug, { exact: true }).fill(slug);
     await page.getByRole('button', { name: t.ops.create }).click();
     await expect(page.getByRole('heading', { level: 1, name: orgName })).toBeVisible();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.admin.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.admin.email);
     await page.getByRole('button', { name: t.ops.invite }).click();
     await expect(page.getByRole('status').filter({ hasText: people.admin.email })).toBeVisible();
@@ -125,11 +126,12 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expectSessionCookie(context);
     await capture(page, 'my-work');
     await page.getByRole('link', { name: t.app.nav.invitations }).first().click();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.reviewer.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.reviewer.email);
     await page.getByLabel(t.app.roles.qa_reviewer, { exact: true }).check();
     await page.getByRole('button', { name: t.app.invitations.send }).click();
     await expect(page.getByRole('status').filter({ hasText: people.reviewer.email })).toBeVisible();
-    await expect(page.getByRole('cell', { name: people.reviewer.email, exact: true })).toBeVisible();
+    await expect(page.getByRole('cell').filter({ hasText: people.reviewer.email })).toBeVisible();
     await capture(page, 'invitations');
   });
 
@@ -137,7 +139,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const { page } = operator;
     await page.getByRole('link', { name: orgName }).click();
     await expect(page.getByText(t.ops.invitationsReadOnly)).toBeVisible();
-    await expect(page.getByRole('cell', { name: people.admin.email, exact: true })).toBeVisible();
+    await expect(page.getByRole('cell').filter({ hasText: people.admin.email })).toBeVisible();
     await expect(page.getByRole('button', { name: new RegExp(`^(${t.app.invitations.resend}|${t.app.invitations.revoke})`) })).toHaveCount(0);
     // The operator sees the administrator's account status: unlocking is offered for a locked account only.
     await expect(page.getByRole('button', { name: `${t.ops.resetMfa}: ${people.admin.name}` })).toBeVisible();
