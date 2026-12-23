@@ -27,8 +27,11 @@ export type LoginRequest = z.infer<typeof loginRequest>;
 
 export const mfaVerifyRequest = z.strictObject({ code: totpCode });
 
+/** The token of a link Mezq mails, from its fragment: 256 random bits in base64url. */
+const linkToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
 /** Body of `POST /api/auth/mfa/proof`: the token from the fragment of the enrollment link mailed to the user. */
-export const mailboxProofRequest = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+export const mailboxProofRequest = z.strictObject({ token: linkToken });
 export type MailboxProofRequest = z.infer<typeof mailboxProofRequest>;
 export type MfaVerifyRequest = z.infer<typeof mfaVerifyRequest>;
 
@@ -37,7 +40,7 @@ export type RecoveryRequest = z.infer<typeof recoveryRequest>;
 
 /** `token` comes from the fragment of the recovery link; `code` is required when the account has TOTP. */
 export const recoveryConfirmRequest = z.strictObject({
-  token: z.string().regex(/^[0-9a-f]{20,128}$/),
+  token: linkToken,
   password: newPassword,
   code: totpCode.optional(),
 });
@@ -51,9 +54,18 @@ export const passwordChangeRequest = z.strictObject({ currentPassword: anyPasswo
 export type PasswordChangeRequest = z.infer<typeof passwordChangeRequest>;
 
 /**
- * An audited reason (Annex 11): NFC-normalized, trimmed, 1 to 500 characters, one line of text. No
- * control characters (Postgres refuses \u0000) and no lone surrogates (the audit hash cannot cover
- * them), so the audit event can always be written once the command has run.
+ * Whether a text shows anything: some character that is not white space, a control or format
+ * character, one Unicode says to ignore when it is not supported (fillers, joiners, variation
+ * selectors) or the blank braille pattern. A mandatory text made only of those would be stored, and
+ * signed, looking empty.
+ */
+export const hasVisibleText = (text: string): boolean => /[^\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u.test(text);
+
+/**
+ * An audited reason (Annex 11): NFC-normalized, trimmed, 1 to 500 characters, one line of text with
+ * something to see (hasVisibleText). No control characters (Postgres refuses \u0000) and no lone
+ * surrogates (the audit hash cannot cover them), so the audit event can always be written once the
+ * command has run.
  */
 export const reasonText = z
   .string()
@@ -61,11 +73,19 @@ export const reasonText = z
   .trim()
   .min(1)
   .max(500)
-  .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates');
+  .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates')
+  .refine(hasVisibleText, 'nothing visible');
 
-/** Body of the operator's unlock and MFA reset commands: the reason is mandatory and audited. */
+/** Body of a command that only needs its reason, mandatory and audited. */
 export const reasonRequest = z.strictObject({ reason: reasonText });
 export type ReasonRequest = z.infer<typeof reasonRequest>;
+
+/**
+ * Body of the operator's unlock and MFA reset commands. `organizationId` is the organization the
+ * operator acts for, one the person belongs to: only its audit trail gets the reason (AUD-D3).
+ */
+export const operatorAccountRequest = z.strictObject({ reason: reasonText, organizationId: z.uuid().toLowerCase().optional() });
+export type OperatorAccountRequest = z.infer<typeof operatorAccountRequest>;
 
 /** `mfa_enroll` and `mfa_verify` are pending: only the MFA routes answer them. */
 export type SessionState = 'mfa_enroll' | 'mfa_verify' | 'active';

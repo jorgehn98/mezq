@@ -87,6 +87,10 @@ export interface Users {
   lease_token: string | null;
   lease_until: Timestamp | null;
   locale: string;
+  recovery_job: string | null;
+  recovery_requested_at: Timestamp | null;
+  recovery_token_hash: string | null;
+  recovery_token_until: Timestamp | null;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
 }

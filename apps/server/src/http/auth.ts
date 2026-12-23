@@ -134,6 +134,7 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
       clearSessionCookie(c);
       return c.body(null, 204);
     }
+    if (result.error === 'too_many_attempts') return refused(c, result);
     return result.error === 'invalid_recovery' ? fail(c, 'invalid_recovery', 400) : fail(c, result.error, 422);
   });
 

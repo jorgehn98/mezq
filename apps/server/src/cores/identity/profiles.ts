@@ -58,6 +58,15 @@ export async function lockOperatorRole<DB>(trx: Transaction<DB>, userId: string)
 }
 
 /**
+ * The platform operators whose account is active, to write to them (ORG-D7), read with the operator
+ * pool: mezq_operator may read the whole list, mezq_app only whether the user in scope is on it.
+ */
+export async function operatorProfiles<DB>(operatorDb: Kysely<DB>): Promise<UserAccount[]> {
+  const ids = (await view(operatorDb).selectFrom('platform_operators').select('user_id').execute()).map((o) => o.user_id);
+  return [...(await userAccounts(operatorDb, ids)).values()].filter((o) => o.status === 'active');
+}
+
+/**
  * Whether the credentials verifyCredentials checked still stand (IDN-D19), inside the signature's
  * transaction: the account is active and its credential generation is still `credentialGeneration`,
  * the one verifyCredentials returned. A lock, a password change, a recovery, an MFA reset or an

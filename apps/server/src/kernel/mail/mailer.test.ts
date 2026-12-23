@@ -101,9 +101,9 @@ describe('scalewayMailer', () => {
     expect(second.hits).toBe(0);
   });
 
-  it('reports a network failure as retryable', async () => {
+  it('reports a network failure as retryable, and as no answer: the message may have been taken', async () => {
     const failing = (() => Promise.reject(new TypeError('fetch failed'))) as typeof fetch;
-    await expect(mailer(failing).send(message)).rejects.toMatchObject({ code: 'mail_unavailable', retryable: true });
+    await expect(mailer(failing).send(message)).rejects.toMatchObject({ code: 'mail_unanswered', retryable: true });
   });
 
   it.each([

@@ -1,10 +1,10 @@
 import { randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { AuthAdminApi, AuthClient, isAuthApiError, isAuthError, isAuthRetryableFetchError, type Factor, type User } from '@supabase/supabase-js';
+import { AuthAdminApi, AuthClient, isAuthApiError, isAuthError, isAuthRetryableFetchError, isAuthSessionMissingError, type Factor, type User } from '@supabase/supabase-js';
 import { IdentityError } from './errors.ts';
 
 /**
- * Supabase Auth as Mezq uses it: it only verifies passwords, TOTP and recovery links, and holds the
+ * Supabase Auth as Mezq uses it: it only verifies passwords and TOTP, sets passwords, and holds the
  * bans and factors; the session is Mezq's (decision 0013). This module is the only holder of the
  * project's secret key. Nothing here logs, and no error carries the key, a token, an email or a
  * password: Auth errors become code-only IdentityErrors.
@@ -40,9 +40,13 @@ export interface AuthSession {
   totpFactorId: string | null;
   /**
    * Verifies a TOTP code and checks the upgraded token against the project's JWKS: aal2 and this
-   * user. False for a wrong or expired code.
+   * user. False for a wrong or expired code. `spend` records the code as used: it runs once Auth has
+   * accepted the challenge, right before the verification, so an Auth that is down spends nothing, and
+   * a code it finds already spent is refused without verifying it (IDN-D7). `session_ended` when Auth
+   * no longer has this session (another one of the user reached aal2, GoTrue v2.199 deletes the rest):
+   * it says nothing about the code.
    */
-  upgrade(factorId: string, code: string): Promise<boolean>;
+  upgrade(factorId: string, code: string, spend: () => Promise<boolean>): Promise<boolean | 'session_ended'>;
   /**
    * Sets the password (the session must be aal2 when the user has TOTP). Auth then signs every
    * other session of the user out in the same transaction (`LogoutAllExceptMe`, GoTrue v2.199).
@@ -60,19 +64,20 @@ interface TotpEnrollment {
   uri: string;
 }
 
-/** What Auth answers for a wrong secret, a spent link or a barred user. Anything else is an outage. */
+/** What Auth answers for a wrong secret or a barred user. Anything else is an outage. */
 const REFUSED = new Set([
   'invalid_credentials',
   'user_banned',
   'mfa_verification_failed',
   'mfa_challenge_expired',
   'mfa_factor_not_found',
-  'otp_expired',
   'user_not_found',
-  'session_not_found',
 ]);
 
 const refused = (error: unknown) => isAuthApiError(error) && REFUSED.has(error.code ?? '');
+
+/** Auth has no such session any more. auth-js 2.120 turns `session_not_found` into an error of its own, without a code. */
+const sessionEnded = (error: unknown) => isAuthSessionMissingError(error);
 
 /**
  * Auth's 500, its answer to any error it did not handle (`unexpected_failure`). GoTrue v2.199 gives
@@ -125,7 +130,7 @@ export function authGateway(config: AuthConfig) {
         return token;
       },
       totpFactorId,
-      async upgrade(factorId, code) {
+      async upgrade(factorId, code, spend) {
         let challenge = await client.mfa.challenge({ factorId });
         // A challenge spends nothing, so one that failed unexpectedly is asked once more, after a
         // random pause that parts two colliding ones (IDN-D18). The verification spends the code
@@ -135,10 +140,13 @@ export function authGateway(config: AuthConfig) {
           await sleep(50 + randomInt(101));
           challenge = await client.mfa.challenge({ factorId });
         }
+        if (sessionEnded(challenge.error)) return 'session_ended';
         // After an Auth failure, a refusal of the second challenge says nothing about the code: it
         // stays an incident, never a wrong secret that counts towards the lock.
         if (challenge.error) return !retried && refused(challenge.error) ? false : unavailable(challenge.error);
+        if (!(await spend())) return false;
         const verified = await client.mfa.verify({ factorId, challengeId: challenge.data.id, code });
+        if (sessionEnded(verified.error)) return 'session_ended';
         if (verified.error) return refused(verified.error) ? false : unavailable(verified.error);
         const checked = await client.getClaims(verified.data.access_token);
         if (checked.error || !checked.data) unavailable(checked.error);
@@ -157,9 +165,20 @@ export function authGateway(config: AuthConfig) {
       },
       async signOut(scope) {
         const { error } = await admin.signOut(token, scope);
-        if (error && !refused(error)) unavailable(error);
+        if (error && !sessionEnded(error)) unavailable(error);
       },
     };
+  }
+
+  /** Removes every MFA factor of the user and returns how many there were. */
+  async function deleteFactors(userId: string): Promise<number> {
+    const listed = await admin.mfa.listFactors({ userId });
+    if (listed.error) unavailable(listed.error);
+    for (const factor of listed.data.factors) {
+      const removed = await admin.mfa.deleteFactor({ userId, id: factor.id });
+      if (removed.error) unavailable(removed.error);
+    }
+    return listed.data.factors.length;
   }
 
   return {
@@ -178,12 +197,18 @@ export function authGateway(config: AuthConfig) {
       return session(client, data.user.id, data.session.access_token, verifiedTotp(data.user));
     },
 
-    /** Consumes a recovery token (single use) and opens an aal1 session, or null when it is spent or unknown. */
-    async verifyRecovery(tokenHash: string, ip: string | null): Promise<AuthSession | null> {
+    /**
+     * Opens an aal1 session of the user of `email` without their password, for a recovery whose link
+     * Mezq already checked and spent (IDN-D8): Auth's own recovery token, only as strong as its 6-digit
+     * code, is generated and verified here and never leaves the server. `banned` when Auth bars the user.
+     */
+    async openRecovery(email: string, ip: string | null): Promise<AuthSession | 'banned'> {
+      const link = await admin.generateLink({ type: 'recovery', email });
+      if (link.error) unavailable(link.error);
       const client = userClient(ip);
-      const { data, error } = await client.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
-      if (error) return refused(error) ? null : unavailable(error);
-      if (!data.user || !data.session) unavailable(null);
+      const { data, error } = await client.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'recovery' });
+      if (isAuthApiError(error) && error.code === 'user_banned') return 'banned';
+      if (error || !data.user || !data.session) unavailable(error);
       return session(client, data.user.id, data.session.access_token, verifiedTotp(data.user));
     },
 
@@ -221,10 +246,40 @@ export function authGateway(config: AuthConfig) {
       return unavailable(error);
     },
 
+    /**
+     * The id of the Auth user with this email, or null. Through a recovery link nobody receives: the
+     * admin API of auth-js 2.120 finds users by id or by page only.
+     */
+    async userIdOf(email: string): Promise<string | null> {
+      const { data, error } = await admin.generateLink({ type: 'recovery', email });
+      if (error) return refused(error) ? null : unavailable(error);
+      return data.user.id;
+    },
+
+    /**
+     * Leaves an existing user as a new one with this password: no factor, no ban, the email confirmed.
+     * Auth ends the user's sessions with a password set by the admin API (GoTrue v2.199).
+     */
+    async resetUser(userId: string, password: string): Promise<'ok' | 'weak_password'> {
+      await deleteFactors(userId);
+      const { error } = await admin.updateUserById(userId, { password, email_confirm: true, ban_duration: 'none' });
+      if (isAuthApiError(error) && error.code === 'weak_password') return 'weak_password';
+      if (error) unavailable(error);
+      return 'ok';
+    },
+
     /** Deletes a user Mezq never recorded (a failed provisioning); identity.users rows block it otherwise. */
     async deleteUser(userId: string): Promise<void> {
       const { error } = await admin.deleteUser(userId);
       if (error) unavailable(error);
+    },
+
+    /** Whether Auth bars the user now. */
+    async isBanned(userId: string): Promise<boolean> {
+      const { data, error } = await admin.getUserById(userId);
+      if (error) unavailable(error);
+      const until = data.user.banned_until;
+      return until != null && Date.parse(until) > Date.now();
     },
 
     /** A banned user can neither sign in nor refresh a token. */
@@ -233,29 +288,13 @@ export function authGateway(config: AuthConfig) {
       if (error) unavailable(error);
     },
 
-    /** Removes every MFA factor of the user and returns how many there were. */
-    async deleteFactors(userId: string): Promise<number> {
-      const listed = await admin.mfa.listFactors({ userId });
-      if (listed.error) unavailable(listed.error);
-      for (const factor of listed.data.factors) {
-        const removed = await admin.mfa.deleteFactor({ userId, id: factor.id });
-        if (removed.error) unavailable(removed.error);
-      }
-      return listed.data.factors.length;
-    },
+    deleteFactors,
 
     /** Whether the user has a verified TOTP factor. */
     async hasTotp(userId: string): Promise<boolean> {
       const listed = await admin.mfa.listFactors({ userId });
       if (listed.error) unavailable(listed.error);
       return listed.data.factors.some((f) => f.factor_type === 'totp' && f.status === 'verified');
-    },
-
-    /** A single-use recovery token (the link's `hashed_token`), or null for an unknown email. Mezq sends the mail. */
-    async recoveryToken(email: string): Promise<string | null> {
-      const { data, error } = await admin.generateLink({ type: 'recovery', email });
-      if (error) return refused(error) ? null : unavailable(error);
-      return data.properties.hashed_token;
     },
   };
 }

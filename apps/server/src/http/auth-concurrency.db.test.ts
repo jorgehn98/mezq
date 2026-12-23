@@ -11,7 +11,6 @@ import {
   elapseDelay,
   holdSessionEnd,
   ipFailures,
-  lockWaiters,
   makeOperator,
   openSessions,
   refusals,
@@ -20,7 +19,7 @@ import {
   userStatus,
 } from '../cores/identity/testing.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
-import { auth, mailpitUrl } from '../kernel/testing/db.ts';
+import { auth, blockedBy, mailpitUrl } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, newUser, randomIp, type Browser } from './auth-testing.ts';
 
 // Concurrency of the identity commands on the real Postgres and Auth (IDN-D5, IDN-D12, IDN-D13).
@@ -36,14 +35,14 @@ const banned = async (userId: string) => {
 };
 
 /** An app whose calls to Auth on a matching path wait until `open()`; `reached` resolves when one is waiting. */
-function slowAuth(match: (path: string) => boolean) {
+function slowAuth(match: (path: string, method: string) => boolean) {
   let open!: () => void;
   let reached!: () => void;
   const gate = new Promise<void>((resolve) => (open = resolve));
   const waiting = new Promise<void>((resolve) => (reached = resolve));
   const slow = harness({
-    fault: async (path) => {
-      if (match(path)) {
+    fault: async (path, method) => {
+      if (match(path, method)) {
         reached();
         await gate;
       }
@@ -118,7 +117,7 @@ describe('the account lease', () => {
     const held = await holdSessionEnd(user.id, true); // locks the user row and the account, ban not yet applied
     const before = h.authCalls();
     const attempt = login(browser(h.app), user.email, user.password);
-    await lockWaiters(1);
+    await blockedBy(held.pid);
     await held.end();
     expect(await attempt).toMatchObject({ status: 401, body: { error: 'invalid_credentials' } });
     expect(h.authCalls()).toBe(before);
@@ -229,11 +228,33 @@ describe('locking under concurrency', () => {
     expect(await ipFailures(ip)).toBe(8);
   });
 
+  it('lets a burst from one network reach Auth no more often than the same attempts one after another', async () => {
+    const ip = randomIp();
+    const users = await Promise.all(Array.from({ length: 24 }, () => newUser(h)));
+    const before = h.authCalls();
+    const answers = await Promise.all(users.map((u) => login(browser(h.app, ip), u.email, 'any password at all')));
+    // Ten refusals are free and the eleventh attempt finds them; from then on each one waits.
+    expect(answers.filter((a) => a.status === 401)).toHaveLength(11);
+    expect(answers.filter((a) => a.status === 429)).toHaveLength(13);
+    expect(h.authCalls() - before).toBe(11);
+    expect(await ipFailures(ip)).toBe(11);
+  });
+
+  it('gives back the count of the sign-ins that were right, however many an office starts together', async () => {
+    const ip = randomIp();
+    const users = await Promise.all(Array.from({ length: 6 }, () => newUser(h)));
+    const answers = await Promise.all(users.map((u) => login(browser(h.app, ip), u.email, u.password)));
+    expect(answers.every((a) => a.status === 200)).toBe(true);
+    expect(await ipFailures(ip)).toBe(0);
+  });
+
   it('locks an account exactly once when its fifth wrong passwords arrive together', async () => {
     const user = await enrolledUser(h);
     await setFailures(user.email, 4);
     const answers = await Promise.all(Array.from({ length: 4 }, () => login(browser(h.app), user.email, 'wrong password!!')));
-    expect(answers.map((a) => a.status)).toEqual([401, 401, 401, 401]);
+    // Each is counted before it starts, so those that find the email's two free attempts taken wait (429).
+    expect(answers.map((a) => a.status).every((s) => s === 401 || s === 429)).toBe(true);
+    expect(answers.map((a) => a.status)).toContain(401);
     expect(await userStatus(user.id)).toBe('locked');
     expect((await platformEventsAbout(user.id)).filter((e) => e.action === 'identity.account.locked')).toHaveLength(1);
     expect(await accountFailures(user.email)).toBe(5);
@@ -280,8 +301,20 @@ describe('the Auth ban', () => {
     expect(await banned(user.id)).toBe(false);
   });
 
+  it('leaves the account to its owner when Auth already agrees, as after an unlock that lifted the ban itself', async () => {
+    const user = await newUser(h);
+    // Taking the account would answer busy here: it is held, as by the sign-in of the person just unlocked.
+    await takeLease(user.id);
+    await expect(syncBan(user.id)).resolves.toBeUndefined();
+    await admin().updateUserById(user.id, { ban_duration: '876000h' });
+    await expect(syncBan(user.id)).rejects.toMatchObject({ code: 'account_busy' });
+    await expireLease(user.id);
+    await syncBan(user.id);
+    expect(await banned(user.id)).toBe(false);
+  });
+
   it('ends unbanned when a slow ban lands after an unlock', async () => {
-    const slow = slowAuth((path) => /\/admin\/users\/[0-9a-f-]{36}$/.test(path));
+    const slow = slowAuth((path, method) => method === 'PUT' && /\/admin\/users\/[0-9a-f-]{36}$/.test(path));
     try {
       const user = await enrolledUser(h);
       await setFailures(user.email, 4);
@@ -289,6 +322,8 @@ describe('the Auth ban', () => {
       await h.runJobs(async () => {
         while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
       }, { subjectId: user.id });
+      // As if that ban had not landed yet: the slow job finds it still to do.
+      await admin().updateUserById(user.id, { ban_duration: 'none' });
       const slowHandlers = slow.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
       const late = slowHandlers[SYNC_BAN_JOB]?.(
         { id: randomUUID(), kind: SYNC_BAN_JOB, organizationId: null, subjectId: user.id, attempt: 1, maxAttempts: 5, token: randomUUID() },
@@ -339,7 +374,7 @@ describe('session resolution under concurrency', () => {
     const user = await enrolledUser(h);
     const held = await holdSessionEnd(user.id);
     const pending = user.browser.call('GET', '/api/auth/session');
-    await lockWaiters(1);
+    await blockedBy(held.pid);
     await held.end();
     expect((await pending).status).toBe(401);
   });
@@ -348,7 +383,7 @@ describe('session resolution under concurrency', () => {
     const user = await enrolledUser(h);
     const held = await holdSessionEnd(user.id, true);
     const pending = user.browser.call('GET', '/api/anything');
-    await lockWaiters(1);
+    await blockedBy(held.pid);
     await held.end();
     expect((await pending).status).toBe(401);
   });

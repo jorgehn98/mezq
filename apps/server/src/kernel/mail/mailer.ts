@@ -30,23 +30,25 @@ export interface Mailer {
  * - `mail_rejected`: the provider refused it (4xx other than 429); retrying will not help.
  * - `mail_unconfirmed`: the provider accepted the request (2xx) but its answer is unreadable or has
  *   no ids. The message may be on its way, so it is not retried.
- * - `mail_unavailable`: rate limit, provider error, redirect, timeout or network failure; retry
- *   later. A timeout may hide a send that went through, so a retry can deliver the message twice.
+ * - `mail_unavailable`: the provider answered a rate limit or an error (429, 5xx): it did not take the
+ *   message; retry later.
+ * - `mail_unanswered`: no answer (a timeout, a redirect, the network): retry later too, but it may hide
+ *   a send that went through, so a retry can deliver the message twice.
  */
 export class MailError extends Error {
-  readonly code: 'mail_invalid' | 'mail_rejected' | 'mail_unconfirmed' | 'mail_unavailable';
+  readonly code: 'mail_invalid' | 'mail_rejected' | 'mail_unconfirmed' | 'mail_unavailable' | 'mail_unanswered';
   readonly retryable: boolean;
   constructor(code: MailError['code'], detail: string) {
     super(`${code}: ${detail}`);
     this.name = 'MailError';
     this.code = code;
-    this.retryable = code === 'mail_unavailable';
+    this.retryable = code === 'mail_unavailable' || code === 'mail_unanswered';
   }
 }
 
 /**
  * Sends from a job handler: a MailError becomes a JobError with its code, retried only when the
- * provider was unavailable (decision 0009).
+ * provider was unavailable or did not answer (decision 0009).
  */
 export async function sendFromJob(mailer: Mailer, message: MailMessage): Promise<void> {
   try {
@@ -91,7 +93,7 @@ export async function postJson(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
-    throw new MailError('mail_unavailable', 'no answer from the provider');
+    throw new MailError('mail_unanswered', 'no answer from the provider');
   }
   if (!response.ok) {
     await response.body?.cancel();

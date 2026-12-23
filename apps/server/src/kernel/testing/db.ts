@@ -79,3 +79,29 @@ export async function queuedJobIds(kind: string, subjectId: string): Promise<str
     await pool.end();
   }
 }
+
+/**
+ * Waits, a bounded time, until `n` transactions wait behind the backend `pid`, directly or behind
+ * another one that waits for it, so a test releases what it holds only once its own requests are
+ * waiting: every test file shares the database, and some other one's lock says nothing.
+ */
+export async function blockedBy(pid: number, n = 1): Promise<void> {
+  const pool = openPool(urls.admin, 1);
+  try {
+    for (let tries = 0; tries < 200; tries++) {
+      const { rows } = await pool.query<{ n: number }>(
+        `with recursive waiting(pid) as (
+           select a.pid from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid))
+           union
+           select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+         ) select count(*)::int as n from waiting`,
+        [pid],
+      );
+      if ((rows[0]?.n ?? 0) >= n) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`fewer than ${n} transactions ever waited behind ${pid}`);
+  } finally {
+    await pool.end();
+  }
+}

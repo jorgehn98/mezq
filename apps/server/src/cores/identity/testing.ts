@@ -8,6 +8,7 @@ import { urls } from '../../kernel/testing/db.ts';
 import { accountKey, ipGuardKey } from './guards.ts';
 import type { Identity } from './identity.ts';
 import type { Locale } from './mail.ts';
+import { newSessionToken, sessionTokenHash } from './tokens.ts';
 
 // Helpers for the identity tests (here and in the http composition): TOTP codes, and direct access
 // to identity's tables as the owner, to move time forward or read state the channels do not expose.
@@ -101,6 +102,34 @@ export const setAccountLocale = (userId: string, locale: Locale) => asOwner((db)
 export const setAccountStatus = (userId: string, status: 'active' | 'locked' | 'deactivated') =>
   asOwner((db) => db.updateTable('users').set({ status }).where('id', '=', userId).execute());
 
+/**
+ * A live recovery link of the account, as its mail job leaves it, whose token this returns: the tests of
+ * what a link does need no mail.
+ */
+export const liveRecoveryLink = (userId: string) =>
+  asOwner(async (db) => {
+    const token = newSessionToken();
+    await db
+      .updateTable('users')
+      .set({ recovery_requested_at: sql<Date>`now()`, recovery_job: randomUUID(), recovery_token_hash: sessionTokenHash(token), recovery_token_until: sql<Date>`now() + interval '1 hour'` })
+      .where('id', '=', userId)
+      .execute();
+    return token;
+  });
+
+/** Moves the user's last recovery request and its link `minutes` into the past. */
+export const ageRecovery = (userId: string, minutes: number) =>
+  asOwner((db) =>
+    db
+      .updateTable('users')
+      .set({
+        recovery_requested_at: sql`recovery_requested_at - make_interval(mins => ${minutes})`,
+        recovery_token_until: sql`recovery_token_until - make_interval(mins => ${minutes})`,
+      })
+      .where('id', '=', userId)
+      .execute(),
+  );
+
 export const makeOperator = (userId: string) =>
   asOwner((db) => db.insertInto('platform_operators').values({ user_id: userId }).execute());
 
@@ -189,9 +218,12 @@ export const ipFailures = (ip: string | null) =>
 async function holding(statements: [string, unknown[]][]) {
   const client = new pg.Client({ connectionString: urls.admin });
   await client.connect();
+  const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid as number;
   await client.query('begin');
   for (const [text, values] of statements) await client.query(text, values);
   return {
+    /** The holding connection's backend, to wait for the transactions it blocks. */
+    pid,
     async end() {
       await client.query('commit');
       await client.end();
@@ -259,27 +291,6 @@ export const ageEnrollLink = (userId: string, minutes: number) =>
   asOwner((db) =>
     db.updateTable('users').set({ enroll_token_until: sql<Date>`enroll_token_until - make_interval(mins => ${minutes})` }).where('id', '=', userId).execute(),
   );
-
-/**
- * Waits until at least `count` statements of `roles` (mezq_app by default) wait on a row lock;
- * `query` (a LIKE pattern) narrows them to the statements that name a table.
- */
-export async function lockWaiters(count: number, roles: string[] = ['mezq_app'], query = '%'): Promise<void> {
-  const pool = new pg.Pool({ connectionString: urls.admin, max: 1 });
-  try {
-    for (let tries = 0; tries < 200; tries++) {
-      const { rows } = await pool.query<{ n: number }>(
-        "select count(*)::int as n from pg_stat_activity where usename = any($1) and wait_event_type = 'Lock' and query like $2",
-        [roles, query],
-      );
-      if ((rows[0]?.n ?? 0) >= count) return;
-      await sleep(25);
-    }
-    throw new Error(`fewer than ${count} statements waiting on a lock`);
-  } finally {
-    await pool.end();
-  }
-}
 
 /** Supabase Auth sessions of the user still open in the local stack. */
 export async function supabaseSessions(userId: string): Promise<number> {

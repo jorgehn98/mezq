@@ -32,6 +32,11 @@ describe('network guard keys', () => {
     expect(ipGuardKey(null)).toMatch(/^ip:[0-9a-f]{64}$/);
     expect(ipGuardKey(null)).not.toBe(ipGuardKey('0.0.0.0'));
   });
+
+  it('keep the refused recovery links of a network apart from its sign-ins (IDN-D8)', () => {
+    expect(ipGuardKey('192.0.2.1', 'recovery:')).not.toBe(ipGuardKey('192.0.2.1'));
+    expect(ipGuardKey('2001:db8::1', 'recovery:')).toBe(ipGuardKey('2001:db8::2', 'recovery:'));
+  });
 });
 
 describe('MEZQ_LOGIN_FLOOR_MS', () => {

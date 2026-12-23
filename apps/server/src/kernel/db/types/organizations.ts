@@ -18,7 +18,10 @@ export interface Invitations {
   expires_at: Timestamp | null;
   id: string;
   invited_by: string;
+  invited_name: string | null;
   locale: string;
+  mail_job_id: string | null;
+  mail_state: Generated<string>;
   organization_id: string;
   roles: string[];
   status: Generated<string>;
