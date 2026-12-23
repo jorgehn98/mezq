@@ -25,6 +25,7 @@ import { useUnsaved } from '../../unsaved.ts';
 import { ReadPending } from '../page-error.tsx';
 import { readRevision, useCaseContext } from './data.ts';
 import { draftStore, useUnsavedDrafts } from './drafts.ts';
+import { WrittenDrafts } from './written-drafts.tsx';
 import { isTerminal, listEvaluations, POLL_MS, readEvaluation, untilCompleted } from './evaluation-data.ts';
 import { AiBand, InsufficientSections, NotReadWhole, useDocumentName } from './evaluation-result.tsx';
 import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
@@ -104,6 +105,15 @@ export default function CaseReview() {
   const left = shown !== undefined && tab.data !== undefined && shown.evaluationId !== tab.data.evaluationId;
   if (shown !== tab.data && !(left && writing)) setShown(tab.data);
   useUnsaved('decisions', unsaved.length > 0, drafts.clear);
+  // What was evaluated, decided or signed no longer matches what was recorded (REV-D8): nothing of it is
+  // shown, and the earlier cycles are. Its evaluation stays refused while its drafts are on screen, also
+  // once another one has taken its place.
+  const broken = isNotVerifiable(tab.error) || tab.data?.verifiable === false;
+  const shownId = shown?.evaluationId ?? null;
+  const [refusedId, setRefusedId] = useState<string | null>(null);
+  if (broken && refusedId !== shownId) setRefusedId(shownId);
+  if (!broken && refusedId !== null && refusedId === tab.data?.evaluationId) setRefusedId(null);
+  const hidden = broken || (shownId !== null && shownId === refusedId);
   const cycles = useQuery({ queryKey: [...key, 'cycles'], queryFn: () => listReviewCycles(org.slug, detail.id) });
   // The approval of the shown review, if it was approved: its reports appear once the approval's
   // notice has run (EXP-D5), so the panel reads again until both are there and none is pending, for
@@ -118,7 +128,7 @@ export default function CaseReview() {
     },
     refetchInterval: (q) => (reportsAwaited(q.state.data?.items ?? [], approvalId) && polls < MAX_REPORT_POLLS ? REPORT_POLL_MS : false),
   });
-  const evaluationId = shown?.evaluationId ?? null;
+  const evaluationId = shownId;
   const evaluation = useQuery({
     // The evaluation tab's own key: both read the same detail.
     queryKey: [...casesKey, 'evaluations', detail.id, 'detail', evaluationId],
@@ -156,6 +166,12 @@ export default function CaseReview() {
       focused.current = focusWanted.at;
     }
   }, [focusWanted, state]);
+
+  // The card being written on gives way to its text: the focus it had goes to the review's title, never to nothing.
+  const textOnly = hidden && unsaved.length > 0;
+  useEffect(() => {
+    if (textOnly && document.activeElement === document.body) heading.current?.focus();
+  }, [textOnly]);
 
   // A report that was generating and has ended is announced, in its language's name.
   const seen = useRef<Map<string, ReportView['state']>>(undefined);
@@ -201,15 +217,13 @@ export default function CaseReview() {
   });
   const documentName = useDocumentName(org.slug, detail.head.documents);
 
-  // What was evaluated, decided or signed no longer matches what was recorded (REV-D8): nothing of it is shown, and the earlier cycles are.
-  const broken = isNotVerifiable(tab.error) || tab.data?.verifiable === false;
   if (!broken && (!tab.data || !shown)) return <ReadPending section query={tab} resource="case" />;
 
-  const view: ReviewTabView | undefined = shown && (left || broken) ? closedTab(shown) : shown;
+  const view: ReviewTabView | undefined = shown && (left || hidden) ? closedTab(shown) : shown;
   // Something is written on a review that takes nothing more: said, with the way on.
   const closed = writing && !view?.permissions.decide;
   // The review decided on: the one of the case's current evaluation, if it was opened.
-  const current = !broken && view?.review && view.review.evaluationId === evaluationId ? view.review : null;
+  const current = !hidden && view?.review && view.review.evaluationId === evaluationId ? view.review : null;
   const superseded = view?.review?.state === 'superseded' && view.review.evaluationId !== evaluationId;
   const allReports = reports.data?.items ?? [];
   const earlier = [...(cycles.data?.items ?? [])].filter((c) => c.id !== current?.id && (c.historic || c.state === 'superseded')).reverse();
@@ -316,14 +330,35 @@ export default function CaseReview() {
       })}
     </section>
   );
-  if (!view || (broken && !writing)) {
+  const letGo = () => {
+    drafts.clear();
+    heading.current?.focus();
+  };
+  const reportsFailed = reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />;
+  // The manual finding being written keeps its place, and so its text, whatever the page shows around it.
+  const manualDialog = evaluationId !== null && evaluated && (
+    <ManualFindingDialog
+      key="manual"
+      open={adding}
+      ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluated.evaluation.language, closed: !view?.permissions.addManualFinding, refused: hidden, guard: orRead }}
+      onClose={() => setAdding(false)}
+      onAdded={() => {
+        announce(t.manualAdded);
+        void readAgain();
+      }}
+    />
+  );
+  if (!view || hidden) {
     const itsReports = allReports.filter((r) => !r.historical);
     return (
       <section aria-labelledby="review-title" className="grid gap-6">
         {title}
-        {notVerifiable}
+        {broken ? notVerifiable : <p className="rounded-md border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">{t.movedOn.replaced}</p>}
+        {reportsFailed}
         {itsReports.length > 0 && panel(itsReports, detail.head.number, false)}
+        {evaluationId !== null && unsaved.length > 0 && <WrittenDrafts evaluationId={evaluationId} keys={unsaved} drafts={drafts} discard={broken ? t.movedOn.discard : t.movedOn.next} onDiscard={letGo} />}
         {earlierCycles}
+        {manualDialog}
       </section>
     );
   }
@@ -331,8 +366,8 @@ export default function CaseReview() {
   return (
     <section aria-labelledby="review-title" className="grid gap-6">
       {title}
-      {broken ? notVerifiable : <RefreshFailed query={tab} />}
-      {reports.error && <LoadError text={t.reports.loadFailed} onRetry={readReports} />}
+      <RefreshFailed query={tab} />
+      {reportsFailed}
       {awaited && polls >= MAX_REPORT_POLLS && !reports.isFetching && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-3 py-2 text-sm text-info">
           <span>{t.reports.slow}</span>
@@ -365,10 +400,7 @@ export default function CaseReview() {
               ? {
                   // Another evaluation took its place, or this one was sent, reopened or replaced by another revision.
                   replaced: left && tab.data?.evaluationId !== null,
-                  onMoveOn: () => {
-                    drafts.clear();
-                    heading.current?.focus();
-                  },
+                  onMoveOn: letGo,
                 }
               : undefined
           }
@@ -431,17 +463,7 @@ export default function CaseReview() {
         }}
       />
       <CommandDialog command={returnCommand ?? retractCommand} onClose={() => (setReturning(undefined), setRetracting(undefined))} />
-      {evaluationId !== null && evaluated && (
-        <ManualFindingDialog
-          open={adding}
-          ctx={{ slug: org.slug, caseId: detail.id, evaluationId, language: evaluated.evaluation.language, closed: !view.permissions.addManualFinding, guard: orRead }}
-          onClose={() => setAdding(false)}
-          onAdded={() => {
-            announce(t.manualAdded);
-            void readAgain();
-          }}
-        />
-      )}
+      {manualDialog}
     </section>
   );
 }

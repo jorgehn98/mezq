@@ -99,7 +99,11 @@ export default function CaseContent() {
   const dirty = badDate || !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents);
   // Something was written, or refused, on a case that takes no more edits: it stays, to be copied, until it is let go.
   const closed = !editable && (dirty || conflict !== undefined);
-  useUnsaved('content', dirty);
+  // Let go once a command that ends editing was confirmed (case.tsx).
+  useUnsaved('content', dirty, () => {
+    setFailure(undefined);
+    reset(detail.head);
+  });
   const newer = detail.head.id !== base.id;
   // Someone saved a newer head: without local changes, and outside a conflict the user must see, the editor follows it.
   if (newer && !dirty && !conflict) reset(detail.head);

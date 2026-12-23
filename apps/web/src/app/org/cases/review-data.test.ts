@@ -5,7 +5,7 @@ import type { CaseState } from '@mezq/contracts/cases';
 import type { DecisionView, ManualFindingRequest, ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
 import { ApiError } from '../../api.ts';
 import { utcInstant } from '../../format.ts';
-import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn, submittedSince, targetSigned, underItsKey } from './review-data.ts';
+import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, resumed, reviewTargets, segregationReason, signedIn, submittedSince, targetSigned, underItsKey } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -178,6 +178,27 @@ describe('decisions, saved and not', () => {
     // Opening the form is nothing to save; leaving the comment blank with another decision is.
     expect(isUnsaved(draft, history[1], true)).toBe(false);
     expect(isUnsaved({ ...draft, decision: 'accepted' }, history[1], true)).toBe(true);
+  });
+
+  it('a draft from before the target was signed never brings the old comment into changing it; one begun after is kept as it is', () => {
+    const saved = decision('d1', '2026-12-18T10:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' });
+    // Changed to accepted and back before signing: nothing to save, and it could be signed over.
+    const back = { ...draftOf(saved), unsaved: false };
+    expect(resumed(back, saved, false)).toBe(back);
+    expect(resumed(back, saved, true)).toEqual(draftOf(saved, true));
+    // Being changed when someone else signed: what was chosen stays, the comment it began with does not.
+    const changing = { ...draftOf(saved), decision: 'accepted' as const, unsaved: true };
+    expect(resumed(changing, saved, true)).toMatchObject({ decision: 'accepted', comment: '', unsaved: true });
+    // A comment written for the change is the reviewer's.
+    const written = { ...changing, comment: 'El proveedor lo confirma.' };
+    expect(resumed(written, saved, true)).toBe(written);
+    const since = { ...changing, signed: true };
+    expect(resumed(since, saved, true)).toBe(since);
+    // Another session decided meanwhile: only what is unsaved stays, for the conflict to say so.
+    const other = decision('d2', '2026-12-18T11:00:00.000Z');
+    expect(resumed(changing, other, false)).toBe(changing);
+    expect(resumed(back, other, false)).toEqual(draftOf(other));
+    expect(resumed(undefined, saved, true)).toEqual(draftOf(saved, true));
   });
 
   it('a submission signed the last decision each target had by then, whatever was decided since', () => {

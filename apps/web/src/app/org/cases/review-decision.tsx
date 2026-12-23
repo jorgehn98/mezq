@@ -13,7 +13,7 @@ import { FindingContent, RecommendationConflict } from './evaluation-result.tsx'
 import { utcInstant } from '../../format.ts';
 import { oddCharacters } from '../../forms.ts';
 import { useDraft, type DraftStore } from './drafts.ts';
-import { decide, draftKey, draftOf, isUnsaved, signedIn, targetKey, targetSigned, type Draft, type ReviewTarget } from './review-data.ts';
+import { decide, draftKey, isUnsaved, resumed, signedIn, targetKey, targetSigned, type Draft, type ReviewTarget } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 const DECISION_VARIANT: Record<Decision, 'success' | 'neutral' | 'info'> = { accepted: 'success', rejected: 'neutral', corrected: 'info' };
@@ -250,9 +250,9 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const kept = useDraft(ctx.drafts, key);
   // Once a submission was signed with a decision of this target, changing it says why, whatever is decided.
   const signed = targetSigned(target.key, ctx.history, ctx.submissions);
-  const draft = kept && (kept.unsaved || kept.base === (current?.id ?? null)) ? kept : draftOf(current, signed);
+  const draft = resumed(kept, current, signed);
   const setDraft = (patch: Partial<Draft>) => {
-    const next = { ...draft, ...patch };
+    const next = { ...draft, ...patch, signed };
     ctx.drafts.set(key, { ...next, unsaved: isUnsaved(next, current, signed) });
   };
   const [errors, setErrors] = useState<Errors>({});

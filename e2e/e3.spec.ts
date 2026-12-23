@@ -590,7 +590,38 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(dialog.getByText(c.actions.discardRequired)).toBeVisible();
     await capture(page, 'case-withdraw-discard');
     await dialog.getByRole('button', { name: t.app.cancel }).click();
-    await expect(page.getByLabel(c.fields['event.areaOrProcess'], { exact: true })).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+    const area = page.getByLabel(c.fields['event.areaOrProcess'], { exact: true });
+    await expect(area).toHaveValue('Acondicionamiento, línea 3 (revisado)');
+
+    // Confirmed (simulated over HTTP, for the case to go on after this): what was written is gone, and nothing asks about it again.
+    const caseApi = `**/api${caseUrl.replace('/app/o/', '/orgs/')}`;
+    let withdrawn = false;
+    await page.route(`${caseApi}/withdraw`, async (route) => {
+      withdrawn = true;
+      await route.fulfill({ json: { status: 'done' } });
+    });
+    await page.route(caseApi, async (route) => {
+      if (!withdrawn) return route.continue();
+      const real = await route.fetch();
+      const detail = (await real.json()) as { permissions: object };
+      await route.fulfill({ response: real, json: { ...detail, state: 'withdrawn', permissions: { ...detail.permissions, edit: false, submit: false, withdraw: false, reopen: false, reassign: false } } });
+    });
+    await page.getByRole('button', { name: c.actions.menu }).click();
+    await page.getByRole('menuitem', { name: c.actions.withdraw }).click();
+    await dialog.getByLabel(t.app.reason, { exact: true }).fill('Duplicado');
+    await dialog.getByLabel(c.actions.discardLabel, { exact: true }).check();
+    await dialog.getByRole('button', { name: c.actions.withdraw }).click();
+    await expect(page.getByText(c.actions.withdrawn)).toBeVisible();
+    await expect(page.getByText(c.readOnlyClosed)).toBeVisible();
+    await expect(area).toHaveCount(0);
+    await expect(page.getByText(c.closedTitle)).toHaveCount(0);
+    await page.getByRole('link', { name: c.tabs.history, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${caseUrl}/history$`));
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.unroute(`${caseApi}/withdraw`);
+    await page.unroute(caseApi);
+    await page.goto(caseUrl);
+    await area.fill('Acondicionamiento, línea 3 (revisado)');
   });
 
   await test.step('a failed refresh keeps the draft on screen; a refusal that withdraws access replaces it', async () => {

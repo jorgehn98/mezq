@@ -6,6 +6,7 @@ import { LoadError } from '../../load-error.tsx';
 import { NativeSelect } from '~/components/ui/input';
 import { useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
+import { assignmentProblem } from './commands.ts';
 import { listAssignees } from './data.ts';
 
 /**
@@ -42,7 +43,7 @@ export function useAssignment(slug: string, detail: CaseDetail | undefined, open
     valid: () => {
       // Nobody is confirmed from a list that was not read.
       if (!assignees.data) return false;
-      const problem = values.reviewer === shown.reviewer && values.approver === shown.approver ? 'nothing' : values.reviewer === values.approver ? 'same' : undefined;
+      const problem = assignmentProblem(shown, values);
       setInvalid(problem);
       return problem === undefined;
     },

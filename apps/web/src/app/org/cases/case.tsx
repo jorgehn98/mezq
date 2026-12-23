@@ -105,16 +105,17 @@ export default function CasePage() {
   };
   // About the head the command acted on and the state it left, not whatever is read next.
   const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
-    // Confirmed in the command's dialog: these decisions are not kept in sight as those another session leaves behind.
-    if (discards) unsaved.discard('decisions');
+    // Confirmed in the command's dialog: it is not kept in sight, as what another session leaves behind is.
+    discarded.forEach((what) => unsaved.discard(what));
     setNotice({ kind, headId: kind === 'reopenedApproved' ? null : c.head.id, state });
     void refreshAll();
   };
-  // Whether the command would discard unsaved changes (endsEditing). Nobody edits an approved review's case.
+  // The unsaved changes the command would discard (endsEditing). Nobody edits an approved review's case.
   const who = { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver };
-  const discards = action !== undefined && action !== 'reopenApproved' && (['content', 'decisions'] as const).some((what) => unsaved.has(what) && endsEditing(action, what, who));
+  const discarded = action === undefined || action === 'reopenApproved' ? [] : (['content', 'decisions'] as const).filter((what) => unsaved.has(what) && endsEditing(action, what, who));
+  const discards = discarded.length > 0;
   const discardText = { withdraw: t.actions.discardWithdraw, reopen: t.actions.discardReopen, reassign: t.actions.discardReassign };
-  const discardBox = discards ? <DiscardConfirm text={discardText[action]} value={discard} onChange={setDiscard} /> : undefined;
+  const discardBox = discards ? <DiscardConfirm text={discardText[action as keyof typeof discardText]} value={discard} onChange={setDiscard} /> : undefined;
   const discardOk = () => {
     setDiscard({ ...discard, invalid: discards && !discard.checked });
     return !discards || discard.checked;

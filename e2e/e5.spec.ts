@@ -470,8 +470,6 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     // Emptying a field presses a key on what has the focus, and a dialog keeps it until it is gone.
     await expect(page.getByRole('dialog')).toHaveCount(0);
     // As the saved decision says: nothing left to lose, a correction started and left behind included.
-    // The dialog gives the focus back as it goes: clearing the field before would leave it as it was.
-    await expect(page.getByRole('dialog')).toHaveCount(0);
     await item.getByLabel(r.comment, { exact: true }).fill('');
     await expect(item.getByLabel(r.comment, { exact: true })).toHaveValue('');
     await item.getByLabel(r.options.corrected, { exact: true }).check();
@@ -479,6 +477,71 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await item.getByLabel(r.options.accepted, { exact: true }).check();
     await expect(submit).toBeEnabled();
     await item.getByRole('button', { name: r.cancel, exact: true }).click();
+  });
+
+  await test.step('a review that stops matching what was recorded while something is written shows that text only, read only; the finding being written, without its passage', async () => {
+    const { page } = reviewer;
+    const v = t.app.evaluation;
+    const base = `/api/orgs/${slug}/cases/${caseId}`;
+    const review = (url: URL) => url.pathname === `${base}/review`;
+    const decisions = (url: URL) => url.pathname === `${base}/review/decisions`;
+    const reports = (url: URL) => url.pathname === `${base}/reports`;
+    const readAgain = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    const refused = { status: 409, json: { error: 'not_verifiable' } };
+    const item = card(page, SEEDED.supported);
+    await item.getByRole('button', { name: r.change }).click();
+    await item.getByLabel(r.options.rejected, { exact: true }).check();
+    await item.getByLabel(r.comment, { exact: true }).fill('La cita no lo sostiene');
+    await page.route(review, (route) => route.fulfill(refused));
+    await page.route(decisions, (route) => route.fulfill(refused));
+    await page.route(reports, (route) => route.fulfill({ status: 503, json: { error: 'internal' } }));
+    await item.getByRole('button', { name: r.save }).click();
+    await expect(page.getByText(r.notVerifiable.title)).toBeVisible();
+    const written = page.getByRole('region', { name: r.written.title });
+    await expect(written.getByRole('listitem')).toHaveCount(1);
+    await expect(written.getByText(r.written.finding)).toBeVisible();
+    await expect(written.getByText(fill(r.written.chosen, { option: r.options.rejected }))).toBeVisible();
+    const comment = written.getByLabel(r.comment, { exact: true });
+    await expect(comment).toHaveValue('La cita no lo sostiene');
+    await expect(comment).not.toBeEditable();
+    // Nothing of the refused result: its findings, its proposals, the decisions and their count.
+    for (const text of [SEEDED.supported, SEEDED.missing, CORRECTED, v.valueLabels.classification, r.pending]) await expect(page.getByText(text)).toHaveCount(0);
+    await expect(page.getByText(fill(r.progress, { decided: 7, total: 7 }), { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: r.title, exact: true })).toBeFocused();
+    // Its reports could not be read: said, with a way to try again.
+    const failed = page.getByRole('alert').filter({ hasText: r.reports.loadFailed });
+    await expect(failed).toBeVisible();
+    await capture(page, 'review-not-verifiable-written');
+    await page.unroute(reports);
+    await failed.getByRole('button', { name: t.app.retry }).click();
+    await expect(failed).toHaveCount(0);
+    // Once it matches again, the draft is on its card as it was.
+    await page.unroute(review);
+    await page.unroute(decisions);
+    await readAgain();
+    await expect(item.getByLabel(r.comment, { exact: true })).toHaveValue('La cita no lo sostiene');
+    await item.getByRole('button', { name: r.cancel, exact: true }).click();
+
+    await page.getByRole('button', { name: r.addManual }).click();
+    const dialog = page.getByRole('dialog', { name: r.manual.title });
+    await dialog.getByLabel(r.manual.statement, { exact: true }).fill('Hallazgo a medio escribir');
+    await dialog.getByLabel(r.manual.search, { exact: true }).fill('cajas con el lote');
+    await dialog.getByRole('listitem').filter({ hasText: SEEDED.documentQuote }).getByRole('button', { name: r.manual.use }).click();
+    await dialog.getByLabel(r.manual.quote, { exact: true }).fill('se detectan cajas');
+    await expect(dialog.getByText(SEEDED.documentQuote)).toBeVisible();
+    await page.route(review, (route) => route.fulfill(refused));
+    await readAgain();
+    await expect(dialog.getByText(r.manual.refused)).toBeVisible();
+    await expect(dialog.getByLabel(r.manual.statement, { exact: true })).toHaveValue('Hallazgo a medio escribir');
+    await expect(dialog.getByLabel(r.manual.quote, { exact: true })).toHaveValue('se detectan cajas');
+    await expect(dialog.getByText(SEEDED.documentQuote)).toHaveCount(0);
+    await capture(page, 'review-not-verifiable-manual', { window: true });
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: t.app.unsaved.title }).getByRole('button', { name: r.manual.discard }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.unroute(review);
+    await readAgain();
+    await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
   });
 
   await test.step('a manual finding with a verified quote, added once although its first answer is lost; an invented one is refused', async () => {
@@ -580,6 +643,12 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
 
   await test.step('«Sign and send»: the literal meaning and declaration; a wrong password is refused in place; then signed: in approval, «Reviewed by»', async () => {
     const { page } = reviewer;
+    // A decision with its comment, changed and put back before signing: nothing to save, and its form stays open.
+    const capa = page.getByRole('region', { name: r.findings }).getByRole('listitem').filter({ hasText: CORRECTED }).first();
+    await capa.getByRole('button', { name: r.change }).click();
+    await capa.getByLabel(r.options.accepted, { exact: true }).check();
+    await capa.getByLabel(r.options.corrected, { exact: true }).check();
+    await expect(capa.getByLabel(r.comment, { exact: true })).toHaveValue('Precisa qué lotes faltan');
     await page.getByRole('button', { name: r.submit }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText(signatureMeaningText('qa_review_reviewed', 1, 'es', { ref: 'DEV-0001', n: 1 }))).toBeVisible();
@@ -633,6 +702,17 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
 
   await test.step('the reviewer sees «Returned» with the reason, changes a decision and signs again', async () => {
     const { page } = reviewer;
+    // On the page it was signed from, never loaded again: what was signed is changed from an empty comment.
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await expect(page.getByText(r.returned, { exact: true })).toBeVisible();
+    const capa = page.getByRole('region', { name: r.findings }).getByRole('listitem').filter({ hasText: CORRECTED }).first();
+    await expect(capa.getByLabel(r.options.corrected, { exact: true })).toBeChecked();
+    await expect(capa.getByLabel(r.comment, { exact: true })).toHaveValue('');
+    await capa.getByLabel(r.options.accepted, { exact: true }).check();
+    await expect(capa.getByLabel(r.comment, { exact: true })).toHaveValue('');
+    await capa.getByRole('button', { name: r.save }).click();
+    await expect(capa.getByText(r.commentRequiredSigned)).toBeVisible();
+    await capa.getByRole('button', { name: r.cancel, exact: true }).click();
     await page.goto(tab);
     await expect(page.getByText(r.returned, { exact: true })).toBeVisible();
     await expect(page.getByText(/Justify the CAPA correction against the batch list/).first()).toBeVisible();

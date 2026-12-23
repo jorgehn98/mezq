@@ -187,7 +187,22 @@ export type Draft = {
   saving?: boolean;
   failure?: unknown;
   unsaved?: boolean;
+  /** The target was already signed when this was written: its comment is about changing what was signed. */
+  signed?: boolean;
 };
+
+/**
+ * What a card's form goes on with: the draft kept for it while it has something unsaved or is of the
+ * decision the card shows, or a new one. Once the target is `signed`, a draft from before never
+ * brings in the comment it began with, which was the old decision's (REV-D2): one with nothing unsaved
+ * is let go, and one with something keeps the rest.
+ */
+export function resumed(kept: Draft | undefined, current: DecisionView | undefined, signed: boolean): Draft {
+  if (!kept) return draftOf(current, signed);
+  if (!signed || kept.signed) return kept.unsaved || kept.base === (current?.id ?? null) ? kept : draftOf(current, signed);
+  if (!kept.unsaved) return draftOf(current, signed);
+  return kept.comment !== '' && kept.comment === current?.comment ? { ...kept, comment: '' } : kept;
+}
 
 /**
  * Whether a draft says something the saved decision does not: one put back as it was is nothing to
