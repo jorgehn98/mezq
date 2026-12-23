@@ -321,6 +321,17 @@ describe('the scan', () => {
     expect([res.status, await res.json()]).toEqual([409, { error: 'not_available' }]);
   });
 
+  it('rejects a DOCX that makes V8 abort the process that checks it, once and for good, and scans the next upload', async () => {
+    const { slug, reviewer } = await lab();
+    // 0.2 MiB that inflate to 90 MiB of one field code in ten million pieces, more than the check's heap holds.
+    const pieces = `<w:p><w:r><w:instrText>${'ab<!---->'.repeat(10_000_000)}</w:instrText></w:r></w:p>`;
+    const up = await upload(reviewer, slug, { name: 'informe.docx', bytes: docx({ documentBody: pieces }) });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'rejected', rejection: { code: 'inspection_limits' }, downloadable: false, retryable: false });
+    expect(await queuedJobs(EXTRACT_JOB, up.versionId)).toEqual([]);
+    const next = await upload(reviewer, slug, { name: 'sop.docx', bytes: docx() });
+    expect(await until(reviewer, slug, next.documentId, next.versionId)).toMatchObject({ state: 'indexed' });
+  });
+
   it('passes a clean PDF and DOCX', async () => {
     const { slug, reviewer } = await lab();
     for (const file of [{ name: 'acta.pdf', bytes: pdf() }, { name: 'sop.docx', bytes: docx() }]) {

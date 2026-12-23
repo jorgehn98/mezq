@@ -34,6 +34,8 @@ export type IsolateErrorCode =
   | 'isolate_output_too_large'
   /** runInProcess: the child died before taking its input (it could not start); worth a retry. */
   | 'isolate_start_failed'
+  /** runInProcess: V8 or native code aborted the child while it worked on its input; it would again. */
+  | 'isolate_crashed'
   /** The task failed without a code of its own, or the worker died. */
   | 'isolate_failed';
 
@@ -180,6 +182,8 @@ const STARTED = 1;
 /** The tail of a child's stderr kept to tell an out-of-memory death; never logged. */
 const STDERR_TAIL = 4096;
 const OUT_OF_MEMORY = /out of memory|allocation failed|heap limit/i;
+/** The signals a process raises on itself when V8 or native code gives up. A SIGKILL comes from outside: the host ran short of memory. */
+const CRASH = new Set<NodeJS.Signals | null>(['SIGABRT', 'SIGTRAP', 'SIGILL', 'SIGSEGV', 'SIGBUS', 'SIGFPE']);
 
 /**
  * Runs the task module `task` (built with isolatedTask) in a child process, for parsers whose
@@ -187,14 +191,16 @@ const OUT_OF_MEMORY = /out of memory|allocation failed|heap limit/i;
  * `resourceLimits` do not reach (decision 0014; measured in T13: a 1.5 MB PDF took a worker's
  * process to 3.3 GB). The child runs under `prlimit --data` (`dataMb`) and `--max-old-space-size`
  * (`memoryMb`), with an empty environment, Node's permission model (it reads only READABLE, writes
- * nothing, starts no process, worker or addon) and code generation from strings disabled.
+ * nothing, starts no process, worker or addon), code generation from strings disabled and no core dump,
+ * which would write the document to disk. When V8 cannot make an allocation it aborts its process:
+ * here the child's, never the server's.
  *
  * The input goes in through the child's stdin; the child answers on stdout with one byte once it has
  * all of it, then the result framed by its length, and the parent stops reading and kills it as soon
  * as more than `maxOutputBytes` (plus the frame) arrive. There is no IPC channel: nothing else the
  * child sends is ever held. Errors are those of runIsolated(), plus `isolate_start_failed` for a child
- * that dies before taking its input (logged by exit code and signal), told apart from one that runs
- * out of memory later. Its output never reaches the logs. The network is not closed by the permission
+ * that does not start or dies before taking its input (logged by exit code and signal), which is not the
+ * input's fault, and `isolate_crashed` for one that aborts later for anything but memory. Its output never reaches the logs. The network is not closed by the permission
  * model of Node 24; a parser must not open it.
  */
 export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits, signal?: AbortSignal): Promise<T> {
@@ -206,6 +212,7 @@ export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits
       PRLIMIT,
       [
         `--data=${limits.dataMb * 1024 * 1024}`,
+        '--core=0',
         '--',
         process.execPath,
         '--permission',
@@ -219,8 +226,12 @@ export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits
       { env: {}, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let tail = '';
+    let outOfMemory = false;
     child.stderr.on('data', (data: Buffer) => {
-      tail = (tail + data.toString('latin1')).slice(-STDERR_TAIL);
+      tail += data.toString('latin1');
+      // Looked for as it arrives: V8 prints a native stack after it, which may push it out of the tail.
+      outOfMemory ||= OUT_OF_MEMORY.test(tail);
+      tail = tail.slice(-STDERR_TAIL);
     });
     let started = false;
     const received: Buffer[] = [];
@@ -268,7 +279,11 @@ export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits
         }
       });
     });
-    child.once('error', () => fail('isolate_start_failed'));
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      console.error(`isolated task did not start: ${error.code ?? 'unknown'}`);
+      fail('isolate_start_failed');
+    });
     // stderr may still be arriving when the process ends: its tail is read once both are closed.
     child.once('close', (code, exitSignal) => {
       if (settled) return;
@@ -277,7 +292,7 @@ export function runInProcess<T>(task: URL, input: unknown, limits: ProcessLimits
         console.error(`isolated task did not start: exit=${code ?? 'none'} signal=${exitSignal ?? 'none'}`);
         return fail('isolate_start_failed');
       }
-      fail(OUT_OF_MEMORY.test(tail) ? 'isolate_out_of_memory' : 'isolate_failed');
+      fail(outOfMemory ? 'isolate_out_of_memory' : CRASH.has(exitSignal) ? 'isolate_crashed' : 'isolate_failed');
     });
     // A child that dies before reading its input closes the pipe: that is the close above, not an error here.
     child.stdin.on('error', () => undefined);

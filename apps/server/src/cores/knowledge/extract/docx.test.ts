@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openZip } from '../../../kernel/files.ts';
+import { rels } from '../../../kernel/testing/uploads.ts';
 import { paragraphStyle, wordDocx } from '../testing/documents.ts';
 import { DOCX_ZIP_LIMITS, extract } from './index.ts';
 
@@ -7,6 +8,7 @@ import { DOCX_ZIP_LIMITS, extract } from './index.ts';
 // equations, exponents, merged cells, automatic numbers and what styles hide (KNW-D2).
 
 const NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const run = (text: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
 const p = (inner: string, pPr = '') => `<w:p>${pPr && `<w:pPr>${pPr}</w:pPr>`}${inner}</w:p>`;
 const up = (text: string) => run(text, '<w:vertAlign w:val="superscript"/>');
@@ -14,7 +16,13 @@ const sym = (font: string, char: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${r
 
 /** Each block of a document as `kind[level] text`. */
 async function read(body: string, { styles, numbering, namespaces }: { styles?: string; numbering?: string; namespaces?: string } = {}): Promise<string[]> {
-  const extra = numbering === undefined ? [] : [{ name: 'word/numbering.xml', data: `<w:numbering xmlns:w="${NS}">${numbering}</w:numbering>` }];
+  const extra =
+    numbering === undefined
+      ? []
+      : [
+          { name: 'word/numbering.xml', data: `<w:numbering xmlns:w="${NS}">${numbering}</w:numbering>` },
+          { name: 'word/_rels/document.xml.rels', data: rels(`<Relationship Id="rId1" Type="${OFFICE}/numbering" Target="numbering.xml"/>`) },
+        ];
   const x = await extract(wordDocx({ body: `${body}<w:sectPr/>`, styles, namespaces, extra }), 'docx', 'document', (bytes) => openZip(bytes, DOCX_ZIP_LIMITS));
   return x.blocks.map((b) => `${b.kind}${b.level ?? ''} ${x.text.slice(b.start, b.end)}`);
 }
