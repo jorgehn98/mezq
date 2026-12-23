@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { emailAddress, PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH, reasonText, type AuthErrorCode } from './auth.ts';
+import { emailAddress, hasVisibleText, operatorAccountRequest, PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH, reasonText, type AuthErrorCode } from './auth.ts';
 import { LOCALES, type Locale } from './locale.ts';
 
 // Schemas and bodies of /api/ops/organizations, /api/orgs/:slug and /api/invitations
@@ -44,18 +44,30 @@ export const line = (max: number) =>
     .refine((text) => text.isWellFormed() && !/\p{Cc}/u.test(text), 'control characters or lone surrogates');
 
 export const organizationName = line(200);
-export const displayName = line(100);
+/** A person's name, the one their signatures carry: it has something to see (hasVisibleText). */
+export const displayName = line(100).refine(hasVisibleText, 'nothing visible');
 const locale = z.enum(LOCALES);
 
 export const createOrganizationRequest = z.strictObject({ slug: organizationSlug, name: organizationName, defaultLocale: locale });
 export type CreateOrganizationRequest = z.infer<typeof createOrganizationRequest>;
 
-/** The operator invites an organization's administrator; the invitation's language defaults to the organization's. */
-export const adminInvitationRequest = z.strictObject({ email: emailAddress, locale: locale.optional() });
+/**
+ * The operator invites an organization's administrator; the invitation's language defaults to the
+ * organization's. The name is the person's, for the account the invitation creates (ORG-D9).
+ */
+export const adminInvitationRequest = z.strictObject({ displayName, email: emailAddress, locale: locale.optional() });
 export type AdminInvitationRequest = z.infer<typeof adminInvitationRequest>;
 
-export const invitationRequest = z.strictObject({ email: emailAddress, roles: roleSet, locale: locale.optional() });
+export const invitationRequest = z.strictObject({ displayName, email: emailAddress, roles: roleSet, locale: locale.optional() });
 export type InvitationRequest = z.infer<typeof invitationRequest>;
+
+/** The operator looks for a member of one organization by their exact email, in a body so that no log of addresses keeps it. */
+export const memberLookupRequest = z.strictObject({ email: emailAddress });
+export type MemberLookupRequest = z.infer<typeof memberLookupRequest>;
+
+/** The operator corrects the name of an account, for every organization of the person; signatures already made keep theirs. */
+export const renameAccountRequest = operatorAccountRequest.extend({ displayName });
+export type RenameAccountRequest = z.infer<typeof renameAccountRequest>;
 
 /** Changing roles needs a reason, which goes to the audit trail with the old and new roles. */
 export const rolesChangeRequest = z.strictObject({ roles: roleSet, reason: reasonText });
@@ -68,12 +80,11 @@ export type InvitationTokenRequest = z.infer<typeof invitationTokenRequest>;
 
 /**
  * Accepting an invitation: with an active session of the invited account, the token alone; without
- * an account, the token, a password for the new account and the user's name.
+ * an account, the token and a password for the new account, whose name is the invitation's.
  */
 export const acceptInvitationRequest = z.strictObject({
   token: invitationToken,
   password: z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_BYTES).optional(),
-  displayName: displayName.optional(),
 });
 export type AcceptInvitationRequest = z.infer<typeof acceptInvitationRequest>;
 
@@ -137,6 +148,12 @@ export type MembershipStatus = 'active' | 'deactivated';
 /** `pending` while it waits to be accepted (and while its mail is being sent); `expired` 72 h after the mail. */
 export type InvitationStatus = 'pending' | 'expired' | 'accepted' | 'revoked';
 
+/**
+ * What is known of a pending invitation's mail: `pending` while it is being sent; `failed` when it was
+ * not and there is no link to open; `unconfirmed` when it may have arrived, so its link works.
+ */
+export type InvitationMail = 'pending' | 'sent' | 'failed' | 'unconfirmed';
+
 /** One page of a list; `nextCursor` goes back as `cursor` for the next one, null on the last. */
 export type Page<T> = { items: T[]; total: number; nextCursor: string | null };
 
@@ -160,17 +177,24 @@ export type MemberView = {
 
 export type InvitationView = {
   id: string;
+  /** Null for an invitation from before names were asked for. */
+  displayName: string | null;
   email: string;
   roles: Role[];
   locale: Locale;
   status: InvitationStatus;
+  mail: InvitationMail;
   expiresAt: string | null;
   createdAt: string;
+  /** Who sent it last; revoking their administration revokes it too (ORG-D5). Null when the account is unknown. */
+  invitedBy: string | null;
 };
 
 /** Body of `POST /api/invitations/inspect`: what the invitation offers, and whether its email already has an account. */
 export type InvitationPreview = {
   organization: { name: string };
+  /** The name a new account is created with: who invites wrote it, and the invitee cannot change it. */
+  displayName: string;
   email: string;
   roles: Role[];
   /** The language the invitation was written in: its page opens in it too. */
@@ -194,10 +218,12 @@ export type OperatorOrganization = {
   activeAdmins: number;
 };
 
+/** A member as the operator sees them: `accountStatus` tells whether the unlock command applies (IDN-D15). */
+export type OperatorMember = Pick<MemberView, 'userId' | 'displayName' | 'email' | 'accountStatus'>;
+
 export type OperatorOrganizationDetail = OperatorOrganization & {
-  /** `accountStatus` tells the operator whether the unlock command applies (IDN-D15). */
-  admins: { userId: string; displayName: string; email: string; accountStatus: MemberView['accountStatus'] }[];
-  invitations: { id: string; email: string; roles: Role[]; status: InvitationStatus; expiresAt: string | null; createdAt: string }[];
+  admins: OperatorMember[];
+  invitations: Omit<InvitationView, 'locale' | 'invitedBy'>[];
 };
 
 /** A JSON value as the audit trail stores it: no fractional numbers (AUD-D1). */

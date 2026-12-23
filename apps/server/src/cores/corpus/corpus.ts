@@ -35,7 +35,7 @@ import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withPlatform } from '../../kernel/tenant.ts';
 import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../ai/index.ts';
 import { record, type AuditActor } from '../audit/index.ts';
-import type { RequestContext } from '../identity/index.ts';
+import { operatorMayAct, type RequestContext } from '../identity/index.ts';
 import {
   CorpusTextExists,
   ExtractionError,
@@ -383,6 +383,9 @@ export function createCorpus(options: CorpusOptions) {
   const queriesSha256 = regressionSha256(queries);
   const today = options.today ?? (() => dayOf(now()));
   const platform = <T>(actorUserId: string | null, fn: (trx: Trx) => Promise<T>) => withPlatform(db, actorUserId, fn);
+
+  /** A command's transaction: `forbidden`, with nothing done, to who no longer is an operator or cannot act; otherwise their account is held to its end (IDN-D10), before any lock of the corpus. */
+  const command = <T>(actor: Actor, fn: (trx: Trx) => Promise<T>) => platform(actor.userId, async (trx) => ((await operatorMayAct(trx, actor.userId)) ? fn(trx) : ('forbidden' as const)));
 
   type Values = Record<string, string | number | boolean | null>;
   const audit = (
@@ -785,8 +788,8 @@ export function createCorpus(options: CorpusOptions) {
     // ----- Commands of the operator (ORG-D8), on the platform stream -----
 
     /** A new source; its code is unique and its licence is its publisher's (CRP-D2). */
-    async createSource(actor: Actor, input: CreateSourceRequest, ctx: RequestContext): Promise<{ id: string } | 'code_taken'> {
-      return platform(actor.userId, async (trx) => {
+    async createSource(actor: Actor, input: CreateSourceRequest, ctx: RequestContext): Promise<{ id: string } | 'forbidden' | 'code_taken'> {
+      return command(actor, async (trx) => {
         const id = randomUUID();
         const inserted = await trx
           .insertInto('sources')
@@ -807,8 +810,8 @@ export function createCorpus(options: CorpusOptions) {
      * `newRevision` makes the same edition and language again as its next revision (a new extraction),
      * since a version's text is never replaced.
      */
-    async createVersion(actor: Actor, sourceId: string, input: CreateVersionRequest, ctx: RequestContext): Promise<{ id: string } | 'not_found' | 'version_exists'> {
-      return platform(actor.userId, async (trx) => {
+    async createVersion(actor: Actor, sourceId: string, input: CreateVersionRequest, ctx: RequestContext): Promise<{ id: string } | 'forbidden' | 'not_found' | 'version_exists'> {
+      return command(actor, async (trx) => {
         const source = await trx.selectFrom('sources').select('id').where('id', '=', sourceId).executeTakeFirst();
         if (!source) return 'not_found';
         // New versions of one source are numbered one after another.
@@ -840,7 +843,8 @@ export function createCorpus(options: CorpusOptions) {
      * the corpus at a time (`uploads_busy`); the version is not locked while its bytes stream into
      * quarantine, counted (at most 50 MiB), hashed and sniffed. A second upload of it is `conflict`;
      * one that died is taken over after RECEIVE_STALE_MS. The operator downloads the PDF from its
-     * official page; the server never fetches anything.
+     * official page; the server never fetches anything. Who stops being one while it travels leaves
+     * nothing: the version waits for its PDF again (`forbidden`).
      */
     async receiveFile(
       actor: Actor,
@@ -848,11 +852,11 @@ export function createCorpus(options: CorpusOptions) {
       fileName: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'uploads_busy' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
+    ): Promise<'done' | 'forbidden' | 'not_found' | 'conflict' | 'uploads_busy' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
       if (!body) return 'upload_interrupted';
       const token = randomUUID();
       const stale = sql<boolean>`receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond'`;
-      const reserved = await platform(actor.userId, async (trx) => {
+      const reserved = await command(actor, async (trx) => {
         await sql`select pg_advisory_xact_lock(hashtextextended('corpus.uploads', 0))`.execute(trx);
         const version = await trx.selectFrom('source_versions').select(['state', stale.as('stale')]).where('id', '=', versionId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found' as const;
@@ -914,16 +918,19 @@ export function createCorpus(options: CorpusOptions) {
           await platform(actor.userId, (trx) => queueCleanup(trx, versionId, `${token}:now`, new Date()));
         }
       };
-      if (failure) {
-        // The reservation goes back only if it is still this attempt's.
+      // The version waits for its PDF again, only if the reservation is still this attempt's.
+      const giveBack = async () => {
         await platform(actor.userId, (trx) =>
           trx.updateTable('source_versions').set({ state: 'awaiting_file', receive_token: null, receiving_since: null, updated_at: sql<Date>`now()` }).where('id', '=', versionId).where('receive_token', '=', token).execute(),
         );
         await dropOwn();
+      };
+      if (failure) {
+        await giveBack();
         return failure as 'file_too_large';
       }
       const sha256 = hash.digest('hex');
-      const arrived = await platform(actor.userId, async (trx) => {
+      const arrived = await command(actor, async (trx) => {
         // Counts only if the cleanup did not judge this attempt dead meanwhile: its key may be going.
         const kept = await trx.deleteFrom('upload_attempts').where('version_id', '=', versionId).where('token', '=', token).where('stale_at', 'is', null).returning('token').executeTakeFirst();
         if (!kept) return false;
@@ -945,6 +952,10 @@ export function createCorpus(options: CorpusOptions) {
         if (error instanceof AttemptTakenOver) return false;
         throw error;
       });
+      if (arrived === 'forbidden') {
+        await giveBack();
+        return arrived;
+      }
       if (arrived) return 'done';
       // Taken over meanwhile: these bytes are not the version's.
       await dropOwn();
@@ -952,8 +963,8 @@ export function createCorpus(options: CorpusOptions) {
     },
 
     /** «Retry»: queues the failed stage again for a version a retry can help, audited. */
-    async retryVersion(actor: Actor, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_retryable'> {
-      return platform(actor.userId, async (trx) => {
+    async retryVersion(actor: Actor, versionId: string, ctx: RequestContext): Promise<'done' | 'forbidden' | 'not_found' | 'not_retryable'> {
+      return command(actor, async (trx) => {
         const version = await versions(trx).where('id', '=', versionId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found';
         const redo = retryable(version) ? RETRY[version.failed_stage as string] : undefined;
@@ -974,8 +985,8 @@ export function createCorpus(options: CorpusOptions) {
      * the active one no longer holds today, the warning and a new draft release follow at once. Takes
      * the releases' lock before reading anything.
      */
-    async changeDates(actor: Actor, versionId: string, dates: VersionDates, reason: string, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
-      return platform(actor.userId, async (trx) => {
+    async changeDates(actor: Actor, versionId: string, dates: VersionDates, reason: string, ctx: RequestContext): Promise<'done' | 'unchanged' | 'forbidden' | 'not_found'> {
+      return command(actor, async (trx) => {
         await lockReleases(trx);
         const version = await versions(trx).where('id', '=', versionId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found';
@@ -1003,8 +1014,8 @@ export function createCorpus(options: CorpusOptions) {
     },
 
     /** A draft release of these versions in their states on `asOf` (today by default), audited (CRP-D4). */
-    async buildRelease(actor: Actor, input: { versionIds: readonly string[]; asOf?: string }, ctx: RequestContext): Promise<{ id: string } | PlanRefusal> {
-      return platform(actor.userId, async (trx) => {
+    async buildRelease(actor: Actor, input: { versionIds: readonly string[]; asOf?: string }, ctx: RequestContext): Promise<{ id: string } | 'forbidden' | PlanRefusal> {
+      return command(actor, async (trx) => {
         const made = await createRelease(trx, { versionIds: input.versionIds, day: input.asOf ?? today(), origin: 'operator', actor, ctx });
         return typeof made === 'string' ? made : { id: made.id };
       });
@@ -1019,14 +1030,15 @@ export function createCorpus(options: CorpusOptions) {
      * must come within the first TOP_K hits, and every source of the release needs a query. The run is
      * recorded, passed or not.
      */
-    async runRegression(actor: Actor, releaseId: string, ctx: RequestContext): Promise<RegressionRunView | 'not_found' | 'regression_unavailable' | 'embeddings_missing'> {
-      const found = await platform(actor.userId, async (trx) => {
+    async runRegression(actor: Actor, releaseId: string, ctx: RequestContext): Promise<RegressionRunView | 'forbidden' | 'not_found' | 'regression_unavailable' | 'embeddings_missing'> {
+      const found = await command(actor, async (trx) => {
         const release = await releases(trx).where('id', '=', releaseId).executeTakeFirst();
         if (!release) return undefined;
         const items = await itemsOf(trx, releaseId);
         const missing = await missingEmbeddings(trx, { scope: 'corpus', kind: SOURCE_KIND, sourceIds: items.map((i) => i.versionId), profile: release.embedding_profile });
         return { release, items, missing };
       });
+      if (found === 'forbidden') return found;
       if (!found) return 'not_found';
       if (found.missing > 0) return 'embeddings_missing';
       const codes = new Set(found.items.map((i) => i.sourceCode));
@@ -1043,7 +1055,7 @@ export function createCorpus(options: CorpusOptions) {
         if (error instanceof AiError) return 'regression_unavailable';
         throw error;
       }
-      return platform(actor.userId, async (trx) => {
+      return command(actor, async (trx) => {
         const results: RegressionRunView['results'] = [];
         for (const [index, q] of asked.entries()) {
           const ofSource = found.items.filter((i) => i.sourceCode === q.source);
@@ -1075,8 +1087,8 @@ export function createCorpus(options: CorpusOptions) {
      * the same transaction; the release is then the one every evaluation searches, and the next date
      * check is queued. Takes the releases' lock before reading anything.
      */
-    async activateRelease(actor: Actor, releaseId: string, reason: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_draft' | ActivationBlocker> {
-      return platform(actor.userId, async (trx) => {
+    async activateRelease(actor: Actor, releaseId: string, reason: string, ctx: RequestContext): Promise<'done' | 'forbidden' | 'not_found' | 'not_draft' | ActivationBlocker> {
+      return command(actor, async (trx) => {
         await lockReleases(trx);
         const release = await releases(trx).where('id', '=', releaseId).forUpdate().executeTakeFirst();
         if (!release) return 'not_found';

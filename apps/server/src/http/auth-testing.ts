@@ -62,8 +62,8 @@ interface HarnessOptions {
    * to the identity tests.
    */
   jobs?: 'all' | 'organizations';
-  /** Answers some calls to Auth instead of Auth (by URL path), or delays them, to simulate an incident. */
-  fault?: (path: string) => Response | undefined | Promise<Response | undefined>;
+  /** Answers some calls to Auth instead of Auth (by URL path and method), or delays them, to simulate an incident. */
+  fault?: (path: string, method: string) => Response | undefined | Promise<Response | undefined>;
   /** Adds the documents core (and its jobs to runJobs), with these options over the local services. */
   documents?: Partial<Omit<DocumentsOptions, 'pool'>>;
   /** Adds the corpus core's routes (not its jobs), with these options over the local services. */
@@ -110,7 +110,7 @@ export function harness(options: HarnessOptions = {}): Harness {
   const counting: typeof fetch = async (input, init) => {
     calls += 1;
     const url = new URL(input instanceof Request ? input.url : String(input));
-    return (await options.fault?.(url.pathname)) ?? fetch(input, init);
+    return (await options.fault?.(url.pathname, (input instanceof Request ? input.method : init?.method) ?? 'GET')) ?? fetch(input, init);
   };
   const identity = createIdentity({
     pool,

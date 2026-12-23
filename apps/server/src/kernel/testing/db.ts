@@ -18,9 +18,9 @@ const MIGRATIONS = new URL('../../../../../supabase/migrations/', import.meta.ur
  * A database of its own on the local server, with the migrations whose file name matches and nothing
  * else, for tests that need a whole table to themselves. Roles belong to the server, so the migrations
  * find theirs; never match one that alters a role. `drop()` it when the suite ends, after closing the
- * pools on it.
+ * pools on it. `before` runs first: what those migrations expect of the platform (Auth's schema).
  */
-export async function ownDatabase(migrations: RegExp) {
+export async function ownDatabase(migrations: RegExp, before = '') {
   const name = `mezq_test_${randomUUID().replaceAll('-', '')}`;
   const on = (url: string) => {
     const target = new URL(url);
@@ -39,6 +39,7 @@ export async function ownDatabase(migrations: RegExp) {
   const drop = () => as(urls.admin, `drop database if exists ${name}`);
   await as(urls.admin, `create database ${name}`);
   try {
+    if (before) await as(on(urls.admin), before);
     for (const file of readdirSync(MIGRATIONS).filter((f) => migrations.test(f)).sort()) await as(on(urls.admin), readFileSync(new URL(file, MIGRATIONS), 'utf8'));
   } catch (error) {
     await drop();
@@ -75,6 +76,32 @@ export async function queuedJobIds(kind: string, subjectId: string): Promise<str
   try {
     const { rows } = await pool.query<{ id: string }>('select id from kernel.jobs where kind = $1 and subject_id = $2 order by created_at', [kind, subjectId]);
     return rows.map((r) => r.id);
+  } finally {
+    await pool.end();
+  }
+}
+
+/**
+ * Waits, a bounded time, until `n` transactions wait behind the backend `pid`, directly or behind
+ * another one that waits for it, so a test releases what it holds only once its own requests are
+ * waiting: every test file shares the database, and some other one's lock says nothing.
+ */
+export async function blockedBy(pid: number, n = 1): Promise<void> {
+  const pool = openPool(urls.admin, 1);
+  try {
+    for (let tries = 0; tries < 200; tries++) {
+      const { rows } = await pool.query<{ n: number }>(
+        `with recursive waiting(pid) as (
+           select a.pid from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid))
+           union
+           select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+         ) select count(*)::int as n from waiting`,
+        [pid],
+      );
+      if ((rows[0]?.n ?? 0) >= n) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`fewer than ${n} transactions ever waited behind ${pid}`);
   } finally {
     await pool.end();
   }

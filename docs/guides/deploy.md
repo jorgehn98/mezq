@@ -144,12 +144,34 @@ MEZQ_GRANT_OPERATOR_DATABASE_URL=… SUPABASE_URL=… SUPABASE_SECRET_KEY=… \
   pnpm ops:grant-operator --email <correo> --name "<nombre>" --locale es
 ```
 
-Si el correo no tiene cuenta, se crea y el servidor desplegado envía el correo de recuperación para elegir la contraseña; en el primer login llega el enlace para enrolar TOTP ([IDN-D16](../decisions/identity.md)). El alta queda en la auditoría (`identity.operator.granted`).
+Si el correo no tiene cuenta, se crea y el servidor desplegado envía el correo de recuperación para elegir la contraseña; en el primer login llega el enlace para enrolar TOTP ([IDN-D16](../decisions/identity.md)). El alta queda en la auditoría (`identity.operator.granted`). Conviene tener siempre dos operadores. A uno bloqueado no lo desbloquea la consola, sino el comando `ops:unlock-account` de abajo.
+
+## Cuentas: retirar, desactivar y desbloquear
+
+Con la misma conexión del propietario de las migraciones, sin las variables de Auth ([IDN-D20](../decisions/identity.md)). El motivo es obligatorio, de una línea, y queda en la auditoría de la plataforma: tiene que decir quién lo pidió y cómo se comprobó, porque el evento no lleva el nombre de quien ejecuta el comando.
+
+```sh
+export MEZQ_GRANT_OPERATOR_DATABASE_URL=…
+pnpm ops:revoke-operator    --email <correo> --reason "<motivo>"   # deja de ser operador
+pnpm ops:deactivate-account --email <correo> --reason "<motivo>"   # la cuenta no vuelve a entrar
+pnpm ops:unlock-account     --email <correo> --reason "<motivo>"   # bloqueada y sin organización
+```
+
+La primera línea dice sobre qué base actúan y la segunda, el resultado con el id de la cuenta. Salen con 0 si está hecho o ya lo estaba, y con 2 si se niegan o fallan.
+
+- Un operador que deja la empresa: primero `ops:revoke-operator` y después `ops:deactivate-account`. Los dos cierran sus sesiones y revocan las invitaciones pendientes que envió, que dejan de servir en el acto aunque el comando se corte.
+- `ops:revoke-operator` con el correo de alguien que no es operador se niega y no toca nada.
+- El último operador no se retira sin `--allow-last`: la consola se queda sin nadie hasta el siguiente `ops:grant-operator`.
+- Desactivar no tiene vuelta: ningún comando reactiva una cuenta.
+- **Relevo del último administrador.** `ops:deactivate-account` se niega si una organización se queda sin nadie que pueda entrar a administrarla, y dice cuáles (`organizations=<ids>`). Lo normal es el relevo antes: esa persona, u otra con administración, invita a quien la sustituye desde «Invitaciones», y cuando ha entrado se repite el comando. Si ya no es posible (la cuenta está comprometida o la persona no colabora), `--allow-last-admin` la desactiva igual y la organización queda esperando administración (`organizations_awaiting_admin=<ids>`): su equipo QA sigue trabajando y un operador invita a otro administrador desde la consola. Si queda otro administrador con la cuenta bloqueada, la organización sigue activa y basta con desbloquearlo.
+- `ops:unlock-account` se niega con un miembro activo de una organización: lo desbloquea su administración o la consola del operador.
+- El ban en Auth lo aplica el servidor en marcha, por un job. Con el servidor parado, la cuenta tampoco entra: Mezq comprueba su propio estado.
 
 ## Ajustes de Supabase Auth en el proyecto alojado
 
 `supabase/config.jsonc` solo configura el stack local. En el proyecto alojado hay que fijar a mano (Dashboard o Management API) lo que el core `identity` da por supuesto ([decisiones](../decisions/identity.md)):
 
+- **El proyecto de Auth es solo de Mezq.** Un usuario de Auth que Mezq no conoce se toma por el resto de un alta cortada: la siguiente alta con ese correo se lo queda, con otra contraseña y sin factores ([IDN-D2](../decisions/identity.md)). No crear usuarios a mano ni compartir el proyecto con otra aplicación.
 - Registro abierto desactivado y TOTP activado para enrolar y verificar.
 - Longitud mínima de contraseña: 12 (IDN-D6).
 - Protección de contraseñas filtradas activada (plan Pro). Hay que verificar si `admin.createUser` la aplica (IDN-D6, pendiente).
@@ -179,6 +201,8 @@ supabase db push
 ```
 
 Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
+
+Con `identity__recovery_links`, los enlaces de recuperación enviados por la versión anterior dejan de servir al desplegar: quien tuviera uno recibe el aviso de enlace no válido y pide otro. Una recuperación pedida antes y que siga en cola al desplegar no envía ningún correo; se puede pedir otra en el acto. Las invitaciones pendientes siguen valiendo; las que envió la versión anterior dicen en la lista que no se sabe si el correo llegó, porque esa versión no lo anotaba.
 
 Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, quita el despliegue activo de `app` (*Remove*) entre los pasos 1 y 2 de «Orden de una entrega» y sigue con el 2 y el 3.
 

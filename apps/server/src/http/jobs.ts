@@ -13,7 +13,7 @@ import type { Mailer } from '../kernel/mail/mailer.ts';
  * The accounts' lane: every mail, the Auth ban, the pending platform events and the copies of access
  * events. Without a mailer the mail jobs wait in the queue and the others still run.
  */
-function accountJobs({ identity, organizations, mailer }: { identity?: Identity; organizations?: Organizations; mailer?: Mailer }): Record<string, JobHandler> {
+function accountJobs({ identity, organizations, mailer }: { identity?: Identity; organizations?: Organizations; mailer?: Mailer }): Record<string, JobHandler | JobKind> {
   return { ...identity?.jobHandlers(mailer), ...organizations?.jobHandlers(mailer) };
 }
 

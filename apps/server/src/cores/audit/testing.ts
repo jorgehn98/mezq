@@ -103,3 +103,13 @@ export async function platformEventsAbout(id: string) {
     await owner.end();
   }
 }
+
+/** The platform events recorded from the client address `ip`, oldest first: those about nobody the application knows. */
+export async function platformEventsFrom(ip: string) {
+  const owner = new pg.Pool({ connectionString: urls.admin, max: 1 });
+  try {
+    return await schemaDb<AuditDB>(owner, 'audit').selectFrom('events').selectAll().where('stream_id', '=', 'platform').where('ip', '=', ip).orderBy('seq').execute();
+  } finally {
+    await owner.end();
+  }
+}

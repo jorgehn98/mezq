@@ -214,7 +214,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
       from: query.from === undefined ? undefined : new Date(query.from),
       to: query.to === undefined ? undefined : new Date(query.to),
     };
-    const page = await organizations.auditPage(orgId, userId, filters, { cursor: query.cursor, limit: query.limit });
+    const page = await organizations.auditPage(orgId, userId, c.get('membership').roles, filters, { cursor: query.cursor, limit: query.limit });
     if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
     return c.json<AuditEventPage>(page);
   });
@@ -223,7 +223,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
     const query = readQuery(c, auditExportQuery);
     if (!query) return failOrg(c, 'invalid_request', 400);
     const { orgId, userId } = scope(c);
-    const exported = await organizations.auditExport(orgId, userId, query);
+    const exported = await organizations.auditExport(orgId, userId, c.get('membership').roles, query);
     if (exported === 'invalid') return failOrg(c, 'invalid_request', 400);
     const ext = query.format === 'json' ? 'json' : 'csv';
     c.header('Content-Disposition', `attachment; filename="audit-${c.get('membership').organization.slug}-${exported.fromSeq}-${exported.toSeq}.${ext}"`);

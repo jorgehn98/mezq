@@ -101,9 +101,25 @@ describe('scalewayMailer', () => {
     expect(second.hits).toBe(0);
   });
 
-  it('reports a network failure as retryable', async () => {
-    const failing = (() => Promise.reject(new TypeError('fetch failed'))) as typeof fetch;
-    await expect(mailer(failing).send(message)).rejects.toMatchObject({ code: 'mail_unavailable', retryable: true });
+  const failingWith = (cause: unknown) => (() => Promise.reject(new TypeError('fetch failed', { cause }))) as typeof fetch;
+  const coded = (code: string, syscall?: string) => Object.assign(new Error(code), { code, ...(syscall ? { syscall } : {}) });
+
+  it.each([
+    ['a name that does not resolve', coded('ENOTFOUND', 'getaddrinfo')],
+    ['a DNS that does not answer', coded('EAI_AGAIN', 'getaddrinfo')],
+    ['a refused connection', coded('ECONNREFUSED', 'connect')],
+    ['a connection that never opens', coded('UND_ERR_CONNECT_TIMEOUT')],
+    ['every address of the host failing', Object.assign(new AggregateError([coded('ETIMEDOUT', 'connect'), coded('ENETUNREACH', 'connect')]), { code: 'ETIMEDOUT' })],
+  ])('reports %s as not taken: nothing was sent', async (_name, cause) => {
+    await expect(mailer(failingWith(cause)).send(message)).rejects.toMatchObject({ code: 'mail_unavailable', retryable: true });
+  });
+
+  it.each([
+    ['a failure that says nothing', undefined],
+    ['a connection cut once open', coded('ECONNRESET', 'read')],
+    ['several failures, one of an open connection', new AggregateError([coded('ETIMEDOUT', 'connect'), coded('ECONNRESET', 'read')])],
+  ])('reports %s as no answer: the message may have been taken', async (_name, cause) => {
+    await expect(mailer(failingWith(cause)).send(message)).rejects.toMatchObject({ code: 'mail_unanswered', retryable: true });
   });
 
   it.each([

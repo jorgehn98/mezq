@@ -45,16 +45,53 @@ export async function userProfiles<DB>(trx: Transaction<DB> | Kysely<DB>, ids: r
   );
 }
 
+/** What an account can do now: its status, and whether it is a platform operator's. */
+export interface AccountStanding {
+  status: UserAccount['status'];
+  operator: boolean;
+}
+
 /**
- * Whether the user is a platform operator, holding their account row until the caller's transaction
- * ends: a membership and the operator role exclude each other (ORG-D8), and grantOperator takes the
- * same lock, so an acceptance and a grant of one account never both commit. Within a scope of that
- * user (row level security on the operator list).
+ * The standing of each account, for whoever decides if its owner may act (ORG-D2, IDN-D10). With `hold`
+ * its row stays share-locked until the caller's transaction ends, always in one order: a lock, a
+ * deactivation, and a grant or a withdrawal of the operator role take that row first, so they are waited
+ * for or wait. A membership and the operator role exclude each other through it too (ORG-D8).
  */
-export async function lockOperatorRole<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
-  const db = view(trx);
-  await db.selectFrom('users').select('id').where('id', '=', userId).forNoKeyUpdate().executeTakeFirst();
-  return (await db.selectFrom('platform_operators').select('user_id').where('user_id', '=', userId).executeTakeFirst()) !== undefined;
+export async function accountStandings<DB>(trx: Transaction<DB>, ids: readonly string[], hold: boolean): Promise<Map<string, AccountStanding>> {
+  if (ids.length === 0) return new Map();
+  let query = view(trx).selectFrom('users').select(['id', 'status']).where('id', 'in', [...ids]).orderBy('id');
+  if (hold) query = query.forShare();
+  const accounts = await query.execute();
+  // Another statement: it sees what a change waited for above left.
+  const operators = new Set((await view(trx).selectFrom('platform_operators').select('user_id').where('user_id', 'in', [...ids]).execute()).map((o) => o.user_id));
+  return new Map(accounts.map((a) => [a.id, { status: a.status as UserAccount['status'], operator: operators.has(a.id) }]));
+}
+
+/**
+ * Whether the operator who runs a command still is one and can act, their account held to its end (IDN-D10):
+ * a withdrawal, a deactivation or a lock in course is waited for. For the commands on the platform's own
+ * things, which belong to no organization; those on one ask the organizations core (ORG-D2).
+ */
+export async function operatorMayAct<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
+  const standing = (await accountStandings(trx, [userId], true)).get(userId);
+  return standing?.status === 'active' && standing.operator;
+}
+
+/**
+ * Locks two accounts for a command of the first's owner on the second, always in one order, so two
+ * operators who act on each other never wait in a circle.
+ */
+export async function lockAccounts<DB>(trx: Transaction<DB>, ids: readonly [string, string]): Promise<void> {
+  await view(trx).selectFrom('users').select('id').where('id', 'in', [...ids]).orderBy('id').forUpdate().execute();
+}
+
+/**
+ * The platform operators whose account is active, to write to them (ORG-D7), read with the operator
+ * pool, as the rest of the console's reads.
+ */
+export async function operatorProfiles<DB>(operatorDb: Kysely<DB>): Promise<UserAccount[]> {
+  const ids = (await view(operatorDb).selectFrom('platform_operators').select('user_id').execute()).map((o) => o.user_id);
+  return [...(await userAccounts(operatorDb, ids)).values()].filter((o) => o.status === 'active');
 }
 
 /**

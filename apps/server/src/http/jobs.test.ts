@@ -75,9 +75,9 @@ it('no mail, ban or access event shares a lane with a document, a report or an e
   expect(Object.keys(lanes.evaluations ?? {}).sort()).toEqual([RECONCILE_JOB, RUN_JOB].sort());
 });
 
-it('the purge takes for kinds without a failure handler the accounts’ and the reconciliation of the evaluations, and no other', () => {
+it('the purge takes for kinds without a failure handler the accounts’, but the invitation mail, and the reconciliation of the evaluations, and no other', () => {
   // A failure of any other kind that its core has not recorded is never deleted (decision 0004).
   expect(kindsWithoutFailureHandler(allLanes()).sort()).toEqual(
-    [ACCESS_EVENT_JOB, PENDING_EVENTS_JOB, SYNC_BAN_JOB, ENROLL_MAIL_JOB, LOCKED_MAIL_JOB, RECOVERY_MAIL_JOB, INVITATION_MAIL_JOB, LOCK_NOTICE_JOB, RECONCILE_JOB].sort(),
+    [ACCESS_EVENT_JOB, PENDING_EVENTS_JOB, SYNC_BAN_JOB, ENROLL_MAIL_JOB, LOCKED_MAIL_JOB, RECOVERY_MAIL_JOB, LOCK_NOTICE_JOB, RECONCILE_JOB].sort(),
   );
 });

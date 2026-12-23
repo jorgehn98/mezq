@@ -1,6 +1,6 @@
 import type { ReviewErrorCode } from '@mezq/contracts/reviews';
 import type { Transaction } from 'kysely';
-import { caseAuthors, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
+import { caseAuthors, reviewAccess, rolesOfAssignee, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
 import { reviewOf, type ReviewRow, type ReviewRows } from './state.ts';
 import { UUID } from './actions.ts';
 
@@ -99,8 +99,7 @@ export async function excludedApprovers<DB>(trx: Transaction<DB>, organizationId
 export async function approverRefusal<DB>(trx: Transaction<DB>, organizationId: string, header: CaseHeader, excluded: ReadonlySet<string>, lock: boolean): Promise<Code | null> {
   const approver = header.approverUserId;
   if (approver === null) return 'approver_required';
-  const roles = (await reviewAccess(trx, organizationId, header.caseId, approver, { lock }))?.roles ?? [];
-  if (!roles.includes('qa_approver')) return 'invalid_approver';
+  if (!(await rolesOfAssignee(trx, organizationId, approver, { hold: lock })).includes('qa_approver')) return 'invalid_approver';
   if (excluded.has(approver)) return 'same_person';
   return null;
 }

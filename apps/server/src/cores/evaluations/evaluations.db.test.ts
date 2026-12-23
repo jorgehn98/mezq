@@ -28,7 +28,7 @@ import { addAccount } from '../identity/testing.ts';
 import { extractTxt } from '../knowledge/extract/txt.ts';
 import { chunksOf, DIMENSIONS, ingest, search, storeEmbeddings } from '../knowledge/index.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { addMember, addOrganization } from '../organizations/testing.ts';
+import { addMember, addOrganization, holdOrganization } from '../organizations/testing.ts';
 import { ATTEMPT_IN_FLIGHT_MS, COMPLETION_PROFILE, RECONCILE_AFTER_MS } from './actions.ts';
 import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
 import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
@@ -1134,6 +1134,24 @@ describe('a rerun', () => {
       ['evaluations.evaluation.rerun_requested', 'El proveedor no respondió'],
       ['evaluations.evaluation.completed', null],
     ]);
+  });
+
+  it('finishes what a suspension stopped before anything was sent, once the organization is active again', async () => {
+    const w = await world();
+    const { fake, evaluations } = setup();
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    await (await holdOrganization(w.org, { status: 'suspended' })).end();
+    const stopped = await settle(evaluations, w.org, requested.evaluationId);
+    expect(stopped).toMatchObject({ state: 'failed' });
+    expect(await runRow(stopped.current_run_id)).toMatchObject({ error_code: 'organization_suspended', dispatch_token: null });
+    expect(fake.received).toEqual([]);
+    const again = { ...w.request(), reason: 'Organización reactivada', evaluationId: requested.evaluationId };
+    expect(await evaluations.rerun(again)).toBe('forbidden');
+    await (await holdOrganization(w.org, { status: 'active' })).end();
+    fake.next({}, { content: answer('es', {}) });
+    expect(typeof (await evaluations.rerun(again))).toBe('object');
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
   });
 
   it('with the same key twice at once makes one run', async () => {

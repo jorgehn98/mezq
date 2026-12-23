@@ -5,6 +5,8 @@ import { defineAction } from '../audit/index.ts';
 export const actions = {
   organizationCreated: defineAction('organizations.organization.created', { reason: 'optional' }),
   organizationActivated: defineAction('organizations.organization.activated', { reason: 'optional' }),
+  // Its last administrator's account was deactivated by the platform's owner (IDN-D20): it waits for another.
+  administrationLost: defineAction('organizations.organization.administration_lost', { reason: 'optional' }),
   organizationSuspended: defineAction('organizations.organization.suspended', { reason: 'required' }),
   organizationReactivated: defineAction('organizations.organization.reactivated', { reason: 'required' }),
   invitationCreated: defineAction('organizations.invitation.created', { reason: 'optional' }),

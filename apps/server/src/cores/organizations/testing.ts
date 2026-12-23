@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import pg from 'pg';
 import type { DB as OrganizationsDB } from '../../kernel/db/types/organizations.ts';
 import { schemaDb } from '../../kernel/db.ts';
+import { sha256Hex } from '../../kernel/hash.ts';
 import { urls } from '../../kernel/testing/db.ts';
 
 // Helpers for the organizations tests: direct access to the core's tables as the owner, to move
@@ -63,7 +65,7 @@ export const ageInvitation = (invitationId: string, hours: number) =>
 
 /** The stored state of an invitation. */
 export const invitationRow = (invitationId: string) =>
-  asOwner((db) => db.selectFrom('invitations').select(['status', 'token_hash', 'expires_at', 'accepted_by']).where('id', '=', invitationId).executeTakeFirstOrThrow());
+  asOwner((db) => db.selectFrom('invitations').select(['status', 'token_hash', 'expires_at', 'accepted_by', 'mail_state', 'mail_job_id', 'invited_by']).where('id', '=', invitationId).executeTakeFirstOrThrow());
 
 /**
  * Locks the organization row as a concurrent command would and, in the same transaction, sets the
@@ -117,6 +119,25 @@ export const addPendingInvitation = (organizationId: string, email: string, role
     const id = crypto.randomUUID();
     await db.insertInto('invitations').values({ id, organization_id: organizationId, email, roles, locale: 'es', invited_by: invitedBy }).execute();
     return id;
+  });
+
+/**
+ * Makes a mail job of its own, in no queue, the one whose link counts for an invitation, as a send does,
+ * and returns its id: the tests that hand jobs to the core themselves need none another file's worker could take.
+ */
+export const ownMailJob = (invitationId: string) =>
+  asOwner(async (db) => {
+    const id = crypto.randomUUID();
+    await db.updateTable('invitations').set({ mail_job_id: id, mail_state: 'pending' }).where('id', '=', invitationId).execute();
+    return id;
+  });
+
+/** Gives a pending invitation a live link, as its mail job leaves it (or as the previous version did, noting nothing), and returns its token. */
+export const liveInvitationLink = (invitationId: string, by?: 'previous version') =>
+  asOwner(async (db) => {
+    const token = randomBytes(32).toString('base64url');
+    await db.updateTable('invitations').set({ token_hash: sha256Hex(token), expires_at: sql<Date>`now() + interval '1 day'`, ...(by ? {} : { mail_job_id: crypto.randomUUID(), mail_state: 'sent' }) }).where('id', '=', invitationId).execute();
+    return token;
   });
 
 /** Adds `count` memberships of users without an account, whose ids sort before any random one. */

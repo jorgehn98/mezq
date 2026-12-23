@@ -20,5 +20,6 @@ export {
   type RevisionSnapshot,
   type StoredRuleRun,
 } from './channels.ts';
+export { rolesOfAssignee } from './access.ts';
 export type { RevisionLink } from './revision.ts';
 export { RULESET, RULESET_VERSION, type LinkedVersion } from './rules/rules.ts';

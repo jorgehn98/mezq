@@ -1,9 +1,7 @@
-import { CASE_WRITERS } from '@mezq/contracts/cases';
-import { holdsAny, type Role } from '@mezq/contracts/orgs';
+import type { Role } from '@mezq/contracts/orgs';
 import type { Selectable, Transaction } from 'kysely';
 import type { Cases as CasesTable } from '../../kernel/db/types/cases.ts';
-import { userProfiles } from '../identity/index.ts';
-import { activeMemberRoles } from '../organizations/index.ts';
+import { assigneeRoles, rolesToAct } from '../organizations/index.ts';
 
 /**
  * Who may write a case (CAS-D8), the single home of the rule: the core's commands, the permissions a
@@ -15,25 +13,17 @@ type CaseRow = Selectable<CasesTable>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Whether the user's account exists and is not deactivated (identity), whatever their membership says. */
-export async function accountActive<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
-  const profile = (await userProfiles(trx, [userId])).get(userId);
-  return profile !== undefined && profile.status !== 'deactivated';
-}
-
 /**
- * The roles a write relies on (CAS-D8): those of an active membership, held share-locked until the
- * write commits (activeMemberRoles' `hold`), of an account that is not deactivated; null otherwise.
- * `hold: false` only reads them, for a read-only transaction that decides nothing for good.
+ * The roles a write relies on (CAS-D8): those the member may act with now (organizations' rolesToAct),
+ * held until the write commits; null otherwise. `hold: false` only reads them, for a read-only
+ * transaction that decides nothing for good.
  */
-export async function rolesForWrite<DB>(trx: Transaction<DB>, organizationId: string, userId: string, { hold }: { hold: boolean } = { hold: true }): Promise<Role[] | null> {
-  if (!UUID.test(userId)) return null;
-  const roles = await activeMemberRoles(trx, organizationId, userId, { hold });
-  return roles !== null && (await accountActive(trx, userId)) ? roles : null;
-}
+export const rolesForWrite = async <DB>(trx: Transaction<DB>, organizationId: string, userId: string, { hold }: { hold: boolean } = { hold: true }): Promise<Role[] | null> =>
+  UUID.test(userId) ? rolesToAct(trx, organizationId, userId, { hold }) : null;
 
-/** Whether the user may write cases now: an active member with a writing role (CASE_WRITERS). */
-export const isWriter = async <DB>(trx: Transaction<DB>, organizationId: string, userId: string) => holdsAny((await rolesForWrite(trx, organizationId, userId)) ?? [], CASE_WRITERS);
+/** The roles of whoever a case is or would be assigned to, held like the actor's with `hold`: they do not act now, so a locked account keeps them (organizations' assigneeRoles). */
+export const rolesOfAssignee = async <DB>(trx: Transaction<DB>, organizationId: string, userId: string, { hold }: { hold: boolean } = { hold: true }): Promise<Role[]> =>
+  (UUID.test(userId) ? await assigneeRoles(trx, organizationId, userId, { hold }) : null) ?? [];
 
 /**
  * Writing a case is for writing members who created it or are its assigned reviewer (CAS-D1), and

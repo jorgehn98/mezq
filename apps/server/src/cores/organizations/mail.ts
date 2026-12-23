@@ -43,3 +43,19 @@ export function lockNoticeMail(
     text,
   };
 }
+
+/**
+ * Tells the platform's operators that an organization has no administrator left who can sign in: they
+ * alone can unlock one (ORG-D7). Identifiers and the organization's name only, in both languages, so
+ * one message reaches them all.
+ */
+export function noAdministratorMail(to: { email: string; name: string }[], about: { organization: { id: string; name: string }; userId: string }, link: string): MailMessage {
+  const { organization, userId } = about;
+  return {
+    to,
+    subject: `${organization.name}: sin administración que pueda entrar / no administrator who can sign in`,
+    text:
+      `Se ha bloqueado una cuenta de ${organization.name} y nadie con rol de administración puede desbloquearla.\n\nOrganización: ${organization.id}\nCuenta: ${userId}\n\nCuando la organización confirme quién hizo los intentos, desbloquéala desde la consola:\n\n${link}\n\n` +
+      `---\n\nAn account of ${organization.name} was locked and no administrator is left who can unlock it.\n\nOrganization: ${organization.id}\nAccount: ${userId}\n\nOnce the organization confirms who made the attempts, unlock it from the console:\n\n${link}\n`,
+  };
+}

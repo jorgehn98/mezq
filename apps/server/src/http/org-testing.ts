@@ -46,12 +46,13 @@ export interface Member {
 }
 
 /**
- * Accepts an invitation as a new account through the routes: the account is created, the session
+ * Accepts an invitation as a new account through the routes: the account is created with the
+ * invitation's name, the session
  * may enroll at once (the invitation proved the mailbox) and ends active.
  */
-export async function acceptAsNewUser(h: Harness, token: string, displayName = 'Nueva Persona'): Promise<Member & { slug: string }> {
+export async function acceptAsNewUser(h: Harness, token: string): Promise<Member & { slug: string }> {
   const b = browser(h.app);
-  const accepted = await b.call('POST', '/api/invitations/accept', { token, password: PASSWORD, displayName });
+  const accepted = await b.call('POST', '/api/invitations/accept', { token, password: PASSWORD });
   if (accepted.status !== 200 || accepted.body?.state !== 'mfa_enroll') throw new Error(`unexpected acceptance ${accepted.status}`);
   const enroll = await b.call('POST', '/api/auth/mfa/enroll');
   const code = totpCodes(enroll.body?.secret as string);
@@ -80,9 +81,9 @@ export async function organizationWithAdmin(h: Harness, op: Member | Awaited<Ret
   if (created.status !== 201) throw new Error(`unexpected creation ${created.status}`);
   const id = created.body?.id as string;
   const email = newEmail();
-  const invited = await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { email });
+  const invited = await op.browser.call('POST', `/api/ops/organizations/${id}/invitations`, { displayName: 'Admin Prueba', email });
   if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
-  const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email), 'Admin Prueba');
+  const admin = await acceptAsNewUser(h, await invitationTokenFor(h, email));
   return { id, slug, admin };
 }
 
@@ -110,7 +111,7 @@ export async function unlockMember(admin: Member, slug: string, userId: string, 
 /** Invites an existing account with `roles` from `admin`; it accepts from its active session. */
 export async function inviteExisting(h: Harness, admin: Member, slug: string, member: Member, roles: string[]) {
   const earlier = (await mailsTo(member.email)).map((m) => m.id);
-  const invited = await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: member.email, roles });
+  const invited = await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { displayName: 'Con Otro Nombre', email: member.email, roles });
   if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
   const accepted = await member.browser.call('POST', '/api/invitations/accept', { token: await invitationTokenFor(h, member.email, earlier) });
   if (accepted.status !== 200) throw new Error(`unexpected acceptance ${accepted.status}`);
@@ -119,7 +120,7 @@ export async function inviteExisting(h: Harness, admin: Member, slug: string, me
 /** Invites `roles` from `admin` and has a new account accept: an active member. */
 export async function inviteMember(h: Harness, admin: Member, slug: string, roles: string[], displayName = 'Miembro Prueba') {
   const email = newEmail();
-  const invited = await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email, roles });
+  const invited = await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { displayName, email, roles });
   if (invited.status !== 201) throw new Error(`unexpected invitation ${invited.status}`);
-  return acceptAsNewUser(h, await invitationTokenFor(h, email), displayName);
+  return acceptAsNewUser(h, await invitationTokenFor(h, email));
 }

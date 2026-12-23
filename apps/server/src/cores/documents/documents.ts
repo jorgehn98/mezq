@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  DOCUMENT_READERS,
+  DOCUMENT_WRITERS,
   formatOf,
   IN_PROGRESS_STATES,
   MAX_UPLOAD_BYTES,
@@ -10,7 +12,7 @@ import {
   type VersionState,
   type VersionView,
 } from '@mezq/contracts/documents';
-import type { Page } from '@mezq/contracts/orgs';
+import { ROLES, type Page, type Role } from '@mezq/contracts/orgs';
 import { sql, type Kysely, type Selectable, type Transaction, type UpdateObject } from 'kysely';
 import type pg from 'pg';
 import type { DB as DocumentsDB, Versions } from '../../kernel/db/types/documents.ts';
@@ -28,6 +30,7 @@ import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../a
 import { record, type AuditActor } from '../audit/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { ExtractionError, extractText, ingest, pendingEmbeddings, storeEmbeddings, textOf, type Extraction } from '../knowledge/index.ts';
+import { rolesToAct } from '../organizations/index.ts';
 import { actions } from './actions.ts';
 import { intakeStream } from './intake.ts';
 
@@ -122,6 +125,9 @@ function indexFailure(error: AiError): JobError {
       return new JobError('indexing_unavailable', true);
     case 'budget_exhausted':
       return new JobError('ai_budget_exhausted', false);
+    // «Retry» indexes it once the organization is active again (ORG-D2).
+    case 'organization_suspended':
+      return new JobError('organization_suspended', false);
     default:
       return new JobError('indexing_failed', false);
   }
@@ -179,6 +185,17 @@ export function createDocuments(options: DocumentsOptions) {
       ip: ctx?.ip ?? null,
       requestId: ctx?.requestId ?? null,
     });
+
+  /**
+   * The actor of a command, checked again in its own transaction (DOC-D7): in one of `allowed` among the
+   * roles they may act with now (organizations' rolesToAct), held to the end and locked before any row of
+   * the library; null when they may no longer do it.
+   */
+  async function acting(trx: Trx, organizationId: string, actor: Actor, allowed: readonly Role[]): Promise<Actor | null> {
+    const held = (await rolesToAct(trx, organizationId, actor.userId)) ?? [];
+    const role = ROLES.find((r) => allowed.includes(r) && held.includes(r));
+    return role ? { ...actor, role } : null;
+  }
 
   /** Uploader names of `rows`, through identity's channel (only these ids are looked up). */
   async function namesOf(trx: Trx, rows: readonly VersionRow[]): Promise<Map<string, string>> {
@@ -428,8 +445,10 @@ export function createDocuments(options: DocumentsOptions) {
   /** Ends a receipt that did not finish: the version fails its upload with `code`, audited, and its quarantine goes. */
   async function failReceipt(actor: Actor, organizationId: string, versionId: string, token: string, code: string, ctx: RequestContext): Promise<void> {
     await withTenant(db, organizationId, actor.userId, async (trx) => {
+      // By whoever was uploading it, unless they lost the right meanwhile: then nobody acts, and the system records it.
+      const by = (await acting(trx, organizationId, actor, DOCUMENT_WRITERS)) ?? SYSTEM;
       const failed = await transition(trx, versionId, 'receiving', { state: 'failed', failure_code: code, failed_stage: 'upload', receive_token: null, receiving_since: null }, { receiveToken: token });
-      if (failed) await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code } });
+      if (failed) await audit(trx, organizationId, ctx, by, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code } });
     });
     await dropQuarantine(organizationId, versionId);
   }
@@ -590,11 +609,13 @@ export function createDocuments(options: DocumentsOptions) {
       organizationId: string,
       input: { fileName: string; size: number; documentId?: string },
       ctx: RequestContext,
-    ): Promise<{ documentId: string; versionId: string; expiresAt: Date } | 'not_found' | 'unsupported_format' | 'file_too_large' | 'uploads_busy'> {
+    ): Promise<{ documentId: string; versionId: string; expiresAt: Date } | 'forbidden' | 'not_found' | 'unsupported_format' | 'file_too_large' | 'uploads_busy'> {
       const format = formatOf(input.fileName);
       if (!format) return 'unsupported_format';
       if (!Number.isSafeInteger(input.size) || input.size < 1 || input.size > MAX_UPLOAD_BYTES) return 'file_too_large';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden';
         if (!(await admitted(trx, organizationId))) return 'uploads_busy';
         let documentId = input.documentId;
         let number = 1;
@@ -626,7 +647,7 @@ export function createDocuments(options: DocumentsOptions) {
           .returning('upload_expires_at')
           .executeTakeFirstOrThrow();
         await enqueue(trx, { kind: UPLOAD_EXPIRY_JOB, idempotencyKey: `${UPLOAD_EXPIRY_JOB}:${versionId}`, organizationId, subjectId: versionId, runAfter: created.upload_expires_at });
-        await audit(trx, organizationId, ctx, actor, actions.versionCreated, versionId, { new: { document_id: documentId, number, file_name: input.fileName, size_bytes: input.size } });
+        await audit(trx, organizationId, ctx, by, actions.versionCreated, versionId, { new: { document_id: documentId, number, file_name: input.fileName, size_bytes: input.size } });
         return { documentId, versionId, expiresAt: created.upload_expires_at };
       });
     },
@@ -636,7 +657,9 @@ export function createDocuments(options: DocumentsOptions) {
      * token), so a second PUT gets `conflict`; then the bytes stream into quarantine while they are
      * counted, hashed and sniffed. A receipt that ends whole moves the version to `scanning` and
      * queues the scan with its audit event, even if the intent's hour ran out meanwhile; one that is
-     * refused, cut or not stored fails the upload with its code, audited, and leaves nothing behind.
+     * refused, cut or not stored fails the upload with its code, audited, and leaves nothing behind. So
+     * does one whose uploader lost the right to upload meanwhile, or whose organization was suspended
+     * (`upload_not_allowed`, recorded by the system: they no longer act in any role).
      */
     async receiveUpload(
       actor: Actor,
@@ -644,9 +667,10 @@ export function createDocuments(options: DocumentsOptions) {
       versionId: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
+    ): Promise<'done' | 'forbidden' | 'not_found' | 'conflict' | 'upload_expired' | 'size_mismatch' | 'unsupported_format' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
       const token = randomUUID();
       const reserved = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        if (!(await acting(trx, organizationId, actor, DOCUMENT_WRITERS))) return 'forbidden' as const;
         const version = await trx
           .selectFrom('versions')
           .selectAll()
@@ -679,35 +703,43 @@ export function createDocuments(options: DocumentsOptions) {
       }
       const sha256 = intake.digest();
       const arrived = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) {
+          const failed = await transition(trx, versionId, 'receiving', { state: 'failed', failure_code: 'upload_not_allowed', failed_stage: 'upload', receive_token: null, receiving_since: null }, { receiveToken: token });
+          if (failed) await audit(trx, organizationId, ctx, SYSTEM, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code: 'upload_not_allowed' } });
+          return 'forbidden' as const;
+        }
         const version = await transition(trx, versionId, 'receiving', { state: 'scanning', sha256, uploaded_at: sql<Date>`now()`, receive_token: null, receiving_since: null }, { receiveToken: token });
-        if (!version) return false;
+        if (!version) return 'upload_expired' as const;
         await trx.updateTable('documents').set({ updated_at: sql<Date>`now()` }).where('id', '=', version.document_id).execute();
         await startJob(trx, organizationId, versionId, SCAN_JOB, 0);
-        await audit(trx, organizationId, ctx, actor, actions.versionUploaded, versionId, {
+        await audit(trx, organizationId, ctx, by, actions.versionUploaded, versionId, {
           new: { document_id: version.document_id, number: version.number, file_name: version.file_name, size_bytes: size, sha256 },
         });
-        return true;
+        return 'done' as const;
       });
-      if (arrived) return 'done';
-      // The expiry ended this receipt (past its deadline) while the bytes were on their way.
-      await dropQuarantine(organizationId, versionId);
-      return 'upload_expired';
+      // Not allowed any more, or the expiry ended this receipt (past its deadline) while the bytes were on their way.
+      if (arrived !== 'done') await dropQuarantine(organizationId, versionId);
+      return arrived;
     },
 
     /**
      * The uploader cancels an upload still open (DOC-D2), before closing its connection: the version
      * fails as `upload_cancelled`, audited, also in the middle of a receipt, whose token no longer
      * counts (its own end then changes nothing), and its quarantine goes. A version whose bytes
-     * already arrived is past cancelling (`conflict`).
+     * already arrived is past cancelling (`conflict`). Who may no longer upload cancels nothing: the
+     * receipt fails by itself when it ends.
      */
-    async cancelUpload(actor: Actor, organizationId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'conflict'> {
+    async cancelUpload(actor: Actor, organizationId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'forbidden' | 'not_found' | 'conflict'> {
       const outcome = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden' as const;
         const version = await trx.selectFrom('versions').select('state').where('id', '=', versionId).where('uploaded_by', '=', actor.userId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found' as const;
         if (version.state !== 'uploading' && version.state !== 'receiving') return 'conflict' as const;
         const from = version.state;
         await transition(trx, versionId, from, { state: 'failed', failure_code: 'upload_cancelled', failed_stage: 'upload', receive_token: null, receiving_since: null });
-        await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code: 'upload_cancelled' } });
+        await audit(trx, organizationId, ctx, by, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code: 'upload_cancelled' } });
         return 'done' as const;
       });
       if (outcome === 'done') await dropQuarantine(organizationId, versionId);
@@ -718,8 +750,10 @@ export function createDocuments(options: DocumentsOptions) {
      * «Retry» (DOC-D3): queues the failed stage again for a version a retry can help, once admitted to
      * the pipeline like a new upload (DOC-D5), audited.
      */
-    async retryVersion(actor: Actor, organizationId: string, documentId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'not_retryable' | 'uploads_busy'> {
+    async retryVersion(actor: Actor, organizationId: string, documentId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'forbidden' | 'not_found' | 'not_retryable' | 'uploads_busy'> {
       return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden';
         const exists = await trx.selectFrom('versions').select('id').where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst();
         if (!exists) return 'not_found';
         // The admission lock first, then the row: the order createUpload takes them in.
@@ -731,7 +765,7 @@ export function createDocuments(options: DocumentsOptions) {
         const retries = version.retries + 1;
         await transition(trx, versionId, 'failed', { state: redo.state, failure_code: null, failed_stage: null, retries });
         await startJob(trx, organizationId, versionId, redo.kind, retries);
-        await audit(trx, organizationId, ctx, actor, actions.versionRetried, versionId, {
+        await audit(trx, organizationId, ctx, by, actions.versionRetried, versionId, {
           old: { state: 'failed', stage: version.failed_stage, code: version.failure_code },
           new: { state: redo.state, retries },
         });
@@ -743,16 +777,18 @@ export function createDocuments(options: DocumentsOptions) {
      * Marks a document as an SOP of the organization or as any other document (DOC-D10), audited with
      * the old and new kind. The same kind again changes nothing and records nothing.
      */
-    async setKind(actor: Actor, organizationId: string, documentId: string, kind: DocumentKind, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
+    async setKind(actor: Actor, organizationId: string, documentId: string, kind: DocumentKind, ctx: RequestContext): Promise<'done' | 'unchanged' | 'forbidden' | 'not_found'> {
       if (!UUID.test(documentId)) return 'not_found';
       return withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden';
         const doc = await trx.selectFrom('documents').select('kind').where('id', '=', documentId).forUpdate().executeTakeFirst();
         if (!doc) return 'not_found';
         if (doc.kind === kind) return 'unchanged';
         await trx.updateTable('documents').set({ kind, updated_at: sql<Date>`now()` }).where('id', '=', documentId).execute();
         await record(trx, {
           organizationId,
-          actor,
+          actor: by,
           action: actions.documentKindChanged,
           object: { type: 'document', id: documentId },
           oldValues: { kind: doc.kind },
@@ -777,7 +813,7 @@ export function createDocuments(options: DocumentsOptions) {
       reader: { actor: Actor; ctx: RequestContext } | null,
       documentId: string,
       versionId: string,
-    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'not_found' | 'not_available' | 'integrity_mismatch' | 'object_missing'> {
+    ): Promise<{ fileName: string; format: DocumentFormat; size: number; body: ReadableStream<Uint8Array> } | 'forbidden' | 'not_found' | 'not_available' | 'integrity_mismatch' | 'object_missing'> {
       const version = await withTenant(db, organizationId, reader?.actor.userId ?? null, (trx) =>
         trx.selectFrom('versions').selectAll().where('id', '=', versionId).where('document_id', '=', documentId).executeTakeFirst(),
       );
@@ -785,13 +821,19 @@ export function createDocuments(options: DocumentsOptions) {
       const body = await promoted(organizationId, version);
       if (typeof body === 'string') return body;
       if (reader) {
-        await withTenant(db, organizationId, reader.actor.userId, (trx) =>
-          audit(trx, organizationId, reader.ctx, reader.actor, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } }),
-        ).catch(async (error: unknown) => {
+        const allowed = await withTenant(db, organizationId, reader.actor.userId, async (trx) => {
+          const by = await acting(trx, organizationId, reader.actor, DOCUMENT_READERS);
+          if (by) await audit(trx, organizationId, reader.ctx, by, actions.versionDownloaded, versionId, { new: { document_id: documentId, number: version.number, sha256: version.sha256 } });
+          return by !== null;
+        }).catch(async (error: unknown) => {
           // Not recorded, not delivered: nobody will read the object that is already open.
           await body.cancel().catch(() => undefined);
           throw error;
         });
+        if (!allowed) {
+          await body.cancel().catch(() => undefined);
+          return 'forbidden';
+        }
       }
       return { fileName: version.file_name, format: version.format as DocumentFormat, size: Number(version.size_bytes), body };
     },

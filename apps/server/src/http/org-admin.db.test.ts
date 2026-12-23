@@ -1,11 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { INVITATION_MAIL_JOB, LOCK_NOTICE_JOB } from '../cores/organizations/index.ts';
-import { openPool, urls } from '../kernel/testing/db.ts';
+import { blockedBy, openPool, urls } from '../kernel/testing/db.ts';
 import { jobsOf } from '../kernel/testing/jobs.ts';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
 import { addPlaceholderMembers, holdOrganization, organizationState } from '../cores/organizations/testing.ts';
-import { lockWaiters } from '../cores/identity/testing.ts';
 import { browser, enrolledUser, harness, mailsTo } from './auth-testing.ts';
 import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithAdmin, unlockMember, waitForMail, type Member } from './org-testing.ts';
 
@@ -24,13 +23,13 @@ describe('an administrator', () => {
     const path = (p: string) => `/api/orgs/${slug}${p}`;
     // org_admin and auditor go alone.
     for (const roles of [['org_admin', 'qa_reviewer'], ['auditor', 'qa_approver'], [], ['owner']]) {
-      expect((await admin.browser.call('POST', path('/invitations'), { email: newEmail(), roles })).status).toBe(400);
+      expect((await admin.browser.call('POST', path('/invitations'), { displayName: 'Persona Invitada', email: newEmail(), roles })).status).toBe(400);
     }
     const reviewer = await inviteMember(h, admin, slug, ['qa_reviewer', 'qa_approver'], 'Rita Revisora');
     expect(await reviewer.browser.call('GET', `/api/orgs/${slug}`)).toMatchObject({ status: 200, body: { roles: ['qa_approver', 'qa_reviewer'] } });
     // A reviewer neither reads the members nor administers.
     expect((await reviewer.browser.call('GET', path('/members'))).status).toBe(403);
-    expect((await reviewer.browser.call('POST', path('/invitations'), { email: newEmail(), roles: ['qa_reviewer'] })).status).toBe(403);
+    expect((await reviewer.browser.call('POST', path('/invitations'), { displayName: 'Persona Invitada', email: newEmail(), roles: ['qa_reviewer'] })).status).toBe(403);
 
     const members = await admin.browser.call('GET', path('/members'));
     expect(members.body).toMatchObject({ total: 2, nextCursor: null });
@@ -65,14 +64,14 @@ describe('an administrator', () => {
 
     // Invited again, the same account comes back with the new invitation's roles.
     const earlier = (await mailsTo(reviewer.email)).map((m) => m.id);
-    expect((await admin.browser.call('POST', path('/invitations'), { email: reviewer.email, roles: ['auditor'] })).status).toBe(201);
+    expect((await admin.browser.call('POST', path('/invitations'), { displayName: 'Persona Invitada', email: reviewer.email, roles: ['auditor'] })).status).toBe(201);
     const again = await invitationTokenFor(h, reviewer.email, earlier);
     expect(await reviewer.browser.call('POST', '/api/invitations/accept', { token: again })).toMatchObject({ status: 200 });
     expect(await reviewer.browser.call('GET', `/api/orgs/${slug}`)).toMatchObject({ status: 200, body: { roles: ['auditor'] } });
 
     // Pending invitations can be sent again or revoked.
     const pendingEmail = newEmail();
-    const pending = (await admin.browser.call('POST', path('/invitations'), { email: pendingEmail, roles: ['qa_approver'] })).body?.id as string;
+    const pending = (await admin.browser.call('POST', path('/invitations'), { displayName: 'Persona Invitada', email: pendingEmail, roles: ['qa_approver'] })).body?.id as string;
     expect((await admin.browser.call('GET', path('/invitations?status=pending'))).body).toMatchObject({ total: 1, items: [{ id: pending, email: pendingEmail }] });
     expect((await admin.browser.call('POST', path(`/invitations/${pending}/resend`), {})).body).toEqual({ status: 'done' });
     // An hour without the mail provider loses neither send.
@@ -128,7 +127,7 @@ describe('isolation between organizations', () => {
     const [a, b] = [await organizationWithAdmin(h, await op, 'Org A'), await organizationWithAdmin(h, await op, 'Org B')];
     const memberOfB = await inviteMember(h, b.admin, b.slug, ['qa_reviewer'], 'Bea De B');
     const invitedToB = newEmail();
-    await b.admin.browser.call('POST', `/api/orgs/${b.slug}/invitations`, { email: invitedToB, roles: ['auditor'] });
+    await b.admin.browser.call('POST', `/api/orgs/${b.slug}/invitations`, { displayName: 'Persona Invitada', email: invitedToB, roles: ['auditor'] });
 
     const missing = await a.admin.browser.call('GET', '/api/orgs/no-existe-esta');
     for (const p of ['', '/members', '/invitations', '/audit']) {
@@ -162,8 +161,8 @@ describe('isolation between organizations', () => {
     ]);
     for (const leaked of [memberOfB.id, memberOfB.email, b.admin.id, b.admin.email, invitedToB, b.slug, b.id]) expect(seen).not.toContain(leaked);
     // Inviting B's member to A does not reveal B: it is a plain new invitation.
-    expect((await a.admin.browser.call('POST', `/api/orgs/${a.slug}/invitations`, { email: memberOfB.email, roles: ['qa_reviewer'] })).status).toBe(201);
-    expect((await a.admin.browser.call('POST', `/api/orgs/${a.slug}/invitations`, { email: a.admin.email, roles: ['qa_reviewer'] })).body).toEqual({ error: 'already_member' });
+    expect((await a.admin.browser.call('POST', `/api/orgs/${a.slug}/invitations`, { displayName: 'Persona Invitada', email: memberOfB.email, roles: ['qa_reviewer'] })).status).toBe(201);
+    expect((await a.admin.browser.call('POST', `/api/orgs/${a.slug}/invitations`, { displayName: 'Persona Invitada', email: a.admin.email, roles: ['qa_reviewer'] })).body).toEqual({ error: 'already_member' });
   }, 90_000);
 });
 
@@ -212,9 +211,9 @@ describe('authorization under the organization lock (ORG-D3)', () => {
   it('refuses a command whose administrator was demoted, or whose organization was suspended, while it waited', async () => {
     const { id, slug, admin } = await organizationWithAdmin(h, await op);
     const second = await inviteMember(h, admin, slug, ['org_admin'], 'Segunda Admin');
-    const pendingInvitation = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
+    const pendingInvitation = (await admin.browser.call('POST', `/api/orgs/${slug}/invitations`, { displayName: 'Persona Invitada', email: newEmail(), roles: ['qa_reviewer'] })).body?.id as string;
     const commands: [string, object][] = [
-      ['/invitations', { email: newEmail(), roles: ['qa_reviewer'] }],
+      ['/invitations', { displayName: 'Persona Invitada', email: newEmail(), roles: ['qa_reviewer'] }],
       [`/invitations/${pendingInvitation}/resend`, {}],
       [`/invitations/${pendingInvitation}/revoke`, {}],
       [`/members/${admin.id}/roles`, { roles: ['auditor'], reason: 'x' }],
@@ -225,14 +224,14 @@ describe('authorization under the organization lock (ORG-D3)', () => {
       // The membership check of the request passes; the command then waits for the organization.
       const held = await holdOrganization(id, { userId: second.id, roles: ['qa_reviewer'] });
       const pending = second.browser.call('POST', `/api/orgs/${slug}${path}`, body);
-      await lockWaiters(1);
+      await blockedBy(held.pid);
       await held.end();
       expect(await pending, path).toMatchObject({ status: 403, body: { error: 'forbidden' } });
       await (await holdOrganization(id, { userId: second.id, roles: ['org_admin'] })).end();
     }
     const held = await holdOrganization(id, { status: 'suspended' });
-    const pending = second.browser.call('POST', `/api/orgs/${slug}/invitations`, { email: newEmail(), roles: ['qa_reviewer'] });
-    await lockWaiters(1);
+    const pending = second.browser.call('POST', `/api/orgs/${slug}/invitations`, { displayName: 'Persona Invitada', email: newEmail(), roles: ['qa_reviewer'] });
+    await blockedBy(held.pid);
     await held.end();
     expect(await pending).toMatchObject({ status: 403, body: { error: 'organization_suspended' } });
     expect(await organizationState(id)).toMatchObject({ activeAdmins: expect.arrayContaining([admin.id, second.id]) as string[] });

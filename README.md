@@ -26,6 +26,7 @@ pnpm db:reset        # reconstruye solo la base local desde las migraciones (bor
 pnpm audit:verify --stream <org|platform> | --all [--local]   # verifica las cadenas de auditoría de MEZQ_AUDIT_VERIFY_DATABASE_URL o, con --local, del stack local (AUD-D7)
 pnpm signatures:verify --org <org> | --all [--local]          # compara cada firma y devolución con su evento de auditoría (REV-D8)
 pnpm ops:grant-operator --email <correo> --name "<nombre>"   # da el rol de operador de plataforma (IDN-D16)
+pnpm ops:revoke-operator | ops:deactivate-account | ops:unlock-account --email <correo> --reason "<motivo>" [--local]   # retira el rol, desactiva la cuenta o la desbloquea (IDN-D20)
 pnpm ai:guardrail:verify   # compara el Guardrail de OpenRouter con cores/ai/guardrail.json (manual, clave de gestión; AI-D7)
 pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sintéticos (manual, solo con autorización; AI-D7)
 pnpm ai:stale-calls [--local]   # reservas de IA que siguen en vuelo más de una hora, en MEZQ_AI_OPS_DATABASE_URL o, con --local, en el stack local (AI-D4)

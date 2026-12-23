@@ -8,6 +8,8 @@ export default defineConfig({
           name: 'unit',
           include: ['apps/*/src/**/*.test.ts', 'packages/*/src/**/*.test.ts', 'scripts/**/*.test.ts', 'e2e/**/*.test.ts'],
           exclude: ['**/*.db.test.ts', '**/node_modules/**'],
+          // Tests that take 1 to 4 s on an idle machine went over vitest's 5 s on a busy one.
+          testTimeout: 15_000,
         },
       },
       {

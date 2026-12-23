@@ -383,6 +383,8 @@ export type EvaluationErrorCode =
   /** The pseudonymized request body exceeds MAX_REQUEST_BYTES. */
   | 'context_too_large'
   | 'budget_exhausted'
+  /** The organization was suspended before the call was sent: nothing was. A rerun works once it is active again. */
+  | 'organization_suspended'
   /** No OpenRouter key: AI is not configured. */
   | 'ai_unavailable'
   /** An idempotency key already used for another case, revision or evaluation. */

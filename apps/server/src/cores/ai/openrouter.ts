@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { usdPerMillion } from './cost.ts';
 import type { Profile } from './profiles.ts';
+import { neverConnected } from '../../kernel/never-connected.ts';
 
 /**
  * The only place requests go (decision 0006): OpenRouter's EU in-region domain. It is a constant on
@@ -64,25 +65,6 @@ export type Outcome =
   | { kind: 'refused'; code: string }
   | { kind: 'unknown'; code: 'timeout' | 'request_timeout' | 'network' | 'server_error' | 'invalid_response' }
   | { kind: 'answered'; body: Record<string, unknown>; id: string; model: string };
-
-// Errors undici raises before any byte of the request is written.
-const CONNECT_ERRORS = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
-
-const failedConnecting = (error: unknown) => (error as { syscall?: unknown } | null)?.syscall === 'connect';
-
-/**
- * Whether the connection never opened, so nothing of the request left: undici's codes above, or an
- * error of the connect syscall. A host with several addresses fails with an AggregateError of one
- * error per address and a code of its own (ETIMEDOUT), which alone could also be an open
- * connection's: every one of its errors must be the connect's.
- */
-function neverConnected(error: unknown): boolean {
-  const cause = (error as { cause?: unknown } | null)?.cause;
-  // Asked first: its own code says nothing of the errors inside.
-  if (cause instanceof AggregateError) return cause.errors.length > 0 && cause.errors.every(failedConnecting);
-  const code = (cause as { code?: unknown } | null | undefined)?.code;
-  return (typeof code === 'string' && CONNECT_ERRORS.has(code)) || failedConnecting(cause);
-}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

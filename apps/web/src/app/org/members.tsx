@@ -68,7 +68,7 @@ export default function Members() {
     if (a.kind === 'roles') {
       return {
         title: fill(t.changeRolesTitle, { name }),
-        text: m.app.rolesHint,
+        text: a.member.roles.includes('org_admin') ? t.revokesInvitations : m.app.rolesHint,
         submit: t.changeRoles,
         reason: true,
         extra: <RoleChoice value={roles} onChange={setRoles} error={rolesInvalid ? m.auth.fields.roles : undefined} />,
@@ -84,7 +84,7 @@ export default function Members() {
     if (a.kind === 'unlock') {
       return { title: fill(t.unlockTitle, { name }), text: t.unlockText, submit: t.unlock, reason: true, run: (reason) => post('unlock', { reason }), onDone: done };
     }
-    return { title: fill(t.deactivateTitle, { name }), text: t.deactivateText, submit: t.deactivate, destructive: true, reason: true, run: (reason) => post('deactivate', { reason }), onDone: done };
+    return { title: fill(t.deactivateTitle, { name }), text: a.member.roles.includes('org_admin') ? `${t.deactivateText} ${t.revokesInvitations}` : t.deactivateText, submit: t.deactivate, destructive: true, reason: true, run: (reason) => post('deactivate', { reason }), onDone: done };
   }
 
   function open(a: Action) {
@@ -158,7 +158,7 @@ export default function Members() {
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border bg-card">
+          <div className="relative overflow-x-auto rounded-lg border bg-card">
             <table className="w-full text-left text-sm">
               <thead className="border-b text-xs text-muted-foreground">
                 <tr>

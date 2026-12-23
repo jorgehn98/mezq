@@ -4,7 +4,7 @@ import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
 import { guidelinePdf } from '../apps/server/src/cores/corpus/testing.ts';
 import { EICAR } from '../apps/server/src/kernel/testing/zip.ts';
-import { capture, code, enrollTotp, expectSessionCookie, grantOperator, mailedLink, newPage, PASSWORD, signIn, watchConsole } from './support.ts';
+import { capture, code, enrollTotp, expectFitsPhone, expectSessionCookie, grantOperator, mailedLink, newPage, PASSWORD, signIn, watchConsole } from './support.ts';
 
 // Stage E1 end to end (T09): the operator creates an organization and invites its administrator,
 // who invites a reviewer; five failed sign-ins lock the reviewer, the administrator unlocks them,
@@ -47,7 +47,7 @@ async function acceptAsNewUser(page: Page, email: string, name: string) {
   // The invitation is still there after the skip link: its token was not a fragment to replace.
   await expect(page.getByText(email)).toBeVisible();
   await capture(page, `invite-${name.split(' ')[0]?.toLowerCase()}`);
-  await page.getByLabel(t.auth.invite.displayName, { exact: true }).fill(name);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
   await page.getByLabel(t.auth.invite.password, { exact: true }).fill(PASSWORD);
   await page.getByLabel(t.auth.invite.repeat, { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: t.auth.invite.create }).click();
@@ -108,6 +108,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.getByLabel(t.ops.slug, { exact: true }).fill(slug);
     await page.getByRole('button', { name: t.ops.create }).click();
     await expect(page.getByRole('heading', { level: 1, name: orgName })).toBeVisible();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.admin.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.admin.email);
     await page.getByRole('button', { name: t.ops.invite }).click();
     await expect(page.getByRole('status').filter({ hasText: people.admin.email })).toBeVisible();
@@ -125,19 +126,21 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expectSessionCookie(context);
     await capture(page, 'my-work');
     await page.getByRole('link', { name: t.app.nav.invitations }).first().click();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.reviewer.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.reviewer.email);
     await page.getByLabel(t.app.roles.qa_reviewer, { exact: true }).check();
     await page.getByRole('button', { name: t.app.invitations.send }).click();
     await expect(page.getByRole('status').filter({ hasText: people.reviewer.email })).toBeVisible();
-    await expect(page.getByRole('cell', { name: people.reviewer.email, exact: true })).toBeVisible();
+    await expect(page.getByRole('cell').filter({ hasText: people.reviewer.email })).toBeVisible();
     await capture(page, 'invitations');
+    await expectFitsPhone(page);
   });
 
   await test.step('the operator only reads the invitations of an organization that has its administrator (ORG-D8)', async () => {
     const { page } = operator;
     await page.getByRole('link', { name: orgName }).click();
     await expect(page.getByText(t.ops.invitationsReadOnly)).toBeVisible();
-    await expect(page.getByRole('cell', { name: people.admin.email, exact: true })).toBeVisible();
+    await expect(page.getByRole('cell').filter({ hasText: people.admin.email })).toBeVisible();
     await expect(page.getByRole('button', { name: new RegExp(`^(${t.app.invitations.resend}|${t.app.invitations.revoke})`) })).toHaveCount(0);
     // The operator sees the administrator's account status: unlocking is offered for a locked account only.
     await expect(page.getByRole('button', { name: `${t.ops.resetMfa}: ${people.admin.name}` })).toBeVisible();
@@ -194,6 +197,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(row.getByText(fill(c.chunks.other, { count: 4 }))).toBeVisible();
     await expect(row.getByText(c.regulatory.current)).toBeVisible();
     await capture(page, 'corpus');
+    await expectFitsPhone(page);
 
     await page.getByRole('button', { name: c.buildRelease }).click();
     await page.getByRole('dialog').getByRole('checkbox', { name: title }).check();
@@ -240,6 +244,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
     await expect(rejected.getByText('Eicar-Test-Signature')).toBeVisible();
     await capture(page, 'documents');
+    await expectFitsPhone(page);
 
     // An upload the list does not show, whose state cannot be read (simulated over HTTP): nothing is
     // said of it but that, with a retry, until it is read.
@@ -374,6 +379,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const row = page.getByRole('row').filter({ hasText: people.reviewer.email });
     await expect(row.getByText(t.app.members.accountStatus.locked)).toBeVisible();
     await capture(page, 'members-locked');
+    await expectFitsPhone(page);
     await row.getByRole('button', { name: `${t.app.actions}: ${people.reviewer.name}` }).click();
     await page.getByRole('menuitem', { name: t.app.members.unlock }).click();
     const dialog = page.getByRole('dialog');
@@ -444,6 +450,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(1);
     await capture(page, 'audit');
+    await expectFitsPhone(page);
     // "From" after "To": the error is on the dates.
     await page.getByLabel(t.app.audit.from, { exact: true }).fill('2026-12-18T10:00');
     await page.getByLabel(t.app.audit.to, { exact: true }).fill('2026-12-17T10:00');

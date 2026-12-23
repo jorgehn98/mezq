@@ -59,7 +59,14 @@ export interface EventPage {
 
 const MAX_PAGE = 200;
 
-function view(row: EventRow): AuditEventView {
+/** Which of the named fields an event's values have: what this reader does not get of it (AUD-D3). */
+const withheldOf = (e: ChainedEvent, fields: readonly string[]) => fields.filter((name) => [e.old_values, e.new_values].some((values) => values !== null && name in values));
+
+/** Values without the named fields. */
+const withoutFields = (values: ChainedEvent['old_values'], fields: readonly string[]): ChainedEvent['old_values'] =>
+  values && Object.fromEntries(Object.entries(values).filter(([name]) => !fields.includes(name)));
+
+function view(row: EventRow, withheld: readonly string[]): AuditEventView {
   const e = chainedFields(row);
   return {
     id: e.id,
@@ -68,8 +75,8 @@ function view(row: EventRow): AuditEventView {
     actor: { userId: e.actor_user_id, name: e.actor_name, email: e.actor_email, role: e.actor_role },
     action: e.action,
     object: { type: e.object_type, id: e.object_id },
-    oldValues: e.old_values,
-    newValues: e.new_values,
+    oldValues: withoutFields(e.old_values, withheld),
+    newValues: withoutFields(e.new_values, withheld),
     reason: e.reason,
     sessionRef: e.session_ref,
     requestId: e.request_id,
@@ -84,13 +91,15 @@ function view(row: EventRow): AuditEventView {
  * security hides every other organization, so asking for one returns an empty page, the same as a
  * stream with no events. The cursor is the seq of the last
  * event returned, and whether a next page exists is decided over the matching events only, so
- * neither reveals events the caller cannot see.
+ * neither reveals events the caller cannot see. `withheld` names fields of the values left out for a
+ * reader who may not see them; no filter reads the values, so none tells what they hold.
  */
 export async function listEvents<DB>(
   trx: Transaction<DB> | Kysely<DB>,
   stream: string,
   filters: EventFilters = {},
   page: { cursor?: string; limit?: number } = {},
+  withheld: readonly string[] = [],
 ): Promise<EventPage> {
   assertOrganization(stream);
   const limit = page.limit ?? 50;
@@ -128,7 +137,7 @@ export async function listEvents<DB>(
     .orderBy('seq', 'desc')
     .limit(limit + 1)
     .execute();
-  const items = rows.slice(0, limit).map(view);
+  const items = rows.slice(0, limit).map((row) => view(row, withheld));
   const last = items.at(-1);
   return { items, total: counted ? Number(counted.total) : null, nextCursor: rows.length > limit && last ? String(last.seq) : null };
 }
@@ -188,11 +197,15 @@ function jsonText(value: object): string {
  * others append. JSON carries every hashed field, prev_hash and hash: anyone can recompute the chain
  * from it. CSV is for people: values that would run as spreadsheet formulas are neutralized, so it
  * does not verify byte for byte; the range and head travel in the result, for the response headers.
+ * With `withheld`, the values go without those fields, and each event of the JSON that had one says which:
+ * its hash can then only be checked on an export made for a reader who sees it, and any other mismatch is
+ * an alteration.
  */
 export async function exportEvents<DB>(
   trx: Transaction<DB> | Kysely<DB>,
   stream: string,
   range: { fromSeq: number; toSeq?: number; format: 'json' | 'csv' },
+  withheld: readonly string[] = [],
 ): Promise<AuditExport> {
   assertOrganization(stream);
   const { fromSeq } = range;
@@ -218,7 +231,11 @@ export async function exportEvents<DB>(
           .where('seq', '<=', String(toSeq))
           .orderBy('seq')
           .execute();
-  const events = stored.map((row) => ({ ...chainedFields(row), prev_hash: row.prev_hash, hash: row.hash }));
+  const events = stored.map((row) => {
+    const e = chainedFields(row);
+    const missing = withheldOf(e, withheld);
+    return { ...e, old_values: withoutFields(e.old_values, withheld), new_values: withoutFields(e.new_values, withheld), prev_hash: row.prev_hash, hash: row.hash, ...(missing.length > 0 ? { withheld: missing } : {}) };
+  });
   const meta = { stream, fromSeq, toSeq, head };
   if (range.format === 'json') {
     return { ...meta, contentType: 'application/json', body: JSON.stringify({ ...meta, events }) };

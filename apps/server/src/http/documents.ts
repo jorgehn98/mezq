@@ -20,6 +20,7 @@ const fail = (c: Context, error: DocumentErrorCode, status: ContentfulStatusCode
 
 /** Status of each refusal of the core's commands. */
 const STATUS: Record<string, ContentfulStatusCode> = {
+  forbidden: 403,
   not_found: 404,
   not_available: 409,
   not_retryable: 409,
@@ -124,7 +125,7 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
     if (!body) return fail(c, 'invalid_request', 400);
     if (!documentId) return fail(c, 'not_found', 404);
     const outcome = await documents.setKind(actorOf(c), scope(c).orgId, documentId, body.kind, c.get('ctx'));
-    if (outcome === 'not_found') return fail(c, 'not_found', 404);
+    if (outcome === 'not_found' || outcome === 'forbidden') return fail(c, outcome, STATUS[outcome] ?? 400);
     return c.json<CommandResponse>({ status: outcome });
   });
 

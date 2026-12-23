@@ -2,6 +2,7 @@ import { microUsdOf, usdAmount, type AiBudgetView } from '@mezq/contracts/ai';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type pg from 'pg';
 import { record, defineAction, type AuditActor } from '../audit/index.ts';
+import { holdUnsuspended } from '../organizations/index.ts';
 import type { DB as AiDB } from '../../kernel/db/types/ai.ts';
 import { now } from '../../kernel/clock.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -76,9 +77,14 @@ async function monthUsed(trx: Kysely<AiDB>, organizationId: string | null, at: D
  * locked for update, so the reservations of one organization are taken one at a time and their
  * sum never passes the limit, whatever runs concurrently. The month's use counts each attempt's
  * cost once known, and its reservation while it is in flight or its outcome is unknown.
+ *
+ * Every call to a provider for an organization comes through here first, retries included, so this is
+ * where the work of a suspended one stops (`organization_suspended`): its row is share-locked before
+ * the budget's, and what was already sent settles as usual.
  */
 export async function reserve(db: AiDb, call: NewCall): Promise<void> {
   await inScope(db, call.organizationId, async (trx) => {
+    if (call.organizationId !== null && !(await holdUnsuspended(trx, call.organizationId))) throw new AiError('organization_suspended', 'the organization is suspended');
     const hash = await registerProfile(trx, call.profile);
     const scope = call.organizationId ?? 'platform';
     const budget = await trx.selectFrom('budgets').select('monthly_limit_micro_usd').where('scope', '=', scope).forUpdate().executeTakeFirst();
@@ -356,6 +362,13 @@ export async function monthlyBudget<DB>(trx: Transaction<DB>, organizationId: st
   };
 }
 
+async function authorizedChange<R extends string>(trx: Transaction<AiDB>, change: BudgetChange, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>): Promise<'done' | Exclude<R, 'ok'>> {
+  const allowed = await authorize(trx);
+  if (allowed !== 'ok') return allowed as Exclude<R, 'ok'>;
+  await setMonthlyBudget(trx, change);
+  return 'done';
+}
+
 /**
  * The budget's reads and the operator's change for one organization, each in its own transaction of
  * that organization's scope: the operator console and the organization's administration (AI-D4).
@@ -364,8 +377,9 @@ export function organizationBudgets(pool: pg.Pool) {
   const db: AiDb = schemaDb<AiDB>(pool, 'ai');
   return {
     overview: (organizationId: string) => withTenant(db, organizationId, null, (trx) => monthlyBudget(trx, organizationId)),
-    change: (change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }) =>
-      withTenant(db, change.organizationId, change.actor.userId, (trx) => setMonthlyBudget(trx, change)),
+    /** `authorize` runs first, in the change's transaction, and holds what it checked until the commit (ORG-D2). */
+    change: <R extends string>(change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
+      withTenant(db, change.organizationId, change.actor.userId, (trx) => authorizedChange(trx, change, authorize)),
   };
 }
 
@@ -379,7 +393,9 @@ export function platformBudget(pool: pg.Pool) {
   const db: AiDb = schemaDb<AiDB>(pool, 'ai');
   return {
     overview: () => inScope(db, null, (trx) => monthlyBudget(trx, null)),
-    change: (change: Omit<BudgetChange, 'organizationId'> & { actor: AuditActor & { userId: string } }) => inScope(db, null, (trx) => setMonthlyBudget(trx, { ...change, organizationId: null })),
+    /** `authorize`, as in organizationBudgets. */
+    change: <R extends string>(change: Omit<BudgetChange, 'organizationId'> & { actor: AuditActor & { userId: string } }, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
+      inScope(db, null, (trx) => authorizedChange(trx, { ...change, organizationId: null }, authorize)),
   };
 }
 

@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { openPool, urls } from '../apps/server/src/kernel/testing/db.ts';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
-import { capture, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
+import { capture, enrollTotp, expectFitsPhone, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
 
 // Stage E3 end to end (T19): a reviewer creates a deviation case, links its deviation report from
 // the library by role, completes the sections, and the readiness panel and the submission block
@@ -41,7 +41,7 @@ const json = (status: number, error: string) => ({ status, contentType: 'applica
 /** Accepts the mailed invitation as a new account, enrolls TOTP and lands in the organization. */
 async function acceptInvitation(page: Page, email: string, name: string) {
   await page.goto(await mailedLink(email, '/app/invite'));
-  await page.getByLabel(t.auth.invite.displayName, { exact: true }).fill(name);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
   await page.getByLabel(t.auth.invite.password, { exact: true }).fill(PASSWORD);
   await page.getByLabel(t.auth.invite.repeat, { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: t.auth.invite.create }).click();
@@ -110,6 +110,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByLabel(t.ops.slug, { exact: true }).fill(slug);
     await page.getByRole('button', { name: t.ops.create }).click();
     await expect(page.getByRole('heading', { level: 1, name: orgName })).toBeVisible();
+    await page.getByLabel(t.app.invitations.name, { exact: true }).fill(people.admin.name);
     await page.getByLabel(t.app.invitations.email, { exact: true }).fill(people.admin.email);
     await page.getByRole('button', { name: t.ops.invite }).click();
     await expect(page.getByRole('status').filter({ hasText: people.admin.email })).toBeVisible();
@@ -123,6 +124,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
       [people.approver, t.app.roles.qa_approver],
     ] as const) {
       await page.goto(`/app/o/${slug}/invitations`);
+      await page.getByLabel(t.app.invitations.name, { exact: true }).fill(who.name);
       await page.getByLabel(t.app.invitations.email, { exact: true }).fill(who.email);
       await page.getByLabel(role, { exact: true }).check();
       await page.getByRole('button', { name: t.app.invitations.send }).click();
@@ -152,6 +154,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.locator('#main').getByRole('link', { name: t.app.documents.back }).click();
     await expect(page.getByRole('row').filter({ hasText: SOP }).getByText(t.app.documents.kinds.sop, { exact: true })).toBeVisible();
     await capture(page, 'documents-sop');
+    await expectFitsPhone(page);
     reportVersion = await latestVersion(page, REPORT);
   });
 
@@ -356,9 +359,11 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('link', { name: t.app.nav.myWork }).first().click();
     await expect(page.getByRole('link', { name: TITLE })).toBeVisible();
     await capture(page, 'my-work-cases');
+    await expectFitsPhone(page);
     await page.getByRole('link', { name: t.app.nav.cases }).first().click();
     await expect(page.getByRole('row').filter({ hasText: TITLE }).getByText(c.states.ready_for_evaluation)).toBeVisible();
     await capture(page, 'cases');
+    await expectFitsPhone(page);
   });
 
   await test.step('the assigned approver follows the case in «Mi trabajo», reads it only, and may reassign it', async () => {
@@ -443,6 +448,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     // The linked report is named without opening the comparison.
     await expect(revisions.nth(1).getByText(fill(c.history.link, { role: c.documents.roles.deviation_report, name: `${REPORT} · versión 1` }))).toBeVisible();
     await capture(page, 'case-history');
+    await expectFitsPhone(page);
 
     await page.getByRole('link', { name: c.tabs.audit }).click();
     const trail = page.locator('main ol');
@@ -483,14 +489,15 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await expect(page.getByText(fill(c.headerLine, { reference: 'DEV-0001', number: 4, state: c.states.ready_for_evaluation }))).toBeVisible();
   });
 
-  await test.step('the organization’s trail names the file whose upload began, before and after its bytes arrived', async () => {
+  await test.step('the organization’s trail shows the uploads that began, without their file names for administration (AUD-D3)', async () => {
     const { page } = admin;
     await page.goto(`/app/o/${slug}/audit`);
     await page.getByLabel(t.app.audit.action, { exact: true }).selectOption('documents.version.created');
     await page.getByRole('button', { name: t.app.filter }).click();
     const rows = page.locator('main ol > li');
     await expect(rows).toHaveCount(2);
-    await expect(rows.filter({ hasText: REPORT }).getByText(t.app.audit.actions['documents.version.created'], { exact: true })).toBeVisible();
+    await expect(rows.getByText(t.app.audit.actions['documents.version.created'], { exact: true })).toHaveCount(2);
+    await expect(rows.filter({ hasText: REPORT })).toHaveCount(0);
     await capture(page, 'audit-uploads');
   });
 

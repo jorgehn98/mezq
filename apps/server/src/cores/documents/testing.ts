@@ -67,3 +67,7 @@ export const setVersionState = (versionId: string, state: VersionState) =>
  * a reader refuses to make up a state for a version that is gone.
  */
 export const deleteVersion = (versionId: string) => asOwner((db) => db.deleteFrom('versions').where('id', '=', versionId).execute());
+
+/** Where a version stands, as stored. */
+export const versionRow = (versionId: string) =>
+  asOwner((db) => db.selectFrom('versions').select(['state', 'failure_code', 'sha256']).where('id', '=', versionId).executeTakeFirstOrThrow());

@@ -11,8 +11,9 @@ import { ExtractionError } from '../cores/knowledge/index.ts';
 import { storedChunks, storedText, storedVectors } from '../cores/knowledge/testing/db.ts';
 import { textPdf } from '../cores/knowledge/testing/documents.ts';
 import { createDocuments, DOCUMENTS_BUCKET, EXTRACT_JOB, INDEX_JOB, QUARANTINE_BUCKET, SCAN_JOB, UPLOAD_EXPIRY_JOB } from '../cores/documents/index.ts';
+import { versionRow } from '../cores/documents/testing.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf } from '../kernel/testing/uploads.ts';
-import { idleSessions, openSessions } from '../cores/identity/testing.ts';
+import { idleSessions, openSessions, setAccountStatus } from '../cores/identity/testing.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';
 import { queuedJobIds, queuedJobs, urls } from '../kernel/testing/db.ts';
@@ -500,6 +501,97 @@ describe('the uploader', () => {
     expect(await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/uploads/${done.versionId}/cancel`, {})).toMatchObject({ status: 409, body: { error: 'conflict' } });
   });
 });
+describe('an upload whose uploader may no longer upload when it ends (DOC-D7)', () => {
+  const admin = (a: Member, slug: string, path: string, body: object) => a.browser.call('POST', `/api/orgs/${slug}/members/${path}`, body);
+  it.each([
+    ['is deactivated', async ({ slug, admin: a, reviewer }: Awaited<ReturnType<typeof lab>>) => admin(a, slug, `${reviewer.id}/deactivate`, { reason: 'Baja' })],
+    ['becomes an auditor', async ({ slug, admin: a, reviewer }) => admin(a, slug, `${reviewer.id}/roles`, { roles: ['auditor'], reason: 'Cambio' })],
+    ['has their account deactivated by the platform’s owner', async ({ reviewer }) => ({ status: (await setAccountStatus(reviewer.id, 'deactivated'), 200) })],
+    ['has their organization suspended', async ({ orgId }) => (await op).browser.call('POST', `/api/ops/organizations/${orgId}/suspend`, { reason: 'Impago' })],
+  ])('fails when the uploader %s meanwhile, recorded by the system, and leaves nothing behind', async (_what, revoke) => {
+    const l = await lab();
+    const file = clean();
+    const created = (await intent(l.reviewer, l.slug, file)).body as { versionId: string; uploadUrl: string };
+    const { body, release } = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10));
+    const arriving = put(l.reviewer.browser, created.uploadUrl, body);
+    for (let tries = 0; tries < 200; tries++) {
+      if ((await versionRow(created.versionId)).state === 'receiving') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect((await revoke(l)).status).toBe(200);
+    release();
+    const answer = await arriving;
+    expect([answer.status, await answer.json()]).toEqual([403, { error: 'forbidden' }]);
+    expect(await versionRow(created.versionId)).toEqual({ state: 'failed', failure_code: 'upload_not_allowed', sha256: null });
+    const events = (await streamEvents(l.orgId)).filter((e) => e.object_id === created.versionId && e.action !== 'documents.version.created');
+    expect(events.map((e) => [e.action, e.actor_role, e.new_values])).toEqual([['documents.version.failed', 'system', { state: 'failed', stage: 'upload', code: 'upload_not_allowed' }]]);
+    expect(await queuedJobs(SCAN_JOB, created.versionId)).toEqual([]);
+    expect(await real.get(QUARANTINE_BUCKET, `${l.orgId}/${created.versionId}`)).toBeNull();
+  });
+
+  it('is not cancelled by them either, and when it is cut short it is the system that records it', async () => {
+    const l = await lab();
+    const file = clean();
+    const created = (await intent(l.reviewer, l.slug, file)).body as { documentId: string; versionId: string; uploadUrl: string };
+    const slow = paused(file.bytes.subarray(0, 10), file.bytes.subarray(10, 20));
+    const receiving = put(l.reviewer.browser, created.uploadUrl, slow.body);
+    await until(l.reviewer, l.slug, created.documentId, created.versionId, (v) => v.state === 'receiving');
+    // The request the route already let through, on the core: the organization is suspended meanwhile.
+    const actor = { userId: l.reviewer.id, name: 'R', email: l.reviewer.email, role: 'qa_reviewer' };
+    expect((await (await op).browser.call('POST', `/api/ops/organizations/${l.orgId}/suspend`, { reason: 'Impago' })).status).toBe(200);
+    expect(await h.documents?.cancelUpload(actor, l.orgId, created.versionId, { ip: null, requestId: null })).toBe('forbidden');
+    expect((await versionRow(created.versionId)).state).toBe('receiving');
+    slow.release();
+    await receiving;
+    expect(await versionRow(created.versionId)).toMatchObject({ state: 'failed', failure_code: 'size_mismatch' });
+    const events = (await streamEvents(l.orgId)).filter((e) => e.object_id === created.versionId && e.action === 'documents.version.failed');
+    expect(events.map((e) => [e.actor_role, e.actor_user_id])).toEqual([['system', null]]);
+  });
+});
+
+describe('a suspended organization', () => {
+  it('sends nothing to the AI provider: the indexing fails saying why, and «Retry» finishes it once it is active again', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const opr = await op;
+    const up = await upload(reviewer, slug, clean());
+    const before = verified.fake.inferences().length;
+    expect((await opr.browser.call('POST', `/api/ops/organizations/${orgId}/suspend`, { reason: 'Impago' })).status).toBe(200);
+    await h.runJobs(async () => {
+      for (let tries = 0; tries < 300 && (await versionRow(up.versionId)).state !== 'failed'; tries++) await new Promise((r) => setTimeout(r, 100));
+    }, { organizationId: orgId });
+    expect(await versionRow(up.versionId)).toMatchObject({ state: 'failed', failure_code: 'organization_suspended' });
+    expect(verified.fake.inferences().length).toBe(before);
+    expect((await opr.browser.call('POST', `/api/ops/organizations/${orgId}/reactivate`, { reason: 'Pagado' })).status).toBe(200);
+    expect(await versionOf(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ retryable: true });
+    expect((await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/retry`, {})).status).toBe(200);
+    expect((await until(reviewer, slug, up.documentId, up.versionId)).state).toBe('indexed');
+  });
+});
+
+describe('the file names of the library in the audit trail (DOC-D7)', () => {
+  it('are the auditor’s and not the administrator’s, on the page and in both exports, which say so', async () => {
+    const { slug, admin: a, reviewer } = await lab();
+    const auditor = await inviteMember(h, a, slug, ['auditor'], 'Aurora Auditora');
+    const file = { ...clean(), name: 'Desviacion lote A123 contaminacion.txt' };
+    const up = await upload(reviewer, slug, file);
+    const read = async (who: Member) => {
+      const get = async (path: string) => (await h.app.request(`/api/orgs/${slug}/audit${path}`, { headers: { cookie: `__Host-mezq_sid=${who.browser.cookie}`, 'x-real-ip': '192.0.2.1' } })).text();
+      return { page: await get(''), json: await get('/export?format=json'), csv: await get('/export?format=csv') };
+    };
+    const [admins, auditors] = [await read(a), await read(auditor)];
+    for (const text of Object.values(admins)) {
+      expect(text).not.toContain('lote A123');
+      // What identifies the version stays.
+      for (const kept of [up.versionId, sha(file.bytes)]) expect(text).toContain(kept);
+    }
+    for (const text of Object.values(auditors)) expect(text).toContain('lote A123');
+    const marked = (json: string) => (JSON.parse(json) as { events: { action: string; withheld?: string[] }[] }).events.filter((e) => e.withheld !== undefined).map((e) => [e.action, e.withheld]);
+    // Each event that lost its name says so, and no other does: a mismatch in the rest is an alteration.
+    expect(marked(admins.json)).toEqual([['documents.version.created', ['file_name']], ['documents.version.uploaded', ['file_name']]]);
+    expect(marked(auditors.json)).toEqual([]);
+  });
+});
+
 describe('an upload that does not arrive whole', () => {
   it('fails its version with the reason, audited, and leaves nothing behind; the limits hold', async () => {
     const { orgId, slug, reviewer } = await lab();
