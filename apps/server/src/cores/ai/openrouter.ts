@@ -78,10 +78,10 @@ const failedConnecting = (error: unknown) => (error as { syscall?: unknown } | n
  */
 function neverConnected(error: unknown): boolean {
   const cause = (error as { cause?: unknown } | null)?.cause;
-  const code = (cause as { code?: unknown } | null | undefined)?.code;
-  if (typeof code === 'string' && CONNECT_ERRORS.has(code)) return true;
+  // Asked first: its own code says nothing of the errors inside.
   if (cause instanceof AggregateError) return cause.errors.length > 0 && cause.errors.every(failedConnecting);
-  return failedConnecting(cause);
+  const code = (cause as { code?: unknown } | null | undefined)?.code;
+  return (typeof code === 'string' && CONNECT_ERRORS.has(code)) || failedConnecting(cause);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

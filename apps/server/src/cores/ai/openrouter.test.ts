@@ -24,6 +24,7 @@ describe('a request that got no answer', () => {
     ['an open connection timed out reading', system('ETIMEDOUT', 'read')],
     ['an open connection was reset', system('ECONNRESET', 'read')],
     ['one of several errors came after connecting', Object.assign(new AggregateError([system('ETIMEDOUT', 'connect'), system('ETIMEDOUT', 'read')]), { code: 'ETIMEDOUT' })],
+    ['one of several errors came after connecting, though the code they share says there was no route', Object.assign(new AggregateError([system('ENETUNREACH', 'connect'), system('ECONNRESET', 'read')]), { code: 'ENETUNREACH' })],
     ['an AggregateError says nothing of its errors', Object.assign(new AggregateError([]), { code: 'ETIMEDOUT' })],
     ['the cause is unknown', undefined],
   ])('has an unknown outcome when %s', async (_name, cause) => {

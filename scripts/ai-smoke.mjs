@@ -1,13 +1,12 @@
 // Live check of the AI gateway against OpenRouter's EU API (stage E2, risk 1): first, that the
 // generation's endpoint accepts the strict JSON schema evaluations send (AI-D2: its metadata does not
-// list structured_outputs); that the routing
-// fields are accepted, that `dimensions` reaches the embeddings provider (1024-long vectors) and
-// that every answer's route (provider, model, region) can be verified through /generation.
+// list structured_outputs); then that `dimensions` reaches the embeddings provider (1024-long vectors).
+// Of both, that the routing fields are accepted and that the answer's route (provider, model, region) can be verified through /generation.
 //
 //   OPENROUTER_API_KEY=… pnpm ai:smoke [--record]
 //
-// Manual, never in CI, and only with the owner's authorization: it spends real credit (a few
-// cents at most) and sends nothing but the synthetic texts below. It runs on the local stack
+// Manual, never in CI, and only with the owner's authorization: it spends real credit (some
+// 0.19 USD at most: the generation's 16 384 output tokens alone are 0.18; a short answer, far less) and sends nothing but the synthetic texts below. It runs on the local stack
 // (pnpm db:start) as mezq_app, in the platform scope, after setting the local platform budget to
 // 0.30 USD, which covers the reservation of both calls. With --record, and only when every profile passes, it rewrites the fake's fixture with
 // each profile's live answer and generation record, reduced to the fields of fixture.ts (vectors emptied).
@@ -86,7 +85,8 @@ try {
       reason: 'pnpm ai:smoke on the local stack',
     }),
   );
-  for (const profile of Object.values(PROFILES)) {
+  // The generation first: without its schema accepted no evaluation works.
+  for (const profile of Object.values(PROFILES).sort((a, b) => Number(a.kind === 'embedding') - Number(b.kind === 'embedding'))) {
     if (profile.kind === 'embedding') {
       await check(profile.id, async () => {
         const result = await ai.embed({ organizationId: null, profile: profile.id, purpose: 'document', texts: [TEXT, TEXT.toUpperCase()], consumer: 'ops.smoke' });

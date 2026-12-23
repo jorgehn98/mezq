@@ -92,11 +92,12 @@ export const PROFILES = {
     acceptedModels: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-sonnet-5.5-20260928'],
     // EU prices on 2026-12-17: $2.20 input and $11.00 output per million tokens.
     maxPrice: { prompt: 2_200_000, completion: 11_000_000 },
-    // The answer comes whole at the end: room for 16 384 tokens and a first use of the schema, which the
-    // provider may take 90 s to compile, and below the 300 s Node's fetch waits for the headers.
+    // The answer comes whole at the end, after up to 90 s of compiling a schema on its first use. A
+    // hypothesis for T25, not a measure: the most that fits below the 300 s Node's fetch waits for the headers.
     timeoutMs: 285_000,
     reasoningEffort: 'medium',
-    // About 7.9k tokens of the longest answer (OUTPUT_LIMITS) and as many of reasoning.
+    // About 7.9k tokens of the longest answer (OUTPUT_LIMITS) and as many to reason with. Nothing keeps
+    // reasoning from taking more and cutting the answer: T25 measures how often (AI-D1).
     maxTokens: 16_384,
   },
 } as const satisfies Record<string, Profile>;
