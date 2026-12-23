@@ -702,34 +702,26 @@ export function createCorpus(options: CorpusOptions) {
     if (next) await enqueue(trx, { kind: DATE_CHECK_JOB, idempotencyKey: `${DATE_CHECK_JOB}:${releaseId}:${next}`, subjectId: releaseId, runAfter: startOfDay(next) });
   }
 
-  /** The active release on the database's day, with the items whose frozen state no longer holds and the states they all have now. */
-  async function activeNow(trx: Trx) {
-    const active = await trx.selectFrom('releases').select(['id', 'activated_at']).where('status', '=', 'active').executeTakeFirst();
-    if (!active) return undefined;
-    const day = options.today?.() ?? dayOf((await sql<{ at: Date }>`select clock_timestamp() as at`.execute(trx)).rows[0]?.at as Date);
-    const items = await itemsOf(trx, active.id);
-    return { id: active.id, activatedAt: active.activated_at as Date, day, items, stale: drifted(items, day), states: JSON.stringify(items.map((i) => [i.versionId, stateOn(i.dates, day)])) };
-  }
-
   /**
    * When the active release's frozen states no longer hold today (a date passed or was corrected),
    * nothing in it changes: a warning goes to the platform stream and a draft release of the same
    * versions in today's states is made for the operator to check and activate (CRP-D5), both once per
    * active release and drift, whatever drafts the operator made. Two versions of a source in the same
-   * state today make no release; the warning says so, unless the correction being made (`before`, the
-   * states it found) changed nothing of it: the check of the day it began already did. Takes the
-   * releases' lock before reading. The day is the database's: its clock is the one that made the check
+   * state today make no release; the warning says so, at every check while it lasts: with no draft left
+   * behind, nothing the application reads tells whether one was recorded, and a repeated warning is
+   * better than a missing one. Takes the releases' lock before reading. The day is the database's: its clock is the one that made the check
    * due at midnight, and a server a moment behind it would find nothing changed and lose the check.
    */
-  async function checkActiveRelease(trx: Trx, actor: AuditActor, ctx: RequestContext | null, before?: { id: string; states: string }): Promise<void> {
+  async function checkActiveRelease(trx: Trx, actor: AuditActor, ctx: RequestContext | null): Promise<void> {
     await lockReleases(trx);
-    const active = await activeNow(trx);
+    const active = await trx.selectFrom('releases').select(['id', 'activated_at']).where('status', '=', 'active').executeTakeFirst();
     if (!active) return;
-    const { day, items, stale } = active;
+    const day = options.today?.() ?? dayOf((await sql<{ at: Date }>`select clock_timestamp() as at`.execute(trx)).rows[0]?.at as Date);
+    const items = await itemsOf(trx, active.id);
+    const stale = drifted(items, day);
     if (stale.length > 0) {
-      const made = await createRelease(trx, { versionIds: items.map((i) => i.versionId), day, origin: 'date_change', activatedAt: active.activatedAt, actor: SYSTEM, ctx });
-      const isNew = typeof made === 'object' ? made.created : before?.states !== active.states;
-      if (isNew) {
+      const made = await createRelease(trx, { versionIds: items.map((i) => i.versionId), day, origin: 'date_change', activatedAt: active.activated_at as Date, actor: SYSTEM, ctx });
+      if (typeof made === 'string' || made.created) {
         await audit(trx, ctx, actor, actions.releaseOutdated, { type: 'corpus_release', id: active.id }, {
           new: { day, outdated: stale.length, draft_release_id: typeof made === 'object' ? made.id : null, conflict: typeof made === 'string' ? made : null },
         });
@@ -985,7 +977,6 @@ export function createCorpus(options: CorpusOptions) {
     async changeDates(actor: Actor, versionId: string, dates: VersionDates, reason: string, ctx: RequestContext): Promise<'done' | 'unchanged' | 'not_found'> {
       return platform(actor.userId, async (trx) => {
         await lockReleases(trx);
-        const found = await activeNow(trx);
         const version = await versions(trx).where('id', '=', versionId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found';
         const next = dates.draft ? { draft: true, effectiveFrom: null, effectiveTo: null } : dates;
@@ -996,7 +987,7 @@ export function createCorpus(options: CorpusOptions) {
           .set({ draft: next.draft, effective_from: next.effectiveFrom, effective_to: next.effectiveTo, updated_at: sql<Date>`now()` })
           .where('id', '=', versionId)
           .execute();
-        await checkActiveRelease(trx, actor, ctx, found);
+        await checkActiveRelease(trx, actor, ctx);
         // Last, as its own event: record() holds the platform stream's head until commit (AUD-D2).
         await audit(
           trx,
