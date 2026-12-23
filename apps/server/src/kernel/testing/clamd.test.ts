@@ -51,4 +51,14 @@ describe('the test ClamAV container', () => {
     expect(docker.removed()).toEqual(docker.created());
     expect(docker.removed()).toHaveLength(1);
   });
+
+  it('removes its container when the run is interrupted while clamd loads', async () => {
+    // Nothing answers PING yet.
+    const docker = fakeDocker(() => ({ ok: true, out: '127.0.0.1:1' }));
+    const interrupted = new AbortController();
+    const starting = startClamd(docker.run, interrupted.signal);
+    setTimeout(() => interrupted.abort(), 50);
+    await expect(starting).rejects.toThrow(/abort/i);
+    expect(docker.removed()).toEqual(docker.created());
+  });
 });

@@ -6,19 +6,37 @@ Cómo se despliega Mezq V1 (decisión [0001](../decisions/0001-platform-supabase
 
 | Servicio | Configuración | Imagen | Exposición |
 | --- | --- | --- | --- |
-| `app` | `railway.json` (raíz) | `Dockerfile` (raíz) | Dominio público; sirve la web y `/api` en el mismo origen |
-| `clamav` | `infra/clamav/railway.json` | `infra/clamav/Dockerfile` | Sin dominio público; solo `clamav.railway.internal:3310` |
+| `app` | `railway.json` (raíz, solo registro) | `Dockerfile` (raíz) | Dominio público; sirve la web y `/api` en el mismo origen |
+| `clamav` | `infra/clamav/railway.json` (solo registro) | `infra/clamav/Dockerfile` | Sin dominio público; solo `clamav.railway.internal:3310` |
 
-Los dos servicios salen del mismo repositorio. En Railway, cada servicio se conecta al repo y en *Settings → Config-as-code* se indica la ruta de su fichero: `/railway.json` para `app` y `/infra/clamav/railway.json` para `clamav`. Ambos construyen con la raíz del repo como contexto, por eso los `COPY` usan rutas desde la raíz. La región va fijada en `multiRegionConfig` de cada fichero; si se cambia en el panel, el fichero vuelve a imponerla en el siguiente despliegue.
+Los dos servicios salen del mismo repositorio y construyen con la raíz del repo como contexto, por eso los `COPY` usan rutas desde la raíz. El servicio de ClamAV debe llamarse exactamente `clamav` para que su nombre DNS privado sea `clamav.railway.internal`.
 
-`clamav` solo se redespliega cuando cambia `infra/clamav/**` (`watchPatterns`). El servicio debe llamarse exactamente `clamav` para que su nombre DNS privado sea `clamav.railway.internal`.
+**La configuración se pone a mano en *Settings* de cada servicio.** Railway ha retirado *Config as Code*: un servicio nuevo ya no puede leer `railway.json`, y los que lo usaban dejan de hacerlo el 1 de enero de 2027 ([docs.railway.com/config-as-code](https://docs.railway.com/config-as-code), leído el 23-12-2026). `railway.json` e `infra/clamav/railway.json` quedan como registro de estos valores, y hay que cambiarlos a la vez que el panel. El sustituto, `.railway/railway.ts`, necesita la dependencia `railway`: es una decisión pendiente del propietario.
+
+| Ajuste | `app` | `clamav` |
+| --- | --- | --- |
+| Builder y Dockerfile | `Dockerfile` | `infra/clamav/Dockerfile` |
+| Watch paths | — | `infra/clamav/**` |
+| Región y réplicas | `EU West Metal`, 1 | `EU West Metal`, 1 |
+| Healthcheck | HTTP, `/api/health/ready`, 60 s | TCP, puerto 3310, 300 s |
+| Liveness Checks (*Settings → Feature-flags*) | **desactivado** | desactivado |
+| Restart policy y máximo de reinicios | `Always`, 10 | `Always`, 10 |
+| Memoria | 3 GB (ver «Documentos») | 2 GB (ver «ClamAV») |
+| Draining time | 30 s | — |
+| Custom start command | el de «Certificado de la base de datos» | — (el de la imagen) |
+| Autodeploy | desactivado (ver «Orden de una entrega») | desactivado |
+
+**Liveness Checks desactivado en `app`.** Es un ajuste por servicio, en acceso anticipado, que sigue consultando el healthcheck después del despliegue y reinicia la réplica que deja de pasarlo ([changelog del 11-12-2026](https://railway.com/changelog/2026-12-11-railway-websites)). La readiness de `app` depende de la base: con la base caída, o con el pool ocupado, reiniciaría un proceso sano, cortando subidas y evaluaciones ya enviadas. Así la readiness decide el despliegue y no reinicia nada después. Comprobarlo en *Settings → Feature-flags* al crear el servicio, porque la [página de healthchecks](https://docs.railway.com/deployments/healthchecks) lo describe como general (leídos el 23-12-2026). En `clamav` no hace falta: el contenedor termina si clamd muere.
+
+La restart policy actúa, entonces, solo cuando el proceso termina. `Always` lo reinicia sea cual sea su código de salida, y `On Failure` (la de Railway por defecto, con 10 reinicios) solo si no es 0. **Las dos se rinden al llegar al máximo de reinicios**, que se puede cambiar en los planes de pago: un servicio que lo agota se queda parado hasta desplegarlo de nuevo.
 
 ## Variables del servicio `app`
 
 | Variable | Valor |
 | --- | --- |
-| `MEZQ_APP_DATABASE_URL` | Conexión del rol `mezq_app` (la usan las rutas y el worker de jobs) a través del pooler de Supabase en modo transacción (puerto 6543, usuario `mezq_app.<project-ref>`). Es el mismo modo con el que los tests de aislamiento pasan por el pooler local (54329). Obligatoria: sin ella el contenedor no arranca. |
-| `MEZQ_OPERATOR_DATABASE_URL` | Conexión del rol `mezq_operator` por el mismo pooler (usuario `mezq_operator.<project-ref>`). La usan solo las lecturas de la consola del operador, con grants por columna ([ORG-D8](../decisions/organizations.md)). Obligatoria: sin ella el contenedor no arranca. |
+| `MEZQ_APP_DATABASE_URL` | Conexión del rol `mezq_app` (la usan las rutas y el worker de jobs) a través del pooler de Supabase en modo transacción (puerto 6543, usuario `mezq_app.<project-ref>`), con `sslmode=verify-full` (ver «Certificado de la base de datos»). Es el mismo modo con el que los tests de aislamiento pasan por el pooler local (54329). Obligatoria: sin ella el contenedor no arranca. |
+| `MEZQ_OPERATOR_DATABASE_URL` | Conexión del rol `mezq_operator` por el mismo pooler (usuario `mezq_operator.<project-ref>`), con los mismos parámetros de TLS. La usan solo las lecturas de la consola del operador, con grants por columna ([ORG-D8](../decisions/organizations.md)). Obligatoria: sin ella el contenedor no arranca. |
+| `MEZQ_DATABASE_CA` | El certificado raíz de Supabase, entero. Solo lo lee el comando de arranque (ver «Certificado de la base de datos»). |
 | `PORT` | La inyecta Railway. No se fija a mano. |
 | `MEZQ_PUBLIC_ORIGIN` | Origen público de Mezq (`https://…`), o varios separados por comas. Las peticiones que cambian estado deben venir de uno de ellos (CSRF, IDN-D9), y los enlaces de recuperación apuntan al primero. |
 | `MEZQ_CLIENT_IP_HEADER` | `x-real-ip`: la cabecera con la IP del cliente que el borde de Railway sobrescribe. La usan las guardas de login y el reenvío a Auth (IDN-D1, IDN-D5). |
@@ -36,6 +54,41 @@ Los dos servicios salen del mismo repositorio. En Railway, cada servicio se cone
 `NODE_ENV=production` va en la imagen. En producción el servidor se niega a arrancar si falta `MEZQ_APP_DATABASE_URL`, cualquiera de las variables anteriores (salvo las marcadas como opcionales) o el build de la web, para que un despliegue mal construido falle en el health check y no llegue a recibir tráfico. No hay ficheros `.env` en la imagen: `.dockerignore` los excluye y las variables se definen solo en Railway.
 
 Las contraseñas de `mezq_app` y `mezq_operator` en el proyecto alojado se fijan con `alter role` desde el SQL editor de Supabase; los valores de `.env.example` son solo locales.
+
+## Certificado de la base de datos
+
+Supabase acepta conexiones sin cifrar mientras no se le diga lo contrario, y `pg` conecta en claro, sin aviso, si la URL no pide otra cosa. Por eso en producción el servidor se niega a arrancar, y los comandos del propietario a conectar, con una URL que salga del equipo sin `sslmode=verify-full`. Supabase firma el certificado de la base y del pooler con su propia autoridad, que ningún sistema trae, así que hay que dársela:
+
+1. Descargar el certificado raíz en el panel del proyecto: *Database → Settings → SSL Configuration → Download certificate*. No se versiona. Apuntar su caducidad y su huella: `openssl x509 -in <fichero> -noout -subject -enddate -fingerprint -sha256`.
+2. En el servicio `app`, guardar el contenido del fichero, entero, en la variable `MEZQ_DATABASE_CA`, y fijar este *Custom start command*, que lo escribe donde lo leen las URL y deja a `node` como proceso principal, de modo que la parada ordenada sigue funcionando:
+
+   ```sh
+   /bin/sh -c 'printf "%s\n" "$MEZQ_DATABASE_CA" > /tmp/supabase-ca.crt && exec node src/main.ts'
+   ```
+
+   No se monta con un volumen: Railway no solapa despliegues en un servicio con volumen, así que cada entrega tendría un corte.
+3. Terminar las dos URL en `?sslmode=verify-full&sslrootcert=/tmp/supabase-ca.crt`:
+
+   ```
+   postgresql://mezq_app.<project-ref>:<contraseña>@<host del pooler>:6543/postgres?sslmode=verify-full&sslrootcert=/tmp/supabase-ca.crt
+   ```
+
+   En el equipo del responsable, `sslrootcert` es la ruta local del mismo fichero, también para `MEZQ_AUDIT_VERIFY_DATABASE_URL`, `MEZQ_AI_OPS_DATABASE_URL` y `MEZQ_GRANT_OPERATOR_DATABASE_URL`.
+4. Activar *Enforce SSL on incoming connections* en esa misma página. Corta las conexiones abiertas del pooler: hacerlo antes de abrir el servicio.
+
+Comprobado en local el 23-12-2026 con la imagen de producción, ese comando de arranque y un servidor de prueba con TLS y una autoridad propia: conecta y sirve, se detiene con código 0, y con otra autoridad no conecta y la readiness queda en 503. Falta probarlo contra el pooler alojado.
+
+## Rol y límites de la base de datos
+
+- **Rol.** Con el usuario `postgres` en lugar de `mezq_app` todo parecería funcionar, pero las lecturas que solo filtra la RLS devolverían datos de todas las organizaciones. En producción cada pool comprueba su rol en su primera conexión válida, antes de entregarla a nadie. Uno equivocado detiene el arranque con `MEZQ_APP_DATABASE_URL must connect as mezq_app…` (o la del operador). Si la base no responde al arrancar, el servidor arranca igual, con la readiness en 503, y lo comprueba en cuanto vuelve.
+- **Límites.** La migración `kernel__role_limits` fija en los dos roles `lock_timeout` a 10 s e `idle_in_transaction_session_timeout` a 60 s. Son ajustes del rol, que se aplican al abrir la conexión, y en el proyecto alojado la abre el pooler. Hay que comprobar que llegan a través de él, con la URL de cada rol, tras la primera `db push` y antes de abrir el servicio:
+
+  ```sh
+  psql "$MEZQ_APP_DATABASE_URL" -c "select current_user, current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout')"
+  # mezq_app | 10s | 1min
+  ```
+
+  `current_user` tiene que salir sin el sufijo del proyecto, porque el servidor compara ese nombre. Si los límites salen a `0`, el pooler está reutilizando conexiones anteriores a la migración: repetir la consulta cuando se renueven. Si siguen a `0`, no abrir el servicio: una sola transacción detenida volvería a bloquear todos los logins.
 
 ## IA (OpenRouter UE)
 
@@ -56,7 +109,7 @@ Cada organización necesita un presupuesto mensual en `ai.budgets` (`setMonthlyB
 
 En local, tras cambiar un perfil que la base ya había registrado, `pnpm db:reset` (AI-D1); en un entorno desplegado un perfil cambiado lleva siempre un id nuevo.
 
-Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm ai:stale-calls` (conexión del propietario de las migraciones) lista las reservas que siguen `dispatched` más de una hora y sale con 1 si hay alguna. Cada una cuenta su peor caso en el presupuesto del mes de su organización.
+Aviso operativo hasta la conciliación de E4: `MEZQ_AI_OPS_DATABASE_URL=… pnpm ai:stale-calls` (conexión del propietario de las migraciones; `--local` para el stack local) dice qué base ha leído, lista las reservas que siguen `dispatched` más de una hora y sale con 1 si hay alguna. Cada una cuenta su peor caso en el presupuesto del mes de su organización.
 
 ## Documentos
 
@@ -70,7 +123,7 @@ Antes del primer despliegue con documentos:
 
 Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
-**Memoria del servicio `app`: 3 GB.** La extracción, la comprobación y el render de un informe ([EXP-D1](../decisions/exports.md)) nunca coinciden en una instancia, porque comparten un worker que ejecuta un job cada vez, pero cualquiera de los tres puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en otro worker. Suma del peor caso:
+**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación, de la biblioteca o del corpus, y el render de un informe ([EXP-D1](../decisions/exports.md)) nunca coinciden en una instancia: van en el mismo carril de jobs, que ejecuta uno cada vez ([0004](../decisions/0004-jobs-table-skip-locked.md)). Cualquiera de los tres puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en su propio carril. El tercer carril, el de los correos, no arranca procesos. Suma del peor caso:
 
 | Proceso | MiB |
 |---|---|
@@ -84,7 +137,7 @@ El hijo del contexto puede llegar por su techo a unos 520 MiB (`--data` de 1 024
 
 ## Primer operador
 
-Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app). Las tres variables van juntas y del mismo proyecto; con una mezcla, o con una cuenta que ya es miembro de una organización, el comando se niega:
+Tras aplicar las migraciones, desde el equipo del responsable y con la conexión del propietario de las migraciones (nunca con la de la app). La URL lleva `sslmode=verify-full` y `sslrootcert`, como las del servidor. Las tres variables van juntas y del mismo proyecto; con una mezcla, o con una cuenta que ya es miembro de una organización, el comando se niega:
 
 ```sh
 MEZQ_GRANT_OPERATOR_DATABASE_URL=… SUPABASE_URL=… SUPABASE_SECRET_KEY=… \
@@ -104,6 +157,17 @@ Si el correo no tiene cuenta, se crea y el servidor desplegado envía el correo 
 - Una clave secreta (`sb_secret_…`) para `SUPABASE_SECRET_KEY`. El reenvío de IP no funciona con las claves `anon` ni `service_role` antiguas.
 - **La clave publicable (y la `anon`) no se publica ni se configura en ningún cliente.** Mezq da por hecho que nadie habla directamente con Supabase Auth: con esa clave y una contraseña se podría enrolar un factor TOTP saltándose la prueba del buzón ([IDN-D14](../decisions/identity.md)) y el resto de controles del servidor.
 
+## Orden de una entrega
+
+Railway despliega solo cada commit de la rama conectada, sin esperar a la CI ni a las migraciones. Un PR con una migración se desplegaría contra la base sin migrar: la readiness (`select 1`) pasa, la versión nueva sustituye a la anterior y fallan las rutas y los jobs que usan los objetos nuevos. Por eso el autodeploy va **desactivado** en los dos servicios (*Settings → Source → Disable*), y cada entrega sigue este orden:
+
+1. Fusionar el PR y esperar la CI en verde de ese commit en `main`.
+2. Con ese mismo commit en local, aplicar las migraciones (ver «Migraciones»).
+3. Desplegar con *Deploy Latest Commit* (paleta de comandos, `Cmd/Ctrl+K`) en `app`, y en `clamav` solo si cambió `infra/clamav/**`. Ese comando toma el último commit de la rama: comprobar que sigue siendo el del paso 1.
+4. Comprobar que el despliegue queda activo y que `GET /api/health/ready` responde 200.
+
+La alternativa es dejar el autodeploy con *Wait for CI* activado, que espera a los workflows del commit. No cubre las migraciones, así que obliga a aplicarlas **antes** de fusionar, desde la rama del PR, cuando todavía no están en `main`. Se recomienda lo primero.
+
 ## Migraciones
 
 Las migraciones no se aplican al arrancar la app. Son un paso previo, explícito, que se ejecuta desde el equipo del responsable antes de desplegar un cambio que las necesite:
@@ -116,21 +180,21 @@ supabase db push
 
 Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
 
-Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, para la app antes de aplicarlas y arranca la versión nueva después.
+Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, quita el despliegue activo de `app` (*Remove*) entre los pasos 1 y 2 de «Orden de una entrega» y sigue con el 2 y el 3.
 
 ## Health checks
 
 - `GET /api/health`: liveness. Responde 200 `{"status":"ok"}` mientras el proceso atiende peticiones; no consulta la base.
-- `GET /api/health/ready`: readiness. Responde 200 si la base contesta a `select 1` en menos de 2 s, y 503 `{"status":"unavailable"}` si no. No expone versiones ni detalles del error.
+- `GET /api/health/ready`: readiness. Responde 200 si la base contesta a `select 1` en menos de 2 s a los dos roles, y 503 `{"status":"unavailable"}` si no, también mientras algún pool no haya comprobado su rol. No expone versiones ni detalles del error.
 
-Railway usa la readiness (`healthcheckPath`) para decidir si un despliegue nuevo recibe tráfico; si no pasa en 60 s, el despliegue anterior sigue activo. Railway solo la consulta al desplegar, no de forma continua.
+Railway usa la readiness para decidir si un despliegue nuevo recibe tráfico; si no pasa en 60 s, el despliegue anterior sigue activo. Después no la usa, con *Liveness Checks* desactivado (ver «Servicios»): si la base cae, la readiness da 503 y el proceso sigue en marcha hasta que vuelve. El healthcheck de `clamav` es TCP y solo decide su despliegue.
 
 ## Parada ordenada
 
-Al redesplegar, Railway envía SIGTERM al despliegue anterior y SIGKILL `drainingSeconds` (30) después. El contenedor arranca `node` directamente, sin pnpm, para que la señal llegue al servidor (`apps/server/src/main.ts`):
+Al redesplegar, Railway envía SIGTERM al despliegue anterior y SIGKILL cuando acaba su *draining time* (30 s). El contenedor arranca `node` directamente, sin pnpm, para que la señal llegue al servidor (`apps/server/src/main.ts`):
 
-1. Deja de aceptar conexiones y cierra las keep-alive ociosas. A la vez, el worker de jobs deja de reclamar trabajo y avisa al job en curso con la señal de aborto de su handler.
-2. Espera hasta 20 s a las peticiones en curso y al job en curso. Las peticiones que sigan abiertas al vencer el límite se cortan. Si el handler del job sigue en marcha, se abandona y su job se libera (`kernel.jobs` vuelve a `queued` con `last_error_code = 'shutdown_timeout'`, sin gastar intento), así que otra instancia lo toma enseguida en vez de esperar a que caduque la lease. Su token deja de valer, de modo que nada de lo que escriba después ese handler llega a la base. Si el handler ya había terminado, su resultado (éxito o fallo) se escribe aunque se pase del límite; nunca se libera un job cuyo resultado se conoce. El log indica el desenlace con un código: `released`, `release_lost` (otro claim ya era dueño del job) o `release_failed` (la base no respondió; el job espera a que caduque su lease).
+1. Deja de aceptar conexiones y cierra las keep-alive ociosas. A la vez, el worker de cada carril de jobs deja de reclamar trabajo y avisa a su job en curso con la señal de aborto de su handler.
+2. Espera hasta 20 s a las peticiones y a los jobs en curso. Las peticiones que sigan abiertas al vencer el límite se cortan. Si el handler del job sigue en marcha, se abandona y su job se libera (`kernel.jobs` vuelve a `queued` con `last_error_code = 'shutdown_timeout'`, sin gastar intento), así que otra instancia lo toma enseguida en vez de esperar a que caduque la lease. Su token deja de valer, de modo que nada de lo que escriba después ese handler llega a la base. Si el handler ya había terminado, su resultado (éxito o fallo) se escribe aunque se pase del límite; nunca se libera un job cuyo resultado se conoce. El log indica el desenlace con un código: `released`, `release_lost` (otro claim ya era dueño del job) o `release_failed` (la base no respondió; el job espera a que caduque su lease).
 3. Cierra el pool de la base y sale con código 0. Si algo se queda colgado, sale con código 1 a los 25 s, antes del SIGKILL.
 
 Un job que termina dentro del plazo se registra con normalidad; uno cuyo handler lanza al recibir la señal también vuelve a la cola sin gastar intento (código `shutdown`).
@@ -141,9 +205,11 @@ Un handler abandonado no se puede detener: puede seguir vivo hasta que el proces
 
 Imagen oficial `clamav/clamav` fijada por versión y digest en `infra/clamav/Dockerfile`, con un `clamd.conf` propio: TCP en el puerto 3310 sobre IPv4 e IPv6 (la DNS privada de Railway devuelve IPv6, y también IPv4 en los entornos creados desde octubre de 2025), logs a stderr sin registrar los resultados limpios, y `ConcurrentDatabaseReload no` para no tener dos bases de firmas en memoria durante una recarga. Freshclam, incluido en la imagen, actualiza las firmas en segundo plano.
 
+**Si clamd muere, el contenedor termina.** El `/init` de la imagen lo deja en segundo plano y se queda esperando para siempre, así que un clamd matado por memoria o por un fichero hostil dejaba el contenedor «en marcha» y todos los análisis fallando hasta que alguien lo viera. El `Dockerfile` cambia esa línea de `/init`: al terminar clamd, también durante el arranque, el contenedor sale con código 143 y Railway lo reinicia. El resto de `/init` no cambia, freshclam incluido. Si una versión nueva de la imagen trae otra línea, el build falla. Comprobado con la imagen real (1.5.5): `kill -9` de clamd termina el contenedor en 2 s; con la imagen sin cambiar seguía en marcha.
+
 El `clamd.conf` (decisión 0014) convierte en detección mucho de lo que clamd se saltaría (`AlertExceedsMax`, `AlertEncrypted`, `AlertOLE2Macros`), y sus límites (`StreamMaxLength` y `MaxFileSize` de 100 MiB, entre otros) quedan por encima de la subida de 50 MiB, que debe seguir por debajo de ambos. No falla cerrado en todo, comprobado con 1.5.5: un miembro de archivo mayor que `MaxFileSize` se recorta y se analiza solo su principio sin aviso, y un PDF cifrado con contraseña de usuario vacía no se marca. Por eso la app no se fía solo de ClamAV: el cliente (`kernel/scan.ts`) solo acepta un `OK` tras enviar el contenido entero, el lector ZIP (`kernel/files.ts`) rechaza entradas por encima de `MaxFileSize` y partes de tipos no admitidos, y verifica a su vez los OOXML anidados, y la comprobación estructural del kernel (`kernel/inspect.ts`, que usan `documents` y `corpus`) revisa PDF y DOCX.
 
-`pnpm test:db` arranca esta misma imagen con este `clamd.conf` (sin freshclam, en un puerto de loopback que elige Docker) y comprueba EICAR, cifrado, anidamiento y el corte por tamaño; cualquier cambio de la configuración pasa por esos tests. Cada ejecución crea su propio contenedor (`mezq-clamd-test-<id>`, etiqueta `mezq.clamd-test`) y solo borra ese; si una ejecución se interrumpe y deja uno, sin ninguna otra en marcha, `docker rm -f $(docker ps -aq --filter label=mezq.clamd-test)` los limpia.
+`pnpm test:db` arranca la imagen oficial del `FROM` con este `clamd.conf` (sin freshclam, en un puerto de loopback que elige Docker) y comprueba EICAR, cifrado, anidamiento y el corte por tamaño; cualquier cambio de la configuración pasa por esos tests. No construye el `Dockerfile`, así que el cambio de `/init` no lo cubre ningún test: se comprueba a mano, como arriba, al actualizar la imagen. Cada ejecución crea su propio contenedor (`mezq-clamd-test-<id>`, etiqueta `mezq.clamd-test`) y solo borra ese; `pnpm test:e2e` usa el mismo arranque. Si un SIGKILL deja uno, sin ninguna otra ejecución en marcha, `docker rm -f $(docker ps -aq --filter label=mezq.clamd-test)` los limpia.
 
 Medido en local con la imagen fijada: unos 955 MiB estables y un pico de 1,6 GiB durante la primera actualización de firmas. El servicio necesita por tanto un límite de memoria de 2 GB; si el pico se acerca a ese límite tras una actualización de ClamAV, hay que escalarlo antes de desplegar.
 

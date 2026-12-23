@@ -1,4 +1,4 @@
-import { AUDIT_ACTOR_ROLES, auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
+import { AUDIT_ACTOR_ROLES, auditExportQuery, auditQuery, holdsAny, membersQuery, ORG_READERS, type AuditEventPage, type AuditEventView, type MemberView, type Page } from '@mezq/contracts/orgs';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -49,7 +49,7 @@ export default function Audit() {
   const [formKey, setFormKey] = useState(0);
   const events = useInfiniteQuery({
     queryKey: [...accountKey, 'org', org.slug, 'audit', filters],
-    queryFn: ({ pageParam }) => api<Page<AuditEventView>>(`${base}${query({ ...filters, cursor: pageParam, limit: 50 })}`),
+    queryFn: ({ pageParam }) => api<AuditEventPage>(`${base}${query({ ...filters, cursor: pageParam, limit: 50 })}`),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: allowed,

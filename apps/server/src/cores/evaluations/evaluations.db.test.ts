@@ -12,7 +12,7 @@ import { startJobWorker, type JobKind } from '../../kernel/jobs/worker.ts';
 import { createObjectStore } from '../../kernel/storage.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
-import { claimJob, expireLease, jobRowIsFree, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/testing/jobs.ts';
+import { claimJob, expireLease, jobRowIsFree, jobsOf, makeDue, PARKED_UNTIL, reconcileJobFailures, removeJobsOf, takeableJobs } from '../../kernel/testing/jobs.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { PROFILES, profileHash, setPseudonymTerms } from '../ai/index.ts';
@@ -79,8 +79,20 @@ vi.mock('../../kernel/isolate.ts', async (original) => {
 
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
-afterAll(() => Promise.all([app.end(), owner.end()]));
+/** The organizations of this file. */
+const organizations: string[] = [];
 beforeAll(() => platformBudget(owner));
+// Many tests end with a job of theirs still to run. A development server with a real OpenRouter key on
+// this database would take it and pay for it, so none stays. Only this file's: evals.db.test.ts, at the
+// same time, keeps one due on purpose. What a test never runs is parked from the start (setup).
+afterAll(async () => {
+  try {
+    await removeJobsOf(owner, organizations);
+    expect(await takeableJobs(owner, [RUN_JOB, RECONCILE_JOB], organizations)).toEqual([]);
+  } finally {
+    await Promise.all([app.end(), owner.end()]);
+  }
+});
 const db = schemaDb<EvaluationsDB>(app, 'evaluations');
 const cases = createCases({ pool: app });
 const ctx = { ip: '192.0.2.1', requestId: 'req-evaluations' };
@@ -115,6 +127,7 @@ async function indexText(organizationId: string, versionId: string, text: string
 /** An organization with a reviewer and an administrator, 10 USD of budget, a deviation report and a current SOP, and a case submitted with them. */
 async function world(options: { content?: CaseContentV1; report?: { text: string; vector: number[]; pagesWithoutText?: number[] }; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
   const org = await addOrganization();
+  organizations.push(org);
   const reviewer = randomUUID();
   const admin = randomUUID();
   await addAccount(reviewer);
@@ -181,10 +194,10 @@ function corpusReader(release: ActiveRelease | null = RELEASE) {
   return { reader, asked };
 }
 
-/** The core on a fake OpenRouter whose embeddings verify their route. */
-function setup(options: { reader?: CorpusReader; timeoutMs?: number } = {}) {
+/** The core on a fake OpenRouter whose embeddings verify their route. `parked`: what it queues is for no worker, not even if the run is interrupted (PARKED_UNTIL). */
+function setup(options: { reader?: CorpusReader; timeoutMs?: number; parked?: boolean } = {}) {
   const { fake, ai } = fakeAi(app, options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}, { embeddingRecords: true });
-  const evaluations = createEvaluations({ pool: app, ai, corpus: options.reader ?? corpusReader().reader });
+  const evaluations = createEvaluations({ pool: app, ai, corpus: options.reader ?? corpusReader().reader, ...(options.parked ? { jobsRunAfter: PARKED_UNTIL } : {}) });
   return { fake, ai, evaluations };
 }
 
@@ -1307,7 +1320,7 @@ describe('what a run says it sent (EVL-D8)', () => {
 
   it('changes only in the move to dispatched, also for the tables’ owner', async () => {
     const w = await world();
-    const { evaluations } = setup();
+    const { evaluations } = setup({ parked: true });
     const requested = await evaluations.request(w.request());
     if (typeof requested === 'string') throw new Error(requested);
     const { runId } = requested;
@@ -1546,7 +1559,7 @@ describe('the passages of a snapshot for E5 (EVL-D11)', () => {
     expect(await read(other, (trx) => passagesByIds(trx, other.org, evaluationId, ids))).toEqual([]);
     expect(await read(other, (trx) => passagesByIds(trx, w.org, evaluationId, ids))).toEqual([]);
     // Queued, not frozen yet: no snapshot.
-    const { evaluations } = setup();
+    const { evaluations } = setup({ parked: true });
     const queued = await evaluations.request(other.request());
     if (typeof queued === 'string') throw new Error(queued);
     expect(await read(other, (trx) => snapshotPassages(trx, other.org, queued.evaluationId))).toBeUndefined();
@@ -1574,7 +1587,7 @@ describe('the passages of a snapshot for E5 (EVL-D11)', () => {
 describe('requested_at (REV-D4)', () => {
   it('is the database clock after the case’s lock, not the start of the request’s transaction', async () => {
     const w = await world();
-    const { evaluations } = setup();
+    const { evaluations } = setup({ parked: true });
     const held = await holdCase(w.caseId);
     let request: ReturnType<typeof evaluations.request> | undefined;
     let released: Date | undefined;

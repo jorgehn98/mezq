@@ -65,6 +65,8 @@ describe('listEvents', () => {
     expect(second.items.map((e) => e.seq)).toEqual([2]);
     // seq 1 exists but does not match: it must not produce a next page.
     expect(second.nextCursor).toBeNull();
+    // Only the first page counts the whole stream.
+    expect([first.total, second.total]).toEqual([3, null]);
     const exact = await list(orgA, { action: changed.name }, { limit: 3 });
     expect(exact).toMatchObject({ total: 3, nextCursor: null });
   });
@@ -135,7 +137,7 @@ describe('exportEvents', () => {
     const out = await withTenant(app, org, actor.userId, (trx) => exportEvents(trx, org, { fromSeq: 1, format: 'csv' }));
     expect(out.contentType).toBe('text/csv; charset=utf-8');
     const lines = out.body.split('\r\n');
-    expect(lines[0]?.split(',').slice(0, 3)).toEqual(['stream_id', 'seq', 'id']);
+    expect(lines[0]?.split(',').slice(0, 3)).toEqual(['\uFEFFstream_id', 'seq', 'id']);
     expect(out.body).toContain('"\'=HYPERLINK(""http://x.test"",""y"")"');
     expect(out.body).toContain('"línea 1\nlínea ""2"""');
     expect(lines.at(-1)).toBe('');

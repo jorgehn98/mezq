@@ -5,6 +5,7 @@ import type { Selectable } from 'kysely';
 import type pg from 'pg';
 import type { DB as ExportsDB, Reports } from '../../kernel/db/types/exports.ts';
 import { schemaDb } from '../../kernel/db.ts';
+import { errorCode } from '../../kernel/error-code.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import type { JobKind } from '../../kernel/jobs/worker.ts';
 import type { ObjectStore } from '../../kernel/storage.ts';
@@ -32,11 +33,6 @@ type ReportRow = Selectable<Reports>;
 /** How the download names a report (EXP-D6): `DEV-0001-r3-revision-qa-es.pdf`, `DEV-0001-r3-qa-review-en.pdf`. */
 const FILE_NAME: Record<Locale, string> = { es: 'revision-qa-es', en: 'qa-review-en' };
 const fileName = (reference: string, revisionNumber: number, locale: Locale) => `${reference}-r${revisionNumber}-${FILE_NAME[locale]}.pdf`;
-/** A driver's or Storage's code, never its message (which can quote values). */
-const codeOf = (error: unknown) => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && /^[A-Za-z0-9_]+$/.test(code) ? code : 'unknown';
-};
 
 // Identifiers only: a stored copy that does not match never names anything else in the logs.
 const logIntegrity = (organizationId: string, reportId: string) => console.error(`report integrity_mismatch organization=${organizationId} report=${reportId}`);
@@ -132,7 +128,7 @@ export function createExports(options: ExportsOptions) {
         try {
           await withTenant(db, organizationId, actor.userId, (trx) => audit(trx, organizationId, actor, role, ctx, actions.integrityMismatch, row, { new: { file_sha256: sha256 } }));
         } catch (error) {
-          console.error(`report integrity_mismatch audit failed organization=${organizationId} report=${reportId} code=${codeOf(error)}`);
+          console.error(`report integrity_mismatch audit failed organization=${organizationId} report=${reportId} code=${errorCode(error)}`);
           throw error;
         }
       };

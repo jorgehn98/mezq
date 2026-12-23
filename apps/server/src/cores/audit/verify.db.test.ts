@@ -145,6 +145,12 @@ describe('verifyStream', () => {
     expect(report.broken).toBeNull();
   });
 
+  it('names the event whose instant is beyond what JavaScript can date, instead of failing the whole run', async () => {
+    const org = await stream(3);
+    const report = await tamperAndVerify(org, (trx) => sql`update audit.events set occurred_at = '290000-01-01' where stream_id = ${org} and seq = 2`.execute(trx));
+    expect(report.broken).toMatchObject({ seq: 2, problem: 'non_canonical' });
+  });
+
   it.each([
     ['a number with more digits than JavaScript reads', '{"version": 1.00000000000000001}'],
     ['a fraction', '{"version": 0.5}'],
@@ -191,7 +197,8 @@ describe('pnpm audit:verify', () => {
     );
     const one = run('--stream', org);
     expect(one).toMatchObject({ status: 0, stderr: '' });
-    expect(one.stdout).toMatch(new RegExp(`^${org} ok events=2 head=[0-9a-f]{64}\\n$`));
+    // The database it read first, without its password: what tells a local report from production's.
+    expect(one.stdout).toMatch(new RegExp(`^database=postgres@127\\.0\\.0\\.1:54322/mezq_test_[0-9a-f]+\\n${org} ok events=2 head=[0-9a-f]{64}\\n$`));
     const all = run('--all');
     expect(all.status).toBe(0);
     expect(all.stdout).toContain(`${org} ok events=2`);
@@ -235,7 +242,7 @@ describe('pnpm audit:verify', () => {
     try {
       const out = run('--stream', org);
       expect(out.status).toBe(1);
-      expect(out.stdout).toBe(`${org} broken seq=2 event=${rows[0]?.id} problem=hash_mismatch\n`);
+      expect(out.stdout.split('\n').slice(1)).toEqual([`${org} broken seq=2 event=${rows[0]?.id} problem=hash_mismatch`, '']);
     } finally {
       await owner.transaction().execute(async (trx) => {
         await toggle(false).execute(trx);
@@ -250,7 +257,7 @@ describe('pnpm audit:verify', () => {
     const org = await stream(1);
     const out = run('--stream', org.toUpperCase());
     expect(out.status).toBe(0);
-    expect(out.stdout).toMatch(new RegExp(`^${org} ok events=1 `));
+    expect(out.stdout).toMatch(new RegExp(`^${org} ok events=1 `, 'm'));
   });
 
   it('exits 2 for a stream that does not exist', () => {

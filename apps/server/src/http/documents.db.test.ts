@@ -39,6 +39,16 @@ const store: ObjectStore = {
   copy: (...args) => real.copy(...args),
   delete: (...args) => (faults.delete ?? real.delete)(...args),
 };
+/** Deletions that end only once two are under way at the same time: one after another would never end. */
+function together(): ObjectStore['delete'] {
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  return async () => {
+    if (++started === 2) release();
+    await both;
+  };
+}
 // Every test here uploads, scans with the real clamd and runs the worker: under the full suite's load
 // that takes longer than the default 5 s.
 vi.setConfig({ testTimeout: 60_000 });
@@ -158,6 +168,8 @@ describe('an upload', () => {
     const version = await until(reviewer, slug, up.documentId, up.versionId);
     expect(version).toMatchObject({ state: 'indexed', number: 1, fileName: file.name, format: 'txt', sizeBytes: file.bytes.length, downloadable: true, retryable: false, sha256: sha(file.bytes) });
     expect(await queuedJobs(EXTRACT_JOB, up.versionId)).toEqual([`${EXTRACT_JOB}:${up.versionId}:0`]);
+    // An hour without Storage leaves it waiting, not failed.
+    expect((await jobsOf(ownerPool, EXTRACT_JOB, up.versionId)).map((j) => j.maxAttempts)).toEqual([13]);
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).toBeNull();
 
     const res = await download(reviewer, slug, up.documentId, up.versionId);
@@ -247,7 +259,14 @@ describe('an upload', () => {
     await real.put(DOCUMENTS_BUCKET, key, ReadableStream.from([original, Buffer.alloc(256 * 1024, 1), Buffer.alloc(256 * 1024, 2)]));
     const larger = await download(reviewer, slug, up.documentId, up.versionId);
     expect([larger.status, await larger.json()]).toEqual([500, { error: 'integrity_mismatch' }]);
-    await expect.poll(async () => (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId && e.action === 'documents.version.integrity_failed').length).toBe(2);
+    const eventsOf = async (action: string) => (await streamEvents(orgId)).filter((e) => e.object_id === up.versionId && e.action === action).length;
+    await expect.poll(() => eventsOf('documents.version.integrity_failed')).toBe(2);
+
+    // Gone: no copy was read, so nothing says it does not match.
+    await real.delete(DOCUMENTS_BUCKET, key);
+    const gone = await download(reviewer, slug, up.documentId, up.versionId);
+    expect([gone.status, await gone.json()]).toEqual([500, { error: 'object_missing' }]);
+    expect([await eventsOf('documents.version.object_missing'), await eventsOf('documents.version.integrity_failed')]).toEqual([1, 2]);
   });
 
   it('cuts a changed copy only once its audit is recorded, and logs a failed audit by ids and code instead of dropping it', async () => {
@@ -432,11 +451,30 @@ describe('quarantine', () => {
       await kinds?.[kind]?.onFailure({ id: randomUUID(), kind, organizationId: orgId, subjectId: versionId, state: 'dead', code: 'storage_failed' });
       expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${versionId}`)).toBeNull();
     }
+    // A refused version loses both copies at once, so they share one deadline inside the handler's 60 s.
+    faults.delete = together();
+    try {
+      await kinds?.[SCAN_JOB]?.onFailure({ id: randomUUID(), kind: SCAN_JOB, organizationId: orgId, subjectId: rejected.versionId, state: 'dead', code: 'storage_failed' });
+    } finally {
+      delete faults.delete;
+    }
     // A scan job delivered again after the version moved on removes leftover bytes too.
     await real.put(QUARANTINE_BUCKET, `${orgId}/${unreadable.versionId}`, Buffer.from('restos'));
     const [scanJob] = await queuedJobIds(SCAN_JOB, unreadable.versionId);
     await kinds?.[SCAN_JOB]?.run({ id: scanJob as string, kind: SCAN_JOB, organizationId: orgId, subjectId: unreadable.versionId, attempt: 1, maxAttempts: 1, token: randomUUID() }, new AbortController().signal);
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${unreadable.versionId}`)).toBeNull();
+  });
+});
+
+describe('a scan that no retry can fix', () => {
+  it('keeps no quarantined bytes: the file has to be uploaded again', async () => {
+    const { orgId, slug, reviewer } = await lab();
+    const file = clean();
+    const up = await upload(reviewer, slug, file);
+    const key = `${orgId}/${up.versionId}`;
+    await real.put(QUARANTINE_BUCKET, key, Buffer.alloc(file.bytes.length, 0x61));
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'scan', code: 'integrity_mismatch' }, retryable: false });
+    await expect.poll(() => real.get(QUARANTINE_BUCKET, key)).toBeNull();
   });
 });
 
@@ -559,8 +597,8 @@ describe('the intent’s time', () => {
       expect(await until(reviewer, slug, crossing.documentId, crossing.versionId, (v) => v.downloadable, quick)).toMatchObject({ downloadable: true, failure: null });
       // The stalled one is cut at its own deadline.
       const cut = await stalledPut;
-      expect([cut.status, await cut.json()]).toEqual([400, { error: 'upload_interrupted' }]);
-      expect(await versionOf(reviewer, slug, stalled.documentId, stalled.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'upload', code: 'upload_interrupted' } });
+      expect([cut.status, await cut.json()]).toEqual([400, { error: 'upload_too_slow' }]);
+      expect(await versionOf(reviewer, slug, stalled.documentId, stalled.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'upload', code: 'upload_too_slow' } });
       stall.release();
       const late = await put(reviewer.browser, never.uploadUrl, file.bytes, {}, quick);
       expect([late.status, await late.json()]).toEqual([410, { error: 'upload_expired' }]);
@@ -790,6 +828,20 @@ describe('the knowledge pipeline (SC-08)', () => {
     }
   });
 
+  it('fails visibly when the stored copy is gone, and «Retry» extracts it once it is restored', async () => {
+    const { slug, reviewer } = await lab();
+    faults.get = (bucket, key, options) => (bucket === DOCUMENTS_BUCKET ? Promise.resolve(null) : real.get(bucket, key, options));
+    let up: Awaited<ReturnType<typeof upload>>;
+    try {
+      up = await upload(reviewer, slug, clean());
+      expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'failed', failure: { stage: 'extract', code: 'object_missing' }, retryable: true });
+    } finally {
+      delete faults.get;
+    }
+    expect(await reviewer.browser.call('POST', `/api/orgs/${slug}/documents/${up.documentId}/versions/${up.versionId}/retry`, {})).toMatchObject({ status: 200 });
+    expect(await until(reviewer, slug, up.documentId, up.versionId)).toMatchObject({ state: 'indexed', failure: null });
+  });
+
   it('embeds more than one batch, and a failed second batch keeps the first for «Retry»', async () => {
     const { orgId, slug, reviewer } = await lab();
     // 70 paragraphs of about 1 900 characters: one chunk each, two batches of embeddings (64 + 6).
@@ -837,6 +889,21 @@ describe('the knowledge pipeline (SC-08)', () => {
       expect([res.status, await res.json()]).toEqual([409, { error: 'not_available' }]);
       const extracted = (await streamEvents(orgId)).find((e) => e.object_id === up.versionId && e.action === 'documents.version.extracted');
       expect(extracted?.new_values).toEqual({ state: 'rejected', code: 'pdf_javascript' });
+
+      // The promoted copy goes with the refusal; its hash and reason stay in the row and the event.
+      const key = `${orgId}/${up.versionId}`;
+      // until() stops its worker at the refusal, which may hand the job back before it removed the copy, as
+      // a shutdown would: the next worker finishes.
+      await seen.runJobs(async () => expect.poll(() => real.get(DOCUMENTS_BUCKET, key), { timeout: 20_000 }).toBeNull(), { organizationId: orgId });
+      // Left behind by a Storage that failed: the job delivered again removes it, and so does its failure.
+      const [extractJob] = await queuedJobIds(EXTRACT_JOB, up.versionId);
+      const kind = seen.documents?.jobKinds()[EXTRACT_JOB];
+      await real.put(DOCUMENTS_BUCKET, key, Buffer.from('restos'));
+      await kind?.run(job(EXTRACT_JOB, extractJob as string, orgId, up.versionId), new AbortController().signal);
+      expect(await real.get(DOCUMENTS_BUCKET, key)).toBeNull();
+      await real.put(DOCUMENTS_BUCKET, key, Buffer.from('restos'));
+      await kind?.onFailure({ id: extractJob as string, kind: EXTRACT_JOB, organizationId: orgId, subjectId: up.versionId, state: 'dead', code: 'storage_failed' });
+      expect(await real.get(DOCUMENTS_BUCKET, key)).toBeNull();
     } finally {
       await seen.end();
     }
@@ -848,6 +915,7 @@ describe('the knowledge pipeline (SC-08)', () => {
       const { slug, reviewer } = await lab(bare);
       const up = await upload(reviewer, slug, clean(), undefined, bare);
       expect(await until(reviewer, slug, up.documentId, up.versionId, undefined, bare)).toMatchObject({ state: 'failed', failure: { stage: 'index', code: 'indexing_unavailable' }, retryable: true });
+      expect((await jobsOf(ownerPool, SCAN_JOB, up.versionId)).map((j) => j.maxAttempts)).toEqual([13]);
     } finally {
       await bare.end();
     }

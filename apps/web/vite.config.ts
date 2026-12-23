@@ -33,6 +33,6 @@ function chunkModules(): Plugin {
 export default defineConfig({
   plugins: [tailwindcss(), reactRouter(), chunkModules()],
   resolve: { alias: { '~': fileURLToPath(new URL('./src', import.meta.url)) } },
-  // `pnpm dev`: the browser talks to one origin; Vite forwards the API to the Node server.
-  server: { proxy: { '/api': 'http://localhost:3000' } },
+  // `pnpm dev`: the browser talks to one origin; Vite forwards the API to the Node server, which reads PORT too.
+  server: { proxy: { '/api': `http://localhost:${process.env.PORT ?? 3000}` } },
 });

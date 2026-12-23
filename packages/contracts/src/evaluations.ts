@@ -11,7 +11,6 @@ import { LOCALES, type Locale } from './locale.ts';
 /** Where an evaluation, and each of its runs, stands (SC-12). The last three are terminal. */
 export const EVALUATION_STATES = ['queued', 'retrieving', 'dispatched', 'completed', 'failed', 'outcome_unknown'] as const;
 export type EvaluationState = (typeof EVALUATION_STATES)[number];
-export const RUN_STATES = EVALUATION_STATES;
 export type RunState = EvaluationState;
 export const TERMINAL_STATES: readonly EvaluationState[] = ['completed', 'failed', 'outcome_unknown'];
 

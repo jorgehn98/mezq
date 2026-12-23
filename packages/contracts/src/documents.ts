@@ -143,8 +143,12 @@ export type DocumentErrorCode =
   | 'conflict'
   /** The bytes did not arrive whole: the connection was cut. */
   | 'upload_interrupted'
+  /** The bytes were still arriving at the receipt's deadline (4.5 min): the connection is too slow for the file. */
+  | 'upload_too_slow'
   /** Storage did not take the bytes: upload the file again later. */
   | 'storage_unavailable'
   /** The stored copy does not match its hash; nothing is served. */
-  | 'integrity_mismatch';
+  | 'integrity_mismatch'
+  /** There is no stored copy to serve. */
+  | 'object_missing';
 export type DocumentErrorResponse = { error: DocumentErrorCode };

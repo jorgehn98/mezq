@@ -12,7 +12,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { auth, queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { record as recordEvent } from '../audit/index.ts';
-import { streamEvents } from '../audit/testing.ts';
+import { holdHead, streamEvents } from '../audit/testing.ts';
 import { beginEvaluation, caseHeader, createCases, endEvaluation, ruleRun } from '../cases/index.ts';
 import { WITHOUT_EFFECTIVENESS } from '../cases/rules/fixtures.ts';
 import { assignment, holdCase, transition } from '../cases/testing.ts';
@@ -981,12 +981,16 @@ describe('the operator’s check of what was signed (REV-D8)', () => {
       const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { MEZQ_AUDIT_VERIFY_DATABASE_URL: urls.admin } });
       return { status, stdout, stderr };
     };
+    // It says which database it read, without its password, and guesses none (AUD-D7).
+    const { username, host, pathname } = new URL(urls.admin);
+    const database = `database=${username}@${host}${pathname}`;
+    expect(spawnSync(process.execPath, [script, '--all'], { encoding: 'utf8', env: {} })).toMatchObject({ status: 2, stdout: '', stderr: expect.stringContaining('refusing to guess the database') as string });
     expect(run('--org', org)).toMatchObject({ status: 1, stdout: expect.stringContaining('compared organizations=1 reviews=0 signatures=0 events=1') as string });
     expect(run('--org', randomUUID())).toEqual({ status: 2, stdout: '', stderr: 'signatures-verify: unknown_organization\n' });
     const w = await world();
     await decideAll(w, w.reviewer);
     ok(await submit(w, w.reviewer));
-    expect(run('--org', w.org)).toEqual({ status: 0, stdout: `${w.org} ok reviews=1 signatures=1 events=1\ncompared organizations=1 reviews=1 signatures=1 events=1\n`, stderr: '' });
+    expect(run('--org', w.org)).toEqual({ status: 0, stdout: `${database}\n${w.org} ok reviews=1 signatures=1 events=1\ncompared organizations=1 reviews=1 signatures=1 events=1\n`, stderr: '' });
   });
 });
 
@@ -1283,14 +1287,11 @@ describe('second review of PR #24', () => {
       } finally {
         await held.end();
       }
-      const holder = await owner.connect();
+      const head = await holdHead(w.org);
       try {
-        await holder.query('begin');
-        expect((await holder.query('select seq from audit.chain_heads where stream_id = $1 for update', [w.org])).rowCount).toBe(1);
         await expect(sign()).rejects.toMatchObject({ code: '55P03' });
       } finally {
-        await holder.query('rollback');
-        holder.release();
+        await head.end();
       }
     };
     try {

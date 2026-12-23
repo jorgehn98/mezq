@@ -96,9 +96,6 @@ export function orderFindings(targets: readonly ReviewTarget[], decided: Readonl
 /** The current decision of each target, by its key. */
 export const decisionsByTarget = (decisions: readonly DecisionView[]) => new Map(decisions.map((d) => [targetKey(d.target), d]));
 
-/** A hash shortened for a line of text; the full one goes in the title and the PDF. */
-export const shortHash = (sha256: string) => `${sha256.slice(0, 12)}…${sha256.slice(-4)}`;
-
 /**
  * Whether the «Informe» panel still waits for something: a report being generated, or the reports of
  * `approvalId` (the shown review's approval) not there yet, created by the approval's notice

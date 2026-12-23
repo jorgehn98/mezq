@@ -10,13 +10,13 @@ import { createObjectStore, StorageError } from './storage.ts';
 let server: Server | undefined;
 afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
 
-async function fakeStorage(handler: Parameters<typeof createServer>[1]) {
+async function fakeStorage(handler: Parameters<typeof createServer>[1], options: { deleteTimeoutMs?: number } = {}) {
   server = createServer(handler);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no port');
-  return createObjectStore({ endpoint: `http://127.0.0.1:${address.port}/s3`, region: 'local', accessKeyId: 'k', secretAccessKey: 's' });
+  return createObjectStore({ endpoint: `http://127.0.0.1:${address.port}/s3`, region: 'local', accessKeyId: 'k', secretAccessKey: 's', ...options });
 }
 
 describe('the object store', () => {
@@ -63,6 +63,18 @@ describe('the object store', () => {
     abort.abort();
     await expect(reader.read()).rejects.toThrow();
     await connectionClosed;
+  });
+
+  it('gives up on a deletion that is never answered, whatever the caller’s signal', async () => {
+    const store = await fakeStorage((req) => void setTimeout(() => req.socket.destroy(), 3_000), { deleteTimeoutMs: 100 });
+    const started = Date.now();
+    await expect(store.delete('quarantine', 'org/version')).rejects.toBeInstanceOf(StorageError);
+    await expect(store.delete('quarantine', 'org/version', { signal: new AbortController().signal })).rejects.toBeInstanceOf(StorageError);
+    expect(Date.now() - started).toBeLessThan(1_500);
+    const abort = new AbortController();
+    const stopped = store.delete('quarantine', 'org/version', { signal: abort.signal });
+    abort.abort(new Error('the job stopped'));
+    await expect(stopped).rejects.toThrow('the job stopped');
   });
 
   it('leaves the upload stream unlocked when the key is refused or storage cannot be reached', async () => {

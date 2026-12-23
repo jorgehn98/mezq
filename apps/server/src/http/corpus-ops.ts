@@ -58,6 +58,7 @@ const STATUS: Record<string, ContentfulStatusCode> = {
   unsupported_format: 415,
   file_too_large: 413,
   upload_interrupted: 400,
+  upload_too_slow: 400,
   storage_unavailable: 503,
   regression_unavailable: 503,
 };

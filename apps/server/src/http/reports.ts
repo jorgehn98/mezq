@@ -4,6 +4,7 @@ import { holdsAny, type CommandResponse, type Role } from '@mezq/contracts/orgs'
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Exports } from '../cores/exports/index.ts';
+import { codedErrors, getOnly } from './downloads.ts';
 import type { OrgEnv } from './org.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -71,14 +72,14 @@ export function reportRoutes(reports: Exports): Hono<OrgEnv> {
     return c.json<CommandResponse>({ status: 'done' });
   });
 
-  routes.get('/reports/:reportId/file', allow(CASE_READERS), async (c) => {
+  routes.get('/reports/:reportId/file', getOnly, allow(CASE_READERS), async (c) => {
     const [caseId, reportId] = ids(c, 'caseId', 'reportId') ?? [];
     if (!caseId || !reportId) return fail(c, 'not_found', 404);
     const { orgId, userId } = scope(c);
     if (!(await reports.listReports(orgId, userId, caseId))?.some((r) => r.id === reportId)) return fail(c, 'not_found', 404);
     const opened = await reports.openReport(orgId, reportId, actorOf(c), c.get('ctx'));
     if (typeof opened === 'string') return fail(c, opened, STATUS[opened]);
-    return c.body(opened.body, 200, {
+    return c.body(codedErrors(opened.body), 200, {
       'Content-Type': 'application/pdf',
       'Content-Length': String(opened.size),
       'Content-Disposition': disposition(opened.fileName),

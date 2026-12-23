@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import type { Generated } from 'kysely';
 import pg from 'pg';
-import { localAuth, localUrls } from './local-db.ts';
+import { assertLocalDatabaseUrl, localAuth, localUrls } from './local-db.ts';
 
 /** Connection strings of the local stack for the database tests; any non-local URL aborts the run. */
 export const urls = localUrls();
@@ -8,6 +10,41 @@ export const urls = localUrls();
 /** A pool on one of `urls`, for database tests that live outside apps/server (tools/guardians), where pg does not resolve. */
 export function openPool(url: string, max = 4): pg.Pool {
   return new pg.Pool({ connectionString: url, max });
+}
+
+const MIGRATIONS = new URL('../../../../../supabase/migrations/', import.meta.url);
+
+/**
+ * A database of its own on the local server, with the migrations whose file name matches and nothing
+ * else, for tests that need a whole table to themselves. Roles belong to the server, so the migrations
+ * find theirs; never match one that alters a role. `drop()` it when the suite ends, after closing the
+ * pools on it.
+ */
+export async function ownDatabase(migrations: RegExp) {
+  const name = `mezq_test_${randomUUID().replaceAll('-', '')}`;
+  const on = (url: string) => {
+    const target = new URL(url);
+    target.pathname = `/${name}`;
+    return assertLocalDatabaseUrl(target.href);
+  };
+  const as = async (url: string, statement: string) => {
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    try {
+      await client.query(statement);
+    } finally {
+      await client.end();
+    }
+  };
+  const drop = () => as(urls.admin, `drop database if exists ${name}`);
+  await as(urls.admin, `create database ${name}`);
+  try {
+    for (const file of readdirSync(MIGRATIONS).filter((f) => migrations.test(f)).sort()) await as(on(urls.admin), readFileSync(new URL(file, MIGRATIONS), 'utf8'));
+  } catch (error) {
+    await drop();
+    throw error;
+  }
+  return { app: on(urls.app), admin: on(urls.admin), drop };
 }
 
 /** Supabase Auth of the local stack; any non-local URL aborts the run. */

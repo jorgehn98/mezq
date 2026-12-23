@@ -18,7 +18,7 @@ import {
   type RuleRunView,
   type SubmitCaseResponse,
 } from '@mezq/contracts/cases';
-import { auditQuery, holdsAny, ORG_READERS, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
+import { auditQuery, holdsAny, ORG_READERS, type AuditEventPage, type AuditEventView, type CommandResponse, type Page, type Role } from '@mezq/contracts/orgs';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Transaction } from 'kysely';
@@ -189,8 +189,8 @@ export function caseRoutes(cases: Cases, organizations: Organizations, trail: re
     );
     if (page === 'not_found') return fail(c, 'not_found', 404);
     if (page === 'invalid') return fail(c, 'invalid_request', 400);
-    if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<Page<AuditEventView>>(page);
-    return c.json<Page<AuditEventView>>({ ...page, items: page.items.map(minimised) });
+    if (holdsAny(c.get('membership').roles, ORG_READERS)) return c.json<AuditEventPage>(page);
+    return c.json<AuditEventPage>({ ...page, items: page.items.map(minimised) });
   });
 
   routes.post('/:caseId/revisions', allow(CASE_WRITERS), async (c) => {

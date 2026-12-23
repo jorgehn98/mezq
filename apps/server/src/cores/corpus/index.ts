@@ -12,6 +12,7 @@ export {
   QUARANTINE_BUCKET,
   quarantineKey,
   RECEIVE_STALE_MS,
+  RECEIVE_TIMEOUT_MS,
   SCAN_JOB,
   searchActiveRelease,
   SOURCE_KIND,

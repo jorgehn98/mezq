@@ -19,6 +19,7 @@ import { invitationRoutes } from './invitations.ts';
 import { DOCUMENT_UPLOAD_PATH } from './documents.ts';
 import { operatorRoutes, type OperatorBudgets } from './ops.ts';
 import { orgRoutes } from './org.ts';
+import { errorCode } from '../kernel/error-code.ts';
 import { csrfGuard } from './csrf.ts';
 import { healthRoutes } from './health.ts';
 import { securityHeaders } from './security.ts';
@@ -33,6 +34,8 @@ export interface AppOptions {
   web?: WebBuild;
   /** The `mezq_app` pool. Without it readiness reports the database as unavailable. */
   pool?: pg.Pool;
+  /** The `mezq_operator` pool: readiness waits for it too. */
+  operatorPool?: pg.Pool;
   /** The identity core. Without it no route behind a session exists. */
   identity?: Identity;
   /** The organizations core; its routes need identity too. */
@@ -59,14 +62,14 @@ export interface AppOptions {
   reports?: Exports;
 }
 
-export function createApp({ web, pool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }: AppOptions = {}): Hono<SessionEnv> {
+export function createApp({ web, pool, operatorPool, identity, organizations, origins = DEV_ORIGINS, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }: AppOptions = {}): Hono<SessionEnv> {
   const app = new Hono<SessionEnv>();
   app.use(securityHeaders);
   app.use(compress());
   // Driver and library messages can quote values (emails, content): log the error code only.
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
-    const code = 'code' in error ? String(error.code) : error.name;
+    const code = errorCode(error);
     if (code === 'state_conflict') return c.json<AuthErrorResponse>({ error: 'conflict' }, 409);
     console.error(`request error code=${code} request=${c.get('ctx')?.requestId ?? '-'}`);
     const unavailable = code === 'auth_unavailable';
@@ -75,7 +78,7 @@ export function createApp({ web, pool, identity, organizations, origins = DEV_OR
 
   app.use('/api/*', requestScope(clientIpHeader));
   app.use('/api/*', csrfGuard(origins, [DOCUMENT_UPLOAD_PATH, CORPUS_UPLOAD_PATH]));
-  app.route('/api/health', healthRoutes(pool));
+  app.route('/api/health', healthRoutes(pool, operatorPool));
   if (identity) {
     app.route('/api/auth', authRoutes(identity));
     app.route('/api/ops/identity', identityOpsRoutes(identity));

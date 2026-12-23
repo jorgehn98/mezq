@@ -4,15 +4,19 @@ import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, elapseDelay, makeOperator, openSessions, refusals, userStatus } from '../cores/identity/testing.ts';
-import { PENDING_EVENTS_JOB } from '../cores/identity/index.ts';
+import { ACCESS_EVENT_JOB, LOCKED_MAIL_JOB, PENDING_EVENTS_JOB, SYNC_BAN_JOB } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { sha256Hex } from '../kernel/hash.ts';
 import { createIdentity } from '../cores/identity/index.ts';
-import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
+import { auth, mailpitUrl, openPool, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, type Browser } from './auth-testing.ts';
 
 const h = harness();
-afterAll(() => h.end());
+const owner = openPool(urls.admin, 1);
+afterAll(() => Promise.all([h.end(), owner.end()]));
+/** The attempts each job of `kind` about the subject has. */
+const attemptsOf = async (kind: string, subjectId: string) => [...new Set((await jobsOf(owner, kind, subjectId)).map((j) => j.maxAttempts))];
 
 const login = (b: Browser, email: string, password: string) => b.call('POST', '/api/auth/login', { email, password });
 const banned = async (userId: string) => {
@@ -73,6 +77,8 @@ describe('account lock', () => {
       while (!(await banned(user.id))) await new Promise((r) => setTimeout(r, 100));
     });
     expect(mail.text).toContain('cinco intentos de acceso fallidos');
+    // About an hour of attempts, and half a day for the ban (decision 0004).
+    expect([await attemptsOf(LOCKED_MAIL_JOB, user.id), await attemptsOf(ACCESS_EVENT_JOB, user.id), await attemptsOf(SYNC_BAN_JOB, user.id)]).toEqual([[13], [13], [60]]);
   }, 20_000);
 
   it('counts wrong passwords and wrong TOTP codes as one run of failures', async () => {
@@ -211,6 +217,7 @@ describe('an id in capitals', () => {
       answer = await operator.browser.call('POST', path, { reason: 'Verificado' });
     }
     expect(answer).toMatchObject({ status: 200, body: { status: 'unlocked' } });
+    expect(await attemptsOf(PENDING_EVENTS_JOB, operator.id)).toEqual([13]);
     const handlers = h.identity.jobHandlers(mailpitMailer({ url: mailpitUrl, from: { email: 'no-reply@mezq.test' } }));
     await handlers[PENDING_EVENTS_JOB]?.({ id: crypto.randomUUID(), kind: PENDING_EVENTS_JOB, organizationId: null, subjectId: operator.id, attempt: 1, maxAttempts: 5, token: crypto.randomUUID() }, new AbortController().signal);
     expect((await platformEventsAbout(user.id)).find((e) => e.action === 'identity.account.unlocked')).toMatchObject({ object_id: user.id });

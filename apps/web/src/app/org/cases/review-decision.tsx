@@ -1,7 +1,7 @@
 import type { CitedPassageView, FindingSeverity } from '@mezq/contracts/evaluations';
 import { FINDING_SEVERITIES } from '@mezq/contracts/evaluations';
 import { hasVisibleText } from '@mezq/contracts/auth';
-import { decisionRequest, PROPOSAL_VALUES, type Decision, type DecisionView, type SubmissionView } from '@mezq/contracts/reviews';
+import { decisionRequest, DECISIONS, DOWNGRADED_DECISIONS, PROPOSAL_VALUES, type Decision, type DecisionView, type SubmissionView } from '@mezq/contracts/reviews';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Form } from '~/components/form';
@@ -245,7 +245,7 @@ function DecisionForm({ target, current, ctx, onCancel, onSaved }: { target: Rev
   const e = m.app.evaluation;
   const key = draftKey(ctx.evaluationId, target.key);
   const downgraded = target.kind === 'finding' && target.finding.downgraded;
-  const options: Decision[] = downgraded ? ['accepted', 'rejected'] : ['accepted', 'rejected', 'corrected'];
+  const options = downgraded ? DOWNGRADED_DECISIONS : DECISIONS;
   // The page's draft of this target, or a new one on the decision the card shows now.
   const kept = useDraft(ctx.drafts, key);
   // Once a submission was signed with a decision of this target, changing it says why, whatever is decided.

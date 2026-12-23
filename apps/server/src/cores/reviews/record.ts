@@ -2,6 +2,7 @@ import type { EvaluationManifest, EvaluationView, FindingKind, FindingSection, F
 import type { Role } from '@mezq/contracts/orgs';
 import {
   COMMENT_REQUIRED,
+  DOWNGRADED_DECISIONS,
   instantText,
   PROPOSAL_SECTIONS,
   PROPOSAL_VALUES,
@@ -129,12 +130,12 @@ export function proposalsOf(sections: readonly SectionView[]): { section: Propos
 function checkDecision(d: RecordDecision, target: { downgraded: boolean } | { aiValue: string; section: ProposalSection }) {
   const where = `decision ${d.id}`;
   if (COMMENT_REQUIRED.includes(d.decision) && blank(d.comment)) fail(`${where} has no comment`);
+  if ('downgraded' in target && target.downgraded && !DOWNGRADED_DECISIONS.includes(d.decision)) fail(`${where} corrects a downgraded finding`);
   if (d.decision !== 'corrected') {
     if (d.correctedStatement !== null || d.correctedSeverity !== null || d.correctedValue !== null) fail(`${where} corrects without being a correction`);
     return;
   }
   if ('downgraded' in target) {
-    if (target.downgraded) fail(`${where} corrects a downgraded finding`);
     if (blank(d.correctedStatement) || d.correctedValue !== null) fail(`${where} is not a finding's correction`);
   } else if (d.correctedStatement !== null || d.correctedSeverity !== null || d.correctedValue === null || d.correctedValue === target.aiValue || !PROPOSAL_VALUES[target.section].includes(d.correctedValue)) {
     fail(`${where} is not a proposal's correction`);

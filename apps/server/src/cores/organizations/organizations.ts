@@ -17,7 +17,7 @@ import { csvDocument } from '../../kernel/csv.ts';
 import type { DB as OrganizationsDB } from '../../kernel/db/types/organizations.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import type { JobHandler } from '../../kernel/jobs/worker.ts';
 import { sendFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
 import { withTenant, withUser } from '../../kernel/tenant.ts';
@@ -275,7 +275,7 @@ export function createOrganizations(options: OrganizationsOptions) {
           ).map((r) => ({ from: r.started_at, to: r.ended_at }));
           const events = await copyAccessEvents(trx, organizationId, userId, ranges);
           for (const event of events.filter((e) => e.action === 'identity.account.locked')) {
-            await enqueue(trx, { kind: LOCK_NOTICE_JOB, idempotencyKey: `${LOCK_NOTICE_JOB}:${event.id}`, organizationId, subjectId: userId });
+            await enqueue(trx, { kind: LOCK_NOTICE_JOB, idempotencyKey: `${LOCK_NOTICE_JOB}:${event.id}`, organizationId, subjectId: userId, maxAttempts: HOUR_OF_ATTEMPTS });
           }
           return events.length;
         });
@@ -286,7 +286,7 @@ export function createOrganizations(options: OrganizationsOptions) {
 
   /** Queues the mail that mints the invitation's token; `send` makes each send its own job. */
   const scheduleInvitationMail = (trx: Trx, organizationId: string, invitationId: string, send: string) =>
-    enqueue(trx, { kind: INVITATION_MAIL_JOB, idempotencyKey: `${INVITATION_MAIL_JOB}:${invitationId}:${send}`, organizationId, subjectId: invitationId });
+    enqueue(trx, { kind: INVITATION_MAIL_JOB, idempotencyKey: `${INVITATION_MAIL_JOB}:${invitationId}:${send}`, organizationId, subjectId: invitationId, maxAttempts: HOUR_OF_ATTEMPTS });
 
   /** A pending, unexpired invitation by token, read before any scope (the table is outside RLS, ORG-D5). */
   async function liveInvitation(token: string) {

@@ -4,6 +4,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Actor, Documents } from '../cores/documents/index.ts';
 import { readBody } from './auth.ts';
+import { codedErrors, getOnly } from './downloads.ts';
 import { readQuery } from './ops.ts';
 import type { OrgEnv } from './org.ts';
 
@@ -28,9 +29,11 @@ const STATUS: Record<string, ContentfulStatusCode> = {
   unsupported_format: 415,
   size_mismatch: 400,
   upload_interrupted: 400,
+  upload_too_slow: 400,
   uploads_busy: 429,
   storage_unavailable: 503,
   integrity_mismatch: 500,
+  object_missing: 500,
 };
 
 /** A file name for Content-Disposition: ASCII for old clients, and the exact name in RFC 5987 form. */
@@ -125,12 +128,12 @@ export function documentRoutes(documents: Documents): Hono<OrgEnv> {
     return c.json<CommandResponse>({ status: outcome });
   });
 
-  routes.get('/:documentId/versions/:versionId/download', allow(DOCUMENT_READERS), async (c) => {
+  routes.get('/:documentId/versions/:versionId/download', getOnly, allow(DOCUMENT_READERS), async (c) => {
     const [documentId, versionId] = ids(c, 'documentId', 'versionId') ?? [];
     if (!documentId || !versionId) return fail(c, 'not_found', 404);
     const opened = await documents.openVersion(scope(c).orgId, { actor: actorOf(c, DOCUMENT_READERS), ctx: c.get('ctx') }, documentId, versionId);
     if (typeof opened === 'string') return fail(c, opened, STATUS[opened] ?? 400);
-    return c.body(opened.body, 200, {
+    return c.body(codedErrors(opened.body), 200, {
       'Content-Type': 'application/octet-stream',
       'Content-Length': String(opened.size),
       'Content-Disposition': disposition(opened.fileName),

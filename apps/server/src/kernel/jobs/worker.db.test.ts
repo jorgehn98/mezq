@@ -125,6 +125,59 @@ describe('runWorker', () => {
     await worker.stop();
   });
 
+  it('logs each unexpected error and each job that ends without succeeding, by ids and codes only', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const [broken, refused, retried, abandoned] = [newKind(), newKind(), newKind(), newKind()];
+    const add = (kind: string, maxAttempts: number) => kernel.transaction().execute((trx) => enqueue(trx, { kind, idempotencyKey: `${kind}:1`, subjectId, maxAttempts }));
+    const ids = { broken: (await add(broken, 1)).id, refused: (await add(refused, 5)).id, retried: (await add(retried, 5)).id, abandoned: (await add(abandoned, 1)).id };
+    await claim(kernel, abandoned, 1); // its only attempt: a worker that died with it
+    const worker = runWorker(
+      kernel,
+      {
+        [broken]: () => Promise.reject(Object.assign(new Error('Failing row contains (Ana Prueba)'), { code: '23514' })),
+        [refused]: () => Promise.reject(new JobError('unsupported_format', false)),
+        [retried]: () => Promise.reject(new JobError('mail_unavailable', true)),
+        [abandoned]: () => Promise.resolve(),
+      },
+      { idleMs: 10, onError: failOnError },
+    );
+    try {
+      await settles(ids.broken, { state: 'dead', last_error_code: 'unexpected' });
+      await settles(ids.refused, { state: 'failed' });
+      await settles(ids.retried, { state: 'queued', last_error_code: 'mail_unavailable' });
+      await settles(ids.abandoned, { state: 'dead', last_error_code: 'lease_expired' });
+    } finally {
+      await worker.stop();
+    }
+    const lines = logged.mock.calls.map(String);
+    logged.mockRestore();
+    // The retried one ends nothing yet: it is not logged.
+    expect(lines.sort()).toEqual(
+      [
+        `job error kind=${broken} id=${ids.broken} attempt=1/1 code=23514`,
+        `job dead kind=${broken} id=${ids.broken} attempt=1/1 code=unexpected`,
+        `job failed kind=${refused} id=${ids.refused} attempt=1/5 code=unsupported_format`,
+        `job dead kind=${abandoned} id=${ids.abandoned} attempt=1/1 code=lease_expired`,
+      ].sort(),
+    );
+  });
+
+  it('asks the queue once per idle pass, however many kinds it runs', async () => {
+    let statements = 0;
+    const counting: KyselyPlugin = {
+      transformQuery: (args) => {
+        statements += 1;
+        return args.node;
+      },
+      transformResult: (args) => Promise.resolve(args.result),
+    };
+    const kinds = Array.from({ length: 19 }, () => [newKind(), { run: () => Promise.resolve(), onFailure: () => Promise.resolve() }] as const);
+    const worker = runWorker(kernel.withPlugin(counting), Object.fromEntries(kinds), { idleMs: 60_000, onError: failOnError });
+    await sleep(300);
+    await worker.stop();
+    expect(statements).toBe(1);
+  });
+
   it('lets the job in flight finish before stop resolves', async () => {
     const kind = newKind();
     const { id } = await enqueueOne(kind);

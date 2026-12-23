@@ -10,8 +10,10 @@ import { streamEvents } from '../cores/audit/testing.ts';
 import { SYNTHETIC_CASES, WITHOUT_EFFECTIVENESS } from '../cores/cases/rules/fixtures.ts';
 import { addVersion } from '../cores/documents/testing.ts';
 import { seedEvaluation, tamperEvaluation } from '../cores/evaluations/testing.ts';
+import { RENDER_JOB } from '../cores/exports/index.ts';
 import { elapseDelay } from '../cores/identity/testing.ts';
-import { urls } from '../kernel/testing/db.ts';
+import { openPool, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { harness, PASSWORD } from './auth-testing.ts';
 import { inviteMember, operator, organizationWithAdmin, type Member } from './org-testing.ts';
 
@@ -246,6 +248,8 @@ describe('the review routes', () => {
         ['en', 'ready', false],
       ]);
       const es = reports[0] as ReportView;
+      const owner = openPool(urls.admin, 1);
+      expect((await jobsOf(owner, RENDER_JOB, es.id).finally(() => owner.end())).map((j) => j.maxAttempts)).toEqual([13]);
       const file = await h.app.request(`${w.url}/reports/${es.id}/file`, { headers: { cookie: `__Host-mezq_sid=${w.auditor.browser.cookie}`, 'x-real-ip': '192.0.2.7' } });
       expect(file.status).toBe(200);
       expect(file.headers.get('content-type')).toBe('application/pdf');
