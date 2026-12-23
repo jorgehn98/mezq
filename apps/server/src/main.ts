@@ -18,7 +18,7 @@ import { loadWebBuild } from './http/static.ts';
 import { assertVerifiedTls, createPool, openPools, type ExpectedRole } from './kernel/db.ts';
 import { errorCode } from './kernel/error-code.ts';
 import { jobPurge } from './kernel/jobs/purge.ts';
-import { startJobWorker, type JobHandler, type JobKind } from './kernel/jobs/worker.ts';
+import { startJobWorker } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { createObjectStore } from './kernel/storage.ts';
 import { mailpitMailer } from './kernel/mail/mailpit.ts';
@@ -154,7 +154,7 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // The job workers, one per lane (http/jobs.ts). The purge of finished jobs runs beside the documents.
 const lanes = jobLanes({ identity, organizations, mailer, documents, corpus, reports, evaluations });
-const purge = pool && jobPurge(pool, Object.assign({}, ...Object.values(lanes)) as Record<string, JobHandler | JobKind>);
+const purge = pool && jobPurge(pool, lanes);
 const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, lane === 'documents' ? { ...kinds, ...purge?.kinds } : kinds) })) : [];
 const stopping = new AbortController();
 void purge?.start(stopping.signal);

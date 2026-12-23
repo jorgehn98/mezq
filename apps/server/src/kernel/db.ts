@@ -110,7 +110,9 @@ export async function openPools(pools: readonly pg.Pool[]): Promise<void> {
         (await pool.connect()).release();
       } catch (error) {
         if (error instanceof DatabaseRoleError) throw error;
-        console.error(`the database does not answer at start code=${errorCode(error)}: not ready until it does`);
+        // pg's own deadlines carry no code, only a message; the rest (refused, certificate, password) do.
+        const code = error instanceof Error && /timeout/i.test(error.message) ? 'database_timeout' : errorCode(error);
+        console.error(`the database does not answer at start code=${code}: not ready until it does`);
       }
     }),
   );

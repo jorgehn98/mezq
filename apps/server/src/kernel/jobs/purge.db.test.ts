@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { DB as KernelDB } from '../db/types/kernel.ts';
-import { schemaDb } from '../db.ts';
 import { ownDatabase } from '../testing/db.ts';
-import { jobPurge, PURGE_JOB, purgeJobs } from './purge.ts';
+import { jobPurge, PURGE_JOB } from './purge.ts';
 import type { ClaimedJob, FailedJob } from './queue.ts';
 
 // The purge deletes across the whole queue and its keys are global: a database of its own, with the
@@ -37,7 +35,7 @@ it('deletes, as the application’s role, what ended long ago and nothing that s
   const gone = [
     await add(31, 'documents.scan', { state: "'succeeded'" }),
     await add(181, 'documents.scan', { state: "'dead'", ...handled }),
-    await add(181, 'identity.recovery_mail', { state: "'failed'" }), // known to have no failure handler
+    await add(181, 'identity.recovery_mail', { state: "'failed'" }), // its lane says it has no failure handler
   ];
   const kept = [
     await add(29, 'documents.scan', { state: "'succeeded'" }),
@@ -48,9 +46,13 @@ it('deletes, as the application’s role, what ended long ago and nothing that s
     await add(400, 'documents.scan', { state: "'queued'" }),
     await add(400, 'documents.scan', { state: "'running'", claim_token: 'gen_random_uuid()', lease_until: 'now()' }),
   ];
-  expect(await purgeJobs(schemaDb<KernelDB>(pool, 'kernel'), ['identity.recovery_mail'])).toBe(gone.length);
-  const { rows } = await admin.query<{ id: string }>('select id from kernel.jobs');
-  expect(rows.map((r) => r.id).sort()).toEqual([...kept].sort());
+  const nothing = () => Promise.resolve();
+  const { kinds } = jobPurge(pool, { accounts: { 'identity.recovery_mail': nothing }, documents: { 'documents.scan': { run: nothing, onFailure: nothing } } });
+  await kinds[PURGE_JOB]?.run({} as ClaimedJob, new AbortController().signal);
+  const { rows } = await admin.query<{ id: string }>('select id from kernel.jobs where kind <> $1', [PURGE_JOB]);
+  const left = rows.map((r) => r.id);
+  expect(left.filter((id) => gone.includes(id))).toEqual([]);
+  expect(left.sort()).toEqual([...kept].sort());
 });
 
 const day = (ms: number) => `${PURGE_JOB}:${new Date(ms).toISOString().slice(0, 10)}`;

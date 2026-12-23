@@ -18,10 +18,10 @@ const BATCH = 5_000;
 /**
  * Deletes the jobs that succeeded over 30 days ago and those that ended failed or dead over 180 days
  * ago, and returns how many. A failure that was never handed to its core stays, whatever its age,
- * unless its kind is one of `withoutHandler`: nobody will ever mark those. Deleting a job frees its idempotency key: decision 0004 says, kind by kind,
- * why none is ever queued again after that long.
+ * unless its kind is one of `withoutHandler`: nobody will ever mark those. Deleting a job frees its
+ * idempotency key: decision 0004 says, kind by kind, why none is ever queued again after that long.
  */
-export async function purgeJobs(db: KernelDb, withoutHandler: readonly string[], signal?: AbortSignal): Promise<number> {
+async function purgeJobs(db: KernelDb, withoutHandler: readonly string[], signal?: AbortSignal): Promise<number> {
   let deleted = 0;
   for (;;) {
     signal?.throwIfAborted();
@@ -56,14 +56,20 @@ export async function purgeJobs(db: KernelDb, withoutHandler: readonly string[],
 const schedulePurge = (db: KernelDb, at: Date) =>
   db.transaction().execute((trx) => enqueue(trx, { kind: PURGE_JOB, idempotencyKey: `${PURGE_JOB}:${at.toISOString().slice(0, 10)}`, runAfter: at }));
 
+/** Worker lanes: the kinds each one runs (http/jobs.ts). */
+type Lanes = Record<string, Record<string, JobHandler | JobKind>>;
+
+/** The kinds of `lanes` whose core is never told of a failure. One of a lane that is off is not among them: this server does not know it. */
+export const kindsWithoutFailureHandler = (lanes: Lanes): string[] =>
+  Object.values(lanes).flatMap((kinds) => Object.keys(kinds).filter((kind) => typeof kinds[kind] === 'function'));
+
 /**
  * The purge's job kind: each one queues the next day's, whether it worked or not. `start()` queues
  * today's, trying again for as long as the database does not take it and `signal` does not abort:
- * without a first one there would never be a next. `handlers` are the kinds this server runs: those
- * without a failure handler are known from it, and a kind of a lane that is off is not one of them.
+ * without a first one there would never be a next. `lanes` are the ones this server runs.
  */
-export function jobPurge(pool: pg.Pool, handlers: Record<string, JobHandler | JobKind>): { kinds: Record<string, JobKind>; start: (signal: AbortSignal) => Promise<void> } {
-  const withoutHandler = Object.keys(handlers).filter((kind) => typeof handlers[kind] === 'function');
+export function jobPurge(pool: pg.Pool, lanes: Lanes): { kinds: Record<string, JobKind>; start: (signal: AbortSignal) => Promise<void> } {
+  const withoutHandler = kindsWithoutFailureHandler(lanes);
   const db = schemaDb<KernelDB>(pool, 'kernel');
   const tomorrow = async () => void (await schedulePurge(db, new Date(now().getTime() + DAY_MS)));
   return {

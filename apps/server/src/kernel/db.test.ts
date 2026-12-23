@@ -233,6 +233,16 @@ describe('a pool with an expected role', () => {
     expect(logged.mock.calls).toEqual([['the database does not answer at start code=ECONNREFUSED: not ready until it does']]);
   });
 
+  it('says a database that accepts the connection and never answers ran out of time', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const mute = createServer(() => undefined).listen(0, '127.0.0.1');
+    await once(mute, 'listening');
+    const pool = createPool(`postgresql://mezq_app:x@127.0.0.1:${(mute.address() as AddressInfo).port}/postgres`, { expected, connectionTimeoutMillis: 100 });
+    cleanup.push(() => mute.close(), () => pool.end());
+    await openPools([pool]);
+    expect(logged.mock.calls).toEqual([['the database does not answer at start code=database_timeout: not ready until it does']]);
+  });
+
   it('ends the start on a wrong role', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const db = await databaseAs('postgres', true);
