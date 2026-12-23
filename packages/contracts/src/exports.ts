@@ -18,9 +18,10 @@ export type ReportState = (typeof REPORT_STATES)[number];
  * `render_failed`, `integrity_failed` (a record or a signature that does not verify) and
  * `isolate_out_of_memory` are not, and stay on the row. `unexpected` is a failure without a code of
  * its own once its retries are spent (a database error, a lease that ran out). `integrity_mismatch`
- * is the download's: the stored bytes do not give the row's hash (500, audited).
+ * and `object_missing` are the download's: the stored bytes do not give the row's hash, or there is no
+ * stored copy, which says nothing of an alteration (500, audited).
  */
-export const REPORT_ERROR_CODES = ['storage_unavailable', 'render_failed', 'integrity_failed', 'isolate_out_of_memory', 'unexpected', 'integrity_mismatch'] as const;
+export const REPORT_ERROR_CODES = ['storage_unavailable', 'render_failed', 'integrity_failed', 'isolate_out_of_memory', 'unexpected', 'integrity_mismatch', 'object_missing'] as const;
 export type ReportErrorCode = (typeof REPORT_ERROR_CODES)[number];
 
 /** A report as the «Informe» panel lists it. `historical`: its QA review's revision is no longer the head (the case was reopened). */

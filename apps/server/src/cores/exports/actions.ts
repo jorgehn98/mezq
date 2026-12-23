@@ -33,4 +33,5 @@ export const actions = {
   retried: defineAction('exports.report.retried', { reason: 'optional' }),
   downloaded: defineAction('exports.report.downloaded', { reason: 'optional' }),
   integrityMismatch: defineAction('exports.report.integrity_mismatch', { reason: 'optional' }),
+  objectMissing: defineAction('exports.report.object_missing', { reason: 'optional' }),
 };
