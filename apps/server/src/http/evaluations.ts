@@ -15,7 +15,7 @@ import {
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { AiError, InvalidPseudonymTerms, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
-import { administratorUnderLock } from '../cores/organizations/index.ts';
+import { authorizeCommand } from '../cores/organizations/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
 import { EvaluationIntegrityError, type EvaluationRefusal, type Evaluations } from '../cores/evaluations/index.ts';
 import { readBody } from './auth.ts';
@@ -173,7 +173,10 @@ export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<Org
           requestId: c.get('ctx').requestId,
           ip: c.get('ctx').ip,
         },
-        (trx) => administratorUnderLock(trx, orgId, user.id),
+        async (trx) => {
+          const org = await authorizeCommand(trx, orgId, { userId: user.id, role: 'org_admin' });
+          return typeof org === 'string' ? org : 'ok';
+        },
       );
       if (outcome === 'conflict') return c.json<PseudonymTermsError>({ error: 'terms_changed' }, 409);
       if (outcome === 'organization_suspended') return c.json({ error: outcome }, 403);

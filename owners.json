@@ -125,16 +125,9 @@
           }
         },
         "identity.platform_operators": {
-          "platform_operators_self": {
-            "command": "select",
-            "roles": ["mezq_app"],
-            "permissive": true,
-            "using": "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
-            "check": null
-          },
           "platform_operators_list": {
             "command": "select",
-            "roles": ["mezq_operator"],
+            "roles": ["mezq_app", "mezq_operator"],
             "permissive": true,
             "using": "true",
             "check": null
@@ -145,7 +138,7 @@
     "organizations": {
       "kind": "core",
       "level": 3,
-      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Channel for cases and documents: activeMemberRoles; for ai, holdUnsuspended and administratorUnderLock (ORG-D2); for E5, organizationName (ORG-D10).",
+      "description": "Organizations, memberships with roles, invitations, the operator console and access-event copies to each organization's stream (docs/decisions/organizations.md). Uses identity and audit through their channels. Whether someone may act for an organization is answered in one place (standing.ts, ORG-D2): rolesToAct for cases and documents, assigneeRoles for cases, holdUnsuspended for ai and authorizeCommand for the composition; lastAdministratorOf for the owner's scripts; for E5, organizationName (ORG-D10).",
       "paths": ["apps/server/src/cores/organizations"],
       "schemas": ["organizations"],
       "grants": {
@@ -622,7 +615,7 @@
     "cases": {
       "kind": "core",
       "level": 6,
-      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11), and beginApproval, endApproval, reviewAccess, caseAuthors, caseHeader, ruleRun and ruleRunStands (the approval states and reopening an approved review, CAS-D12).",
+      "description": "Deviation cases (decision 0015, docs/decisions/cases.md): cases numbered per organization, immutable revisions of structured content (caseContentV1) with the document versions linked by role and the RFC 8785 hash of both, the versioned readiness rules (cores/cases/rules) and the rule run of each submission. Uses documents (versionsForCase), organizations (rolesToAct, assigneeRoles, activeMemberRoles), identity (userProfiles) and audit through their channels. Commands: create, saveRevision, submit, reopen, withdraw and reassign; reads: listCases, caseDetail, readRevision, listRevisions and readiness; for E4 and E5, revisionSnapshot, beginEvaluation and endEvaluation (the evaluated state, CAS-D11), and beginApproval, endApproval, reviewAccess, caseAuthors, caseHeader, ruleRun and ruleRunStands (the approval states and reopening an approved review, CAS-D12).",
       "paths": ["apps/server/src/cores/cases"],
       "schemas": ["cases"],
       "grants": {

@@ -4,8 +4,8 @@ import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { SYNTHETIC_CASES } from '../cores/cases/rules/fixtures.ts';
 import { createCases, reviewAccess } from '../cores/cases/index.ts';
-import { addAccount } from '../cores/identity/testing.ts';
-import { activeMemberRoles } from '../cores/organizations/index.ts';
+import { addAccount, holdAccountStatus } from '../cores/identity/testing.ts';
+import { assigneeRoles, rolesToAct } from '../cores/organizations/index.ts';
 import { addMember, addOrganization, holdMembershipEnd, holdOrganization } from '../cores/organizations/testing.ts';
 import { withTenant } from '../kernel/tenant.ts';
 import { blockedBy, urls } from '../kernel/testing/db.ts';
@@ -56,19 +56,29 @@ describe('a QA command under way when the organization is suspended', () => {
   });
 });
 
-describe('activeMemberRoles', () => {
-  const roles = (org: string, userId: string, hold: boolean) => withTenant(app, org, userId, (trx) => activeMemberRoles(trx, org, userId, { hold }));
+describe('who may act for an organization (rolesToAct)', () => {
+  const roles = (org: string, userId: string, hold: boolean) => withTenant(app, org, userId, (trx) => rolesToAct(trx, org, userId, { hold }));
 
-  it('gives a write nobody in a suspended organization, and a read their names as ever', async () => {
+  it('nobody in a suspended organization, asked with the locks or without', async () => {
     const { org, actor } = await member(['qa_approver']);
     expect(await roles(org, actor.userId, true)).toEqual(['qa_approver']);
     await (await holdOrganization(org, { status: 'suspended' })).end();
-    expect([await roles(org, actor.userId, true), await roles(org, actor.userId, false)]).toEqual([null, ['qa_approver']]);
+    expect([await roles(org, actor.userId, true), await roles(org, actor.userId, false)]).toEqual([null, null]);
   });
 
   it('lets the QA team work while the organization waits for an administrator, as the routes do', async () => {
     const { org, actor } = await member();
     await (await holdOrganization(org, { status: 'pending_admin' })).end();
     expect(await roles(org, actor.userId, true)).toEqual(['qa_reviewer']);
+  });
+
+  it.each(['locked', 'deactivated'] as const)('nobody whose account is %s, also when that was in course; a locked one keeps what is assigned to them', async (status) => {
+    const { org, actor } = await member();
+    const held = await holdAccountStatus(actor.userId, status);
+    const asked = roles(org, actor.userId, true);
+    await blockedBy(held.pid);
+    await held.end();
+    expect(await asked).toBeNull();
+    expect(await withTenant(app, org, actor.userId, (trx) => assigneeRoles(trx, org, actor.userId))).toEqual(status === 'locked' ? ['qa_reviewer'] : null);
   });
 });

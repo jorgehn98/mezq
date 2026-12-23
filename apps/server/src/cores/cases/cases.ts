@@ -29,7 +29,7 @@ import { record, type AuditAction, type AuditActor } from '../audit/index.ts';
 import { versionsForCase, type CaseVersion } from '../documents/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { activeMemberRoles } from '../organizations/index.ts';
-import { accountActive, editorRole, editsAs, isEditor, isWriter, rolesForWrite } from './access.ts';
+import { editorRole, editsAs, isEditor, rolesForWrite, rolesOfAssignee } from './access.ts';
 import { actions } from './actions.ts';
 import { caseAuthors, latestRuleRun, loadRevision, SUBMITTED_STATES, verifyRevisions, type StoredRevision, type StoredRuleRun } from './channels.ts';
 import { changedFields, linkChanges, revisionHash, sortedLinks, type LinkKey, type RevisionLink } from './revision.ts';
@@ -143,7 +143,7 @@ export function createCases(options: CasesOptions) {
   };
 
   /** An approver is an active member with the qa_approver role. */
-  const isApprover = async (trx: Trx, organizationId: string, userId: string) => ((await rolesForWrite(trx, organizationId, userId)) ?? []).includes('qa_approver');
+  const isApprover = async (trx: Trx, organizationId: string, userId: string) => (await rolesOfAssignee(trx, organizationId, userId)).includes('qa_approver');
 
   /** Whether the user created the case or saved any of its revisions: such a person never approves it (CAS-D8). */
   const isAuthor = async (trx: Trx, row: CaseRow, userId: string) => (await caseAuthors(trx, row.organization_id, row.id)).includes(userId);
@@ -234,8 +234,7 @@ export function createCases(options: CasesOptions) {
    * offer only that. Read without holding anything: a command checks again under its locks.
    */
   async function permissionsOf(trx: Trx, row: CaseRow, userId: string): Promise<CasePermissions> {
-    const held = await activeMemberRoles(trx, row.organization_id, userId);
-    const roles = held !== null && (await accountActive(trx, userId)) ? held : [];
+    const roles = (await rolesForWrite(trx, row.organization_id, userId, { hold: false })) ?? [];
     const editor = isEditor(row, userId) && editorRole(roles) !== null;
     const open = row.state !== 'withdrawn' && !inApproval(row) && row.evaluation_started_at === null;
     const edit = open && editor;
@@ -636,7 +635,7 @@ export function createCases(options: CasesOptions) {
         if (reviewer === row.reviewer_user_id && approver === row.approver_user_id) return 'unchanged';
         // Who created the case or saved any revision of it never approves it.
         if (approver !== null && approver !== row.approver_user_id && (await isAuthor(trx, row, approver))) return 'same_person';
-        if (reviewer !== row.reviewer_user_id && !(await isWriter(trx, organizationId, reviewer))) return 'invalid_reviewer';
+        if (reviewer !== row.reviewer_user_id && !holdsAny(await rolesOfAssignee(trx, organizationId, reviewer), CASE_WRITERS)) return 'invalid_reviewer';
         if (approver !== null && approver !== row.approver_user_id && !(await isApprover(trx, organizationId, approver))) return 'invalid_approver';
         await trx
           .updateTable('cases')

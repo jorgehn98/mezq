@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
 import { WITHHELD_REASON } from '../cores/audit/index.ts';
-import { makeOperator, setAccountStatus, userStatus } from '../cores/identity/testing.ts';
+import { addAccount, makeOperator, setAccountStatus, userStatus } from '../cores/identity/testing.ts';
 import { INVITATION_MAIL_JOB, LOCK_NOTICE_JOB } from '../cores/organizations/index.ts';
-import { addMember, addOrganization, addPendingInvitation, invitationRow, ownMailJob } from '../cores/organizations/testing.ts';
+import { addMember, addOrganization, addPendingInvitation, invitationRow, liveInvitationLink, ownMailJob } from '../cores/organizations/testing.ts';
 import { MailError, type Mailer, type MailMessage } from '../kernel/mail/mailer.ts';
 import type { JobKind } from '../kernel/jobs/worker.ts';
 import { browser, enrolledUser, harness, newUser, PASSWORD } from './auth-testing.ts';
@@ -21,7 +21,7 @@ const linkOf = (message: MailMessage | undefined) => /#token=([A-Za-z0-9_-]{43})
 const inspect = (token: string) => browser(h.app).call('POST', '/api/invitations/inspect', { token });
 
 /** The handlers of the organizations' jobs with a mailer that keeps what it is given and then answers `fail`, when set. */
-function mailing(fail?: MailError) {
+function mailing(fail?: Error) {
   const sent: MailMessage[] = [];
   const mailer: Mailer = {
     send(message) {
@@ -33,54 +33,114 @@ function mailing(fail?: MailError) {
 }
 
 describe('the mail of an invitation', () => {
-  /** One send of a pending invitation of a new organization, whose last attempt ends as `fail` says. */
-  async function send(fail?: MailError) {
-    const org = await addOrganization();
-    const id = await addPendingInvitation(org, newEmail(), ['qa_reviewer'], randomUUID());
-    const { sent, handlers } = mailing(fail);
+  /** A pending invitation of a new organization, by someone who may invite, and its mail job run as the worker would. */
+  async function invitation() {
+    const [org, admin] = [await addOrganization(), randomUUID()];
+    await addAccount(admin);
+    await addMember(org, admin, ['org_admin']);
+    return { org, id: await addPendingInvitation(org, newEmail(), ['qa_reviewer'], admin) };
+  }
+  /** One attempt of `jobId`, and what the core records when that was the last one: the code it ended with, and the link it mailed. */
+  async function attempt({ org, id }: { org: string; id: string }, jobId: string, options: { fail?: MailError | Error; last?: boolean } = {}) {
+    const { sent, handlers } = mailing(options.fail);
     const kind = handlers[INVITATION_MAIL_JOB] as JobKind;
-    const jobId = await ownMailJob(id);
     const job = { id: jobId, kind: INVITATION_MAIL_JOB, organizationId: org, subjectId: id };
-    const outcome = await kind.run({ ...job, attempt: 13, maxAttempts: 13, token: randomUUID() }, new AbortController().signal).then(
-      () => 'sent',
-      (error: { code: string }) => error.code,
+    const outcome = await kind.run({ ...job, attempt: 1, maxAttempts: 13, token: randomUUID() }, new AbortController().signal).then(
+      () => ({ code: 'sent', retryable: false }),
+      (error: { code: string; retryable: boolean }) => ({ code: error.code, retryable: error.retryable }),
     );
-    return { org, id, kind, job, outcome, token: linkOf(sent[0]) };
+    if (outcome.code !== 'sent' && (options.last || !outcome.retryable)) await kind.onFailure({ ...job, state: 'failed', code: outcome.code });
+    return { ...outcome, token: sent[0] && linkOf(sent[0]) };
   }
 
   it('is sent, and the link works', async () => {
-    const { id, token, outcome } = await send();
-    expect(outcome).toBe('sent');
-    expect(await invitationRow(id)).toMatchObject({ mail_state: 'sent' });
-    expect((await inspect(token)).status).toBe(200);
+    const i = await invitation();
+    const { code, token } = await attempt(i, await ownMailJob(i.id));
+    expect(code).toBe('sent');
+    expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'sent' });
+    expect((await inspect(token as string)).status).toBe(200);
   });
 
   it.each(['mail_rejected', 'mail_unavailable'] as const)('is not sent when the provider says so (%s): no link, no expiry, and it says it failed', async (code) => {
-    const { id, kind, job, token, outcome } = await send(new MailError(code, 'x'));
-    expect(outcome).toBe(code);
-    await kind.onFailure({ ...job, state: 'failed', code });
-    expect(await invitationRow(id)).toMatchObject({ status: 'pending', mail_state: 'failed', token_hash: null, expires_at: null });
-    expect((await inspect(token)).status).toBe(404);
+    const i = await invitation();
+    const { token } = await attempt(i, await ownMailJob(i.id), { fail: new MailError(code, 'x'), last: true });
+    expect(await invitationRow(i.id)).toMatchObject({ status: 'pending', mail_state: 'failed', token_hash: null, expires_at: null });
+    expect((await inspect(token as string)).status).toBe(404);
   });
 
-  it.each(['mail_unanswered', 'mail_unconfirmed', 'lease_expired'] as const)('may have arrived when nobody can tell (%s): its link keeps working', async (code) => {
-    const { id, kind, job, token } = await send(new MailError(code === 'lease_expired' ? 'mail_unanswered' : code, 'x'));
-    await kind.onFailure({ ...job, state: 'dead', code });
-    expect(await invitationRow(id)).toMatchObject({ status: 'pending', mail_state: 'unconfirmed' });
-    expect((await inspect(token)).status).toBe(200);
+  it('is tried again after an outage, with another link', async () => {
+    const i = await invitation();
+    const job = await ownMailJob(i.id);
+    expect(await attempt(i, job, { fail: new MailError('mail_unavailable', 'x') })).toMatchObject({ code: 'mail_unavailable', retryable: true });
+    expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'pending', token_hash: null });
+    expect((await inspect((await attempt(i, job)).token as string)).status).toBe(200);
+  });
+
+  it.each(['mail_unanswered', 'mail_unconfirmed'] as const)('may have arrived when nobody can tell (%s): the job ends at once, and its link keeps working', async (code) => {
+    const i = await invitation();
+    const outcome = await attempt(i, await ownMailJob(i.id), { fail: new MailError(code, 'x') });
+    expect(outcome).toMatchObject({ code, retryable: false });
+    expect(await invitationRow(i.id)).toMatchObject({ status: 'pending', mail_state: 'unconfirmed' });
+    expect((await inspect(outcome.token as string)).status).toBe(200);
+  });
+
+  it('is not sent twice after an attempt cut in the middle: the next one keeps the link that may have been delivered', async () => {
+    const i = await invitation();
+    const job = await ownMailJob(i.id);
+    // The process stops while the provider answers: nothing is recorded, and the job runs again.
+    const cut = await attempt(i, job, { fail: new Error('the process stopped') });
+    const next = await attempt(i, job, { fail: new MailError('mail_rejected', 'x') });
+    expect(next).toEqual({ code: 'mail_unconfirmed', retryable: false, token: undefined });
+    expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'unconfirmed' });
+    expect((await inspect(cut.token as string)).status).toBe(200);
   });
 
   it('is not undone by an older send still retrying: neither its attempt nor its failure touches the newer link', async () => {
-    const { id, kind, job: older } = await send(new MailError('mail_unavailable', 'x'));
-    const { sent, handlers } = mailing();
-    const newer = { ...older, id: await ownMailJob(id) };
-    await (handlers[INVITATION_MAIL_JOB] as JobKind).run({ ...newer, attempt: 1, maxAttempts: 13, token: randomUUID() }, new AbortController().signal);
-    await kind.run({ ...older, attempt: 5, maxAttempts: 13, token: randomUUID() }, new AbortController().signal);
-    await kind.onFailure({ ...older, state: 'dead', code: 'mail_unavailable' });
-    expect(await invitationRow(id)).toMatchObject({ mail_state: 'sent' });
-    expect((await inspect(linkOf(sent[0]))).status).toBe(200);
+    const i = await invitation();
+    const older = await ownMailJob(i.id);
+    await attempt(i, older, { fail: new MailError('mail_unavailable', 'x') });
+    const { token } = await attempt(i, await ownMailJob(i.id));
+    expect((await attempt(i, older, { fail: new MailError('mail_unavailable', 'x'), last: true })).token).toBeUndefined();
+    const { handlers } = mailing();
+    await (handlers[INVITATION_MAIL_JOB] as JobKind).onFailure({ id: older, kind: INVITATION_MAIL_JOB, organizationId: i.org, subjectId: i.id, state: 'dead', code: 'mail_unavailable' });
+    expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'sent' });
+    expect((await inspect(token as string)).status).toBe(200);
   });
 
+  // The migration is applied before the deployment (deploy.md): meanwhile the previous version queues and
+  // mints without noting its job, and its jobs go on under this one.
+  describe('of the version before, which noted no job', () => {
+    it('queued and not sent yet: on its way in the list, then sent as any other, by one of its jobs only', async () => {
+      const { id, slug, admin } = await organizationWithAdmin(h, await op);
+      const i = { org: id, id: await addPendingInvitation(id, newEmail(), ['qa_reviewer'], admin.id) };
+      const listed = async () => ((await admin.browser.call('GET', `/api/orgs/${slug}/invitations?status=pending`)).body?.items as { mail: string; expiresAt: string | null }[])[0];
+      expect(await listed()).toMatchObject({ mail: 'pending', expiresAt: null });
+      const [first, second] = [randomUUID(), randomUUID()];
+      const { token } = await attempt(i, first);
+      expect(await listed()).toMatchObject({ mail: 'sent' });
+      expect((await attempt(i, second)).token).toBeUndefined();
+      expect((await inspect(token as string)).status).toBe(200);
+    });
+
+    it('refused under this version: it says it failed and leaves no link', async () => {
+      const i = await invitation();
+      await attempt(i, randomUUID(), { fail: new MailError('mail_rejected', 'x') });
+      expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'failed', token_hash: null });
+    });
+
+    it('minted before the deployment: nobody knows if it arrived, so its link stays and it says so, whatever becomes of its job', async () => {
+      const i = await invitation();
+      const token = await liveInvitationLink(i.id, 'previous version');
+      expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'unconfirmed', mail_job_id: null });
+      for (const code of ['mail_unavailable', 'lease_expired']) {
+        const { handlers } = mailing();
+        await (handlers[INVITATION_MAIL_JOB] as JobKind).onFailure({ id: randomUUID(), kind: INVITATION_MAIL_JOB, organizationId: i.org, subjectId: i.id, state: 'dead', code });
+      }
+      expect(await attempt(i, randomUUID())).toEqual({ code: 'mail_unconfirmed', retryable: false, token: undefined });
+      expect(await invitationRow(i.id)).toMatchObject({ mail_state: 'unconfirmed' });
+      expect((await inspect(token)).status).toBe(200);
+    });
+  });
   it('that failed is in the lists of the administrator and of the operator, and can be sent again', async () => {
     const { id, slug, admin } = await organizationWithAdmin(h, await op);
     const email = newEmail();

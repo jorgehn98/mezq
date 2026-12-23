@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DB as DocumentsDB } from '../../kernel/db/types/documents.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { urls } from '../../kernel/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
+import { addAccount } from '../identity/testing.ts';
 import { addMember, addOrganization, deactivateMember } from '../organizations/testing.ts';
 import { createDocuments, currentSops, versionsForCase } from './index.ts';
 import { addVersion } from './testing.ts';
@@ -15,6 +16,7 @@ import { addVersion } from './testing.ts';
 
 const pool = new pg.Pool({ connectionString: urls.app, max: 4 });
 const app = schemaDb<DocumentsDB>(pool, 'documents');
+beforeAll(() => addAccount(actor.userId));
 afterAll(() => pool.end());
 
 const ctx = { ip: '127.0.0.1', requestId: null };

@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import pg from 'pg';
 import type { DB as OrganizationsDB } from '../../kernel/db/types/organizations.ts';
 import { schemaDb } from '../../kernel/db.ts';
+import { sha256Hex } from '../../kernel/hash.ts';
 import { urls } from '../../kernel/testing/db.ts';
 
 // Helpers for the organizations tests: direct access to the core's tables as the owner, to move
@@ -128,6 +130,14 @@ export const ownMailJob = (invitationId: string) =>
     const id = crypto.randomUUID();
     await db.updateTable('invitations').set({ mail_job_id: id, mail_state: 'pending' }).where('id', '=', invitationId).execute();
     return id;
+  });
+
+/** Gives a pending invitation a live link, as its mail job leaves it (or as the previous version did, noting nothing), and returns its token. */
+export const liveInvitationLink = (invitationId: string, by?: 'previous version') =>
+  asOwner(async (db) => {
+    const token = randomBytes(32).toString('base64url');
+    await db.updateTable('invitations').set({ token_hash: sha256Hex(token), expires_at: sql<Date>`now() + interval '1 day'`, ...(by ? {} : { mail_job_id: crypto.randomUUID(), mail_state: 'sent' }) }).where('id', '=', invitationId).execute();
+    return token;
   });
 
 /** Adds `count` memberships of users without an account, whose ids sort before any random one. */

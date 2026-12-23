@@ -1,10 +1,7 @@
 // The organizations core's channels. The composition layer imports from here only.
 export {
-  activeMemberRoles,
-  administratorUnderLock,
   createOrganizations,
   hasActiveMemberships,
-  holdUnsuspended,
   INVITATION_MAIL_JOB,
   INVITATION_TTL_MS,
   LOCK_NOTICE_JOB,
@@ -14,3 +11,4 @@ export {
   type Organizations,
   type OrganizationsOptions,
 } from './organizations.ts';
+export { activeMemberRoles, assigneeRoles, authorizeCommand, holdUnsuspended, lastAdministratorOf, rolesToAct } from './standing.ts';

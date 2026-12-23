@@ -370,8 +370,14 @@ export function organizationBudgets(pool: pg.Pool) {
   const db: AiDb = schemaDb<AiDB>(pool, 'ai');
   return {
     overview: (organizationId: string) => withTenant(db, organizationId, null, (trx) => monthlyBudget(trx, organizationId)),
-    change: (change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }) =>
-      withTenant(db, change.organizationId, change.actor.userId, (trx) => setMonthlyBudget(trx, change)),
+    /** `authorize` runs first, in the change's transaction, and holds what it checked until the commit (ORG-D2). */
+    change: <R extends string>(change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
+      withTenant(db, change.organizationId, change.actor.userId, async (trx) => {
+        const allowed = await authorize(trx);
+        if (allowed !== 'ok') return allowed;
+        await setMonthlyBudget(trx, change);
+        return 'done' as const;
+      }),
   };
 }
 

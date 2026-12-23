@@ -30,7 +30,7 @@ import { AiError, MAX_EMBED_BATCH, type Ai, type EmbeddingProfileId } from '../a
 import { record, type AuditActor } from '../audit/index.ts';
 import { userProfiles, type RequestContext } from '../identity/index.ts';
 import { ExtractionError, extractText, ingest, pendingEmbeddings, storeEmbeddings, textOf, type Extraction } from '../knowledge/index.ts';
-import { activeMemberRoles } from '../organizations/index.ts';
+import { rolesToAct } from '../organizations/index.ts';
 import { actions } from './actions.ts';
 import { intakeStream } from './intake.ts';
 
@@ -187,12 +187,12 @@ export function createDocuments(options: DocumentsOptions) {
     });
 
   /**
-   * The actor of a command, checked again in its own transaction (DOC-D7): the organization not
-   * suspended and an active membership with one of `allowed`, both held to the end and locked before
-   * any row of the library, in the role read there; null when the member may no longer do it.
+   * The actor of a command, checked again in its own transaction (DOC-D7): in one of `allowed` among the
+   * roles they may act with now (organizations' rolesToAct), held to the end and locked before any row of
+   * the library; null when they may no longer do it.
    */
   async function acting(trx: Trx, organizationId: string, actor: Actor, allowed: readonly Role[]): Promise<Actor | null> {
-    const held = (await activeMemberRoles(trx, organizationId, actor.userId, { hold: true })) ?? [];
+    const held = (await rolesToAct(trx, organizationId, actor.userId)) ?? [];
     const role = ROLES.find((r) => allowed.includes(r) && held.includes(r));
     return role ? { ...actor, role } : null;
   }
@@ -445,8 +445,10 @@ export function createDocuments(options: DocumentsOptions) {
   /** Ends a receipt that did not finish: the version fails its upload with `code`, audited, and its quarantine goes. */
   async function failReceipt(actor: Actor, organizationId: string, versionId: string, token: string, code: string, ctx: RequestContext): Promise<void> {
     await withTenant(db, organizationId, actor.userId, async (trx) => {
+      // By whoever was uploading it, unless they lost the right meanwhile: then nobody acts, and the system records it.
+      const by = (await acting(trx, organizationId, actor, DOCUMENT_WRITERS)) ?? SYSTEM;
       const failed = await transition(trx, versionId, 'receiving', { state: 'failed', failure_code: code, failed_stage: 'upload', receive_token: null, receiving_since: null }, { receiveToken: token });
-      if (failed) await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code } });
+      if (failed) await audit(trx, organizationId, ctx, by, actions.versionFailed, versionId, { old: { state: 'receiving' }, new: { state: 'failed', stage: 'upload', code } });
     });
     await dropQuarantine(organizationId, versionId);
   }
@@ -725,16 +727,19 @@ export function createDocuments(options: DocumentsOptions) {
      * The uploader cancels an upload still open (DOC-D2), before closing its connection: the version
      * fails as `upload_cancelled`, audited, also in the middle of a receipt, whose token no longer
      * counts (its own end then changes nothing), and its quarantine goes. A version whose bytes
-     * already arrived is past cancelling (`conflict`).
+     * already arrived is past cancelling (`conflict`). Who may no longer upload cancels nothing: the
+     * receipt fails by itself when it ends.
      */
-    async cancelUpload(actor: Actor, organizationId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'not_found' | 'conflict'> {
+    async cancelUpload(actor: Actor, organizationId: string, versionId: string, ctx: RequestContext): Promise<'done' | 'forbidden' | 'not_found' | 'conflict'> {
       const outcome = await withTenant(db, organizationId, actor.userId, async (trx) => {
+        const by = await acting(trx, organizationId, actor, DOCUMENT_WRITERS);
+        if (!by) return 'forbidden' as const;
         const version = await trx.selectFrom('versions').select('state').where('id', '=', versionId).where('uploaded_by', '=', actor.userId).forUpdate().executeTakeFirst();
         if (!version) return 'not_found' as const;
         if (version.state !== 'uploading' && version.state !== 'receiving') return 'conflict' as const;
         const from = version.state;
         await transition(trx, versionId, from, { state: 'failed', failure_code: 'upload_cancelled', failed_stage: 'upload', receive_token: null, receiving_since: null });
-        await audit(trx, organizationId, ctx, actor, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code: 'upload_cancelled' } });
+        await audit(trx, organizationId, ctx, by, actions.versionFailed, versionId, { old: { state: from }, new: { state: 'failed', stage: 'upload', code: 'upload_cancelled' } });
         return 'done' as const;
       });
       if (outcome === 'done') await dropQuarantine(organizationId, versionId);
