@@ -262,9 +262,9 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
   if (!access) return undefined;
   const review = (await reviewView(trx, organizationId, caseId, userId)) ?? null;
-  const evaluationId = access.case.evaluationId;
+  const { evaluationId, evaluationInProgress } = access.case;
   if (review && evaluationId !== null && review.evaluationId === evaluationId) {
-    return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress };
+    return { evaluationId, evaluationInProgress, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress };
   }
   // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
   const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
@@ -278,6 +278,7 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   const keys = Object.keys(answers) as (keyof ReviewPermissions)[];
   return {
     evaluationId,
+    evaluationInProgress,
     review,
     permissions: Object.fromEntries(keys.map((k) => [k, answers[k] === null])) as ReviewPermissions,
     refusals: Object.fromEntries(keys.flatMap((k) => (answers[k] === null ? [] : [[k, answers[k]]]))),

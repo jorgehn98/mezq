@@ -7,7 +7,6 @@ import { Link, NavLink, Outlet, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
 import { endsEditing } from './commands.ts';
 import { DiscardConfirm } from './discard-confirm.tsx';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { buttonVariants } from '~/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
@@ -18,8 +17,8 @@ import { api, ApiError } from '../../api.ts';
 import { UnsavedChangesContext } from '../../unsaved.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { useOrganization } from '../context.ts';
-import { LoadError } from '../../load-error.tsx';
-import { PageError } from '../page-error.tsx';
+import { RefreshFailed } from '../../load-error.tsx';
+import { PageError, ReadPending } from '../page-error.tsx';
 import { AssignmentFields, useAssignment } from './assignment.tsx';
 import { caseBase, readCase, type CaseContext } from './data.ts';
 import { CaseStateBadge } from './state-badge.tsx';
@@ -66,7 +65,7 @@ export default function CasePage() {
   // A refusal that withdraws access (401, 403, 404) drops the case from the cache (query-client.ts):
   // the page shows why, and a later transient failure shows nothing of it. A transient failure of a
   // refresh (network, 5xx) keeps the case, and the editor's draft, on screen.
-  if (!detail.data) return detail.error ? <PageError error={detail.error} notFound={{ title: t.notFoundTitle, text: t.notFoundText }} onRetry={() => void detail.refetch()} /> : <ContentSkeleton />;
+  if (!detail.data) return <ReadPending query={detail} resource="case" />;
   const c = detail.data;
   const base = caseBase(org.slug, c.id);
   const refreshAll = () => queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug, 'cases'] });
@@ -85,12 +84,16 @@ export default function CasePage() {
   };
   // About the head the command acted on and the state it left, not whatever is read next.
   const notify = (kind: NonNullable<typeof notice>['kind'], state: string) => {
+    // Confirmed in the command's dialog: these decisions are not kept in sight as those another session leaves behind.
+    if (discards) unsaved.discard('decisions');
     setNotice({ kind, headId: kind === 'reopenedApproved' ? null : c.head.id, state });
     void refreshAll();
   };
   // Whether the command would discard unsaved changes (endsEditing). Nobody edits an approved review's case.
-  const discards = unsaved.get() && action !== undefined && action !== 'reopenApproved' && endsEditing(action, { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver });
-  const discardBox = discards ? <DiscardConfirm text={action === 'withdraw' ? t.actions.discardWithdraw : t.actions.discardReassign} value={discard} onChange={setDiscard} /> : undefined;
+  const who = { me: me.id, createdBy: c.createdBy.userId, reviewer: assignment.values.reviewer, approver: assignment.values.approver };
+  const discards = action !== undefined && action !== 'reopenApproved' && (['content', 'decisions'] as const).some((what) => unsaved.has(what) && endsEditing(action, what, who));
+  const discardText = { withdraw: t.actions.discardWithdraw, reopen: t.actions.discardReopen, reassign: t.actions.discardReassign };
+  const discardBox = discards ? <DiscardConfirm text={discardText[action]} value={discard} onChange={setDiscard} /> : undefined;
   const discardOk = () => {
     setDiscard({ ...discard, invalid: discards && !discard.checked });
     return !discards || discard.checked;
@@ -129,7 +132,7 @@ export default function CasePage() {
     }
     return {
       title: fill(a === 'reopen' ? t.actions.reopenTitle : t.actions.withdrawTitle, { reference }),
-      text: a === 'reopen' ? t.actions.reopenText : t.actions.withdrawText,
+      text: a === 'withdraw' ? t.actions.withdrawText : c.state === 'evaluated' ? t.actions.reopenEvaluatedText : t.actions.reopenText,
       submit: a === 'reopen' ? t.actions.reopen : t.actions.withdraw,
       destructive: a === 'withdraw',
       reason: true,
@@ -210,7 +213,7 @@ export default function CasePage() {
       </dl>
       {detail.error && (
         <div className="mt-4">
-          <LoadError text={t.refreshFailed} onRetry={() => void detail.refetch()} />
+          <RefreshFailed query={detail} />
         </div>
       )}
       {shownNotice && (
@@ -231,7 +234,7 @@ export default function CasePage() {
                   cn(
                     // The active tab is marked by weight and an underline bar, not by colour alone.
                     '-mb-px flex h-10 items-center border-b-2 px-3 text-sm whitespace-nowrap transition-colors hover:text-foreground',
-                    isActive ? 'border-foreground font-medium text-foreground' : 'border-transparent text-muted-foreground',
+                    isActive ? 'border-foreground font-medium text-foreground' : 'border-transparent text-muted-foreground forced-colors:border-[Canvas]',
                   )
                 }
               >

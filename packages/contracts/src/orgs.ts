@@ -82,8 +82,8 @@ const cursor = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const limit = z.coerce.number().int().min(1).max(200);
 /** Postgres refuses U+0000 in a text, and no name or identifier has a control character. */
 const noControlCharacters = (text: string) => !/\p{Cc}/u.test(text);
-/** Free text of a list's search. */
-export const search = z.string().trim().min(1).max(100).refine(noControlCharacters, 'control characters');
+/** Free text of a list's search: one line in NFC, as the names it is compared with are stored. */
+export const search = line(100);
 
 export const organizationsQuery = z.strictObject({
   status: z.enum(['pending_admin', 'active', 'suspended']).optional(),
@@ -173,6 +173,8 @@ export type InvitationPreview = {
   organization: { name: string };
   email: string;
   roles: Role[];
+  /** The language the invitation was written in: its page opens in it too. */
+  locale: Locale;
   expiresAt: string;
   account: 'existing' | 'new';
 };

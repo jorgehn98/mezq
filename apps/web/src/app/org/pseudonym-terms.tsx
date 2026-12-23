@@ -5,7 +5,6 @@ import { EyeOff, Plus } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { EmptyState } from '~/components/empty-state';
 import { Field, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
@@ -13,8 +12,9 @@ import { fill, plural, useLocale, useMessages, type Messages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api, ApiError, isAccessLost, isApiError } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
+import { RefreshFailed } from '../load-error.tsx';
 import { useOrganization } from './context.ts';
-import { PageError } from './page-error.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
 
 type Change = { kind: 'add' | 'remove'; term: string };
 
@@ -104,8 +104,7 @@ export default function PseudonymTerms() {
   }, [refused, queryClient, accountId, slug]);
 
   if (!allowed) return <PageError error={new ApiError(403, 'forbidden')} />;
-  if (list.isPending) return <ContentSkeleton />;
-  if (!list.data) return <PageError error={list.error} onRetry={() => void list.refetch()} />;
+  if (!list.data) return <ReadPending query={list} />;
   const { terms, sha256 } = list.data;
 
   function add(event: FormEvent<HTMLFormElement>) {
@@ -163,6 +162,7 @@ export default function PseudonymTerms() {
     <>
       <PageHeader title={t.title} description={t.description} />
       <div className="mt-6 grid max-w-2xl gap-6">
+        <RefreshFailed query={list} />
         <p className="max-w-[38rem] text-sm text-muted-foreground">{t.note}</p>
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
         <form noValidate onSubmit={add} className="flex flex-wrap items-start gap-3">

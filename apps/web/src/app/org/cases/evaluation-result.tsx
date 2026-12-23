@@ -1,12 +1,14 @@
 import { FINDING_SECTIONS, type CitationView, type CitedPassageView, type EvaluationDetail, type EvaluationState, type FindingKind, type FindingSection, type FindingView } from '@mezq/contracts/evaluations';
-import type { CaseDetail } from '@mezq/contracts/cases';
+import type { CaseDetail, RevisionView } from '@mezq/contracts/cases';
 import { Check, Circle, CircleDot } from 'lucide-react';
 import { useId, useState, type ReactNode, type Ref } from 'react';
 import { FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
-import { fill, useLocale, useMessages, type Messages } from '~/i18n';
-import { formatUsd } from '../../format.ts';
+import { fill, plural, useLocale, useMessages, type Locale, type Messages } from '~/i18n';
+import { Link } from 'react-router';
+import { formatPages, formatUsd } from '../../format.ts';
+import { notReadWhole } from './evaluation-data.ts';
 import { runErrorText } from './evaluation-text.ts';
 import { pathLabel } from './fields.ts';
 import { useLinkedDocuments, versionName } from './linked-documents.tsx';
@@ -43,7 +45,7 @@ export function EvaluationProgress({ state, ref }: { state: EvaluationState; ref
   const t = useMessages().app.evaluation;
   const at = STEPS.indexOf(state as (typeof STEPS)[number]);
   return (
-    <section ref={ref} tabIndex={-1} aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <section ref={ref} tabIndex={-1} aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
       <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         {STEPS.map((step, i) => {
           const done = i < at;
@@ -93,10 +95,9 @@ export function EvaluationResult({ detail, caseDetail, slug, next }: { detail: E
   return <Completed detail={detail} caseDetail={caseDetail} slug={slug} />;
 }
 
-/** The name of a linked document's version, for the rules' targets: the library's name and its version number. */
-export function useDocumentName(slug: string, caseDetail: CaseDetail): (versionId: string) => string {
+/** The name of a linked document's version, for the rules' targets: the library's name and its version number. `links` are those of the revision that was evaluated. */
+export function useDocumentName(slug: string, links: RevisionView['documents']): (versionId: string) => string {
   const m = useMessages();
-  const links = caseDetail.head.documents;
   const docs = useLinkedDocuments(slug, links.map((l) => l.documentId));
   return (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId));
 }
@@ -107,11 +108,12 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
   const locale = useLocale();
   const { evaluation, versions } = detail;
   const counts = evaluation.currentRun.counts;
-  const documentName = useDocumentName(slug, caseDetail);
+  const documentName = useDocumentName(slug, caseDetail.head.documents);
   const passages = new Map(detail.passages.map((p) => [p.handle, p]));
   return (
     <div className="grid gap-6">
       <AiBand />
+      <NotReadWhole slug={slug} detail={detail} />
       <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
         {(
           [
@@ -128,11 +130,6 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
           </div>
         ))}
       </dl>
-      {evaluation.contextTruncated && (
-        <FormMessage tone="info" live={false}>
-          {t.truncated}
-        </FormMessage>
-      )}
       {counts && counts.claims > 0 && counts.downgradedClaims * 2 > counts.claims && (
         <FormMessage tone="info" live={false}>
           {t.mostlyDowngraded}
@@ -176,6 +173,53 @@ export function AiBand() {
   );
 }
 
+/**
+ * Beside the band, wherever a result is read or decided on: each linked document the model did not
+ * read whole, by name, and what it missed of it, so silence about it is not taken for an assessment.
+ * Nothing when it read them all.
+ */
+export function NotReadWhole({ slug, detail }: { slug: string; detail: EvaluationDetail }) {
+  const m = useMessages();
+  const t = m.app.evaluation.notRead;
+  const locale = useLocale();
+  const id = useId();
+  const documents = notReadWhole(detail.documents);
+  if (documents.length === 0) return null;
+  return (
+    <section aria-labelledby={id} className="grid gap-2 rounded-lg border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">
+      <p id={id} className="font-medium">
+        {t.title}
+      </p>
+      <ul className="grid list-disc gap-1 pl-5">
+        {documents.map((d) => (
+          <li key={d.versionId} className="break-words">
+            {d.name === null || d.number === null ? (
+              m.app.cases.documents.unknown
+            ) : (
+              <Link to={`/app/o/${slug}/documents/${d.documentId}`} className="font-medium underline underline-offset-4 hover:decoration-2">
+                {`${d.name} · ${fill(m.app.documents.version, { number: d.number }).toLocaleLowerCase()}`}
+              </Link>
+            )}
+            {'. '}
+            {[
+              ...(d.entered === 'whole' ? [] : [t[d.entered]]),
+              // Of a document it received nothing of, its pages say nothing more.
+              ...(d.entered === 'omitted' || d.pagesWithoutText.length === 0 ? [] : [fill(plural(locale, t.pages, d.pagesWithoutText.length), { pages: formatPages(locale, d.pagesWithoutText) })]),
+            ].join(' ')}
+          </li>
+        ))}
+      </ul>
+      <p>{t.note}</p>
+    </section>
+  );
+}
+
+/** Beside the model's proposal of a status that a finding of high severity contradicts (EVL-D5): the value stays as it proposed it. */
+export function RecommendationConflict() {
+  const t = useMessages().app.evaluation;
+  return <p className="rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning">{t.recommendationConflict}</p>;
+}
+
 /** «AI» and «Insufficient evidence», in one row: what the model could not stand on verified text. */
 function InsufficientChips() {
   const t = useMessages().app.evaluation;
@@ -211,10 +255,7 @@ function Section({ section, detail, render }: { section: FindingSection; detail:
           <span className="font-medium">{(t.values as Record<string, string>)[view.value] ?? t.none}</span>
         </p>
       )}
-      {/* The value stays as the model proposed it, beside what it does not square with (EVL-D5). */}
-      {section === 'recommendation' && detail.recommendationConflict && (
-        <p className="rounded-md border border-warning-border bg-warning-surface px-3 py-2 text-sm text-warning">{t.recommendationConflict}</p>
-      )}
+      {section === 'recommendation' && detail.recommendationConflict && <RecommendationConflict />}
       {insufficient && <p className="text-sm text-muted-foreground">{t.insufficientSection}</p>}
       {findings.length > 0 ? <ul className="grid gap-4">{findings.map((f) => render(f, insufficient))}</ul> : !insufficient && <p className="text-sm text-muted-foreground">{t.noFindings}</p>}
     </section>
@@ -253,6 +294,11 @@ function Finding({
   );
 }
 
+/** What a finding says: the rule's text from the catalog, or the model's statement. */
+export function findingText(m: Messages, locale: Locale, f: FindingView, documentName: (versionId: string) => string): string {
+  return f.origin === 'rule' && f.ruleRef ? ruleText(m, locale, { ruleId: f.ruleRef.ruleId, outcome: 'failed', params: f.params ?? {}, target: f.ruleRef.target }, documentName) : (f.statement ?? '');
+}
+
 /**
  * A finding that stands on verified text (not downgraded), as E4 shows it and E5's review reuses it:
  * «Regla» or «IA» with its kind and severity, the rule's text from the catalog or the model's
@@ -275,7 +321,6 @@ export function FindingContent({
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
-  const rule = f.origin === 'rule' && f.ruleRef;
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -283,7 +328,7 @@ export function FindingContent({
         <Badge variant={KIND_VARIANT[f.kind]}>{t.kinds[f.kind]}</Badge>
         <span className="text-xs text-muted-foreground">{t.severities[f.severity]}</span>
       </div>
-      {rule ? <p>{ruleText(m, locale, { ruleId: rule.ruleId, outcome: 'failed', params: f.params ?? {}, target: rule.target }, documentName)}</p> : <p lang={language}>{f.statement}</p>}
+      <p lang={f.origin === 'rule' ? undefined : language}>{findingText(m, locale, f, documentName)}</p>
       {f.citations
         .filter((c) => c.verified)
         .map((c) => (

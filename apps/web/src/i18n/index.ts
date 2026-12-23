@@ -25,7 +25,7 @@ export function localeFromPath(pathname: string): Locale | undefined {
   return LOCALES.find((l) => l === segment);
 }
 
-// Inside /app the language is a user preference. Until accounts exist it lives in this browser.
+// Inside /app the language is a user preference: the account's once signed in, this browser's before.
 const PREFERENCE_KEY = 'mezq.locale';
 const listeners = new Set<() => void>();
 /**
@@ -34,14 +34,37 @@ const listeners = new Set<() => void>();
  */
 let unsaved: Locale | undefined;
 
-export function readPreferredLocale(): Locale {
-  if (unsaved) return unsaved;
+/** The language of what led here (the page the visitor came from, an invitation): used until they choose one. */
+let suggested: Locale | undefined;
+
+/** A stored language, or undefined without a valid one or without storage. */
+function stored(storage: () => Storage, key: string): Locale | undefined {
   try {
-    const stored = localStorage.getItem(PREFERENCE_KEY);
-    return LOCALES.find((l) => l === stored) ?? DEFAULT_LOCALE;
+    const value = storage().getItem(key);
+    return LOCALES.find((l) => l === value);
   } catch {
-    return DEFAULT_LOCALE;
+    return undefined;
   }
+}
+
+/** The first language of the browser that Mezq speaks. */
+export const browserLocale = (): Locale | undefined =>
+  navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase()).flatMap((tag) => LOCALES.filter((l) => l === tag))[0];
+
+/** The visitor's own choice; without one, what led here, then the browser's language. */
+export function readPreferredLocale(): Locale {
+  return unsaved ?? stored(() => localStorage, PREFERENCE_KEY) ?? suggested ?? stored(() => sessionStorage, PREFERENCE_KEY) ?? browserLocale() ?? DEFAULT_LOCALE;
+}
+
+/** Opens the app in `locale` for this tab, unless the visitor has chosen a language: that choice always wins. */
+export function suggestLocale(locale: Locale): void {
+  suggested = locale;
+  try {
+    sessionStorage.setItem(PREFERENCE_KEY, locale);
+  } catch {
+    // It then lasts until reload.
+  }
+  for (const listener of listeners) listener();
 }
 
 function subscribe(listener: () => void): () => void {

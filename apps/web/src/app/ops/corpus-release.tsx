@@ -4,17 +4,17 @@ import { ArrowLeft } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, plural, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { api } from '../api.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { errorText } from '../errors.ts';
 import { formatDateTime } from '../format.ts';
-import { PageError } from '../org/page-error.tsx';
+import { RefreshFailed } from '../load-error.tsx';
+import { ReadPending } from '../org/page-error.tsx';
 import { regulatoryBadge, releaseBadge } from './corpus-status.ts';
 
 /**
@@ -43,8 +43,7 @@ export default function CorpusRelease() {
       {t.back}
     </Link>
   );
-  if (detail.isPending) return <ContentSkeleton />;
-  if (detail.error) return <PageError error={detail.error} onRetry={() => void detail.refetch()} />;
+  if (!detail.data) return <ReadPending query={detail} resource="release" />;
   const r = detail.data;
   const title = fill(t.release, { number: r.number });
   const run = r.lastRegression;
@@ -88,6 +87,7 @@ export default function CorpusRelease() {
         }
       />
       <div className="mt-6 grid gap-3">
+        <RefreshFailed query={detail} />
         {activated && <FormMessage tone="success">{t.activated}</FormMessage>}
         {regression.error && <FormMessage tone="error">{errorText(m, regression.error)}</FormMessage>}
       </div>
@@ -96,7 +96,7 @@ export default function CorpusRelease() {
         <div className="flex flex-wrap items-center gap-3">
           <Badge variant={releaseBadge(r.status)}>{t.statuses[r.status]}</Badge>
           {r.outdated && <Badge variant="warning">{t.outdatedBadge}</Badge>}
-          {r.missingEmbeddings > 0 && <Badge variant="warning">{fill(t.missing, { count: r.missingEmbeddings })}</Badge>}
+          {r.missingEmbeddings > 0 && <Badge variant="warning">{plural(locale, t.missing, r.missingEmbeddings)}</Badge>}
         </div>
         <dl className="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[max-content_1fr]">
           {meta.map(([label, value, mono]) => (

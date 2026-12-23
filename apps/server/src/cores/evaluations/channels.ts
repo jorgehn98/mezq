@@ -16,6 +16,7 @@ import type {
   FindingSeverity,
   FindingView,
   PassageKind,
+  ReadDocumentView,
   RunCounts,
   RunState,
   RunView,
@@ -213,9 +214,25 @@ async function snapshotOf<DB>(trx: Transaction<DB>, organizationId: string, eval
   return view(trx).selectFrom('snapshots').selectAll().where('organization_id', '=', organizationId).where('evaluation_id', '=', evaluationId).executeTakeFirst();
 }
 
+/** The linked documents an evaluation was frozen with, by name, and how much of each the model received; none before its snapshot. */
+async function readDocuments<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<ReadDocumentView[]> {
+  const snapshot = await snapshotOf(trx, organizationId, evaluationId);
+  if (!snapshot) return [];
+  const { documents } = snapshot.sources as unknown as { documents: { documentId: string; versionId: string; pagesWithoutText?: number[] }[] };
+  const library = await versionsForCase(trx, organizationId, documents.map((d) => d.versionId));
+  return documents.map(({ documentId, versionId, pagesWithoutText = [] }) => ({
+    documentId,
+    versionId,
+    name: library.get(versionId)?.name ?? null,
+    number: library.get(versionId)?.number ?? null,
+    entered: snapshot.omitted_documents.includes(versionId) ? 'omitted' : snapshot.partial_documents.includes(versionId) ? 'partial' : 'whole',
+    pagesWithoutText,
+  }));
+}
+
 /**
- * What the evaluation tab shows (T23): the review of the current run, every run, the versions it
- * ran with and its calls' cost from ai.calls, known and still reserved.
+ * What the evaluation tab shows (T23): the review of the current run, how much of each linked
+ * document the model received, every run, the versions it ran with and its calls' cost from ai.calls, known and still reserved.
  */
 export async function evaluationDetail<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationDetail | undefined> {
   const review = await evaluationForReview(trx, organizationId, evaluationId);
@@ -233,6 +250,7 @@ export async function evaluationDetail<DB>(trx: Transaction<DB>, organizationId:
   const { evaluation } = review;
   return {
     ...review,
+    documents: await readDocuments(trx, organizationId, evaluationId),
     runs: runs.map(runView),
     versions: {
       profileId: current.profile_id,

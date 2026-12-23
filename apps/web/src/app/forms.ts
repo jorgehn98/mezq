@@ -17,6 +17,20 @@ export function validate<T>(schema: Schema<T>, values: unknown): Validation<T> {
 }
 
 /**
+ * Whether a one-line text holds a character the contracts refuse inside one (`reasonText`, a
+ * finding's statement): a tab, above all, that comes with what is pasted from a table and cannot be
+ * seen. The error then says so, instead of asking for the text that is already there.
+ */
+export const oddCharacters = (text: string) => /\p{Cc}/u.test(text.trim()) || !text.isWellFormed();
+
+/**
+ * The date controls of a form that hold something that is not a date: impossible (31/02) or half
+ * typed. The browser gives their value as empty, so nothing else tells them from a blank one.
+ */
+export const badDates = (form: HTMLFormElement | null): HTMLInputElement[] =>
+  [...(form?.querySelectorAll<HTMLInputElement>('input[type="date"], input[type="datetime-local"]') ?? [])].filter((input) => input.validity.badInput);
+
+/**
  * Where to go after signing in: a path inside /app only, so a crafted link cannot send the user
  * to another site (`//evil.example`, `/\\evil.example`) or out of the app.
  */

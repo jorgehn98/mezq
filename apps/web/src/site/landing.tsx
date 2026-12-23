@@ -1,12 +1,13 @@
 import { DEFAULT_LOCALE, type Locale } from '@mezq/contracts';
 import { ArrowRight } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { Badge } from '~/components/ui/badge';
 import { buttonVariants } from '~/components/ui/button';
 import { Wordmark } from '~/components/wordmark';
-import { localeFromPath, messagesFor, useLocale, useMessages } from '~/i18n';
+import { localeFromPath, messagesFor, setPreferredLocale, suggestLocale, useLocale, useMessages } from '~/i18n';
 import { cn } from '~/lib/utils';
 import { ReviewSample } from './review-sample';
 import type { Route } from './+types/landing';
@@ -46,9 +47,7 @@ export default function Landing() {
                 {m.hero.primary}
                 <ArrowRight aria-hidden data-icon="inline-end" />
               </a>
-              <Link to="/app" className={buttonVariants({ size: 'lg', variant: 'outline' })}>
-                {m.hero.secondary}
-              </Link>
+              <AppLink className={buttonVariants({ size: 'lg', variant: 'outline' })}>{m.hero.secondary}</AppLink>
             </div>
             <p className="mt-8 flex items-center gap-3 text-sm text-muted-foreground">
               <span aria-hidden className="h-px w-6 bg-brand" />
@@ -125,14 +124,22 @@ export default function Landing() {
               </h2>
               <p className="mt-2 text-base text-muted-foreground">{m.closing.text}</p>
             </div>
-            <Link to="/app" className={cn(buttonVariants({ size: 'lg', variant: 'outline' }), 'self-start sm:self-auto')}>
-              {m.closing.action}
-            </Link>
+            <AppLink className={cn(buttonVariants({ size: 'lg', variant: 'outline' }), 'self-start sm:self-auto')}>{m.closing.action}</AppLink>
           </div>
         </section>
       </main>
       <SiteFooter />
     </>
+  );
+}
+
+/** Into the app, which opens in this page's language unless the visitor has chosen another. */
+function AppLink({ className, children }: { className: string; children: ReactNode }) {
+  const locale = useLocale();
+  return (
+    <Link to="/app" onClick={() => suggestLocale(locale)} className={className}>
+      {children}
+    </Link>
   );
 }
 
@@ -188,6 +195,7 @@ function SiteHeader() {
         <div className="ml-auto flex items-center gap-1 sm:gap-2">
           <Link
             to={`/${other}`}
+            onClick={() => setPreferredLocale(other)}
             hrefLang={other}
             lang={other}
             aria-label={common.otherLanguageLabel}
@@ -196,9 +204,7 @@ function SiteHeader() {
             {common.otherLanguage}
           </Link>
           <ThemeToggle />
-          <Link to="/app" className={cn(buttonVariants({ variant: 'outline' }), 'ml-1')}>
-            {m.signIn}
-          </Link>
+          <AppLink className={cn(buttonVariants({ variant: 'outline' }), 'ml-1')}>{m.signIn}</AppLink>
         </div>
       </div>
     </header>

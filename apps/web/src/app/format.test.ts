@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatUsd, shortEmail } from './format.ts';
+import { formatBytes, formatPages, formatUsd, shortEmail } from './format.ts';
+
+describe('formatPages', () => {
+  it('joins a run of pages into a range, in the words of each language', () => {
+    expect(formatPages('es', [9, 5, 6, 7, 2])).toBe('2, 5–7 y 9');
+    expect(formatPages('en', [2, 3])).toBe('2–3');
+    expect(formatPages('en', [2, 4])).toBe('2 and 4');
+  });
+});
 
 describe('shortEmail', () => {
   it('keeps a short address whole', () => {

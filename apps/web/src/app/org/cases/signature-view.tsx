@@ -1,8 +1,8 @@
 import type { SignatureView, SubmissionView } from '@mezq/contracts/reviews';
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { signatureMeaning } from '@mezq/contracts/signatures';
 import { fill, useLocale, useMessages } from '~/i18n';
-import { utcInstant } from './review-data.ts';
+import { utcInstant } from '../../format.ts';
 
 /**
  * The manifestation of an electronic signature (21 CFR 11.50, stage E5 «Firma»): who signed (the
@@ -75,11 +75,13 @@ export function SignaturesBlock({ submission, headingId }: { submission: Submiss
     </section>
   );
 }
+
 /**
- * The submissions given back to the reviewer, each with its return and the reviewer's signature as it
- * was manifested (§11.50): a returned submission's signature stays visible (REV-D3).
+ * The submissions given back to the reviewer, each with its return, the reviewer's signature as it
+ * was manifested (§11.50): a returned submission's signature stays visible (REV-D3); and, where the
+ * review was read whole, what it signed (`signed`).
  */
-export function ReturnedSubmissions({ submissions }: { submissions: SubmissionView[] }) {
+export function ReturnedSubmissions({ submissions, signed }: { submissions: SubmissionView[]; signed?: (submission: SubmissionView) => ReactNode }) {
   const m = useMessages();
   const t = m.app.review;
   const id = useId();
@@ -100,6 +102,7 @@ export function ReturnedSubmissions({ submissions }: { submissions: SubmissionVi
               </p>
             )}
             <SignatureManifest signature={s.reviewSignature} />
+            {signed && <div className="px-5 pb-4">{signed(s)}</div>}
           </li>
         ))}
       </ol>

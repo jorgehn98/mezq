@@ -1,18 +1,18 @@
 import { caseContentV1, type CaseState, type RevisionSavedResponse, type RevisionView, type SubmitCaseResponse } from '@mezq/contracts/cases';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RotateCcw, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useBlocker } from 'react-router';
+import { createContext, use, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
+import { Form } from '~/components/form';
 import { Button } from '~/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import { Input, NativeSelect, Textarea } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
 import { useAccount, useAccountKey } from '../../account.ts';
 import { api, isApiError } from '../../api.ts';
 import { CommandDialog } from '../../command-dialog.tsx';
 import { errorText } from '../../errors.ts';
-import { isAuthPath, useReportUnsaved } from '../../unsaved.ts';
+import { badDates } from '../../forms.ts';
+import { useUnsaved } from '../../unsaved.ts';
 import { ReadView } from './content-view.tsx';
 import { caseBase, readReadiness, useCaseContext } from './data.ts';
 import {
@@ -35,7 +35,8 @@ import {
 import { LinkedDocuments, useLinkedDocuments, versionName, type LinkRow } from './linked-documents.tsx';
 import { ReadinessPanel } from './readiness.tsx';
 
-type Errors = ReadonlyMap<string, 'invalid' | 'statusRequired'>;
+/** `badDate`: the control holds an impossible or half-typed date, which the browser gives as blank (forms.ts). */
+type Errors = ReadonlyMap<string, 'invalid' | 'statusRequired' | 'badDate'>;
 type Change = (path: string, value: unknown) => void;
 type RowKeys = Record<ListPath, number[]>;
 /**
@@ -74,6 +75,9 @@ export default function CaseContent() {
   const [rowKeys, setRowKeys] = useState(() => keysFor(detail.head.content));
   const [links, setLinks] = useState<LinkRow[]>(rowsOf(detail.head));
   const [errors, setErrors] = useState<Errors>(new Map());
+  const badDate = [...errors.values()].includes('badDate');
+  // The date controls are drawn again when a reset leaves behind what was typed in them and is no date.
+  const [dateKey, setDateKey] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [failure, setFailure] = useState<unknown>();
@@ -84,28 +88,19 @@ export default function CaseContent() {
     setDraft(head.content);
     setRowKeys(keysFor(head.content));
     setLinks(rowsOf(head));
+    if (badDate) setDateKey(dateKey + 1);
     setErrors(new Map());
     setInvalid(false);
     setConflict(undefined);
   };
 
   const normalized = caseContentV1.safeParse(draft);
-  const dirty = editable && (!normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents));
+  const dirty = editable && (badDate || !normalized.success || canonical(normalized.data) !== canonical(base.content) || !sameLinks(links, base.documents));
+  useUnsaved('content', dirty);
   const newer = detail.head.id !== base.id;
   // Someone saved a newer head: without local changes, and outside a conflict the user must see, the editor follows it.
   if (newer && !dirty && !conflict) reset(detail.head);
   const shown = notice && notice.headId === detail.head.id && notice.state === detail.state && !dirty ? notice : undefined;
-
-  // Leaving with unsaved changes asks first: another tab of the case, the list, the sidebar, a document, or the browser.
-  // A forced redirect to sign in (the session ended) is never held back; signing out asks before it revokes anything.
-  useReportUnsaved(dirty);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname && !isAuthPath(nextLocation.pathname));
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
 
   const docs = useLinkedDocuments(org.slug, [...links, ...rowsOf(detail.head)].map((l) => l.documentId));
   const documentName = (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId) ?? rowsOf(detail.head).find((l) => l.versionId === versionId));
@@ -175,9 +170,11 @@ export default function CaseContent() {
   function onSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const checked = checkDraft(draft);
-    setErrors(checked.ok ? new Map() : checked.errors);
-    setInvalid(!checked.ok);
-    if (!checked.ok) return focusFirstInvalid(form.current);
+    const found = new Map<string, 'invalid' | 'statusRequired' | 'badDate'>(checked.ok ? [] : checked.errors);
+    for (const input of badDates(form.current)) found.set(input.dataset.path ?? '', 'badDate');
+    setErrors(found);
+    setInvalid(found.size > 0);
+    if (found.size > 0) return focusFirstInvalid(form.current);
     if (detail.permissions.saveNeedsReason) setAskReason(true);
     else save.mutate(undefined);
   }
@@ -189,6 +186,14 @@ export default function CaseContent() {
   const change: Change = (path, value) => {
     setDraft((current: unknown) => setAt(current, path, value));
     edited();
+  };
+  // On leaving a date control: what is no date is said at once, and counts as a change not saved.
+  const checkDate = (path: string, bad: boolean) => {
+    if (bad === (errors.get(path) === 'badDate')) return;
+    const next = new Map(errors);
+    if (bad) next.set(path, 'badDate');
+    else next.delete(path);
+    setErrors(next);
   };
   const addRow = (list: ListPath) => {
     const key = ++lastRowKey;
@@ -208,6 +213,8 @@ export default function CaseContent() {
     detail.state === 'withdrawn' ? t.readOnlyClosed
     : detail.evaluationInProgress ? t.readOnlyEvaluating
     : detail.approver?.userId === me.id ? t.readOnlyApprover
+    : detail.state === 'in_approval' ? t.readOnlyInApproval
+    : detail.state === 'review_approved' ? t.readOnlyApproved
     : t.readOnly;
   const panel = (
     <ReadinessPanel
@@ -247,7 +254,7 @@ export default function CaseContent() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-      <form ref={form} noValidate onSubmit={onSave} className="grid content-start gap-4" aria-label={t.tabs.content}>
+      <Form ref={form} pending={busy} onSubmit={onSave} className="grid content-start gap-4" aria-label={t.tabs.content}>
         {conflict && (
           <div role="alert" className="grid gap-3 rounded-md border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
             <p className="font-medium">{conflict === 'save' ? t.staleTitle : t.staleSubmitTitle}</p>
@@ -266,8 +273,7 @@ export default function CaseContent() {
         )}
         {invalid && errors.size > 0 && <FormMessage tone="error">{t.invalidForm}</FormMessage>}
         {failure !== undefined && <FormMessage tone="error">{errorText(m, failure)}</FormMessage>}
-        {/* Locked while a save or a submission runs: nothing typed meanwhile is lost when the saved head comes back. */}
-        <fieldset disabled={busy} className="contents">
+        <DateControls value={{ version: dateKey, onLeave: checkDate }}>
           {SECTIONS.map((section) => (
             <section key={section.id} aria-labelledby={`section-${section.id}`} className="grid gap-4 rounded-lg border bg-card p-5">
               <div>
@@ -289,45 +295,31 @@ export default function CaseContent() {
               )}
             </section>
           ))}
-          <LinkedDocuments
-            slug={org.slug}
-            links={links}
-            docs={docs}
-            editable
-            onChange={(next) => {
-              setLinks(next);
-              edited();
-            }}
-          />
-        </fieldset>
+        </DateControls>
+        <LinkedDocuments
+          slug={org.slug}
+          links={links}
+          docs={docs}
+          editable
+          onChange={(next) => {
+            setLinks(next);
+            edited();
+          }}
+        />
         <div data-save-bar className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t bg-background px-1 py-3">
           <span role="status" className="text-sm text-muted-foreground">
             {save.isPending ? t.saving : dirty ? t.dirty : shown?.kind === 'saved' ? fill(t.saved, { number: shown.number ?? base.number }) : shown?.kind === 'unchanged' ? t.unchanged : fill(t.clean, { number: base.number })}
           </span>
-          <Button type="submit" disabled={busy}>
+          <Button type="submit">
             {save.isPending ? t.saving : t.save}
           </Button>
         </div>
-      </form>
+      </Form>
       <div>{panel}</div>
       <CommandDialog
-        command={askReason ? { title: t.reasonTitle, text: t.reasonText, submit: t.save, reason: true, run: (reason) => save.mutateAsync(reason), onDone: () => undefined } : undefined}
+        command={askReason ? { title: t.reasonTitle, text: t.reasonText, submit: t.save, reason: true, extra: detail.state === 'evaluated' ? <FormMessage tone="info">{t.saveEvaluated}</FormMessage> : undefined, run: (reason) => save.mutateAsync(reason), onDone: () => undefined } : undefined}
         onClose={() => setAskReason(false)}
       />
-      <Dialog open={blocker.state === 'blocked'} onOpenChange={(open) => !open && blocker.reset?.()}>
-        <DialogContent>
-          <DialogTitle>{t.leaveTitle}</DialogTitle>
-          <DialogDescription>{t.leaveText}</DialogDescription>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => blocker.reset?.()}>
-              {t.stay}
-            </Button>
-            <Button variant="destructive" onClick={() => blocker.proceed?.()}>
-              {t.leave}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
@@ -342,9 +334,13 @@ function ReloadButton({ onClick, disabled = false }: { onClick: () => void; disa
   );
 }
 
+/** What every date control of the editor shares: a version that draws them again, and what to do when one is left. */
+const DateControls = createContext<{ version: number; onLeave: (path: string, bad: boolean) => void }>({ version: 0, onLeave: () => undefined });
+
 /** One field of the draft, by its kind; a blank choice is null, as the contract reads it. */
 function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec; path: string; draft: unknown; errors: Errors; onChange: Change }) {
   const t = useMessages().app.cases;
+  const dates = use(DateControls);
   const value = getAt(draft, path);
   const error = errors.get(path);
   const message = error === 'statusRequired' ? t.statusRequired : error && spec.kind.type === 'date' ? t.invalidDate : error ? t.invalidField : undefined;
@@ -367,8 +363,10 @@ function FieldControl({ spec, path, draft, errors, onChange }: { spec: FieldSpec
             </NativeSelect>
           ) : kind.type === 'paragraph' ? (
             <Textarea {...c} value={text} onChange={(e) => onChange(path, e.target.value)} />
+          ) : kind.type === 'date' ? (
+            <Input {...c} key={dates.version} data-path={path} type="date" className="w-48" value={text} onChange={(e) => onChange(path, e.target.value)} onBlur={(e) => dates.onLeave(path, e.target.validity.badInput)} />
           ) : (
-            <Input {...c} type={kind.type === 'date' ? 'date' : 'text'} className={kind.type === 'date' ? 'w-48' : undefined} value={text} onChange={(e) => onChange(path, e.target.value)} />
+            <Input {...c} value={text} onChange={(e) => onChange(path, e.target.value)} />
           )
         }
       </Field>
@@ -416,7 +414,7 @@ function ListEditor({
       aria-describedby={error ? `${id}-error` : undefined}
       data-invalid={error ? 'true' : undefined}
       tabIndex={-1}
-      className="grid gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="grid gap-3 rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
     >
       <h3 id={`${id}-title`} className="text-sm font-medium">
         {t.fields[spec.list]}
