@@ -45,7 +45,7 @@ Todos los colores son tokens semánticos definidos en `tokens.css` para `:root` 
 | `ring` / `link` | `#2c6a61` | `#8fc7ba` | Foco y enlaces |
 | `brand` | `#b4864b` latón | `#c79a5b` | La `z` y marcas editoriales |
 | `brand-foreground` | `#7d5a26` | `#d4a868` | Texto en latón (etiquetas), AA |
-| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón). El botón `destructive` (texto sobre su tinte al 10 % en claro y 20 % en oscuro) supera 4.5:1 sobre lienzo, papel y menú; lo mide el test de contraste. |
+| `destructive` | `#a3302a` | `#f1a196` | Acciones destructivas (nunca latón). El botón `destructive` (texto sobre su tinte al 10 % en claro y 20 % en oscuro) y el del puntero encima (15 % y 24 %) superan 4.5:1 sobre lienzo, papel y menú; lo mide el test de contraste. Su foco es el mismo anillo `ring` que el del resto. |
 | `scrim` | tinta al 45 % | negro al 60 % | Fondo tras un diálogo modal: oscurece en los dos temas |
 
 Estados: cada uno tiene texto, superficie y borde (`success`, `warning`, `danger`, `info`, `neutral` + `-surface` y `-border`). Tonos apagados, sin saturación de alarma. Todos los pares de texto superan 4.5:1 en ambos temas (medido: el más bajo es `muted-foreground` sobre `muted`, 5.7:1 en claro).
@@ -67,6 +67,7 @@ Uso de estados en el dominio:
 - La elección explícita se guarda en `localStorage` (`mezq.theme`); sin elección se sigue `prefers-color-scheme` y sus cambios.
 - Un script en `<head>` (`THEME_SCRIPT` en `src/lib/theme.ts`) aplica la clase antes del primer pintado. El servidor lo permite por hash en la CSP, como el resto de scripts en línea.
 - `color-scheme` se fija por tema para que los controles nativos coincidan.
+- Con el almacenamiento del navegador bloqueado no hay elección explícita: también se sigue la preferencia del sistema.
 - El conmutador (`<ThemeToggle>`) es un botón con nombre de acción ("Activar tema oscuro"); el icono se decide por CSS, así es correcto antes de hidratar.
 
 ## 5. Tipografía
@@ -110,7 +111,7 @@ Base: shadcn/ui en su variante Base UI (`style: base-vega`), copiada en `apps/we
 | `Button` / `buttonVariants` | `ui/button.tsx` | `default` (primaria, una por vista), `outline` (secundaria), `ghost` (barras y menús), `link`, `destructive`. `size="lg"` (44 px) para llamadas a la acción de página; `icon` siempre con `aria-label`. En enlaces se aplica `buttonVariants()` al `<Link>`. El borde de `outline` usa `input` sin transparencia (≥3:1 con el lienzo). |
 | `Badge` | `ui/badge.tsx` | Chip de estado: `neutral`, `info`, `success`, `warning`, `danger`, `outline`. Siempre con texto; nunca un punto de color solo. |
 | `Input` / `NativeSelect` / `Textarea` | `ui/input.tsx` | Controles nativos de texto, selección y texto de varias líneas (los del editor de expedientes): borde `input`, anillo de foco de 2 px, `aria-invalid` pinta el borde en `destructive`. Siempre dentro de un `Field` o con `<label>`. |
-| `Dialog` | `ui/dialog.tsx` | Diálogo modal de Base UI: foco atrapado y devuelto, Escape cierra, título y descripción le dan nombre. Confirmaciones con motivo auditado y aviso de inactividad. Lleva `shadow-overlay`. |
+| `Dialog` | `ui/dialog.tsx` | Diálogo modal de Base UI: foco atrapado y devuelto, Escape cierra, título y descripción le dan nombre. Si no cabe en la ventana (zoom del 200 %), se desplaza por dentro: sus botones siempre se alcanzan. Confirmaciones con motivo auditado y aviso de inactividad. Lleva `shadow-overlay`. |
 | `DropdownMenu` | `ui/dropdown-menu.tsx` | Menús de organización y de usuario. Base UI aporta teclado completo (Enter/Espacio, flechas, Escape) y foco gestionado. Las opciones excluyentes usan `RadioGroup` con su marca. La opción con foco de teclado lleva un contorno sólido `ring` de 2 px por dentro, además del fondo `accent`, que por sí solo no llega a 3:1. |
 | `Skeleton` | `ui/skeleton.tsx` | Solo dentro de un estado de carga con la forma del contenido final. |
 | `Wordmark` | `components/wordmark.tsx` | El logo; ver §2. |
@@ -149,7 +150,7 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 ## 11. Accesibilidad
 
 - Objetivo WCAG 2.2 AA en ambos temas: texto ≥4.5:1, contornos de control y foco ≥3:1.
-- Foco visible siempre: anillo sólido de 2 px en `ring` con 2 px de separación (componentes) o `outline` equivalente (resto). Nunca `outline: none` sin sustituto.
+- Foco visible siempre: anillo sólido de 2 px en `ring` con 2 px de separación (componentes) o `outline` equivalente (resto). Nunca `outline: none` sin sustituto: un anillo es una sombra, que el modo de alto contraste no pinta, así que lo que lo dibuja lleva `focus-visible:outline-hidden` (contorno solo en ese modo).
 - Enlace "Saltar al contenido", landmarks (`header`, `nav` con nombre, `main`, `footer`) y un único `h1` por página.
 - `lang` correcto en `<html>` y en los textos en otro idioma (el enlace de cambio de idioma lleva `lang` y `hrefLang`).
 - Navegación activa marcada con `aria-current` y, visualmente, con peso, fondo y una barra; no solo con color.

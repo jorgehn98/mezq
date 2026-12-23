@@ -409,7 +409,7 @@ function Current({
   return (
     <div className="grid gap-6">
       <AiBand />
-      <div ref={statusRef} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <div ref={statusRef} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="flex flex-wrap items-center gap-2 text-sm">
             {review && <Badge variant={STATE_VARIANT[review.state]}>{t.states[review.state]}</Badge>}

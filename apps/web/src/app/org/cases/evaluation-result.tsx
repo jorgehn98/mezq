@@ -43,7 +43,7 @@ export function EvaluationProgress({ state, ref }: { state: EvaluationState; ref
   const t = useMessages().app.evaluation;
   const at = STEPS.indexOf(state as (typeof STEPS)[number]);
   return (
-    <section ref={ref} tabIndex={-1} aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <section ref={ref} tabIndex={-1} aria-label={t.progressLabel} className="grid gap-3 rounded-lg border bg-card p-5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
       <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         {STEPS.map((step, i) => {
           const done = i < at;

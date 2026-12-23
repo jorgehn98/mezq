@@ -53,7 +53,7 @@ export function reviewErrorText(m: Messages, error: unknown): string {
 export function SignatureDialog({ target, guard, onClose, onSigned }: { target: SignatureTarget | undefined; guard: <T>(request: Promise<T>) => Promise<T>; onClose: () => void; onSigned: () => void }) {
   return (
     <Dialog open={target !== undefined} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">{target && <SignatureForm target={target} guard={guard} onClose={onClose} onSigned={onSigned} />}</DialogContent>
+      <DialogContent className="max-w-xl">{target && <SignatureForm target={target} guard={guard} onClose={onClose} onSigned={onSigned} />}</DialogContent>
     </Dialog>
   );
 }

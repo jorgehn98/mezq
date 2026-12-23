@@ -105,7 +105,7 @@ export function UploadList({ items, versions, onDismiss }: { items: UploadItem[]
               </div>
               {item.status === 'sending' && (
                 <div role="progressbar" aria-label={fill(t.progress, { name: item.name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+                  <div className="h-full bg-primary transition-[width] forced-colors:bg-[Highlight]" style={{ width: `${percent}%` }} />
                 </div>
               )}
               {(item.status === 'sent' || item.status === 'stopped') && (

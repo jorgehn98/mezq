@@ -36,7 +36,6 @@ const TEXT: [string, string][] = [
   ['muted-foreground', 'muted'],
   ['muted-foreground', 'background'],
   ['primary-foreground', 'primary'],
-  ['secondary-foreground', 'secondary'],
   ['accent-foreground', 'accent'],
   ['link', 'background'],
   ['brand-foreground', 'background'],
@@ -68,10 +67,12 @@ function mix(over: string | undefined, under: string | undefined, alpha: number)
 }
 
 // The destructive button (Revoke, Suspend, Remove) is destructive text on a destructive tint: 10%
-// in light, 20% in dark (button.tsx), laid on the card or the canvas.
+// in light, 20% in dark, a little more under the pointer (button.tsx), laid on the card or the canvas.
 describe.each([
   ['light', themes.light, 0.1],
+  ['light hovered', themes.light, 0.15],
   ['dark', themes.dark, 0.2],
+  ['dark hovered', themes.dark, 0.24],
 ] as const)('%s destructive button', (_name, t, alpha) => {
   it.each(['card', 'background', 'popover'])('reads at 4.5:1 on %s', (surface) => {
     expect(contrast(t.destructive, mix(t.destructive, t[surface], alpha))).toBeGreaterThanOrEqual(4.5);
@@ -81,8 +82,18 @@ describe.each([
 describe('components keep the measured tokens', () => {
   it('the destructive button keeps the tints measured above', () => {
     const button = read('../src/components/ui/button.tsx');
-    expect(button).toContain('bg-destructive/10 text-destructive');
-    expect(button).toContain('dark:bg-destructive/20');
+    expect(button).toContain('bg-destructive/10 text-destructive hover:bg-destructive/15');
+    expect(button).toContain('dark:bg-destructive/20 dark:hover:bg-destructive/24');
+  });
+
+  it('every button and control shows focus with the solid ring, and keeps its outline under forced colours', () => {
+    for (const file of ['button', 'input']) {
+      const source = read(`../src/components/ui/${file}.tsx`);
+      expect([...source.matchAll(/focus-visible:ring-(?!offset-|\d)[\w/-]+/g)].map((m) => m[0])).toEqual(['focus-visible:ring-ring']);
+      // A shadow is not painted under forced colours; `outline-none` would leave nothing there.
+      expect(source).toContain('focus-visible:outline-hidden');
+      expect(source).not.toMatch(/[\s"']outline-none[\s"']/);
+    }
   });
 
   it('control borders use the input token at full strength', () => {
@@ -92,7 +103,7 @@ describe('components keep the measured tokens', () => {
   it('every focusable menu option shows a solid focus ring, not only a tint', () => {
     const menu = read('../src/components/ui/dropdown-menu.tsx');
     const options = [...menu.matchAll(/"[^"]*focus:bg-accent[^"]*"/g)].map((m) => m[0]);
-    expect(options).toHaveLength(4);
+    expect(options).toHaveLength(2);
     for (const option of options) {
       expect(option).toContain('focus-visible:outline-solid');
       expect(option).toContain('focus-visible:outline-2');

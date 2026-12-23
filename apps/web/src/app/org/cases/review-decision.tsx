@@ -84,7 +84,7 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
   };
 
   return (
-    <li ref={card} id={cardId(ctx.evaluationId, target.key)} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <li ref={card} id={cardId(ctx.evaluationId, target.key)} tabIndex={-1} className="grid gap-3 rounded-lg border bg-card px-5 py-4 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
       {target.kind === 'proposal' ? (
         <div className="grid gap-2">
           <p className="flex flex-wrap items-center gap-2">

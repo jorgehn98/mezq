@@ -72,7 +72,7 @@ interface ManualContext {
 export function ManualFindingDialog({ open, ctx, onClose, onAdded }: { open: boolean; ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} />}</DialogContent>
+      <DialogContent className="max-w-2xl">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} />}</DialogContent>
     </Dialog>
   );
 }

@@ -66,7 +66,7 @@ export default function AiUsage() {
                 aria-valuetext={fill(t.share, { percent: formatNumber(locale, percent) })}
                 className="h-2 overflow-hidden rounded-full bg-muted"
               >
-                <div className={percent >= 100 ? 'h-full bg-destructive' : 'h-full bg-primary'} style={{ width: `${percent}%` }} />
+                <div className={percent >= 100 ? 'h-full bg-destructive forced-colors:bg-[Highlight]' : 'h-full bg-primary forced-colors:bg-[Highlight]'} style={{ width: `${percent}%` }} />
               </div>
               <p className="text-xs text-muted-foreground">{fill(t.share, { percent: formatNumber(locale, percent) })}</p>
             </div>

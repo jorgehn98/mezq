@@ -416,7 +416,7 @@ function ListEditor({
       aria-describedby={error ? `${id}-error` : undefined}
       data-invalid={error ? 'true' : undefined}
       tabIndex={-1}
-      className="grid gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="grid gap-3 rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
     >
       <h3 id={`${id}-title`} className="text-sm font-medium">
         {t.fields[spec.list]}
