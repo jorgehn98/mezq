@@ -20,7 +20,7 @@ import { authGateway, type AuthConfig, type AuthSession } from './auth-client.ts
 import { IdentityError } from './errors.ts';
 import { admit, clearRefusals, countRefusal, INVALID, LOCK_AFTER, loginGuards, recoveryGuards, release, type Refusal } from './guards.ts';
 import { enrollMail, lockedMail, recoveryMail, type Locale } from './mail.ts';
-import { accountStandings } from './profiles.ts';
+import { lockAccounts, operatorMayAct } from './profiles.ts';
 import { newSessionToken, seal, sessionTokenHash, unseal } from './tokens.ts';
 
 /** Inactivity and absolute limits of an active session, and the life of a pending one (decision 0013). */
@@ -298,10 +298,12 @@ export function createIdentity(options: IdentityOptions) {
    * Applies an operation's outcome in one transaction, fenced: only while the account still carries
    * this lease's token, unexpired, and the credential generation it started from. Otherwise nothing is applied
    * and `fenced` is returned. Every transaction that changes one account locks its user row first,
-   * then sessions, then the audit head, so they cannot deadlock.
+   * then sessions, then the audit head, so they cannot deadlock; one done by an operator (`actorId`) locks
+   * both accounts, in one order.
    */
-  function settle<T>(lease: Lease, apply: (trx: Trx, user: LeasedRow) => Promise<T>, fenced: T): Promise<T> {
+  function settle<T>(lease: Lease, apply: (trx: Trx, user: LeasedRow) => Promise<T>, fenced: T, actorId?: string): Promise<T> {
     return db.transaction().execute(async (trx) => {
+      if (actorId !== undefined) await lockAccounts(trx, [actorId, lease.user.id]);
       const user = await trx
         .selectFrom('users')
         .select([...USER_COLUMNS, 'failed_attempts', 'credential_generation', 'enroll_token_until'])
@@ -476,12 +478,6 @@ export function createIdentity(options: IdentityOptions) {
       return 'refused';
     }
     return opened;
-  }
-
-  /** Whether the operator who runs a command still is one, their account held to its end: a withdrawal, a deactivation or a lock in course is waited for. */
-  async function stillOperator(trx: Trx, actor: OperatorActor): Promise<boolean> {
-    const standing = (await accountStandings(trx, [actor.userId], true)).get(actor.userId);
-    return standing?.status === 'active' && standing.operator;
   }
 
   const openSession = (trx: Trx | Kysely<IdentityDB>, hash: string) =>
@@ -1203,7 +1199,7 @@ export function createIdentity(options: IdentityOptions) {
      * longer when it commits.
      */
     async unlockAccount(actor: OperatorActor, userId: string, reason: string, ctx: RequestContext, actingFor: string | null = null): Promise<'unlocked' | 'not_locked' | 'not_found' | 'invalid_reason' | 'busy' | 'forbidden'> {
-      const outcome = await withUser(db, actor.userId, async (trx) => ((await stillOperator(trx, actor)) ? this.unlockAccountIn(trx, actor, userId, reason, ctx, actingFor) : ('forbidden' as const)));
+      const outcome = await withUser(db, actor.userId, async (trx) => ((await operatorMayAct(trx, actor.userId)) ? this.unlockAccountIn(trx, actor, userId, reason, ctx, actingFor) : ('forbidden' as const)));
       // Postgres writes UUIDs in lowercase; the caller's spelling may differ.
       if (outcome === 'unlocked') await this.liftBan(userId.toLowerCase(), ctx);
       return outcome;
@@ -1226,7 +1222,7 @@ export function createIdentity(options: IdentityOptions) {
         const revoked = await settle<boolean | 'forbidden'>(
           lease,
           async (trx) => {
-            if (!(await stillOperator(trx, actor))) return 'forbidden';
+            if (!(await operatorMayAct(trx, actor.userId))) return 'forbidden';
             const sessions = await revokeAll(trx, user.id, now());
             // A pending enrollment link dies with the factors it would replace (IDN-D14).
             await trx.updateTable('users').set(NO_ENROLL_LINK).where('id', '=', user.id).execute();
@@ -1234,6 +1230,7 @@ export function createIdentity(options: IdentityOptions) {
             return true;
           },
           false,
+          actor.userId,
         );
         if (revoked === 'forbidden') return revoked;
         if (!revoked) return 'busy';
@@ -1262,9 +1259,10 @@ export function createIdentity(options: IdentityOptions) {
       const name = displayName.safeParse(newName);
       if (!valid.success || !name.success) return 'invalid';
       return db.transaction().execute(async (trx) => {
+        await lockAccounts(trx, [actor.userId, userId]);
         const user = await trx.selectFrom('users').select(USER_COLUMNS).where('id', '=', userId).forUpdate().executeTakeFirst();
         if (!user) return 'not_found';
-        if (!(await stillOperator(trx, actor))) return 'forbidden';
+        if (!(await operatorMayAct(trx, actor.userId))) return 'forbidden';
         if (user.display_name === name.data) return 'unchanged';
         await trx.updateTable('users').set({ display_name: name.data, updated_at: now() }).where('id', '=', user.id).execute();
         await audit(trx, ctx, {

@@ -5,7 +5,7 @@ import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout, streamEvents } from '../cores/audit/testing.ts';
 import { ownerCommands, SYNC_BAN_JOB } from '../cores/identity/index.ts';
-import { accountFailures, holdAccountStatus, holdOperatorEnd, liveRecoveryLink, makeOperator, openSessions, setAccountStatus, setFailures, takeLease, userStatus } from '../cores/identity/testing.ts';
+import { accountFailures, accountIsFree, holdAccount, holdAccountStatus, holdOperatorEnd, liveRecoveryLink, makeOperator, openSessions, operatorActor, setAccountStatus, setFailures, takeLease, userStatus } from '../cores/identity/testing.ts';
 import { createOrganizations, hasActiveMemberships, lastAdministratorOf } from '../cores/organizations/index.ts';
 import { addMember, addOrganization, addPendingInvitation, holdOrganization, invitationRow, liveInvitationLink, organizationState } from '../cores/organizations/testing.ts';
 import { blockedBy, queuedJobs, urls } from '../kernel/testing/db.ts';
@@ -213,6 +213,23 @@ describe('unlocking an account that nobody can unlock from the application', () 
     expect((await unlock(member.email)).status).toBe('member');
     expect(await userStatus(member.id)).toBe('locked');
   });
+});
+
+describe('two operators who act on each other at once (IDN-D13)', () => {
+  it('lock both accounts in one order, so neither waits in a circle', async () => {
+    // The operator's id sorts first: their account is the one to take first, whoever the command is about.
+    const actor = await operatorActor(`00000000-0000-4000-8000-${randomUUID().slice(-12)}`);
+    const target = await enrolledUser(h);
+    for (const command of [() => h.identity.renameAccount(actor, target.id, 'Otro Nombre', 'x', ctx), () => h.identity.resetMfa(actor, target.id, 'x', ctx)]) {
+      const held = await holdAccount(actor.userId);
+      const running = command();
+      await blockedBy(held.pid);
+      // It holds nothing of the other's while it waits for the first.
+      expect(await accountIsFree(target.id)).toBe(true);
+      await held.end();
+      expect(['done', 'reset']).toContain(await running);
+    }
+  }, 30_000);
 });
 
 describe('the commands as the owner runs them (scripts/ops-account.mjs)', () => {

@@ -362,6 +362,13 @@ export async function monthlyBudget<DB>(trx: Transaction<DB>, organizationId: st
   };
 }
 
+async function authorizedChange<R extends string>(trx: Transaction<AiDB>, change: BudgetChange, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>): Promise<'done' | Exclude<R, 'ok'>> {
+  const allowed = await authorize(trx);
+  if (allowed !== 'ok') return allowed as Exclude<R, 'ok'>;
+  await setMonthlyBudget(trx, change);
+  return 'done';
+}
+
 /**
  * The budget's reads and the operator's change for one organization, each in its own transaction of
  * that organization's scope: the operator console and the organization's administration (AI-D4).
@@ -372,12 +379,7 @@ export function organizationBudgets(pool: pg.Pool) {
     overview: (organizationId: string) => withTenant(db, organizationId, null, (trx) => monthlyBudget(trx, organizationId)),
     /** `authorize` runs first, in the change's transaction, and holds what it checked until the commit (ORG-D2). */
     change: <R extends string>(change: BudgetChange & { organizationId: string; actor: AuditActor & { userId: string } }, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
-      withTenant(db, change.organizationId, change.actor.userId, async (trx) => {
-        const allowed = await authorize(trx);
-        if (allowed !== 'ok') return allowed;
-        await setMonthlyBudget(trx, change);
-        return 'done' as const;
-      }),
+      withTenant(db, change.organizationId, change.actor.userId, (trx) => authorizedChange(trx, change, authorize)),
   };
 }
 
@@ -391,7 +393,9 @@ export function platformBudget(pool: pg.Pool) {
   const db: AiDb = schemaDb<AiDB>(pool, 'ai');
   return {
     overview: () => inScope(db, null, (trx) => monthlyBudget(trx, null)),
-    change: (change: Omit<BudgetChange, 'organizationId'> & { actor: AuditActor & { userId: string } }) => inScope(db, null, (trx) => setMonthlyBudget(trx, { ...change, organizationId: null })),
+    /** `authorize`, as in organizationBudgets. */
+    change: <R extends string>(change: Omit<BudgetChange, 'organizationId'> & { actor: AuditActor & { userId: string } }, authorize: (trx: Transaction<AiDB>) => Promise<'ok' | R>) =>
+      inScope(db, null, (trx) => authorizedChange(trx, { ...change, organizationId: null }, authorize)),
   };
 }
 

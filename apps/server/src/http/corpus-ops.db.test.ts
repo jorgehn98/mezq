@@ -4,6 +4,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_TEST_BUDGET } from '../cores/ai/testing/db.ts';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { guidelinePdf } from '../cores/corpus/testing.ts';
+import { holdOperatorEnd } from '../cores/identity/testing.ts';
+import { blockedBy } from '../kernel/testing/db.ts';
 import { pdf } from '../kernel/testing/uploads.ts';
 import { browser, enrolledUser, harness, ORIGIN, type Browser } from './auth-testing.ts';
 import { operator } from './org-testing.ts';
@@ -52,6 +54,16 @@ describe('the corpus console', () => {
     expect(await op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '1000', reason: 'Carga del corpus de V1' }, { 'x-real-ip': IP })).toMatchObject({ status: 200, body: { status: 'done' } });
     expect((await op.browser.call('GET', '/api/ops/corpus/ai-budget')).body?.limitMicroUsd).toBe(PLATFORM_TEST_BUDGET);
     expect((await platformEventsAbout(op.id)).filter((e) => e.action === 'ai.budget.changed').map((e) => [e.object_id, e.reason, e.actor_role, e.ip])).toEqual([['platform', 'Carga del corpus de V1', 'operator', IP]]);
+  });
+
+  it('does not change the platform’s budget for an operator whose role goes meanwhile', async () => {
+    const op = await operator(h);
+    const held = await holdOperatorEnd(op.id);
+    const changing = op.browser.call('POST', '/api/ops/corpus/ai-budget', { monthlyLimitUsd: '1', reason: 'x' });
+    await blockedBy(held.pid);
+    await held.end();
+    expect(await changing).toMatchObject({ status: 403, body: { error: 'forbidden' } });
+    expect((await platformEventsAbout(op.id)).filter((e) => e.action === 'ai.budget.changed')).toEqual([]);
   });
 
   it('creates a source and a version, takes its PDF once, and audits each step with the operator and the IP', async () => {

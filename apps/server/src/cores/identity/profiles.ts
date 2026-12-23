@@ -68,6 +68,24 @@ export async function accountStandings<DB>(trx: Transaction<DB>, ids: readonly s
 }
 
 /**
+ * Whether the operator who runs a command still is one and can act, their account held to its end (IDN-D10):
+ * a withdrawal, a deactivation or a lock in course is waited for. For the commands on the platform's own
+ * things, which belong to no organization; those on one ask the organizations core (ORG-D2).
+ */
+export async function operatorMayAct<DB>(trx: Transaction<DB>, userId: string): Promise<boolean> {
+  const standing = (await accountStandings(trx, [userId], true)).get(userId);
+  return standing?.status === 'active' && standing.operator;
+}
+
+/**
+ * Locks two accounts for a command of the first's owner on the second, always in one order, so two
+ * operators who act on each other never wait in a circle.
+ */
+export async function lockAccounts<DB>(trx: Transaction<DB>, ids: readonly [string, string]): Promise<void> {
+  await view(trx).selectFrom('users').select('id').where('id', 'in', [...ids]).orderBy('id').forUpdate().execute();
+}
+
+/**
  * The platform operators whose account is active, to write to them (ORG-D7), read with the operator
  * pool, as the rest of the console's reads.
  */

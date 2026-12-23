@@ -22,7 +22,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { PlatformBudget } from '../cores/ai/index.ts';
 import type { Actor, Corpus } from '../cores/corpus/index.ts';
-import type { Identity } from '../cores/identity/index.ts';
+import { operatorMayAct, type Identity } from '../cores/identity/index.ts';
 import { readBody } from './auth.ts';
 import { requireOperator } from './auth-ops.ts';
 import { readQuery } from './ops.ts';
@@ -40,6 +40,7 @@ const fail = (c: Context, error: CorpusErrorCode, status: ContentfulStatusCode) 
 
 /** Status of each refusal of the core's commands. */
 const STATUS: Record<string, ContentfulStatusCode> = {
+  forbidden: 403,
   not_found: 404,
   code_taken: 409,
   version_exists: 409,
@@ -177,8 +178,9 @@ export function corpusRoutes(identity: Identity, corpus: Corpus, budget?: Platfo
     ops.post('/ai-budget', small, async (c) => {
       const body = await readBody(c, budgetChangeRequest);
       if (!body) return fail(c, 'invalid_request', 400);
-      await budget.change({ monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor: actorOf(c), reason: body.reason, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip });
-      return c.json<CommandResponse>({ status: 'done' });
+      const actor = actorOf(c);
+      const change = { monthlyLimitMicroUsd: microUsdOf(body.monthlyLimitUsd), actor, reason: body.reason, requestId: c.get('ctx').requestId, ip: c.get('ctx').ip };
+      return answer(c, await budget.change(change, async (trx) => ((await operatorMayAct(trx, actor.userId)) ? 'ok' : 'forbidden')));
     });
   }
 

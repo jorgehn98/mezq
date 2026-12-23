@@ -5,6 +5,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { callsOf, fakeAi, platformBudget } from '../ai/testing/db.ts';
 import { platformEventsAbout } from '../audit/testing.ts';
+import { holdOperatorEnd, operatorActor, setAccountStatus } from '../identity/testing.ts';
 import { deleteCorpusText, setCorpusTextPipeline, storedCorpusChunks, storedCorpusTextSha256 } from '../knowledge/testing/db.ts';
 import { canonicalJson, type CanonicalJson } from '../../kernel/hash.ts';
 import { schemaDb } from '../../kernel/db.ts';
@@ -13,7 +14,7 @@ import { jobsOf } from '../../kernel/testing/jobs.ts';
 import { createObjectStore, StorageError, type ObjectStore } from '../../kernel/storage.ts';
 import { withPlatform, withTenant } from '../../kernel/tenant.ts';
 import { localClamd } from '../../kernel/testing/clamd.ts';
-import { queuedJobs, urls } from '../../kernel/testing/db.ts';
+import { blockedBy, queuedJobs, urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { pdf } from '../../kernel/testing/uploads.ts';
 import { dayOf, startOfDay } from './rules.ts';
@@ -54,7 +55,7 @@ function together(): ObjectStore['delete'] {
     await both;
   };
 }
-const { ai } = fakeAi(app, {}, { embeddingRecords: true });
+const { ai, fake } = fakeAi(app, {}, { embeddingRecords: true });
 beforeAll(() => platformBudget(owner));
 
 const day = '2026-12-18';
@@ -69,7 +70,7 @@ const QUERIES: RegressionQuery[] = [
 const services = { pool: app, store, clamd: localClamd(), today: () => day };
 const corpus = createCorpus({ ...services, ai, regression: QUERIES });
 const ctx = { ip: '192.0.2.1', requestId: 'req-corpus' };
-const operator = (): Actor => ({ userId: randomUUID(), name: 'Olga Operadora', email: 'olga@example.test', role: 'operator' });
+const operator = (): Promise<Actor> => operatorActor();
 const LOCK = "select pg_advisory_xact_lock(hashtextextended('corpus.releases', 0))";
 
 /** A version as the console lists it. */
@@ -169,7 +170,7 @@ const pendingAfter = (promise: Promise<unknown>, ms: number) => Promise.race([pr
 
 describe('a source version', () => {
   it('goes from its PDF to indexed: quarantine, clamd, structural check, its anchor profile, vectors on the platform’s budget, all audited', async () => {
-    const actor = operator();
+    const actor = await operator();
     const bytes = guidelinePdf();
     const { versionId, version } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes });
     expect(version).toMatchObject({ state: 'indexed', sha256: sha(bytes), sizeBytes: bytes.length, chunks: 4, pagesWithoutText: 0, retryable: false, revision: 1 });
@@ -195,7 +196,7 @@ describe('a source version', () => {
   });
 
   it('takes one PDF: another format is refused, a second upload conflicts, and active content is rejected', async () => {
-    const actor = operator();
+    const actor = await operator();
     const sourceId = await sourceOf(corpus, actor, unique('dir'), 'eurlex-articles');
     const version = (await corpus.createVersion(actor, sourceId, { edition: 'E', language: 'en', url: 'https://eur-lex.europa.eu/x', draft: true, effectiveFrom: null, effectiveTo: null }, ctx)) as { id: string };
     expect(await receive(corpus, actor, version.id, Buffer.from('Article 1\n\nNot a PDF.'))).toBe('unsupported_format');
@@ -215,7 +216,7 @@ describe('a source version', () => {
   });
 
   it('is written once: not even the table’s owner changes its file, its promotion or its text (CRP-D3)', async () => {
-    const actor = operator();
+    const actor = await operator();
     const { versionId } = await loaded(corpus, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
     // The application holds UPDATE on all of these columns: the trigger is what stops it too.
     const db = schemaDb(app, 'corpus');
@@ -235,7 +236,7 @@ describe('a source version', () => {
   });
 
   it('receives one PDF of the corpus at a time, without locking its version while the bytes travel', async () => {
-    const actor = operator();
+    const actor = await operator();
     const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
     const [first, second] = [
       (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string },
@@ -279,7 +280,7 @@ describe('a source version', () => {
   });
 
   it('keeps each upload attempt’s quarantine apart: an attempt taken over never removes the bytes of the one that took it over', async () => {
-    const actor = operator();
+    const actor = await operator();
     const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
     const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
     const bytes = guidelinePdf();
@@ -307,7 +308,7 @@ describe('a source version', () => {
   });
 
   it('removes the quarantined bytes of an attempt that died after storing them, once another attempt took its place', async () => {
-    const actor = operator();
+    const actor = await operator();
     const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
     const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
     const bytes = guidelinePdf();
@@ -337,7 +338,7 @@ describe('a source version', () => {
   });
 
   it('classifies attempts under the version’s lock: a reservation made while the cleanup runs keeps its PDF', async () => {
-    const actor = operator();
+    const actor = await operator();
     const sourceId = await sourceOf(corpus, actor, unique('q9'), 'ich-decimal');
     const version = (await corpus.createVersion(actor, sourceId, { edition: 'A', language: 'en', url: 'https://www.ema.europa.eu/a', ...CURRENT }, ctx)) as { id: string };
     // An attempt that died long ago, its bytes left in quarantine.
@@ -370,7 +371,7 @@ describe('a source version', () => {
   });
 
   it('cleans a settled version’s quarantine when removing it failed, and keeps trying while Storage fails', async () => {
-    const actor = operator();
+    const actor = await operator();
     faults.delete = () => Promise.reject(new StorageError(503));
     let versionId: string;
     try {
@@ -389,7 +390,7 @@ describe('a source version', () => {
   });
 
   it('removes the stored PDF of a version its extraction refuses', async () => {
-    const actor = operator();
+    const actor = await operator();
     const refusing = createCorpus({ ...services, ai, extraction: () => Promise.reject(new ExtractionError('pdf_javascript')) });
     const { versionId, version } = await loaded(refusing, actor, { code: unique('q9'), profile: 'ich-decimal', bytes: guidelinePdf() });
     expect(version).toMatchObject({ state: 'rejected', rejection: { code: 'pdf_javascript' }, sha256: sha(guidelinePdf()) });
@@ -416,7 +417,7 @@ describe('a source version', () => {
   });
 
   it('fails visibly when the stored PDF is gone, and «Retry» extracts it once it is restored', async () => {
-    const actor = operator();
+    const actor = await operator();
     faults.get = (bucket, key, options) => (bucket === CORPUS_BUCKET ? Promise.resolve(null) : real.get(bucket, key, options));
     let versionId: string;
     try {
@@ -433,7 +434,7 @@ describe('a source version', () => {
   });
 
   it('without the AI gateway, fails indexing visibly; the regression waits for every vector; «Retry» finishes it once there', async () => {
-    const actor = operator();
+    const actor = await operator();
     const code = unique('q9');
     const offline = createCorpus({ ...services, regression: QUERIES });
     const { versionId, version } = await loaded(offline, actor, { code, profile: 'ich-decimal', bytes: guidelinePdf() });
@@ -454,7 +455,7 @@ describe('a source version', () => {
 
 describe('the console', () => {
   it('lists sources newest first, so the one just created is on the first page, and pages on by the last id', async () => {
-    const actor = operator();
+    const actor = await operator();
     const older = await sourceOf(corpus, actor, unique('dir-order'), 'eudralex-numbered');
     const newer = await sourceOf(corpus, actor, unique('aaa-order'), 'eudralex-numbered');
     const first = await corpus.listSources(actor.userId, { limit: 1 });
@@ -476,7 +477,10 @@ describe('the console', () => {
 });
 
 describe('releases', () => {
-  const actor = operator();
+  let actor: Actor;
+  beforeAll(async () => {
+    actor = await operator();
+  });
   let set: { ch1: string; q9: string; dir: string; future: string; dirSource: string };
 
   beforeAll(async () => {
@@ -771,8 +775,75 @@ describe('releases', () => {
   });
 });
 
+describe('an operator who stops being one while a command of theirs runs (IDN-D10)', () => {
+  it('leaves nothing of an upload that ends afterwards: the version waits for its PDF again, and nothing is recorded in their name', async () => {
+    const [actor, other] = [await operator(), await operator()];
+    const sourceId = await sourceOf(corpus, actor, unique('gone'), 'ich-decimal');
+    const { id } = (await corpus.createVersion(actor, sourceId, { edition: 'E', language: 'en', url: 'https://health.ec.europa.eu/test.pdf', newRevision: false, ...CURRENT }, ctx)) as { id: string };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const bytes = guidelinePdf();
+    const uploading = receive(corpus, actor, id, () => new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(bytes.subarray(0, 100));
+        await gate;
+        controller.enqueue(bytes.subarray(100));
+        controller.close();
+      },
+    }));
+    await vi.waitFor(async () => expect((await versionOf(corpus, other, id))?.state).toBe('receiving'), 60_000);
+    const held = await holdOperatorEnd(actor.userId);
+    release();
+    await blockedBy(held.pid);
+    await held.end();
+    expect(await uploading).toBe('forbidden');
+    expect(await versionOf(corpus, other, id)).toMatchObject({ state: 'awaiting_file', fileName: null });
+    expect((await owner.query('select 1 from corpus.upload_attempts where version_id = $1', [id])).rowCount).toBe(0);
+    expect((await platformEventsAbout(actor.userId)).map((e) => e.action)).not.toContain('corpus.version.uploaded');
+    // Another operator uploads it at once.
+    expect(await receive(corpus, other, id, bytes)).toBe('done');
+    await settle(corpus, other, id);
+  });
+
+  it('is refused in every command, which waits for the withdrawal in course and changes nothing', async () => {
+    const [actor, other] = [await operator(), await operator()];
+    const { sourceId, versionId } = await loaded(corpus, other, { code: unique('refused'), profile: 'ich-decimal', bytes: guidelinePdf() });
+    const draft = (await corpus.buildRelease(other, { versionIds: [versionId] }, ctx)) as { id: string };
+    const spent = fake.inferences().length;
+    const held = await holdOperatorEnd(actor.userId);
+    const commands = [
+      corpus.createSource(actor, { code: unique('no'), title: 'No', publisher: 'ich', licence: 'ich-reuse', attribution: '© ICH', anchorProfile: 'ich-decimal' }, ctx),
+      corpus.createVersion(actor, sourceId, { edition: 'No', language: 'en', url: 'https://health.ec.europa.eu/no.pdf', newRevision: false, ...CURRENT }, ctx),
+      corpus.receiveFile(actor, versionId, 'no.pdf', stream(guidelinePdf()), ctx),
+    ];
+    await blockedBy(held.pid, commands.length);
+    await held.end();
+    expect(await Promise.all(commands)).toEqual(Array(commands.length).fill('forbidden'));
+    const afterwards = [
+      await corpus.retryVersion(actor, versionId, ctx),
+      await corpus.changeDates(actor, versionId, { draft: false, effectiveFrom: '2021-01-01', effectiveTo: null }, 'x', ctx),
+      await corpus.buildRelease(actor, { versionIds: [versionId] }, ctx),
+      await corpus.runRegression(actor, draft.id, ctx),
+      await corpus.activateRelease(actor, draft.id, 'x', ctx),
+    ];
+    expect(afterwards).toEqual(Array(afterwards.length).fill('forbidden'));
+    expect(fake.inferences().length).toBe(spent);
+    expect(await platformEventsAbout(actor.userId)).toEqual([]);
+  });
+
+  it('is refused with a locked or a deactivated account too', async () => {
+    for (const status of ['locked', 'deactivated'] as const) {
+      const actor = await operator();
+      await setAccountStatus(actor.userId, status);
+      expect(await corpus.retryVersion(actor, randomUUID(), ctx)).toBe('forbidden');
+    }
+  });
+});
 describe('the releases’ lock (CRP-D5)', () => {
-  const actor = operator();
+  let actor: Actor;
+  beforeAll(async () => {
+    actor = await operator();
+  });
 
   /** A draft release of a fresh source with one current version, regression passed: ready to activate. */
   async function readyDraft() {

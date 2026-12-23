@@ -131,8 +131,7 @@ export const ageRecovery = (userId: string, minutes: number, only?: 'request') =
   );
 
 /** An operator of its own, without Auth's API, as the audited actor of the commands a test calls on the core. */
-export async function operatorActor() {
-  const userId = randomUUID();
+export async function operatorActor(userId: string = randomUUID()) {
   await addAccount(userId);
   await makeOperator(userId);
   return { userId, name: 'Olga', email: `${userId}@example.test`, role: 'operator' };
@@ -315,6 +314,10 @@ export const pendingEventsOf = (actorUserId: string) =>
 
 /** Holds the account row as another transaction would (`for no key update`) until `end()` commits. */
 export const holdAccount = (userId: string) => holding([['select id from identity.users where id = $1 for no key update', [userId]]]);
+
+/** Whether no transaction holds the account row now. */
+export const accountIsFree = (userId: string) =>
+  asOwner(async (db) => (await db.selectFrom('users').select('id').where('id', '=', userId).forUpdate().skipLocked().executeTakeFirst()) !== undefined);
 
 /** Moves the minting of the user's live enrollment link `minutes` into the past. */
 export const ageEnrollLink = (userId: string, minutes: number) =>

@@ -38,7 +38,7 @@ import {
   type Period,
 } from '../audit/index.ts';
 import { reasonText } from '@mezq/contracts/auth';
-import { ACCESS_EVENT_JOB, accountStandings, operatorProfiles, userAccounts, userIdByEmail, userProfiles, type RequestContext, type UserAccount } from '../identity/index.ts';
+import { ACCESS_EVENT_JOB, accountStandings, operatorMayAct, operatorProfiles, userAccounts, userIdByEmail, userProfiles, type RequestContext, type UserAccount } from '../identity/index.ts';
 import { actions } from './actions.ts';
 import { invitationMail, lockNoticeMail, noAdministratorMail } from './mail.ts';
 import { administratorsOf, authorizeCommand, mayInvite, ORG_COLUMNS, type OrgRow } from './standing.ts';
@@ -455,8 +455,7 @@ export function createOrganizations(options: OrganizationsOptions) {
     ): Promise<{ id: string } | 'slug_taken' | 'forbidden'> {
       const id = randomUUID();
       return withTenant(db, id, actor.userId, async (trx) => {
-        const standing = (await accountStandings(trx, [actor.userId], true)).get(actor.userId);
-        if (standing?.status !== 'active' || !standing.operator) return 'forbidden' as const;
+        if (!(await operatorMayAct(trx, actor.userId))) return 'forbidden' as const;
         const created = await trx
           .insertInto('organizations')
           .values({ id, slug: input.slug, name: input.name, default_locale: input.defaultLocale })
