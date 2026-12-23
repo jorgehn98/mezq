@@ -3,7 +3,7 @@
   "generatedTypes": "apps/server/src/kernel/db/types",
   "tenantScope": "apps/server/src/kernel/tenant.ts",
   "migrator": "postgres",
-  "testOnly": ["apps/server/src/cores/evaluations/evals"],
+  "testOnly": ["apps/server/src/cores/evaluations/evals", "apps/server/src/cores/cases/rules/fixtures.ts"],
   "extensions": ["pg_stat_statements", "pgcrypto", "uuid-ossp", "vector"],
   "owners": {
     "kernel": {

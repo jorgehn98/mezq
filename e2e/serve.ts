@@ -5,9 +5,14 @@ import { serverEnvironment } from './server-env.ts';
 
 // The server of the end-to-end run (playwright.config.ts) with the documents core on: the local
 // stack's Storage and a clamd container of this run, started first and removed when the server
-// ends. Playwright stops this process with SIGTERM, which reaches the server's own shutdown.
+// ends. Playwright stops this process with SIGTERM, which reaches the server's own shutdown; while
+// clamd still loads there is no server yet, and the signal only removes the container.
 
-const clamd = await startClamd();
+const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+const interrupted = new AbortController();
+for (const signal of SIGNALS) process.once(signal, () => interrupted.abort());
+
+const clamd = await startClamd(undefined, interrupted.signal);
 const s3 = localStorageConfig();
 const server = spawn(process.execPath, ['apps/server/src/main.ts'], {
   stdio: 'inherit',
@@ -21,7 +26,7 @@ const server = spawn(process.execPath, ['apps/server/src/main.ts'], {
     MEZQ_CLAMD_PORT: String(clamd.port),
   }),
 });
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => server.kill(signal));
+for (const signal of SIGNALS) process.once(signal, () => server.kill(signal));
 server.once('exit', (code) => {
   clamd.stop();
   process.exit(code ?? 1);

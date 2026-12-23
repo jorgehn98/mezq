@@ -30,6 +30,7 @@ pnpm ai:smoke [--record]   # una llamada real por perfil de IA con textos sinté
 pnpm ai:stale-calls [--local]   # reservas de IA que siguen en vuelo más de una hora, en MEZQ_AI_OPS_DATABASE_URL o, con --local, en el stack local (AI-D4)
 pnpm knowledge:benchmark --fake | --live   # recall de embeddings, preguntas en español contra pasajes en inglés (en vivo, con --live y una clave de medición, solo con autorización; KNW-D6)
 pnpm knowledge:measure     # búsqueda combinada organización + corpus con ~300 000 fragmentos sintéticos en el stack local: planes y p95 (manual; KNW-D5)
+pnpm evals --fake | --replay <report.json>   # arnés de evaluaciones de E4 sobre el stack local, sin llamadas reales (EVL-D10)
 pnpm build           # incluye la web: prerender de /es y /en y SPA de /app en apps/web/dist
 pnpm test:dist       # tras el build: la portada no carga código de /app y no hay secretos en el bundle
 pnpm start           # sirve el build (web + API) en http://localhost:3000
@@ -38,7 +39,7 @@ pnpm test:image      # construye la imagen de producción y comprueba que arranc
 pnpm test:e2e        # Playwright contra el build y el stack local (necesita pnpm build y pnpm db:start)
 ```
 
-`pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
+`pnpm test:e2e` arranca el servidor del build en el puerto 3000 contra el stack local y recorre E1 a E5 (acceso y organizaciones, documentos, expedientes, evaluación, revisión y firma) y el cambio de cuenta en el Chromium headless que Playwright descarga en su caché (`pnpm exec playwright install chromium` la primera vez). Con `MEZQ_E2E_SCREENSHOTS=<carpeta>` guarda capturas de las pantallas principales en español e inglés, claro y oscuro.
 
 Tras cambiar un perfil de IA (`apps/server/src/cores/ai/profiles.ts`), una base local que ya lo tenía registrado rechaza sus llamadas con `profile_mismatch`: hace falta `pnpm db:reset` (AI-D1).
 
@@ -69,6 +70,6 @@ Railway (UE) con los servicios `app` y `clamav`, y Supabase en Frankfurt. Las im
 
 ## Notas de toolchain
 
-- El servidor ejecuta TypeScript directamente con el type stripping de Node 24, sin paso de compilación: su «build» es el typecheck (`pnpm typecheck`), y `pnpm build` no compila nada del servidor (construirá la web cuando exista). Por eso `tsconfig.base.json` exige `erasableSyntaxOnly` (nada de `enum`, `namespace` ni parameter properties) e imports relativos con extensión `.ts`.
+- El servidor ejecuta TypeScript directamente con el type stripping de Node 24, sin paso de compilación: su «build» es el typecheck (`pnpm typecheck`), y `pnpm build` solo construye la web. Por eso `tsconfig.base.json` exige `erasableSyntaxOnly` (nada de `enum`, `namespace` ni parameter properties) e imports relativos con extensión `.ts`.
 - TypeScript está fijado en 6.0.3 y no en 7.x: typescript-eslint 8.76 declara `typescript >=4.8.4 <6.1.0`. Revisar cuando typescript-eslint admita TypeScript 7.
 - Node 24 está en LTS de mantenimiento hasta 04-2028. Mejora pendiente: pasar a Node 26 (LTS activo) cuando esté instalado en el equipo del propietario, actualizando `engines`, `.nvmrc` y la imagen Docker a la vez.
