@@ -437,6 +437,8 @@ export const es = {
       failed: 'No se ha podido subir {name}.',
       failedElsewhere: { one: 'No se ha podido subir {names}.', other: 'No se han podido subir {count} ficheros: {names}.' },
       seeUploads: 'Ver por qué en Documentos',
+      failedInAnother: 'Ha fallado una subida en una de tus organizaciones.',
+      seeInAnother: 'Ir a su biblioteca',
       dismiss: 'Descartar',
       uploadsTitle: 'Subidas',
       cancelUpload: 'Cancelar subida',
@@ -1347,6 +1349,7 @@ export const es = {
       code: 'Código de tu aplicación de autenticación',
       submit: 'Cambiar contraseña',
       invalid: 'La contraseña actual o el código no son correctos. Si el código acaba de usarse, espera al siguiente.',
+      uploadsCut: 'Al cambiar la contraseña se cierran todas tus sesiones: esas subidas se cortan y habrá que repetirlas.',
     },
   },
   ops: {

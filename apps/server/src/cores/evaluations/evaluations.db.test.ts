@@ -859,6 +859,26 @@ describe('an evaluation', () => {
     expect(read?.map((d) => [d.versionId, d.entered]).sort()).toEqual([[large, 'partial'], [w.report.versionId, 'whole']].sort());
     expect(read?.find((d) => d.versionId === large)).toMatchObject({ name: 'registro.txt', number: 1, pagesWithoutText: [] });
   });
+  it('names a linked document the model received nothing of: it did not fit and another took every place of the search', async () => {
+    // Neither fits whole; of the two, the searches find only the one whose vectors are nearest to every query.
+    const paragraph = 'Humidity logger reading within limits, warehouse aisle walked by the night guard, nothing unusual written down. ';
+    const ids: string[] = [];
+    const w = await world({
+      prepare: async (org) => {
+        for (const [name, vector] of [['hallado.txt', QUERY_DIRECTION], ['omitido.txt', AXIS]] as const) {
+          const version = await addVersion(org, { state: 'indexed', name });
+          await indexText(org, version.versionId, Array.from({ length: 1400 }, () => paragraph.repeat(4)).join('\n\n'), vector);
+          ids.push(version.versionId);
+        }
+        return ids.map((versionId) => ({ role: 'evidence' as const, evidenceKind: 'other' as const, versionId }));
+      },
+    });
+    const { evaluations, requested } = await unknownEvaluation(w);
+    const read = (await evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId))?.documents;
+    expect(new Map(read?.map((d) => [d.name, d.entered]))).toEqual(new Map([['informe.txt', 'whole'], ['hallado.txt', 'partial'], ['omitido.txt', 'omitted']]));
+    expect(read?.find((d) => d.entered === 'omitted')).toMatchObject({ versionId: ids[1], number: 1, pagesWithoutText: [] });
+  });
+
   it('tells the model which linked document has pages without text, from the text it froze, and a rerun tells it again', async () => {
     // Page 2 of the report was scanned: its version may be submitted (extracted_with_gaps), and the rest of its text is there.
     const w = await world({ report: { text: REPORT, vector: AXIS, pagesWithoutText: [2] } });

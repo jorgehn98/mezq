@@ -21,18 +21,24 @@ export interface UploadItem {
   documentId?: string;
   versionId?: string;
   error?: unknown;
+  /** Its end was on screen in a page that lists it: it is not announced again. */
+  seen?: boolean;
   cancel?: () => void;
 }
 
-/** The names of the uploads that failed and that the page at `pathname` does not list, by organization: the library lists its own, a document's page those started from it. */
-export function failedElsewhere(items: readonly UploadItem[], pathname: string): Map<string, string[]> {
+/**
+ * The uploads that failed and nobody has seen, by organization, that the page at `pathname` does not
+ * list: the library lists its own, a document's page those started from it. Their names are the
+ * organization's, so only its own pages get them.
+ */
+export function failedElsewhere(items: readonly UploadItem[], pathname: string): { slug: string; names: string[] | undefined }[] {
   const failed = new Map<string, string[]>();
   for (const i of items) {
     const library = `/app/o/${i.slug}/documents`;
-    if (i.status !== 'failed' || pathname === library || (i.target !== undefined && pathname === `${library}/${i.target}`)) continue;
+    if (i.status !== 'failed' || i.seen || pathname === library || (i.target !== undefined && pathname === `${library}/${i.target}`)) continue;
     failed.set(i.slug, [...(failed.get(i.slug) ?? []), i.name]);
   }
-  return failed;
+  return [...failed].map(([slug, names]) => ({ slug, names: `${pathname}/`.startsWith(`/app/o/${slug}/`) ? names : undefined }));
 }
 
 type Change = Partial<Pick<UploadItem, 'sent' | 'total' | 'status' | 'documentId' | 'versionId' | 'error' | 'cancel'>>;

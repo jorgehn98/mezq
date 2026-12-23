@@ -68,7 +68,8 @@ export const lostByLeaving = (holder: UnsavedChanges, from: string, to: string):
 
 /**
  * Every sign-out the user asks for goes through here (the user menu, the inactivity warning, «Retry»
- * after a failed one): with something to lose it asks first, before anything is revoked.
+ * after a failed one, a change of password): with something to lose it asks first, before anything is
+ * revoked.
  */
 export function signOutOrAsk(holder: UnsavedChanges, ask: (lost: Losses) => void, signOut: () => void): void {
   const lost = losses(holder, true);

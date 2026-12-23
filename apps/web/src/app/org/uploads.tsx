@@ -19,6 +19,8 @@ interface Uploads {
   items: readonly UploadItem[];
   start: (slug: string, file: File, documentId?: string) => Promise<void>;
   dismiss: (keys: readonly number[]) => void;
+  /** Their end is on screen (UploadItem.seen). */
+  see: (keys: readonly number[]) => void;
 }
 const UploadsContext = createContext<Uploads | undefined>(undefined);
 
@@ -54,7 +56,8 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     [queryClient, accountId],
   );
   const dismiss = useCallback((keys: readonly number[]) => setItems((all) => all.filter((i) => !keys.includes(i.key))), []);
-  const value = useMemo(() => ({ items, start, dismiss }), [items, start, dismiss]);
+  const see = useCallback((keys: readonly number[]) => setItems((all) => all.map((i) => (keys.includes(i.key) ? { ...i, seen: true } : i))), []);
+  const value = useMemo(() => ({ items, start, dismiss, see }), [items, start, dismiss, see]);
   return <UploadsContext value={value}>{children}</UploadsContext>;
 }
 
@@ -65,27 +68,33 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
 export function useUploads(slug: string, documentId?: string) {
   const uploads = use(UploadsContext);
   if (!uploads) throw new Error('useUploads outside the app shell');
-  const { start, dismiss } = uploads;
+  const { start, dismiss, see } = uploads;
   const items = uploads.items.filter((i) => i.slug === slug && (documentId === undefined || i.target === documentId));
   const seen = useRef<number[]>([]);
+  // Marked while they are listed: once the page is left, the shell draws the next one before they go.
   useEffect(() => {
-    seen.current = items.filter((i) => i.status !== 'sending').map((i) => i.key);
+    const ended = items.filter((i) => i.status !== 'sending');
+    seen.current = ended.map((i) => i.key);
+    if (ended.some((i) => !i.seen)) see(seen.current);
   });
   useEffect(() => () => dismiss(seen.current), [dismiss]);
   return { items, start: (file: File) => start(slug, file, documentId), dismiss: (key: number) => dismiss([key]) };
 }
 
-/** In the shell: the uploads that failed while the user was on another page, with the way to the library, which says why. */
+/**
+ * In the shell: the uploads that failed while the user was on another page, with the way to the
+ * library, which says why. Outside their organization, only that there is one: a file's name is its content.
+ */
 export function FailedUploads() {
   const t = useMessages().app.documents;
   const locale = useLocale();
   const { pathname } = useLocation();
   const failed = failedElsewhere(use(UploadsContext)?.items ?? [], pathname);
-  return [...failed].map(([slug, names]) => (
+  return failed.map(({ slug, names }) => (
     <div key={slug} role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
-      <span className="min-w-0 break-words">{fill(plural(locale, t.failedElsewhere, names.length), { names: names.join(', ') })}</span>
+      <span className="min-w-0 break-words">{names ? fill(plural(locale, t.failedElsewhere, names.length), { names: names.join(', ') }) : t.failedInAnother}</span>
       <Link to={`/app/o/${slug}/documents`} className="font-medium underline underline-offset-4 hover:decoration-2">
-        {t.seeUploads}
+        {names ? t.seeUploads : t.seeInAnother}
       </Link>
     </div>
   ));

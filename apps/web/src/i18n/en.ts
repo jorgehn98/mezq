@@ -438,6 +438,8 @@ export const en: Messages = {
       failed: '{name} could not be uploaded.',
       failedElsewhere: { one: '{names} could not be uploaded.', other: '{count} files could not be uploaded: {names}.' },
       seeUploads: 'See why in Documents',
+      failedInAnother: 'An upload has failed in one of your organisations.',
+      seeInAnother: 'Go to its library',
       dismiss: 'Dismiss',
       uploadsTitle: 'Uploads',
       cancelUpload: 'Cancel upload',
@@ -1348,6 +1350,7 @@ export const en: Messages = {
       code: 'Code from your authenticator app',
       submit: 'Change password',
       invalid: 'The current password or the code is not correct. If the code was just used, wait for the next one.',
+      uploadsCut: 'Changing the password signs you out of every session: those uploads are cut and have to be repeated.',
     },
   },
   ops: {

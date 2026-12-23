@@ -260,6 +260,65 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.unroute(`**${documents}/uploads/${ghost}`);
     await ghostRow.getByRole('button', { name: `${t.app.documents.dismiss}: Anexo.txt` }).click();
 
+    // A failure seen here is not announced again on the next page, not even for the instant it is drawn.
+    await picker.setInputFiles({ name: 'Vacío.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+    await expect(uploads.getByRole('alert')).toContainText(t.apiErrors.file_empty);
+    await page.evaluate(() => {
+      const said: string[] = [];
+      (window as unknown as { said: string[] }).said = said;
+      new MutationObserver((changes) => {
+        for (const node of changes.flatMap((c) => [...c.addedNodes])) if (node instanceof Element && (node.matches('[role=alert]') || node.querySelector('[role=alert]'))) said.push(node.textContent ?? '');
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByRole('link', { name: t.app.nav.cases }).first().click();
+    await expect(page.getByRole('heading', { level: 1, name: t.app.cases.title })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual([]);
+
+    // Changing the password would cut an upload on its way (simulated over HTTP): it asks before sending anything.
+    await page.getByRole('link', { name: t.app.nav.documents }).first().click();
+    await page.route(`**${documents}/uploads`, (route) => route.fulfill({ status: 201, json: { documentId: ghost, versionId: ghost, uploadUrl: `${documents}/uploads/${ghost}`, expiresAt: '2099-01-01T00:00:00.000Z' } }));
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    await page.route(`**${documents}/uploads/${ghost}`, async (route) => {
+      await slow;
+      await route.fulfill({ status: 503, json: { error: 'uploads_busy' } });
+    });
+    let changes = 0;
+    await page.route('**/api/auth/password', (route) => {
+      changes += 1;
+      return route.fulfill({ status: 401, json: { error: 'invalid_credentials' } });
+    });
+    await picker.setInputFiles({ name: 'Lento.txt', mimeType: 'text/plain', buffer: Buffer.from('Lento') });
+    await expect(uploads.getByRole('button', { name: `${t.app.documents.cancelUpload}: Lento.txt` })).toBeVisible();
+    await openUserMenu(page);
+    await page.getByRole('menuitem', { name: t.app.user.password }).click();
+    await page.getByLabel(t.app.account.current, { exact: true }).fill(PASSWORD);
+    for (const field of [t.app.account.password, t.app.account.repeat]) await page.getByLabel(field, { exact: true }).fill('otra frase de paso larga 2');
+    await page.getByLabel(t.app.account.code, { exact: true }).fill('123456');
+    const change = page.locator('#main').getByRole('button', { name: t.app.account.submit });
+    await change.click();
+    const ask = page.getByRole('dialog');
+    await expect(ask.getByText(t.app.account.uploadsCut)).toBeVisible();
+    await capture(page, 'password-uploads', { window: true });
+    await ask.getByRole('button', { name: t.app.unsaved.keepUploading }).click();
+    await expect(ask).toHaveCount(0);
+    expect(changes).toBe(0);
+    await change.click();
+    await ask.getByRole('button', { name: t.app.account.submit }).click();
+    await expect(page.getByText(t.app.account.invalid)).toBeVisible();
+    expect(changes).toBe(1);
+    await page.unroute('**/api/auth/password');
+    // It fails while the user is on a page of no organization: said without the file's name, with the way to its library.
+    answer();
+    const elsewhere = page.getByRole('alert').filter({ hasText: t.app.documents.failedInAnother });
+    await expect(elsewhere).toBeVisible();
+    await expect(page.getByText('Lento.txt')).toHaveCount(0);
+    await elsewhere.getByRole('link', { name: t.app.documents.seeInAnother }).click();
+    await expect(uploads.getByRole('alert')).toContainText('Lento.txt');
+    await expect(elsewhere).toHaveCount(0);
+    await page.unroute(`**${documents}/uploads`);
+    await page.unroute(`**${documents}/uploads/${ghost}`);
+
     await rejected.getByRole('link', { name: 'eicar.txt' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'eicar.txt' })).toBeVisible();
     // Quarantine is never downloadable.

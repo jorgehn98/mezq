@@ -139,12 +139,12 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
     queryFn: ({ pageParam }) => readPassages(ctx.slug, ctx.caseId, { evaluationId: ctx.evaluationId, query: term || undefined, cursor: pageParam }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
-    enabled: passage === undefined,
+    enabled: passage === undefined && !ctx.closed,
   });
   const check = useQuery({
     queryKey: [...accountKey, 'review-quote', ctx.caseId, ctx.evaluationId, passage?.handle, typed],
     queryFn: () => checkQuote(ctx.slug, ctx.caseId, { evaluationId: ctx.evaluationId, ref: passage?.handle as string, quote: typed }),
-    enabled: passage !== undefined && typed.trim() !== '',
+    enabled: passage !== undefined && typed.trim() !== '' && !ctx.closed,
     staleTime: Infinity,
   });
   const settling = quote !== typed || check.isFetching;
@@ -193,7 +193,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label={t.section}>
           {(control) => (
-            <NativeSelect {...control} value={section} onChange={(ev) => setSection(ev.target.value as FindingSection)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={section} onChange={(ev) => setSection(ev.target.value as FindingSection)}>
               {FINDING_SECTIONS.map((s) => (
                 <option key={s} value={s}>
                   {e.sections[s]}
@@ -204,7 +204,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
         </Field>
         <Field label={t.kind}>
           {(control) => (
-            <NativeSelect {...control} value={kind} onChange={(ev) => setKind(ev.target.value as FindingKind)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={kind} onChange={(ev) => setKind(ev.target.value as FindingKind)}>
               {FINDING_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {e.kinds[k]}
@@ -215,7 +215,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
         </Field>
         <Field label={t.severity}>
           {(control) => (
-            <NativeSelect {...control} value={severity} onChange={(ev) => setSeverity(ev.target.value as FindingSeverity)}>
+            <NativeSelect {...control} disabled={ctx.closed} value={severity} onChange={(ev) => setSeverity(ev.target.value as FindingSeverity)}>
               {FINDING_SEVERITIES.map((s) => (
                 <option key={s} value={s}>
                   {e.severities[s]}
@@ -226,7 +226,7 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
         </Field>
       </div>
       <Field label={t.statement} hint={t.statementHint} error={errors.statement ? (oddCharacters(statement) ? m.auth.fields.characters : t.statementRequired) : undefined}>
-        {(control) => <Input {...control} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
+        {(control) => <Input {...control} readOnly={ctx.closed} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
       </Field>
       {passage ? (
         <section aria-label={t.chosen} className="grid gap-2">
@@ -235,28 +235,30 @@ function ManualForm({ ctx, onClose, onAdded, pending, setPending, setWritten }: 
           <div lang={passage.corpus?.language ?? ctx.language} className="max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
             {passage.content}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="justify-self-start"
-            onClick={() => {
-              setPassage(undefined);
-              setQuote('');
-              setFailure(undefined);
-            }}
-          >
-            {t.change}
-          </Button>
+          {!ctx.closed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="justify-self-start"
+              onClick={() => {
+                setPassage(undefined);
+                setQuote('');
+                setFailure(undefined);
+              }}
+            >
+              {t.change}
+            </Button>
+          )}
           <Field label={t.quote} hint={t.quoteHint} error={errors.quote ? t.quoteRequired : undefined}>
-            {(control) => <Textarea {...control} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => (setQuote(ev.target.value), setFailure(undefined))} />}
+            {(control) => <Textarea {...control} readOnly={ctx.closed} lang={passage.corpus?.language ?? ctx.language} maxLength={240} value={quote} onChange={(ev) => (setQuote(ev.target.value), setFailure(undefined))} />}
           </Field>
           {/* Said as it settles, in this dialog's own words; the page's live region is outside the modal. */}
           <p role="status" className="text-sm">
-            {quote.trim() === '' ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : check.error ? <span className="text-muted-foreground">{t.checkFailed}</span> : ''}
+            {quote.trim() === '' || ctx.closed ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : check.error ? <span className="text-muted-foreground">{t.checkFailed}</span> : ''}
           </p>
         </section>
-      ) : (
+      ) : ctx.closed ? null : (
         <section aria-label={t.passages} className="grid gap-2" data-invalid={errors.passage ? 'true' : undefined} tabIndex={errors.passage ? -1 : undefined}>
           <Field label={t.search} hint={t.searchHint} error={errors.passage ? t.passageRequired : undefined}>
             {(control) => <Input {...control} type="search" maxLength={200} value={search} onChange={(ev) => setSearch(ev.target.value)} />}

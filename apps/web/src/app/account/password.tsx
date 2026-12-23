@@ -7,19 +7,21 @@ import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Button } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
+import { AskToLose } from '../leave-guard.tsx';
 import { useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { TotpField } from '../auth/totp-field.tsx';
 import { errorText } from '../errors.ts';
 import { passwordFits, validate } from '../forms.ts';
 import { announceSessionChange, readSession } from '../session.ts';
-import { UnsavedChangesContext } from '../unsaved.ts';
+import { signOutOrAsk, UnsavedChangesContext } from '../unsaved.ts';
 
 /**
  * `/app/account/password` (IDN-D8): the current password and a TOTP code re-authenticate the
  * change. Every session ends, this one included, before Auth sets the new password; if Auth then
  * refuses it (or the change is fenced), the sessions stay ended and the old password stays; if Auth
- * does not answer, nobody knows which password holds, and the login says what to try.
+ * does not answer, nobody knows which password holds, and the login says what to try. Uploads on
+ * their way would be cut with the session, so with any the change is asked about before it is sent.
  */
 export default function ChangePassword() {
   const m = useMessages();
@@ -28,6 +30,8 @@ export default function ChangePassword() {
   const queryClient = useQueryClient();
   const [values, setValues] = useState({ currentPassword: '', newPassword: '', repeat: '', code: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
+  // The change waiting for the user to accept that the uploads are cut.
+  const [asking, setAsking] = useState<PasswordChangeRequest>();
 
   const unsaved = use(UnsavedChangesContext);
   const leave = async (notice: 'passwordChanged' | 'passwordUnchanged' | 'passwordUnknown') => {
@@ -61,7 +65,7 @@ export default function ChangePassword() {
     if (!passwordFits(values.newPassword)) fields.add('newPassword');
     if (values.repeat !== values.newPassword) fields.add('repeat');
     setInvalid(fields);
-    if (checked.ok && fields.size === 0) change.mutate(checked.data);
+    if (checked.ok && fields.size === 0) signOutOrAsk(unsaved, () => setAsking(checked.data), () => change.mutate(checked.data));
     else focusFirstInvalid(event.currentTarget);
   }
 
@@ -87,6 +91,14 @@ export default function ChangePassword() {
           {t.submit}
         </Button>
       </Form>
+      <AskToLose
+        question={asking && { title: m.app.unsaved.uploadsTitle, text: t.uploadsCut, stay: m.app.unsaved.keepUploading, leave: t.submit }}
+        onStay={() => setAsking(undefined)}
+        onLeave={() => {
+          setAsking(undefined);
+          if (asking) change.mutate(asking);
+        }}
+      />
     </>
   );
 }

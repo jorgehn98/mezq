@@ -166,11 +166,20 @@ describe('cancelling an upload', () => {
 describe('an upload that failed', () => {
   const item = (patch: Partial<UploadItem>): UploadItem => ({ key: 1, slug: 'lab', name: 'informe.pdf', sent: 0, total: 1, status: 'failed', ...patch });
 
-  it('is said on every page but the ones that list it', () => {
-    const items = [item({}), item({ name: 'anexo.pdf', target: 'd1' }), item({ name: 'en curso.pdf', status: 'sending' }), item({ name: 'otra.pdf', slug: 'norte' })];
-    expect([...failedElsewhere(items, '/app/o/lab/cases')]).toEqual([['lab', ['informe.pdf', 'anexo.pdf']], ['norte', ['otra.pdf']]]);
-    expect([...failedElsewhere(items, '/app/o/lab/documents')]).toEqual([['norte', ['otra.pdf']]]);
-    expect(failedElsewhere(items, '/app/o/lab/documents/d1').get('lab')).toEqual(['informe.pdf']);
+  it('is said on every page of its organization but the ones that list it', () => {
+    const items = [item({}), item({ name: 'anexo.pdf', target: 'd1' }), item({ name: 'en curso.pdf', status: 'sending' })];
+    expect(failedElsewhere(items, '/app/o/lab')).toEqual([{ slug: 'lab', names: ['informe.pdf', 'anexo.pdf'] }]);
+    expect(failedElsewhere(items, '/app/o/lab/cases')).toEqual([{ slug: 'lab', names: ['informe.pdf', 'anexo.pdf'] }]);
+    expect(failedElsewhere(items, '/app/o/lab/documents')).toEqual([]);
+    expect(failedElsewhere(items, '/app/o/lab/documents/d1')).toEqual([{ slug: 'lab', names: ['informe.pdf'] }]);
+  });
+
+  it('gives no name outside its organization, one whose address starts the same included', () => {
+    for (const path of ['/app/o/norte/documents', '/app/o/lab-2/cases', '/app', '/app/account/password']) expect(failedElsewhere([item({})], path)).toEqual([{ slug: 'lab', names: undefined }]);
+  });
+
+  it('is not said again once it was on screen', () => {
+    expect(failedElsewhere([item({ seen: true })], '/app/o/lab/cases')).toEqual([]);
   });
 });
 

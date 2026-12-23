@@ -328,11 +328,23 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const dialog = page.getByRole('dialog', { name: r.manual.title });
     const statement = dialog.getByLabel(r.manual.statement, { exact: true });
     await statement.fill('Hallazgo a medio escribir');
+    await dialog.getByLabel(r.manual.search, { exact: true }).fill('cajas con el lote');
+    await dialog.getByRole('listitem').filter({ hasText: SEEDED.documentQuote }).getByRole('button', { name: r.manual.use }).click();
+    const quote = dialog.getByLabel(r.manual.quote, { exact: true });
+    await quote.fill(SEEDED.documentQuote);
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'completed' });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
     await expect(dialog.getByText(r.manual.closed)).toBeVisible();
     await expect(statement).toHaveValue('Hallazgo a medio escribir');
     await expect(dialog.getByRole('button', { name: r.manual.submit })).toHaveCount(0);
+    // Read only, the passage too, and still there to be copied.
+    await expect(quote).toHaveValue(SEEDED.documentQuote);
+    for (const field of [statement, quote]) await expect(field).not.toBeEditable();
+    await expect(dialog.getByRole('button', { name: r.manual.change })).toHaveCount(0);
+    await expect(dialog.getByText(r.manual.checking)).toHaveCount(0);
+    await expect(dialog.getByLabel(r.manual.severity, { exact: true })).toBeDisabled();
+    await quote.press('ControlOrMeta+a');
+    expect(await quote.evaluate((el) => (el as HTMLTextAreaElement).value.slice((el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd))).toBe(SEEDED.documentQuote);
     await capture(page, 'review-manual-closed', { window: true });
     // Closing it asks before what is written is lost; then the page is on the new evaluation.
     const ask = page.getByRole('dialog', { name: t.app.unsaved.title });
