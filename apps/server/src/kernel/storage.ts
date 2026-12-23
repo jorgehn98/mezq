@@ -131,7 +131,9 @@ export function createObjectStore(config: StorageConfig): ObjectStore {
         throw new StorageError(res.status);
       }
       const length = res.headers.get('content-length');
-      return { body: res.body, size: length === null ? null : Number(length) };
+      // fetch cancels the body of a Response that is garbage-collected while nobody reads it, and it then
+      // ends as an empty one would, with no error (storage.test.ts). Piped, it is being read from here on.
+      return { body: res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>()), size: length === null ? null : Number(length) };
     },
 
     async copy(from, to, options = {}) {
