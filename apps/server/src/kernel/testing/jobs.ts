@@ -71,7 +71,7 @@ export async function reparkJob(pool: pg.Pool, job: ClaimedJob): Promise<void> {
  * Removes the parked jobs of `kinds` that interrupted runs left behind: still queued at exactly
  * PARKED_UNTIL, or claimed with their lease at exactly PARKED_UNTIL, and untouched since `before`.
  * Nothing else: not another kind's job due in a far year (a corpus date check may be), not a parked
- * job that already ended. As the tables' owner (no command deletes jobs). Returns how many.
+ * job that already ended. As the tables' owner. Returns how many.
  */
 export async function removeParkedJobs(ownerPool: pg.Pool, kinds: readonly string[], before: Date): Promise<number> {
   if (kinds.length === 0) return 0;
@@ -115,10 +115,28 @@ export async function addJob(pool: pg.Pool, job: { kind: string; organizationId:
   return id;
 }
 
-/** Removes jobs a test added (no command deletes jobs), as the tables' owner. */
+/** Removes jobs a test added, as the tables' owner. */
 export async function removeJobs(ownerPool: pg.Pool, ids: readonly string[]): Promise<void> {
   if (ids.length > 0) await schemaDb<KernelDB>(ownerPool, 'kernel').deleteFrom('jobs').where('id', 'in', ids).execute();
 }
+
+/** Removes every job of the organizations a file made, as the tables' owner. */
+export async function removeJobsOf(ownerPool: pg.Pool, organizationIds: readonly string[]): Promise<void> {
+  if (organizationIds.length > 0) await schemaDb<KernelDB>(ownerPool, 'kernel').deleteFrom('jobs').where('organization_id', 'in', organizationIds).execute();
+}
+
+/** The jobs of `kinds` of those organizations that an ordinary worker would take, now or once a lease ends: not finished and not parked. */
+export async function takeableJobs(ownerPool: pg.Pool, kinds: readonly string[], organizationIds: readonly string[]): Promise<{ kind: string; organization_id: string | null }[]> {
+  if (organizationIds.length === 0) return [];
+  return schemaDb<KernelDB>(ownerPool, 'kernel')
+    .selectFrom('jobs')
+    .select(['kind', 'organization_id'])
+    .where('kind', 'in', kinds)
+    .where('organization_id', 'in', organizationIds)
+    .where((w) => w.or([w.and([w('state', '=', 'queued'), w('run_after', '<', PARKED_UNTIL)]), w.and([w('state', '=', 'running'), w('lease_until', '<', PARKED_UNTIL)])]))
+    .execute();
+}
+
 /** A job as the queue stores it, for a test to check what a core queued. */
 export interface StoredJob {
   id: string;

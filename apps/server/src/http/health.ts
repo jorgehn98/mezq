@@ -10,9 +10,9 @@ const READY_TIMEOUT_MS = 2_000;
 // ends the query on the server: the slot is freed, not left busy behind an abandoned promise.
 const READY_QUERY: pg.QueryConfig & { query_timeout: number } = { text: 'select 1', query_timeout: READY_TIMEOUT_MS };
 
-/** Resolves true when the database answers a trivial query in time. Never throws. */
-function databaseAnswers(pool: pg.Pool): Promise<boolean> {
-  return pool.query(READY_QUERY).then(
+/** Resolves true when the database answers a trivial query in time on every pool. Never throws. */
+function databaseAnswers(pools: pg.Pool[]): Promise<boolean> {
+  return Promise.all(pools.map((pool) => pool.query(READY_QUERY))).then(
     () => true,
     () => false,
   );
@@ -33,18 +33,20 @@ async function within(check: Promise<boolean>, ms: number): Promise<boolean> {
 
 /**
  * `GET /` is liveness: the process serves requests. `GET /ready` is readiness: the database
- * answers too. Neither exposes versions or error details.
+ * answers too, to the application's role and to the operator's: in production a pool gives no
+ * connection until its role is verified (createPool), so a wrong one is never ready. Neither exposes
+ * versions or error details.
  */
-export function healthRoutes(pool: pg.Pool | undefined): Hono {
+export function healthRoutes(pool: pg.Pool | undefined, operatorPool?: pg.Pool): Hono {
   const health = new Hono();
   health.use(async (c, next) => {
     await next();
     c.header('Cache-Control', 'no-store');
   });
   health.get('/', (c) => c.json<HealthResponse>({ status: 'ok' }));
-  // Concurrent readiness requests share one check, so a hung database costs one pool slot at most.
+  // Concurrent readiness requests share one check, so a hung database costs one slot of each pool at most.
   let check: Promise<boolean> | undefined;
-  const ready = (db: pg.Pool) => (check ??= databaseAnswers(db).finally(() => (check = undefined)));
+  const ready = (db: pg.Pool) => (check ??= databaseAnswers(operatorPool ? [db, operatorPool] : [db]).finally(() => (check = undefined)));
   health.get('/ready', async (c) =>
     // Connecting is bounded by the pool (createPool) and may take longer; the answer does not wait.
     pool && (await within(ready(pool), READY_TIMEOUT_MS))

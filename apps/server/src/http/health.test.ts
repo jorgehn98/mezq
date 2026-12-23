@@ -19,6 +19,12 @@ describe('GET /api/health/ready', () => {
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('answers 503 while the operator pool does not answer, though the application pool does', async () => {
+    const answering = { query: () => Promise.resolve({ rows: [] }) } as unknown as pg.Pool;
+    expect((await createApp({ pool: answering, operatorPool: answering }).request('/api/health/ready')).status).toBe(200);
+    expect((await createApp({ pool: answering, operatorPool: down }).request('/api/health/ready')).status).toBe(503);
+  });
+
   it('answers 503 when no database is configured', async () => {
     expect((await createApp().request('/api/health/ready')).status).toBe(503);
   });

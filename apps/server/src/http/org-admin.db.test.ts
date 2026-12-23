@@ -1,4 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { INVITATION_MAIL_JOB, LOCK_NOTICE_JOB } from '../cores/organizations/index.ts';
+import { openPool, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { streamEvents } from '../cores/audit/testing.ts';
 import { elapseDelay, userStatus } from '../cores/identity/testing.ts';
 import { addPlaceholderMembers, holdOrganization, organizationState } from '../cores/organizations/testing.ts';
@@ -10,7 +13,8 @@ import { invitationTokenFor, inviteMember, newEmail, operator, organizationWithA
 // the audit trail, isolation between organizations and the last administrator under concurrency.
 
 const h = harness({ jobs: 'organizations' });
-afterAll(() => h.end());
+const owner = openPool(urls.admin, 1);
+afterAll(() => Promise.all([h.end(), owner.end()]));
 
 const op = operator(h);
 
@@ -71,6 +75,8 @@ describe('an administrator', () => {
     const pending = (await admin.browser.call('POST', path('/invitations'), { email: pendingEmail, roles: ['qa_approver'] })).body?.id as string;
     expect((await admin.browser.call('GET', path('/invitations?status=pending'))).body).toMatchObject({ total: 1, items: [{ id: pending, email: pendingEmail }] });
     expect((await admin.browser.call('POST', path(`/invitations/${pending}/resend`), {})).body).toEqual({ status: 'done' });
+    // An hour without the mail provider loses neither send.
+    expect((await jobsOf(owner, INVITATION_MAIL_JOB, pending)).map((j) => j.maxAttempts)).toEqual([13, 13]);
     expect((await admin.browser.call('POST', path(`/invitations/${pending}/revoke`), {})).body).toEqual({ status: 'done' });
     expect((await admin.browser.call('POST', path(`/invitations/${pending}/revoke`), {})).status).toBe(404);
     expect((await admin.browser.call('GET', path('/invitations?status=revoked'))).body).toMatchObject({ total: 1, items: [{ id: pending }] });
@@ -256,6 +262,7 @@ describe('access events and locked accounts', () => {
     }
     expect(await userStatus(member.id)).toBe('locked');
     const notice = await waitForMail(h, admin.email, /Cuenta bloqueada/);
+    expect((await jobsOf(owner, LOCK_NOTICE_JOB, member.id)).map((j) => j.maxAttempts)).toEqual([13]);
     expect(notice.text).toContain('Bruno Bloqueado');
     expect(notice.text).toContain(member.email);
     // The member is not told twice, nor is anyone outside the organization.

@@ -2,11 +2,14 @@ import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, elapseDelay, openSessions } from '../cores/identity/testing.ts';
-import { auth } from '../kernel/testing/db.ts';
+import { RECOVERY_MAIL_JOB } from '../cores/identity/index.ts';
+import { auth, openPool, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN } from './auth-testing.ts';
 
 const h = harness();
-afterAll(() => h.end());
+const owner = openPool(urls.admin, 1);
+afterAll(() => Promise.all([h.end(), owner.end()]));
 
 const NEW_PASSWORD = 'la contraseña nueva y larga';
 
@@ -38,6 +41,9 @@ describe('password recovery', () => {
     expect([unknown.status, unknown.body]).toEqual([202, null]);
     // A second request in the same five minutes sends nothing more.
     await b.call('POST', '/api/auth/recovery', { email: user.email });
+
+    // An hour without the mail provider does not lose it.
+    expect((await jobsOf(owner, RECOVERY_MAIL_JOB, user.id)).map((j) => j.maxAttempts)).toEqual([13]);
 
     const mail = await mailFor(user.email);
     expect(mail.subject).toBe('Restablece tu contraseña de Mezq');

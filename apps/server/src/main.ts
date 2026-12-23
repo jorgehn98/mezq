@@ -12,10 +12,12 @@ import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/id
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createReviews } from './cores/reviews/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
-import { jobHandlers } from './http/jobs.ts';
-import { drainHttp } from './http/lifecycle.ts';
+import { jobLanes } from './http/jobs.ts';
+import { drainHttp, SERVER_LIMITS } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
-import { createPool } from './kernel/db.ts';
+import { assertVerifiedTls, createPool, openPools, type ExpectedRole } from './kernel/db.ts';
+import { errorCode } from './kernel/error-code.ts';
+import { jobPurge } from './kernel/jobs/purge.ts';
 import { startJobWorker } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { createObjectStore } from './kernel/storage.ts';
@@ -27,7 +29,7 @@ const production = process.env.NODE_ENV === 'production';
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port <= 0) throw new Error('PORT must be a positive integer');
 
-// Railway sends SIGKILL `drainingSeconds` (railway.json: 30) after SIGTERM. Requests and the job in
+// Railway sends SIGKILL when its draining time (30 s, deploy.md) runs out after SIGTERM. Requests and the job in
 // flight get this long to finish; the hard exit below fires before Railway's kill.
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 const HARD_EXIT_MS = 25_000;
@@ -40,27 +42,35 @@ if (!existsSync(webRoot)) {
 }
 const web = existsSync(webRoot) ? loadWebBuild(webRoot) : undefined;
 
-// The production connection for the `mezq_app` role. Tests use their own local URLs.
-const databaseUrl = process.env.MEZQ_APP_DATABASE_URL;
-if (!databaseUrl) {
-  if (production) throw new Error('MEZQ_APP_DATABASE_URL is required in production');
-  console.warn('MEZQ_APP_DATABASE_URL not set: no job worker, and readiness reports the database as unavailable');
+/**
+ * The pool of one role, or undefined without its variable. In production the URL must verify the
+ * server's certificate, and the pool gives no connection until it proved its role (kernel/db.ts).
+ */
+function rolePool(expected: ExpectedRole) {
+  const url = process.env[expected.variable];
+  if (!url) {
+    if (production) throw new Error(`${expected.variable} is required in production`);
+    return undefined;
+  }
+  if (production) assertVerifiedTls(url, expected.variable);
+  const created = createPool(url, production ? { expected } : {});
+  // An idle client that loses its connection emits 'error' on the pool; unhandled, it would end the
+  // process.
+  created.on('error', (error) => console.error(`${expected.role} pool error code=${errorCode(error)}`));
+  return created;
 }
-const pool = databaseUrl ? createPool(databaseUrl) : undefined;
-// An idle client that loses its connection emits 'error' on the pool; unhandled, it would end the
-// process. Log the code only: driver messages can quote values.
-pool?.on('error', (error) => {
-  console.error(`database pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
-});
+
+// The server's connection. Tests use their own local URLs.
+const pool = rolePool({ role: 'mezq_app', variable: 'MEZQ_APP_DATABASE_URL' });
+if (!pool) console.warn('MEZQ_APP_DATABASE_URL not set: no job worker, and readiness reports the database as unavailable');
 
 // The operator console's reads use the mezq_operator role, which sees organizations' metadata and
 // users' names and emails only (ORG-D8). Without it the console and the organization routes are off.
-const operatorUrl = process.env.MEZQ_OPERATOR_DATABASE_URL;
-if (production && !operatorUrl) throw new Error('MEZQ_OPERATOR_DATABASE_URL is required in production');
-const operatorPool = operatorUrl ? createPool(operatorUrl) : undefined;
-operatorPool?.on('error', (error) => {
-  console.error(`operator pool error code=${'code' in error ? String(error.code) : 'unknown'}`);
-});
+const operatorPool = rolePool({ role: 'mezq_operator', variable: 'MEZQ_OPERATOR_DATABASE_URL' });
+
+// In production a wrong role ends the start here. A database that does not answer does not: the pools
+// check the role on their first connection that works, and readiness stays 503 until both have.
+if (production) await openPools([pool, operatorPool].filter((p) => p !== undefined));
 
 // The origins Mezq is served on (comma-separated); state-changing requests must come from one of
 // them, and recovery links point at the first.
@@ -142,36 +152,34 @@ function createMailer(): Mailer | undefined {
 const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
-// Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, reports, mailer })) : undefined;
-// Evaluations on a lane of their own: a run holds its worker for minutes (AI-D1), and the scans, the
-// extraction and the mail never wait behind it.
-const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
+// The job workers, one per lane (http/jobs.ts). The purge of finished jobs runs beside the documents.
+const lanes = jobLanes({ identity, organizations, mailer, documents, corpus, reports, evaluations });
+const purge = pool && jobPurge(pool, lanes);
+const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, lane === 'documents' ? { ...kinds, ...purge?.kinds } : kinds) })) : [];
+const stopping = new AbortController();
+void purge?.start(stopping.signal);
 
-const server = serve({ fetch: createApp({ web, pool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
+const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port, serverOptions: SERVER_LIMITS }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
 }) as Server;
 
-let stopping = false;
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (stopping) return;
-  stopping = true;
+  if (stopping.signal.aborted) return;
+  stopping.abort();
   console.log(`${signal} received: draining`);
   setTimeout(() => {
     console.error('shutdown deadline passed: exiting');
     process.exit(1);
   }, HARD_EXIT_MS).unref();
-  // A job still running at the deadline is released, so another instance can take it at once.
-  const [drained, workerOutcome, evaluationOutcome] = await Promise.all([
+  // A job still running at the deadline is released, so another instance can take it at once. An
+  // evaluation still dispatched then ends outcome_unknown on its next claim (SC-12).
+  const [drained, ...outcomes] = await Promise.all([
     drainHttp(server, SHUTDOWN_TIMEOUT_MS),
-    worker?.stop(SHUTDOWN_TIMEOUT_MS) ?? 'stopped',
-    // A run still dispatched at the deadline ends outcome_unknown on its next claim (SC-12).
-    evaluationWorker?.stop(SHUTDOWN_TIMEOUT_MS) ?? 'stopped',
+    ...workers.map(async ({ lane, worker }) => ({ lane, outcome: await worker.stop(SHUTDOWN_TIMEOUT_MS) })),
   ]);
   if (!drained) console.log('requests still running at the deadline were cut');
   // Outcome codes only: `released`, `release_lost` (another claim owned it) or `release_failed`.
-  if (workerOutcome !== 'stopped') console.log(`job still running at the deadline: ${workerOutcome}`);
-  if (evaluationOutcome !== 'stopped') console.log(`evaluation still running at the deadline: ${evaluationOutcome}`);
+  for (const { lane, outcome } of outcomes) if (outcome !== 'stopped') console.log(`job of ${lane} still running at the deadline: ${outcome}`);
   await Promise.all([pool?.end(), operatorPool?.end()]);
   console.log('stopped');
   process.exit(0);

@@ -28,7 +28,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { SNIFF_BYTES, sniff } from '../../kernel/files.ts';
 import { structuralCheck } from '../../kernel/inspect.ts';
 import { IsolateError } from '../../kernel/isolate.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
 import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
@@ -73,8 +73,8 @@ export const UPLOAD_CLEANUP_JOB = 'corpus.upload_cleanup';
 /** Checks, on the day a frozen state stops holding, whether the active release is outdated (CRP-D5). */
 export const DATE_CHECK_JOB = 'corpus.date_check';
 
-/** Longest receipt of a PDF; a reservation older than RECEIVE_STALE_MS may be taken over (CRP-D3). */
-export const RECEIVE_TIMEOUT_MS = 5 * 60_000;
+/** Longest receipt of a PDF, below the 5 minutes at which the edge cuts a request (as DOC-D2); a reservation older than RECEIVE_STALE_MS may be taken over (CRP-D3). */
+export const RECEIVE_TIMEOUT_MS = 4.5 * 60_000;
 export const RECEIVE_STALE_MS = 15 * 60_000;
 /** An attempt's cleanup is due once its reservation could have gone stale, with a minute to spare. */
 const CLEANUP_AFTER_MS = RECEIVE_STALE_MS + 60_000;
@@ -124,11 +124,14 @@ const RETRY: Partial<Record<string, { state: CorpusVersionState; kind: string }>
   extract: { state: 'extracting', kind: EXTRACT_JOB },
   index: { state: 'indexing', kind: INDEX_JOB },
 };
-/** Failures a retry cannot fix: a changed copy, clamd's limit, a PDF the extraction refuses (as DOC-D3, DOC-D9), a text already there. */
-const FINAL_FAILURES = new Set(['integrity_mismatch', 'object_missing', 'scan_limit_exceeded', 'extraction_limits', 'corpus_text_exists']);
-const isFinal = (code: string | null) => code !== null && (FINAL_FAILURES.has(code) || /^pdf_/.test(code));
+/**
+ * Failures a retry cannot fix: a changed copy, clamd's limit, a quarantined PDF that is gone, one the
+ * extraction refuses (as DOC-D3, DOC-D9), a text already there. A clean PDF that is gone may come back.
+ */
+const FINAL_FAILURES = new Set(['integrity_mismatch', 'scan_limit_exceeded', 'extraction_limits', 'corpus_text_exists']);
+const isFinal = (stage: string, code: string | null) => code !== null && (FINAL_FAILURES.has(code) || (code === 'object_missing' && stage === 'scan') || /^pdf_/.test(code));
 const retryable = (v: Pick<VersionRow, 'state' | 'failed_stage' | 'failure_code'>) =>
-  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failure_code);
+  v.state === 'failed' && v.failed_stage !== null && RETRY[v.failed_stage] !== undefined && !isFinal(v.failed_stage, v.failure_code);
 
 /** A refused AI call as the index job's code and whether the job tries again by itself (as DOC-D9). */
 function indexFailure(error: AiError): JobError {
@@ -405,7 +408,8 @@ export function createCorpus(options: CorpusOptions) {
 
   /** Queues `kind` for the version and makes it the one job whose outcome counts (as DOC-D3). */
   async function startJob(trx: Trx, versionId: string, kind: string, retries: number): Promise<void> {
-    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, subjectId: versionId, maxAttempts: kind === SCAN_JOB ? options.scanAttempts : undefined });
+    const maxAttempts = kind === SCAN_JOB ? (options.scanAttempts ?? HOUR_OF_ATTEMPTS) : kind === EXTRACT_JOB ? HOUR_OF_ATTEMPTS : undefined;
+    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, subjectId: versionId, maxAttempts });
     await trx.updateTable('source_versions').set({ active_job_id: job.id }).where('id', '=', versionId).execute();
   }
 
@@ -417,13 +421,20 @@ export function createCorpus(options: CorpusOptions) {
     });
 
   /**
-   * Removes the quarantine of a version that no longer needs it, rejected or promoted, as documents'
-   * reconciliation does (DOC-D3): a Storage failure propagates, so the failure handler that calls it
-   * is postponed and tried again until no settled version keeps quarantined bytes.
+   * Removes the bytes a version no longer needs, as documents does (DOC-D3, DOC-D4): the quarantine of
+   * one rejected, promoted or whose scan no retry can fix, and the clean PDF of one refused after its
+   * promotion. A Storage failure propagates, so the job, and then its failure handler, tries again
+   * until nothing is left.
    */
-  async function cleanUpIfDone(versionId: string): Promise<void> {
-    const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'promoted_at', 'upload_token']).where('id', '=', versionId).executeTakeFirst());
-    if (version?.upload_token && (version.promoted_at !== null || version.state === 'rejected')) await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token));
+  async function cleanUpIfDone(versionId: string, signal?: AbortSignal): Promise<void> {
+    const version = await platform(null, (trx) => trx.selectFrom('source_versions').select(['state', 'failed_stage', 'failure_code', 'promoted_at', 'upload_token']).where('id', '=', versionId).executeTakeFirst());
+    if (!version) return;
+    const failedForGood = version.state === 'failed' && version.failed_stage === 'scan' && isFinal('scan', version.failure_code);
+    // At once, so both share one deadline, as documents does. Rejected is final: nothing can still need the clean PDF.
+    await Promise.all([
+      version.state === 'rejected' && store.delete(CORPUS_BUCKET, versionId, { signal }),
+      version.upload_token && (version.promoted_at !== null || version.state === 'rejected' || failedForGood) && store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token), { signal }),
+    ]);
   }
 
   /** The version this job may work on (it still owns it), or undefined. */
@@ -491,36 +502,32 @@ export function createCorpus(options: CorpusOptions) {
 
   const matches = (bytes: Buffer, v: VersionRow) => bytes.length === Number(v.size_bytes) && createHash('sha256').update(bytes).digest('hex') === v.sha256;
 
-  /** The scan's outcome for the job that owns the version: clean (promoted, extraction queued) or rejected. */
-  async function settleScan(versionId: string, uploadToken: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
-    const recorded = await platform(null, async (trx) => {
+  /** The scan's outcome for the job that owns the version: clean (promoted, extraction queued) or rejected. Then, by the version's state, what it no longer needs goes. */
+  async function settleScan(versionId: string, jobId: string, outcome: { clean: true } | { clean: false; code: string; detail?: string }): Promise<void> {
+    await platform(null, async (trx) => {
       const object = { type: 'corpus_version', id: versionId };
       if (outcome.clean) {
         const moved = await transition(trx, versionId, 'scanning', { state: 'extracting', promoted_at: sql<Date>`now()` }, jobId);
-        if (!moved) return false;
+        if (!moved) return;
         await startJob(trx, versionId, EXTRACT_JOB, moved.retries);
         await audit(trx, null, SYSTEM, actions.versionScanned, object, { old: { state: 'scanning' }, new: { state: 'extracting', sha256: moved.sha256 } });
       } else {
         const moved = await transition(trx, versionId, 'scanning', { state: 'rejected', rejection_code: outcome.code, rejection_detail: outcome.detail ?? null }, jobId);
-        if (!moved) return false;
+        if (!moved) return;
         await audit(trx, null, SYSTEM, actions.versionScanned, object, { old: { state: 'scanning' }, new: { state: 'rejected', code: outcome.code, detail: outcome.detail ?? null } });
       }
-      return true;
     });
-    if (recorded) await store.delete(QUARANTINE_BUCKET, quarantineKey(versionId, uploadToken));
+    await cleanUpIfDone(versionId);
   }
 
   /** The scan job: hash again, clamd, the structural check (kernel, DOC-D8), then promotion of those very bytes. */
   async function runScan(versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await platform(null, (trx) => versions(trx).where('id', '=', versionId).executeTakeFirst());
     if (!version?.upload_token) return;
-    const key = quarantineKey(versionId, version.upload_token);
-    if (version.state !== 'scanning') {
-      if (version.state !== 'failed') await store.delete(QUARANTINE_BUCKET, key, { signal });
-      return;
-    }
+    // Settled already: only what it no longer needs may be left to remove.
+    if (version.state !== 'scanning') return cleanUpIfDone(versionId, signal);
     if (version.active_job_id !== jobId) return;
-    const bytes = await readObject(QUARANTINE_BUCKET, key, Number(version.size_bytes), signal);
+    const bytes = await readObject(QUARANTINE_BUCKET, quarantineKey(versionId, version.upload_token), Number(version.size_bytes), signal);
     if (!bytes) throw new JobError('object_missing', false);
     if (!matches(bytes, version)) throw new JobError('integrity_mismatch', false);
     let verdict;
@@ -530,7 +537,7 @@ export function createCorpus(options: CorpusOptions) {
       if (error instanceof ScanError) throw new JobError(error.code, error.code === 'scan_unavailable' || error.code === 'scan_incomplete');
       throw error;
     }
-    if (!verdict.clean) return settleScan(versionId, version.upload_token, jobId, { clean: false, code: 'malware', detail: verdict.signature });
+    if (!verdict.clean) return settleScan(versionId, jobId, { clean: false, code: 'malware', detail: verdict.signature });
     let refusal: string | undefined;
     try {
       refusal = await structuralCheck('pdf', bytes, signal);
@@ -538,9 +545,9 @@ export function createCorpus(options: CorpusOptions) {
       if (error instanceof IsolateError) throw new JobError(error.code, true);
       throw error;
     }
-    if (refusal) return settleScan(versionId, version.upload_token, jobId, { clean: false, code: refusal });
+    if (refusal) return settleScan(versionId, jobId, { clean: false, code: refusal });
     await store.put(CORPUS_BUCKET, versionId, bytes, { size: bytes.length, signal });
-    await settleScan(versionId, version.upload_token, jobId, { clean: true });
+    await settleScan(versionId, jobId, { clean: true });
   }
 
   /**
@@ -551,6 +558,8 @@ export function createCorpus(options: CorpusOptions) {
    */
   async function runExtract(versionId: string, jobId: string, signal: AbortSignal): Promise<void> {
     const version = await owned(versionId, jobId);
+    // Delivered again after refusing the PDF: its stored copy may be left to remove.
+    if (version?.state === 'rejected') return cleanUpIfDone(versionId, signal);
     if (version?.state !== 'extracting') return;
     const source = await platform(null, (trx) => trx.selectFrom('sources').selectAll().where('id', '=', version.source_id).executeTakeFirstOrThrow());
     let bytes: Buffer | undefined;
@@ -573,7 +582,7 @@ export function createCorpus(options: CorpusOptions) {
           const rejected = await transition(trx, versionId, 'extracting', { state: 'rejected', rejection_code: error.code }, jobId);
           if (rejected) await audit(trx, null, SYSTEM, actions.versionExtracted, { type: 'corpus_version', id: versionId }, { old: { state: 'extracting' }, new: { state: 'rejected', code: error.code } });
         });
-        return;
+        return cleanUpIfDone(versionId, signal);
       }
       if (error instanceof ExtractionError) return failVersion(versionId, 'extracting', 'extract', error.code, jobId);
       if (signal.aborted) throw error;
@@ -823,7 +832,7 @@ export function createCorpus(options: CorpusOptions) {
       fileName: string,
       body: ReadableStream<Uint8Array> | null,
       ctx: RequestContext,
-    ): Promise<'done' | 'not_found' | 'conflict' | 'uploads_busy' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'storage_unavailable'> {
+    ): Promise<'done' | 'not_found' | 'conflict' | 'uploads_busy' | 'unsupported_format' | 'file_too_large' | 'upload_interrupted' | 'upload_too_slow' | 'storage_unavailable'> {
       if (!body) return 'upload_interrupted';
       const token = randomUUID();
       const stale = sql<boolean>`receiving_since < now() - ${RECEIVE_STALE_MS}::int * interval '1 millisecond'`;
@@ -872,10 +881,11 @@ export function createCorpus(options: CorpusOptions) {
         },
       });
       let failure: string | undefined;
+      const deadline = AbortSignal.timeout(RECEIVE_TIMEOUT_MS);
       try {
-        await store.put(QUARANTINE_BUCKET, quarantineKey(versionId, token), body.pipeThrough(intake), { signal: AbortSignal.timeout(RECEIVE_TIMEOUT_MS) });
+        await store.put(QUARANTINE_BUCKET, quarantineKey(versionId, token), body.pipeThrough(intake), { signal: deadline });
       } catch (error) {
-        failure = refusal ?? (error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
+        failure = refusal ?? (deadline.aborted ? 'upload_too_slow' : error instanceof StorageError ? 'storage_unavailable' : 'upload_interrupted');
       }
       // Whatever happens to this attempt, it removes only its own key: another attempt may have taken
       // the reservation over and be the one whose bytes count.

@@ -12,7 +12,8 @@ export type ChainProblem =
   | 'head_mismatch'
   /**
    * The event holds a value its hash cannot cover exactly: a fractional, unsafe or reformatted number
-   * (1.0, 1.00000000000000001) that only a change outside record() can have written.
+   * (1.0, 1.00000000000000001), or an instant past JavaScript's dates, that only a change outside
+   * record() can have written.
    */
   | 'non_canonical';
 
@@ -89,8 +90,9 @@ function recompute(row: EventRow & { old_values_text: string | null; new_values_
     };
     return chainHash(event, row.prev_hash);
   } catch (error) {
-    // canonicalJson and exactJson refuse with TypeError; anything else is a fault, not the data's.
-    if (error instanceof TypeError) return null;
+    // canonicalJson and exactJson refuse with TypeError, and an instant past JavaScript's dates with
+    // RangeError; anything else is a fault, not the data's.
+    if (error instanceof TypeError || error instanceof RangeError) return null;
     throw error;
   }
 }

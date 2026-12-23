@@ -4,15 +4,15 @@
 //   pnpm audit:verify --all
 //
 // It needs a role that reads every stream, like the migration owner: MEZQ_AUDIT_VERIFY_DATABASE_URL,
-// or the local stack's admin URL when that is unset. It reads in one repeatable-read, read-only
-// transaction and prints identifiers and hashes only. Exit codes: 0 intact, 1 broken, 2 usage,
+// or the local stack's admin URL with --local. It reads in one repeatable-read, read-only transaction
+// and prints the database it read (no password), identifiers and hashes only. Exit codes: 0 intact, 1 broken, 2 usage,
 // unknown stream (`unknown_stream`) or connection error.
 import { parseArgs } from 'node:util';
 import { assertReadsEveryStream, listStreams, verifyStream } from '../apps/server/src/cores/audit/index.ts';
 import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
-import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
+import { ownerDatabase } from './owner-database.mjs';
 
-const USAGE = 'usage: pnpm audit:verify --stream <organization id | platform> | --all';
+const USAGE = 'usage: pnpm audit:verify --stream <organization id | platform> | --all [--local]';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNKNOWN = 'unknown_stream';
 
@@ -23,7 +23,7 @@ function fail(message) {
 
 let options;
 try {
-  ({ values: options } = parseArgs({ options: { stream: { type: 'string' }, all: { type: 'boolean' } } }));
+  ({ values: options } = parseArgs({ options: { stream: { type: 'string' }, all: { type: 'boolean' }, local: { type: 'boolean' } } }));
 } catch {
   fail(USAGE);
 }
@@ -34,7 +34,8 @@ if (wanted !== undefined && wanted !== 'platform' && !UUID.test(wanted)) fail(US
 
 let pool;
 try {
-  pool = createPool(process.env.MEZQ_AUDIT_VERIFY_DATABASE_URL ?? localUrls().admin);
+  const { url, target } = ownerDatabase('MEZQ_AUDIT_VERIFY_DATABASE_URL', options.local);
+  pool = createPool(url);
   const db = schemaDb(pool, 'audit');
   const reports = await db
     .transaction()
@@ -49,6 +50,7 @@ try {
       for (const stream of streams) out.push(await verifyStream(trx, stream));
       return out;
     });
+  console.log(target);
   for (const { stream, events, head, broken } of reports) {
     console.log(
       broken

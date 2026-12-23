@@ -4,7 +4,8 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['**/dist/', 'coverage/', '**/.react-router/'] },
+  // work/ and worktrees/ are untracked: another branch's code is linted from its own worktree.
+  { ignores: ['**/dist/', 'coverage/', '**/.react-router/', 'work/', 'worktrees/'] },
   js.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],

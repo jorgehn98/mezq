@@ -9,7 +9,7 @@ import {
   invitationsQuery,
   membersQuery,
   rolesChangeRequest,
-  type AuditEventView,
+  type AuditEventPage,
   type InvitationView,
   type MemberView,
   type MyOrganizationsResponse,
@@ -216,7 +216,7 @@ export function orgRoutes(identity: Identity, organizations: Organizations, extr
     };
     const page = await organizations.auditPage(orgId, userId, filters, { cursor: query.cursor, limit: query.limit });
     if (page === 'invalid') return failOrg(c, 'invalid_request', 400);
-    return c.json<Page<AuditEventView>>(page);
+    return c.json<AuditEventPage>(page);
   });
 
   org.get('/:slug/audit/export', allow(READERS), async (c) => {

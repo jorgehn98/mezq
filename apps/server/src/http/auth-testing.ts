@@ -19,6 +19,7 @@ import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { createObjectStore } from '../kernel/storage.ts';
 import { localClamd } from '../kernel/testing/clamd.ts';
 import { auth, mailpitUrl, urls } from '../kernel/testing/db.ts';
+import { PARKED_UNTIL } from '../kernel/testing/jobs.ts';
 import { localStorageConfig } from '../kernel/testing/local-db.ts';
 import { createApp } from './app.ts';
 import { SESSION_COOKIE, type SessionEnv } from './session.ts';
@@ -73,7 +74,8 @@ interface HarnessOptions {
   cases?: boolean;
   /**
    * Adds the evaluations' routes (with `cases`): on a fake OpenRouter that nothing calls (no worker
-   * runs here, so an evaluation stays queued), or as a server without the OpenRouter key.
+   * runs here, so an evaluation stays queued, and its job parked: a development server with a real key
+   * on the same database must never run it), or as a server without the OpenRouter key.
    */
   evaluations?: 'fake_ai' | 'without_ai';
   /** Adds the routes of the organization's terms to pseudonymize. */
@@ -88,10 +90,21 @@ interface HarnessOptions {
    * hold about 70, so a file that opens several harnesses at once keeps each one small.
    */
   poolMax?: number;
+  /** A shorter `lock_timeout` for the app's connections than the role's 10 s. */
+  lockTimeoutMs?: number;
+  /** Statements of the app that end as one cut by `lock_timeout` does (55P03), really raised by the database, without holding a row other files need. */
+  lockTimeoutOn?: RegExp;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
-  const pool = new pg.Pool({ connectionString: urls.app, max: options.poolMax ?? 8 });
+  const pool = new pg.Pool({ connectionString: urls.app, max: options.poolMax ?? 8, options: options.lockTimeoutMs === undefined ? undefined : `-c lock_timeout=${options.lockTimeoutMs}` });
+  const { lockTimeoutOn } = options;
+  if (lockTimeoutOn) {
+    pool.on('connect', (client) => {
+      const query = client.query.bind(client) as (text: string, values?: unknown[]) => Promise<pg.QueryResult>;
+      client.query = ((text: string, values?: unknown[]) => (lockTimeoutOn.test(text) ? query("do $$ begin raise exception 'lock timeout' using errcode = '55P03'; end $$") : query(text, values))) as typeof client.query;
+    });
+  }
   const operatorPool = new pg.Pool({ connectionString: urls.operator, max: 2 });
   let calls = 0;
   const counting: typeof fetch = async (input, init) => {
@@ -110,7 +123,7 @@ export function harness(options: HarnessOptions = {}): Harness {
   const corpus = options.corpus && createCorpus({ pool, store: createObjectStore(localStorageConfig()), clamd: localClamd(), ...options.corpus });
   const ai = options.aiBudgetMicroUsd === undefined ? undefined : { budgets: organizationBudgets(pool), defaultMicroUsd: options.aiBudgetMicroUsd };
   const cases = options.cases ? createCases({ pool }) : undefined;
-  const evaluations = options.evaluations && createEvaluations({ pool, ai: options.evaluations === 'fake_ai' ? fakeAi(pool).ai : undefined });
+  const evaluations = options.evaluations && createEvaluations({ pool, ai: options.evaluations === 'fake_ai' ? fakeAi(pool).ai : undefined, jobsRunAfter: PARKED_UNTIL });
   const terms = options.terms ? organizationPseudonymTerms(pool) : undefined;
   const reviews = options.reviews ? createReviews({ pool, identity }) : undefined;
   const reports = options.reviews ? createExports({ pool, store: createObjectStore(localStorageConfig()) }) : undefined;

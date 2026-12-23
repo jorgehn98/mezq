@@ -6,8 +6,9 @@ import type pg from 'pg';
 import { now } from '../../kernel/clock.ts';
 import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
 import { schemaDb } from '../../kernel/db.ts';
+import { errorCode } from '../../kernel/error-code.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler } from '../../kernel/jobs/worker.ts';
 import { sendFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
 import { withUser } from '../../kernel/tenant.ts';
@@ -131,9 +132,9 @@ const userView = (u: UserRow): UserView => ({ id: u.id, email: u.email, displayN
 const actorOf = (u: UserRow | undefined): AuditActor =>
   u ? { userId: u.id, name: u.display_name, email: u.email, role: 'user' } : ANONYMOUS;
 
-/** Logs an identity incident with identifiers only: never an email, a token or an answer from Auth. */
+/** Logs an identity incident with identifiers and codes only: never an email, a token or an answer from Auth. */
 function warn(event: string, ctx: RequestContext, userId: string | null, error?: unknown): void {
-  const code = error instanceof IdentityError ? error.code : error === undefined ? null : 'unexpected';
+  const code = error === undefined ? null : errorCode(error);
   console.warn(`identity ${event} request=${ctx.requestId ?? '-'} user=${userId ?? '-'}${code ? ` code=${code}` : ''}`);
 }
 
@@ -175,7 +176,7 @@ export function createIdentity(options: IdentityOptions) {
    */
   async function audit(trx: Trx, ctx: RequestContext, event: Omit<AuditEvent, 'organizationId' | 'ip' | 'requestId'>) {
     const subject = event.object.type === 'user' ? event.object.id : event.actor.userId;
-    if (subject) await enqueue(trx, { kind: ACCESS_EVENT_JOB, idempotencyKey: `${ACCESS_EVENT_JOB}:${randomUUID()}`, subjectId: subject });
+    if (subject) await enqueue(trx, { kind: ACCESS_EVENT_JOB, idempotencyKey: `${ACCESS_EVENT_JOB}:${randomUUID()}`, subjectId: subject, maxAttempts: HOUR_OF_ATTEMPTS });
     return record(trx, { organizationId: null, ip: ctx.ip, requestId: ctx.requestId, ...event });
   }
 
@@ -210,17 +211,24 @@ export function createIdentity(options: IdentityOptions) {
 
   /**
    * Records a refused login step that no settled outcome recorded: a busy account, an Auth incident,
-   * a fenced outcome, an inactive or unknown account (IDN-D5). Its own transaction.
+   * a fenced outcome, an inactive or unknown account (IDN-D5). Its own transaction. A database that
+   * cannot record it (the platform head is locked for too long) never changes the answer, which stays
+   * the refusal, equal for known and unknown accounts and counted by the throttle: the failure is logged.
    */
-  const recordRefusal = (user: UserRow | undefined, email: string, ctx: RequestContext, stage: string, action = actions.loginFailed) =>
-    db.transaction().execute((trx) =>
-      audit(trx, ctx, {
-        actor: actorOf(user),
-        action,
-        object: { type: 'user', id: user?.id ?? null },
-        newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
-      }),
-    );
+  const recordRefusal = async (user: UserRow | undefined, email: string, ctx: RequestContext, stage: string, action = actions.loginFailed): Promise<void> => {
+    try {
+      await db.transaction().execute((trx) =>
+        audit(trx, ctx, {
+          actor: actorOf(user),
+          action,
+          object: { type: 'user', id: user?.id ?? null },
+          newValues: user ? { stage } : { stage, email_hash: sha256Hex(email) },
+        }),
+      );
+    } catch (error) {
+      warn('refusal_not_recorded', ctx, user?.id ?? null, error);
+    }
+  };
 
   /** The throttle's answer when the email or the network must still wait, uncounted. */
   async function throttled(started: number, email: string, ctx: RequestContext): Promise<Refusal | undefined> {
@@ -249,7 +257,14 @@ export function createIdentity(options: IdentityOptions) {
     try {
       return await operation({ token, user: taken, generation: taken.credential_generation });
     } finally {
-      await db.updateTable('users').set({ lease_token: null, lease_until: null }).where('id', '=', userId).where('lease_token', '=', token).execute();
+      // Best effort: the operation's outcome stands, and a lease that could not be released expires.
+      await db
+        .updateTable('users')
+        .set({ lease_token: null, lease_until: null })
+        .where('id', '=', userId)
+        .where('lease_token', '=', token)
+        .execute()
+        .catch((error: unknown) => console.warn(`identity lease_not_released user=${userId} code=${errorCode(error)}`));
     }
   }
 
@@ -333,15 +348,28 @@ export function createIdentity(options: IdentityOptions) {
       kind: ENROLL_MAIL_JOB,
       idempotencyKey: `${ENROLL_MAIL_JOB}:${userId}:${generation}:${Math.floor(at.getTime() / RECOVERY_WINDOW_MS)}`,
       subjectId: userId,
+      maxAttempts: HOUR_OF_ATTEMPTS,
     });
 
   /**
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
    * a new credential generation that revokes every session, mail and ban jobs), once, because only
    * the lease holder can settle. When fenced nothing is applied and the refusal is recorded as such.
+   * When the count cannot be written (a lock held for longer than lock_timeout), the failure is logged
+   * and the caller still refuses and counts the refusal on the throttle, a table of its own; if that
+   * fails too, the answer is an error, never a sign-in.
    */
   async function confirmWrongSecret(lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<void> {
-    const applied = await settle(
+    const applied = await countWrongSecret(lease, ctx, failed, stage).catch((error: unknown) => {
+      warn('wrong_secret_not_counted', ctx, lease.user.id, error);
+      return true;
+    });
+    if (!applied) await recordRefusal(lease.user, lease.user.email, ctx, 'fenced', failed);
+  }
+
+  /** The transaction of confirmWrongSecret; false when fenced. */
+  const countWrongSecret = (lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<boolean> =>
+    settle(
       lease,
       async (trx, user) => {
         const at = now();
@@ -354,7 +382,7 @@ export function createIdentity(options: IdentityOptions) {
           .execute();
         if (locking) {
           await revokeAll(trx, user.id, at);
-          await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id });
+          await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id, maxAttempts: HOUR_OF_ATTEMPTS });
           await scheduleBanSync(trx, user.id, String(at.getTime()));
         }
         await audit(trx, ctx, { actor: actorOf(user), action: failed, object: { type: 'user', id: user.id }, newValues: { stage } });
@@ -363,8 +391,6 @@ export function createIdentity(options: IdentityOptions) {
       },
       false,
     );
-    if (!applied) await recordRefusal(lease.user, lease.user.email, ctx, 'fenced', failed);
-  }
 
   /** Records a TOTP code as spent; false when the user already spent it in the last two minutes (IDN-D7). */
   const spendCode = (userId: string, code: string) =>
@@ -650,7 +676,7 @@ export function createIdentity(options: IdentityOptions) {
           .set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null, enroll_link_requested_at: at })
           .where('id', '=', session.user_id)
           .execute();
-        await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id });
+        await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id, maxAttempts: HOUR_OF_ATTEMPTS });
         return { ok: true as const };
       });
     },
@@ -826,7 +852,7 @@ export function createIdentity(options: IdentityOptions) {
       if (user?.status === 'active') {
         await db.transaction().execute(async (trx) => {
           const window = Math.floor(now().getTime() / RECOVERY_WINDOW_MS);
-          const job = await enqueue(trx, { kind: RECOVERY_MAIL_JOB, idempotencyKey: `${RECOVERY_MAIL_JOB}:${user.id}:${window}`, subjectId: user.id });
+          const job = await enqueue(trx, { kind: RECOVERY_MAIL_JOB, idempotencyKey: `${RECOVERY_MAIL_JOB}:${user.id}:${window}`, subjectId: user.id, maxAttempts: HOUR_OF_ATTEMPTS });
           if (job.created) await audit(trx, ctx, { actor: actorOf(user), action: actions.recoveryRequested, object: { type: 'user', id: user.id } });
         });
       }
@@ -835,7 +861,7 @@ export function createIdentity(options: IdentityOptions) {
 
     /**
      * Completes a recovery: the single-use token of the mail, the TOTP code when the account has a
-     * factor (a wrong one counts towards the lock), then the new password. Every Mezq session is
+     * factor (a wrong one counts towards the lock and on the throttle), then the new password. Every Mezq session is
      * revoked before the password changes; Auth itself signs the user's other Supabase sessions out
      * with the change, and the recovery session is closed best effort. The token is spent even when
      * a later step fails; 409 while the account is busy.
@@ -855,6 +881,8 @@ export function createIdentity(options: IdentityOptions) {
           const factor = opened.totpFactorId;
           if (factor && !(code !== undefined && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code)))) {
             await confirmWrongSecret(lease, ctx, actions.loginFailed, 'recovery_totp');
+            // On the throttle too, like every other refused secret: a sign-in after it waits its turn.
+            await countRefusal(db, user.email, ctx.ip, now());
             return invalid;
           }
           const revoked = await settle(
@@ -1066,7 +1094,7 @@ export function createIdentity(options: IdentityOptions) {
           occurred_at: at,
         })
         .execute();
-      await enqueue(view, { kind: PENDING_EVENTS_JOB, idempotencyKey: `${PENDING_EVENTS_JOB}:${pending}`, subjectId: actor.userId });
+      await enqueue(view, { kind: PENDING_EVENTS_JOB, idempotencyKey: `${PENDING_EVENTS_JOB}:${pending}`, subjectId: actor.userId, maxAttempts: HOUR_OF_ATTEMPTS });
       return 'unlocked';
     },
 

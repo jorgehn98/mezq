@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { EvaluationReview } from '@mezq/contracts/evaluations';
 import type { Role } from '@mezq/contracts/orgs';
-import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ManualFindingRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
+import { decisionRequest, DOWNGRADED_DECISIONS, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ManualFindingRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureMeaningText } from '@mezq/contracts/signatures';
 import type pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
@@ -379,7 +379,8 @@ export function createReviews(options: ReviewsOptions) {
         const { located, evaluation } = start;
         const target = targetsOf(evaluation).find((x) => x.key === targetKey(request.target));
         if (!target) return refuse('not_found');
-        if (request.decision === 'corrected' && (target.downgraded || (target.aiValue !== null && request.correctedValue === target.aiValue))) return refuse('invalid_correction');
+        if (target.downgraded && !DOWNGRADED_DECISIONS.includes(request.decision)) return refuse('invalid_correction');
+        if (request.decision === 'corrected' && target.aiValue !== null && request.correctedValue === target.aiValue) return refuse('invalid_correction');
         const decisions = located.review ? await trx.selectFrom('decisions').selectAll().where('organization_id', '=', t.organizationId).where('review_id', '=', located.review.id).execute() : [];
         const current = currentDecisions(decisions).get(target.key) ?? null;
         if ((current?.id ?? null) !== request.expectedDecisionId) return refuse('stale');
