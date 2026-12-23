@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { SYNTHETIC_CASES } from '../apps/server/src/cores/cases/rules/fixtures.ts';
 import { createPool } from '../apps/server/src/kernel/db.ts';
 import { ASSERT_MEZQ_DATABASE, assertLocalDatabaseUrl, localAuth, localStorageConfig, localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
 
@@ -92,12 +93,11 @@ function expectInspection() {
   console.log(`ok structural check in its child process, ${docker(['exec', container, 'node', '--input-type=module', '--eval', script])}`);
 }
 
-/** Decides the context of a synthetic case inside the container: its child process also reads the contracts, which the image copies apart. */
+/** Decides the context of a synthetic case, which the image does not ship, inside the container: its child process also reads the contracts, which the image copies apart. */
 function expectContext() {
   const script = `
     const { planContextIsolated } = await import('/app/apps/server/src/cores/evaluations/context-isolated.ts');
-    const { SYNTHETIC_CASES } = await import('/app/apps/server/src/cores/cases/rules/fixtures.ts');
-    const plan = await planContextIsolated({ content: SYNTHETIC_CASES[0].input.content, submittedOn: null, ruleResults: [], documents: [], terms: ['Acme'] });
+    const plan = await planContextIsolated({ content: ${JSON.stringify(SYNTHETIC_CASES[0].input.content)}, submittedOn: null, ruleResults: [], documents: [], terms: ['Acme'] });
     if (!plan.ok) throw new Error(plan.code);`;
   docker(['exec', container, 'node', '--input-type=module', '--eval', script]);
   console.log('ok evaluation context in its child process');
