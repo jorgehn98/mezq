@@ -4,7 +4,7 @@ import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
 import { guidelinePdf } from '../apps/server/src/cores/corpus/testing.ts';
 import { EICAR } from '../apps/server/src/kernel/testing/zip.ts';
-import { capture, code, enrollTotp, expectSessionCookie, grantOperator, mailedLink, newPage, PASSWORD, signIn, watchConsole } from './support.ts';
+import { capture, code, enrollTotp, expectFitsPhone, expectSessionCookie, grantOperator, mailedLink, newPage, PASSWORD, signIn, watchConsole } from './support.ts';
 
 // Stage E1 end to end (T09): the operator creates an organization and invites its administrator,
 // who invites a reviewer; five failed sign-ins lock the reviewer, the administrator unlocks them,
@@ -133,6 +133,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(page.getByRole('status').filter({ hasText: people.reviewer.email })).toBeVisible();
     await expect(page.getByRole('cell').filter({ hasText: people.reviewer.email })).toBeVisible();
     await capture(page, 'invitations');
+    await expectFitsPhone(page);
   });
 
   await test.step('the operator only reads the invitations of an organization that has its administrator (ORG-D8)', async () => {
@@ -242,6 +243,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await expect(rejected.getByText(t.app.documents.states.rejected)).toBeVisible({ timeout: 60_000 });
     await expect(rejected.getByText('Eicar-Test-Signature')).toBeVisible();
     await capture(page, 'documents');
+    await expectFitsPhone(page);
 
     // An upload the list does not show, whose state cannot be read (simulated over HTTP): nothing is
     // said of it but that, with a retry, until it is read.
@@ -376,6 +378,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     const row = page.getByRole('row').filter({ hasText: people.reviewer.email });
     await expect(row.getByText(t.app.members.accountStatus.locked)).toBeVisible();
     await capture(page, 'members-locked');
+    await expectFitsPhone(page);
     await row.getByRole('button', { name: `${t.app.actions}: ${people.reviewer.name}` }).click();
     await page.getByRole('menuitem', { name: t.app.members.unlock }).click();
     const dialog = page.getByRole('dialog');
@@ -446,6 +449,7 @@ test('E1 and E2: operator, administrator and reviewer, budget, documents, lockou
     await page.getByRole('button', { name: t.app.filter }).click();
     await expect(trail.getByText(t.app.audit.actions['organizations.invitation.created'], { exact: true })).toHaveCount(1);
     await capture(page, 'audit');
+    await expectFitsPhone(page);
     // "From" after "To": the error is on the dates.
     await page.getByLabel(t.app.audit.from, { exact: true }).fill('2026-12-18T10:00');
     await page.getByLabel(t.app.audit.to, { exact: true }).fill('2026-12-17T10:00');

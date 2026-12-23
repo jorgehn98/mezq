@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { openPool, urls } from '../apps/server/src/kernel/testing/db.ts';
 import { en } from '../apps/web/src/i18n/en.ts';
 import { es } from '../apps/web/src/i18n/es.ts';
-import { capture, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
+import { capture, enrollTotp, expectFitsPhone, grantOperator, mailedLink, newPage, PASSWORD } from './support.ts';
 
 // Stage E3 end to end (T19): a reviewer creates a deviation case, links its deviation report from
 // the library by role, completes the sections, and the readiness panel and the submission block
@@ -154,6 +154,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.locator('#main').getByRole('link', { name: t.app.documents.back }).click();
     await expect(page.getByRole('row').filter({ hasText: SOP }).getByText(t.app.documents.kinds.sop, { exact: true })).toBeVisible();
     await capture(page, 'documents-sop');
+    await expectFitsPhone(page);
     reportVersion = await latestVersion(page, REPORT);
   });
 
@@ -358,9 +359,11 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     await page.getByRole('link', { name: t.app.nav.myWork }).first().click();
     await expect(page.getByRole('link', { name: TITLE })).toBeVisible();
     await capture(page, 'my-work-cases');
+    await expectFitsPhone(page);
     await page.getByRole('link', { name: t.app.nav.cases }).first().click();
     await expect(page.getByRole('row').filter({ hasText: TITLE }).getByText(c.states.ready_for_evaluation)).toBeVisible();
     await capture(page, 'cases');
+    await expectFitsPhone(page);
   });
 
   await test.step('the assigned approver follows the case in «Mi trabajo», reads it only, and may reassign it', async () => {
@@ -445,6 +448,7 @@ test('E3: a deviation case from creation to submission, reopening, conflict and 
     // The linked report is named without opening the comparison.
     await expect(revisions.nth(1).getByText(fill(c.history.link, { role: c.documents.roles.deviation_report, name: `${REPORT} · versión 1` }))).toBeVisible();
     await capture(page, 'case-history');
+    await expectFitsPhone(page);
 
     await page.getByRole('link', { name: c.tabs.audit }).click();
     const trail = page.locator('main ol');

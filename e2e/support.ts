@@ -102,6 +102,14 @@ export async function expectSessionCookie(context: BrowserContext): Promise<void
   expect(cookie?.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
 }
 
+/** At the width of a phone (390 px) only a table scrolls sideways, inside its own frame, never the page. */
+export async function expectFitsPhone(page: Page): Promise<void> {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), { message: `${new URL(page.url()).pathname} at 390 px` }).toBe(390);
+  if (size) await page.setViewportSize(size);
+}
+
 const SHOTS = process.env.MEZQ_E2E_SCREENSHOTS;
 
 /**
