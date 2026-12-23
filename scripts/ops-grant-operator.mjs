@@ -14,6 +14,7 @@
 // created in one project and granted in another. It prints the outcome and the user id only.
 // Exit codes: 0 done (granted or already an operator), 2 usage, refusal or failure.
 import { parseArgs } from 'node:util';
+import { displayName } from '../packages/contracts/src/orgs.ts';
 import { authConfigFromEnv, createIdentity } from '../apps/server/src/cores/identity/index.ts';
 import { hasActiveMemberships } from '../apps/server/src/cores/organizations/index.ts';
 import { assertVerifiedTls, createPool } from '../apps/server/src/kernel/db.ts';
@@ -33,8 +34,8 @@ try {
   fail(USAGE);
 }
 const email = options.email?.trim();
-const name = options.name?.normalize('NFC').trim();
-if (!email || !/^[^\s@<>"]+@[^\s@<>"]+$/.test(email) || !name || /\p{Cc}/u.test(name) || !['es', 'en'].includes(options.locale)) fail(USAGE);
+const name = displayName.safeParse(options.name).data;
+if (!email || !/^[^\s@<>"]+@[^\s@<>"]+$/.test(email) || !name || !['es', 'en'].includes(options.locale)) fail(USAGE);
 
 const { MEZQ_GRANT_OPERATOR_DATABASE_URL: databaseUrl, SUPABASE_URL, SUPABASE_SECRET_KEY } = process.env;
 const configured = [databaseUrl, SUPABASE_URL, SUPABASE_SECRET_KEY].filter(Boolean).length;
@@ -63,6 +64,7 @@ try {
     { refuseIf: hasActiveMemberships },
   );
   if (status === 'refused') fail(`refused: the account is an active member of an organization user=${userId}`);
+  if (status === 'deactivated') fail(`refused: the account is deactivated user=${userId}`);
   console.log(`${status} user=${userId}`);
 } catch (error) {
   // Only codes reach the terminal: messages from the drivers or Auth can quote values.
