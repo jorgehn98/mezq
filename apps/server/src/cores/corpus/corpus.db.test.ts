@@ -116,7 +116,12 @@ async function versionWith(c: Corpus, actor: Actor, sourceId: string, bytes: Buf
   const version = await c.createVersion(actor, sourceId, { edition, language: 'en', url: 'https://health.ec.europa.eu/test.pdf', newRevision, ...dates }, ctx);
   if (typeof version !== 'object') throw new Error(version);
   // One upload at a time across the platform (CRP-D3), and http/corpus-ops.db.test.ts uploads meanwhile: a busy answer is waited out.
-  await expect.poll(() => c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx), { timeout: 30_000, interval: 100 }).toBe('done');
+  let received = await c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx);
+  for (let tries = 0; received === 'uploads_busy' && tries < 300; tries++) {
+    await new Promise((r) => setTimeout(r, 100));
+    received = await c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx);
+  }
+  expect(received).toBe('done');
   return { versionId: version.id, version: await settle(c, actor, version.id) };
 }
 
