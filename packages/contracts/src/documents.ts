@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type OrgErrorCode, type Role } from './orgs.ts';
+import { search, type OrgErrorCode, type Role } from './orgs.ts';
 
 // Schemas and bodies of /api/orgs/:slug/documents (docs/decisions/documents.md). The server validates
 // every body and query with them; the web uses the same rules before asking.
@@ -63,7 +63,7 @@ export type UploadIntentResponse = { documentId: string; versionId: string; uplo
 
 /** The library's query: text in the name, and an opaque cursor (pass back `nextCursor`). */
 export const documentsQuery = z.strictObject({
-  q: z.string().trim().min(1).max(100).optional(),
+  q: search.optional(),
   cursor: z
     .string()
     .regex(/^[0-9]{1,15}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)

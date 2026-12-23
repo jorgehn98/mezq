@@ -80,7 +80,10 @@ export type AcceptInvitationRequest = z.infer<typeof acceptInvitationRequest>;
 // Query strings of the lists. Cursors are opaque: pass back what the previous page returned.
 const cursor = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const limit = z.coerce.number().int().min(1).max(200);
-const search = z.string().trim().min(1).max(100);
+/** Postgres refuses U+0000 in a text, and no name or identifier has a control character. */
+const noControlCharacters = (text: string) => !/\p{Cc}/u.test(text);
+/** Free text of a list's search. */
+export const search = z.string().trim().min(1).max(100).refine(noControlCharacters, 'control characters');
 
 export const organizationsQuery = z.strictObject({
   status: z.enum(['pending_admin', 'active', 'suspended']).optional(),
@@ -116,7 +119,7 @@ export const auditQuery = z.strictObject({
   actorRole: z.enum(AUDIT_ACTOR_ROLES).optional(),
   action: name.optional(),
   objectType: name.optional(),
-  objectId: z.string().min(1).max(200).optional(),
+  objectId: z.string().min(1).max(200).refine(noControlCharacters, 'control characters').optional(),
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
   cursor: z.string().regex(/^[1-9][0-9]{0,15}$/).optional(),
@@ -215,6 +218,9 @@ export type AuditEventView = {
   sourceEventId: string | null;
   hash: string;
 };
+
+/** One page of an audit trail; the total comes with the first page only (AUD-D5). */
+export type AuditEventPage = Omit<Page<AuditEventView>, 'total'> & { total: number | null };
 
 /** Body of a member or organization command. */
 export type CommandResponse = { status: 'done' | 'unchanged' };

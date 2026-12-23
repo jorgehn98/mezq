@@ -145,6 +145,12 @@ describe('verifyStream', () => {
     expect(report.broken).toBeNull();
   });
 
+  it('names the event whose instant is beyond what JavaScript can date, instead of failing the whole run', async () => {
+    const org = await stream(3);
+    const report = await tamperAndVerify(org, (trx) => sql`update audit.events set occurred_at = '290000-01-01' where stream_id = ${org} and seq = 2`.execute(trx));
+    expect(report.broken).toMatchObject({ seq: 2, problem: 'non_canonical' });
+  });
+
   it.each([
     ['a number with more digits than JavaScript reads', '{"version": 1.00000000000000001}'],
     ['a fraction', '{"version": 0.5}'],
