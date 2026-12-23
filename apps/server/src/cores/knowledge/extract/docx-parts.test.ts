@@ -24,4 +24,22 @@ describe('the main part of a DOCX', () => {
     expect(text).toBe('Lote rechazado');
     expect(blocks).toMatchObject([{ kind: 'heading', level: 1 }]);
   });
+
+  it('numbers its paragraphs with the numbering it names, and with none when it names none', async () => {
+    const list = (label: string) =>
+      wordml('numbering', `<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${label}%1"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>`);
+    const text = async (documentRels: string | undefined) => {
+      const bytes = docx({
+        documentBody: '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Limpieza</w:t></w:r></w:p>',
+        ...(documentRels === undefined ? {} : { documentRels }),
+        extra: [
+          { name: 'word/numbering.xml', data: list('A-') },
+          { name: 'word/numbering2.xml', data: list('B-') },
+        ],
+      });
+      return (await extract(bytes, 'docx', 'document', (b) => openZip(b, DOCX_ZIP_LIMITS))).text;
+    };
+    expect(await text(rels(`<Relationship Id="rId1" Type="${OFFICE}/numbering" Target="numbering2.xml"/>`))).toBe('B-1 Limpieza');
+    expect(await text(undefined)).toBe('Limpieza');
+  });
 });

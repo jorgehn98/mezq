@@ -57,12 +57,14 @@ function targetPart(source: string, target: string): string | undefined {
 export interface WordParts {
   main: string;
   styles: string;
+  /** Undefined without a relationship: a reader then shows no automatic number. */
+  numbering: string | undefined;
 }
 
 /**
  * The main part of a package, the target of the one officeDocument relationship of `_rels/.rels`, and
- * its styles, the target of its one styles relationship. Undefined when the main part has none or does
- * not exist, and when either has several relationships or a target readers may resolve differently: which
+ * its styles and numbering, the targets of its one relationship of each. Undefined when the main part has none or does
+ * not exist, and when any of them has several relationships or a target readers may resolve differently: which
  * part they open cannot be told. A main part with no relationship to its styles gets the usual
  * `word/styles.xml`, which may not exist: they only decide which paragraphs are headings.
  */
@@ -85,7 +87,9 @@ export function wordParts(archive: ZipArchive): WordParts | undefined {
     const main = targetOf('', (r) => /\/officeDocument$/i.test(r.type));
     if (!main || !names.has(main)) return undefined;
     const styles = targetOf(main, (r) => isType(r.type, 'styles'));
-    return styles === undefined ? undefined : { main, styles: styles ?? 'word/styles.xml' };
+    const numbering = targetOf(main, (r) => isType(r.type, 'numbering'));
+    if (styles === undefined || numbering === undefined) return undefined;
+    return { main, styles: styles ?? 'word/styles.xml', numbering: numbering ?? undefined };
   } catch (error) {
     if (error instanceof XmlError) return undefined;
     throw error;

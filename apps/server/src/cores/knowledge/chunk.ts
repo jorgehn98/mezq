@@ -6,7 +6,7 @@ import type { Block, Extraction } from './extract/index.ts';
  * chunk boundaries raises it: chunk ids derive from it, so a new version replaces a source's chunks
  * instead of mixing with them.
  */
-export const PIPELINE_VERSION = 2;
+export const PIPELINE_VERSION = 3;
 
 /** A chunk aims at about 450 estimated tokens and never passes 500 (stage E2 design: 400 to 500). */
 export const TARGET_TOKENS = 450;
@@ -100,7 +100,7 @@ function cutLength(text: string, at: number, room: number): number {
 /**
  * Tells a numbered step of a procedure («1 Abrir la válvula», which the anchor profile reads as a
  * heading) from a section heading («6 Registros») by the numbering of top-level sections: a number
- * that continues the sections (one more than the last) is a section; one that goes back (a list
+ * that continues the sections (greater than the last) is a section; one that goes back (a list
  * restarting at 1 under «5 Procedimiento») starts a list of steps, and the next numbers continue it.
  * When a step's number is also the next section's, the shorter text (four words or fewer) is the
  * section. Only top-level numbers (`6`, not `6.1`) are judged; a subsection ends any list. Only
@@ -131,18 +131,41 @@ function numbering() {
   };
 }
 
+/** The end of a line of a contents page: its page number, with whatever leads to it. */
+const CONTENTS_PAGE = /([\s.·…_]+)(?:\d{1,4}|[ivxlc]{1,7})$/iu;
+
+/**
+ * The inferred headings that are lines of a contents page (KNW-D4), by their start: those that end in
+ * a page number after leader dots, or that without it repeat a heading that comes later. Read as
+ * sections they would take the numbers of the real ones, which would then pass for steps.
+ */
+function contentsLines({ text, blocks }: Extraction): Set<number> {
+  const lines = new Set<number>();
+  const later = new Set<string>();
+  for (const block of blocks.toReversed()) {
+    if (block.kind !== 'heading' || !block.inferred) continue;
+    const heading = text.slice(block.start, block.end).toLowerCase();
+    const end = CONTENTS_PAGE.exec(heading);
+    if (end && (/[.·_]{3}|…/.test((end[1] as string).replace(/\s/g, '')) || later.has(heading.slice(0, end.index)))) lines.add(block.start);
+    later.add(heading);
+  }
+  return lines;
+}
+
 /**
  * Splits an extraction into chunks by its structure (KNW-D4): a heading opens a chunk and leads it
  * (a run of headings shares one, cut by size), body text follows while the chunk stays within
  * MAX_TOKENS, checked before each piece is added, and the chunk closes once it reaches
  * TARGET_TOKENS. A block that does not fit is cut at sentence ends, its first piece kept with the
- * headings before it. Numbered steps are body text (numbering() above). Deterministic and linear in
+ * headings before it. Numbered steps and the lines of a contents page are body text (numbering() and
+ * contentsLines() above). Deterministic and linear in
  * the blocks: the open chunk is a few counters. A document without text gives none.
  */
 export function chunk(extraction: Extraction): Chunk[] {
   const { text, pages } = extraction;
   const chunks: Chunk[] = [];
   const kindOf = numbering();
+  const contents = contentsLines(extraction);
   // Headings in effect, by level: path[level - 1] ('' where a level was skipped).
   const path: string[] = [];
   const label = (page: number | undefined) => (page === undefined ? null : (pages?.[page - 1]?.label ?? null));
@@ -188,8 +211,11 @@ export function chunk(extraction: Extraction): Chunk[] {
   const room = (from: number) => (start < 0 ? MAX_CHARS_PER_CHUNK : MAX_CHARS_PER_CHUNK - (from - start));
 
   for (const block of extraction.blocks) {
-    // Only a heading inferred from its numbering may be a step; a declared one keeps its level.
-    const heading = block.kind === 'heading' && block.end - block.start <= MAX_CHARS_PER_CHUNK && (!block.inferred || kindOf(text.slice(block.start, block.end)) === 'section');
+    // Only a heading inferred from its numbering may be a step or a contents line; a declared one keeps its level.
+    const heading =
+      block.kind === 'heading' &&
+      block.end - block.start <= MAX_CHARS_PER_CHUNK &&
+      (!block.inferred || (!contents.has(block.start) && kindOf(text.slice(block.start, block.end)) === 'section'));
     if (heading) {
       if (body > 0 || block.end - block.start > room(block.start)) flush();
       const level = Math.max(1, block.level ?? 1);
