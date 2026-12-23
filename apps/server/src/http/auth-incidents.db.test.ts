@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { holdHead, platformEventsAbout } from '../cores/audit/testing.ts';
+import { platformEventsAbout } from '../cores/audit/testing.ts';
 import { accountFailures, holdAccount, openSessions, refusals, supabaseSessions } from '../cores/identity/testing.ts';
 import { auth } from '../kernel/testing/db.ts';
 import { browser, enrolledUser, harness, newUser } from './auth-testing.ts';
@@ -147,18 +147,16 @@ describe('a TOTP challenge that Auth fails unexpectedly (IDN-D18)', () => {
 
 describe('when a lock is held for longer than lock_timeout', () => {
   it('refuses a wrong secret it cannot count or record, known account or not, counts it on the throttle and logs it', async () => {
-    const h = harness({ lockTimeoutMs: 300 });
+    // The head of the platform stream, which every access event goes through, stays locked by another transaction.
+    const h = harness({ lockTimeoutOn: /"chain_heads".* for update$/ });
     const user = await newUser(healthy);
     const nobody = `nobody-${user.email}`;
     const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    // A transaction stalled while it holds the head every access event goes through.
-    const head = await holdHead('platform');
     try {
       const answers = [];
       for (const email of [user.email, nobody]) answers.push(await browser(h.app).call('POST', '/api/auth/login', { email, password: 'no es la contraseña' }));
       expect(answers.map((a) => [a.status, a.body])).toEqual(Array(2).fill([401, { error: 'invalid_credentials' }]));
     } finally {
-      await head.end();
       await h.end();
     }
     const lines = logged.mock.calls.map(String);
@@ -238,6 +236,7 @@ describe('when closing the Supabase session fails', () => {
     });
     expect(answer).toMatchObject({ status: 400, body: { error: 'invalid_recovery' } });
     expect(await accountFailures(user.email)).toBe(1);
+    expect(await refusals(user.email)).toBe(1);
   });
 
   it('completes a recovery and revokes every Mezq session', async () => {

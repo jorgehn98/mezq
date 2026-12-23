@@ -355,8 +355,9 @@ export function createIdentity(options: IdentityOptions) {
    * Settles a wrong secret that Auth confirmed: the fifth in a row locks the account (status,
    * a new credential generation that revokes every session, mail and ban jobs), once, because only
    * the lease holder can settle. When fenced nothing is applied and the refusal is recorded as such.
-   * When the count cannot be written (a lock held for longer than lock_timeout, a lost database), the
-   * failure is logged and the caller still refuses: the throttle, on a table of its own, counts it.
+   * When the count cannot be written (a lock held for longer than lock_timeout), the failure is logged
+   * and the caller still refuses and counts the refusal on the throttle, a table of its own; if that
+   * fails too, the answer is an error, never a sign-in.
    */
   async function confirmWrongSecret(lease: Lease, ctx: RequestContext, failed: typeof actions.loginFailed, stage: string): Promise<void> {
     const applied = await countWrongSecret(lease, ctx, failed, stage).catch((error: unknown) => {
@@ -860,7 +861,7 @@ export function createIdentity(options: IdentityOptions) {
 
     /**
      * Completes a recovery: the single-use token of the mail, the TOTP code when the account has a
-     * factor (a wrong one counts towards the lock), then the new password. Every Mezq session is
+     * factor (a wrong one counts towards the lock and on the throttle), then the new password. Every Mezq session is
      * revoked before the password changes; Auth itself signs the user's other Supabase sessions out
      * with the change, and the recovery session is closed best effort. The token is spent even when
      * a later step fails; 409 while the account is busy.
@@ -880,6 +881,8 @@ export function createIdentity(options: IdentityOptions) {
           const factor = opened.totpFactorId;
           if (factor && !(code !== undefined && (await spendCode(user.id, code)) && (await opened.upgrade(factor, code)))) {
             await confirmWrongSecret(lease, ctx, actions.loginFailed, 'recovery_totp');
+            // On the throttle too, like every other refused secret: a sign-in after it waits its turn.
+            await countRefusal(db, user.email, ctx.ip, now());
             return invalid;
           }
           const revoked = await settle(
