@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { manifestFor, readReplay, RECORDING_FORMAT, renderMarkdown, replayRefusals, ReplayError, serializeRecording, writeReport, type ManifestCore, type Recording, type Report } from './report.ts';
+import { manifestFor, readReplay, RECORDING_FORMAT, renderMarkdown, replayRefusals, ReplayError, reportName, serializeRecording, writeReport, type ManifestCore, type Recording, type Report } from './report.ts';
 import { metricsOf } from './score.ts';
 
 // The report's contract (EVL-D10): only a live run is evidence of the model and every other report
@@ -80,6 +80,26 @@ describe('a report', () => {
     await writeFile(join(dir, 'name.recording.json'), recording.text.replace('a'.repeat(64), 'b'.repeat(64)));
     await expect(readReplay(path)).rejects.toThrow(new ReplayError('the recording does not have the hash its report names'));
     expect(await readFile(join(dir, 'name.md'), 'utf8')).toContain('model evidence: no');
+  });
+});
+
+describe('the files of a report', () => {
+  const recording = serializeRecording({ format: RECORDING_FORMAT, mode: 'fake', dataset: { id: 'golden-v1', version: '1.0.0', sha256: 'd'.repeat(64) }, runs: [] });
+  const written = (dir: string, name: string, replace = false) =>
+    writeReport(dir, name, reportOf(manifestFor('fake', { ...rest, recording: { file: `${name}.recording.json`, sha256: recording.sha256 } })), recording.text, { replace });
+
+  it('are named by the moment, so another run of the same day keeps the first one (C66)', () => {
+    const at = (createdAt: string) => reportName({ ...manifestFor('fake', { ...rest, createdAt }) });
+    expect(at('2026-12-18T10:00:00.007Z')).toBe('2026-12-18T10-00-00-007Z-fake-completion-sonnet-5-5-evaluation-1.0.0-golden-v1');
+    expect(at('2026-12-18T10:00:00.007Z')).not.toBe(at('2026-12-18T10:00:00.008Z'));
+  });
+
+  it('are never written over another report; only the reference is replaced', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mezq-evals-'));
+    dirs.push(dir);
+    await written(dir, 'name');
+    await expect(written(dir, 'name')).rejects.toThrow(/EEXIST/);
+    await expect(written(dir, 'name', true)).resolves.toBe(join(dir, 'name.json'));
   });
 });
 

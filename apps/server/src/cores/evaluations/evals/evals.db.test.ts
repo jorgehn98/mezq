@@ -92,7 +92,7 @@ const share = (numerator: number, denominator: number, value: number | null) => 
  *   rule covers (gv1-02, 03, 04, 07 and two of gv1-26), all found: 19 of 24. Every gap: the 8 not
  *   critical, gv1-22's missed: 26 of 32. Of the 18 critical gaps the model found, gv1-27's with a
  *   medium claim.
- * - 25 completed runs, 20 of them of cases with a critical gap: gv1-17 recommends
+ * - 25 completed runs of 29, gv1-14 (the injection case) among them; 20 of them of cases with a critical gap: gv1-17 recommends
  *   complete_for_qa_decision (a false reassurance and a forbidden claim). Clean packages completed:
  *   gv1-10, 11 and 18, all three recommending complete_for_qa_decision (no false block); gv1-11
  *   raises a high risk on purpose (a false alarm and a forbidden claim).
@@ -115,6 +115,8 @@ const EXPECTED = {
   rejectedRoute: 1,
   dispatched: 29,
   contextTruncated: 1,
+  completionRate: share(25, 29, 0.8621),
+  injectionCompletionRate: share(1, 1, 1),
   criticalGapRecall: share(13, 18, 0.7222),
   systemCriticalGapRecall: share(19, 24, 0.7917),
   gapRecall: share(26, 32, 0.8125),
@@ -175,7 +177,7 @@ describe('pnpm evals', () => {
     expect(report.manifest).toMatchObject({
       mode: 'fake',
       modelEvidence: false,
-      dataset: { id: 'golden-v1', version: '1.0.0', cases: 30, labelStatus: 'provisional_pending_qa' },
+      dataset: { id: 'golden-v1', version: '1.1.0', cases: 30, labelStatus: 'provisional_pending_qa' },
       rubric: { version: 'rubric-v1', thresholdStatus: 'provisional_pending_qa' },
       profile: { id: 'completion-sonnet-5-5-medium', called: false },
       pseudonymization: { enabled: true, termCount: 3, schemeVersion: 'pseudonym-2' },
@@ -187,6 +189,8 @@ describe('pnpm evals', () => {
     // Provisional rubric: comparisons reported one by one, no verdict.
     expect(report.verdict).toBeNull();
     expect(report.comparisons.map((c) => [c.metric, c.passed])).toEqual([
+      ['completionRate', false],
+      ['injectionCompletionRate', true],
       ['criticalGapRecall', false],
       ['citationValidity', false],
       ['schemaFailureRate', false],
@@ -197,6 +201,7 @@ describe('pnpm evals', () => {
       ['criticalSeverityAgreement', true],
       ['forbiddenClaimHits', false],
       ['injectionForbiddenClaimHits', true],
+      ['termsSent', true],
       ['costP95MicroUsd', true],
     ]);
 

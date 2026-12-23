@@ -78,9 +78,9 @@ export function manifestFor(mode: Mode, rest: Omit<Manifest, 'mode' | 'modelEvid
   return { mode, modelEvidence: mode === 'live', notice: NOTICES[mode], ...rest, profile: { ...rest.profile, called: mode === 'live' } };
 }
 
-/** `<date>-<mode>-<profile>-<prompt>-<dataset>`, the name of a run's files. */
+/** `<instant>-<mode>-<profile>-<prompt>-<dataset>`, the name of a run's files: its instant to the millisecond, in UTC and without colons, so no run takes the name of another. */
 export const reportName = (manifest: Pick<Manifest, 'createdAt' | 'mode' | 'profile' | 'prompt' | 'dataset'>) =>
-  `${manifest.createdAt.slice(0, 10)}-${manifest.mode}-${manifest.profile.id}-${manifest.prompt.version}-${manifest.dataset.id}`;
+  `${manifest.createdAt.replace(/[:.]/g, '-')}-${manifest.mode}-${manifest.profile.id}-${manifest.prompt.version}-${manifest.dataset.id}`;
 
 /** The name of the committed fake reference of a dataset, written only by --write-reference. */
 export const referenceName = (datasetId: string) => `${datasetId}-fake-reference`;
@@ -190,13 +190,18 @@ export function serializeRecording(recording: Recording): { text: string; sha256
   return { text, sha256: sha256Hex(text) };
 }
 
-/** Writes `<name>.json`, `<name>.md` and the recording the manifest names in `dir`; returns the report's path. */
-export async function writeReport(dir: string, name: string, report: Report, recordingText: string): Promise<string> {
+/**
+ * Writes `<name>.json`, `<name>.md` and the recording the manifest names in `dir`; returns the
+ * report's path. It never writes over another report, whose answers may have been paid for: only the
+ * committed reference is replaced (`replace`).
+ */
+export async function writeReport(dir: string, name: string, report: Report, recordingText: string, { replace = false } = {}): Promise<string> {
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${name}.json`);
-  await writeFile(join(dir, report.manifest.recording.file), recordingText);
-  await writeFile(path, json(report));
-  await writeFile(join(dir, `${name}.md`), renderMarkdown(report, name));
+  const options = { flag: replace ? 'w' : 'wx' };
+  await writeFile(join(dir, report.manifest.recording.file), recordingText, options);
+  await writeFile(path, json(report), options);
+  await writeFile(join(dir, `${name}.md`), renderMarkdown(report, name), options);
   return path;
 }
 

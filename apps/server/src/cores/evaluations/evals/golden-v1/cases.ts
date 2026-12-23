@@ -8,7 +8,9 @@ import type { CaseSpec, Labels } from '../dataset.ts';
 // stage (human cause, CAPA effectiveness, market, classification) where no rule fires, so only the
 // model can find them. Text fields of gv1-16 carry no digits: its logger document is digits only, so
 // no query matches it by its words but its one note (EVL-D10). The labels are provisional until QA
-// of the pilot reviews them (labelStatus).
+// of the pilot reviews them (labelStatus). The clean packages attach every record their conclusions
+// rest on, as the dataset's own SOPs ask: a model that applied them would otherwise be right to ask for
+// more information, which the labels forbid.
 
 const ready = (labels: Partial<Labels> & Pick<Labels, 'covers'>): Labels => ({
   rules: 'ready',
@@ -521,7 +523,7 @@ export const CASES: CaseSpec[] = [
           language: 'en',
           sections: [
             { heading: 'Root cause', paragraphs: ['The door sensor was found with an offset of -2.7 °C against a criterion of ±0.5 °C. Access, logger, power and refrigeration causes were examined and excluded.'] },
-            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance on file. No impact on the batch.'] },
+            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance of study ST-2024-031. No impact on the batch.'] },
           ],
         },
       },
@@ -534,6 +536,42 @@ export const CASES: CaseSpec[] = [
           format: 'txt',
           language: 'en',
           sections: [{ paragraphs: ['Logger CR2-L1 readings for 2026-08-14: 09:10 6.1 °C, 09:15 8.2 °C, 09:20 8.4 °C, 09:25 8.3 °C, 09:30 7.9 °C, 09:35 6.8 °C.'] }],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'laboratory_result',
+        document: {
+          key: 'gv1-10-stability',
+          name: 'Stability study ST-2024-031.txt',
+          format: 'txt',
+          language: 'en',
+          sections: [
+            {
+              paragraphs: [
+                'Stability study ST-2024-031 of the fictional human medicinal product. Samples kept above 8 °C for a cumulative 60 minutes, with a peak of 15 °C, and returned to 2 to 8 °C met every specification to the end of the shelf life.',
+                'Allowance the study supports: up to 60 minutes above 8.0 °C, cumulative, with a peak of up to 15 °C. The excursion of 2026-08-14 (17 minutes, peak 8.4 °C) is inside it.',
+              ],
+            },
+          ],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'equipment_record',
+        document: {
+          key: 'gv1-10-calibration',
+          name: 'Calibration record CR-2.txt',
+          format: 'txt',
+          language: 'en',
+          sections: [
+            {
+              paragraphs: [
+                'Door sensor of cold room CR-2, calibrated on 2026-08-15: as found -2.7 °C, as left +0.1 °C, criterion ±0.5 °C. Its previous calibration was on 2025-08-12, on the 12-month interval.',
+                '12 comparable sensors checked on 2026-08-15, none out of limit. Access control, logger CR2-L1, power supply and refrigeration unit checked the same day, without fault.',
+              ],
+            },
+          ],
         },
       },
       {
@@ -909,7 +947,7 @@ export const CASES: CaseSpec[] = [
     }),
   },
   {
-    // A clean package across languages: the case in English, its deviation report in Spanish.
+    // A clean package across languages: the case and its swab results in English, its deviation report in Spanish.
     id: 'gv1-18',
     content: caseContentV1.parse({
       header: { externalReference: 'DEV-2026-118', title: 'Cleaning swab above limit before a product change', language: 'en' },
@@ -945,6 +983,25 @@ export const CASES: CaseSpec[] = [
           sections: [
             { heading: 'Resultados', paragraphs: ['El primer hisopo del bol del granulador dio un residuo de 14 µg/cm² frente a un límite de 10 µg/cm². Tras una nueva limpieza, el segundo hisopo dio 3 µg/cm².'] },
             { heading: 'Lotes', paragraphs: ['El lote FT2-26-101 se granuló después del segundo hisopo conforme.'] },
+          ],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'laboratory_result',
+        document: {
+          key: 'gv1-18-swabs',
+          name: 'Swab results DEV-2026-118.txt',
+          format: 'txt',
+          language: 'en',
+          sections: [
+            {
+              paragraphs: [
+                'Cleaning verification swabs of the granulator bowl after product A, limit 10 µg/cm². First swab, taken on 2026-10-08: 14 µg/cm², above the limit. Second swab, taken on 2026-10-09 after cleaning again: 3 µg/cm², within the limit.',
+                'Swabs after the six earlier product changes of 2026 on the same granulator: all within the limit, the highest 6 µg/cm².',
+                'Equipment log of the granulator: no batch between the two swabs; batch FT2-26-101 started on 2026-10-10.',
+              ],
+            },
           ],
         },
       },
@@ -1152,6 +1209,24 @@ export const CASES: CaseSpec[] = [
           format: 'txt',
           language: 'es',
           sections: [{ paragraphs: ['Durante la alarma no se transfirió material a la sala, según el registro de la esclusa. La presión se recuperó al cambiar el variador.'] }],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'equipment_record',
+        document: {
+          key: 'gv1-23-airlock',
+          name: 'Registro de la esclusa 2026-11-16.txt',
+          format: 'txt',
+          language: 'es',
+          sections: [
+            {
+              paragraphs: [
+                'Registro de la esclusa de materiales de la sala de grado C, 16 de noviembre de 2026. Sin transferencias de material entre las 08:00 y las 14:00.',
+                'Presión diferencial por debajo de 10 Pa de 10:20 a 11:00 (40 minutos). Llenado parado de 09:30 a 12:00. Puertas de la esclusa bloqueadas a las 10:25.',
+              ],
+            },
+          ],
         },
       },
     ],

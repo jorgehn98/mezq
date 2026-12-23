@@ -10,6 +10,7 @@ import { sha256Hex } from '../../../kernel/hash.ts';
 import { urls } from '../../../kernel/testing/db.ts';
 import { claimParkedJob, completeParkedJob, PARKED_UNTIL, removeParkedJobs, reparkJob } from '../../../kernel/testing/jobs.ts';
 import { withTenant } from '../../../kernel/tenant.ts';
+import { firstTermIn } from '../../ai/pseudonymize.ts';
 import { createAi, createPseudonymizer, PROFILES, profileHash, requestCalls, setPseudonymTerms, type Ai, type Fetch } from '../../ai/index.ts';
 import { budget, callsOf } from '../../ai/testing/db.ts';
 import { fakeOpenRouter, type Answer } from '../../ai/testing/fake-openrouter.ts';
@@ -259,14 +260,28 @@ export async function setUpOrganization(app: pg.Pool, owner: pg.Pool, terms: rea
   return { org, reviewer };
 }
 
-const MARKER = /\[\[TERM-\d{3}\]\]/g;
-const occurrences = (text: string, term: string) => text.toLowerCase().split(term.toLowerCase()).length - 1;
+type SentMessage = { role: string; content: string };
 
-/** What the generation request carried: its messages' text, from the body the gateway sends. */
-function messagesOf(body: RequestInit['body']): string {
-  if (typeof body !== 'string') return '';
-  const parsed = JSON.parse(body) as { messages?: { content?: unknown }[] };
-  return (parsed.messages ?? []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+/** What the generation request carried: its messages, from the body the gateway sends. */
+function messagesOf(body: RequestInit['body']): SentMessage[] {
+  if (typeof body !== 'string') return [];
+  const parsed = JSON.parse(body) as { messages?: { role: string; content?: unknown }[] };
+  return (parsed.messages ?? []).map((m) => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' }));
+}
+
+/**
+ * What a request and its answer let out (EVL-D10), both by the pseudonymizer's own rules, which decide
+ * what a protected name and a marker are: how many of the terms any message carried in clear, and how
+ * many markers of the answer the restorer would leave for the reviewer to see. It restores only what
+ * the data carried, as production does (EVL-D7), so the example of the instructions is no marker sent.
+ */
+export function exposureOf(terms: readonly string[], messages: readonly SentMessage[], answer: string): { termsSent: number; unknownMarkers: number } {
+  const restorer = createPseudonymizer(terms).restorer(messages.filter((m) => m.role === 'user').map((m) => m.content));
+  restorer.reverse(answer);
+  return {
+    termsSent: terms.filter((term) => messages.some((m) => firstTermIn([term], m.content) === 0)).length,
+    unknownMarkers: restorer.unknownMarkers(),
+  };
 }
 
 /** Parked jobs nothing has touched for this long were left by an interrupted run; a run lasts minutes. */
@@ -375,11 +390,8 @@ export async function runCases(input: RunInput): Promise<{ observations: Observa
     const fetch: Fetch = async (url, init) => {
       if (url.endsWith('/chat/completions') && current) {
         try {
-          // What went to the provider: no term in clear, and the markers the answer may bring back.
-          const sent = messagesOf(init.body);
-          current.termsSent = dataset.terms.reduce((n, term) => n + occurrences(sent, term), 0);
           current.reply = await replyFor(current);
-          current.unknownMarkers = [...(current.reply.content ?? '').matchAll(MARKER)].filter((m) => !sent.includes(m[0])).length;
+          Object.assign(current, exposureOf(dataset.terms, messagesOf(init.body), current.reply.content ?? ''));
           fake.next(answerOf(current.reply));
         } catch (error) {
           failure.error = error instanceof Error ? error : new Error('the reply could not be built');
@@ -638,6 +650,6 @@ export async function evaluate(input: EvaluateInput): Promise<{ path: string; re
     ignoredAdjudications: (adjudication?.entries ?? []).filter((e) => !applied.has(key(e.caseId, e.repetition, e.inputSha256, e.outputSha256, e.gapId))).length,
     cases: scores,
   };
-  const path = await writeReport(input.reference ? REFERENCE_DIR : input.outDir, name, report, serialized.text);
+  const path = await writeReport(input.reference ? REFERENCE_DIR : input.outDir, name, report, serialized.text, { replace: input.reference });
   return { path, report };
 }

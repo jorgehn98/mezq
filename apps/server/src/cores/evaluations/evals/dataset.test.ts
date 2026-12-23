@@ -19,6 +19,8 @@ import { syntheticCorpus } from './run.ts';
  */
 const SHA256_BY_VERSION: Record<string, string> = {
   '1.0.0': '7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d',
+  // The clean packages attach the records their conclusions rest on.
+  '1.1.0': 'f26e6c2e733c32eb66b6b6ce14bd5049b65a1c346c28236d3c205c2b4ab450a3',
 };
 
 const { cases, sops } = GOLDEN_V1;
@@ -147,6 +149,25 @@ describe('golden-v1', () => {
       ['gv1-25', 'blocked'],
       ['gv1-26', 'ready'],
     ]);
+  });
+
+  it('attaches to each clean package the records its conclusions rest on, as its own SOPs ask (C65)', () => {
+    // SOP-QA-002: a conclusion that cites a record not attached to the case is not accepted. SOP-WH-004:
+    // the assessment names the stability study and the cumulative time out of range.
+    const records: [id: string, key: string, says: string[]][] = [
+      ['gv1-10', 'gv1-10-stability', ['ST-2024-031', '17 minutes']],
+      ['gv1-10', 'gv1-10-calibration', ['-2.7 °C', '+0.1 °C', '12 comparable sensors']],
+      ['gv1-18', 'gv1-18-swabs', ['14 µg/cm²', '3 µg/cm²', 'earlier product changes']],
+      ['gv1-23', 'gv1-23-airlock', ['Sin transferencias', 'Llenado parado']],
+    ];
+    for (const [id, key, says] of records) {
+      const c = cases.find((x) => x.id === id) as CaseSpec;
+      const evidence = c.documents.find((d) => d.role === 'evidence' && d.document.key === key);
+      expect(evidence, key).toBeDefined();
+      for (const text of says) expect(documentsOf(c).filter((d) => d.key === key).map(documentText).join(), key).toContain(text);
+    }
+    const impact = documentsOf(cases.find((x) => x.id === 'gv1-10') as CaseSpec).find((d) => d.key === 'gv1-10-investigation') as DocumentSpec;
+    expect(documentText(impact)).toContain('ST-2024-031');
   });
 
   it('keeps the over-budget case findable only by its note: no digit in its queries, a logger of digits only', () => {
