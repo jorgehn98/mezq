@@ -115,7 +115,8 @@ async function sourceOf(c: Corpus, actor: Actor, code: string, profile: 'eudrale
 async function versionWith(c: Corpus, actor: Actor, sourceId: string, bytes: Buffer, dates: Dates = CURRENT, edition = 'Test edition', newRevision = false) {
   const version = await c.createVersion(actor, sourceId, { edition, language: 'en', url: 'https://health.ec.europa.eu/test.pdf', newRevision, ...dates }, ctx);
   if (typeof version !== 'object') throw new Error(version);
-  expect(await c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx)).toBe('done');
+  // One upload at a time across the platform (CRP-D3), and http/corpus-ops.db.test.ts uploads meanwhile: a busy answer is waited out.
+  await expect.poll(() => c.receiveFile(actor, version.id, 'test.pdf', stream(bytes), ctx), { timeout: 30_000, interval: 100 }).toBe('done');
   return { versionId: version.id, version: await settle(c, actor, version.id) };
 }
 
