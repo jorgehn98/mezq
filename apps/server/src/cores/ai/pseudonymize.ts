@@ -31,7 +31,8 @@ export const PSEUDONYM_LIMITS = { minLength: 3, maxLength: 200, maxTerms: 500 } 
 /**
  * Typographic quotes and dashes and the ASCII form they count as. Citation verification normalizes
  * with this table (EVL-D5) and term matching treats each group as one character (EVL-D7), so
- * `O'Brien` is `O’Brien` for both.
+ * `O'Brien` is `O’Brien` for both. The dashes are all of Unicode's (\p{Pd}, a test compares them),
+ * the minus sign and the hyphen bullet.
  */
 export const TYPOGRAPHIC_EQUIVALENTS: Readonly<Record<string, string>> = {
   '“': '"',
@@ -45,6 +46,8 @@ export const TYPOGRAPHIC_EQUIVALENTS: Readonly<Record<string, string>> = {
   '´': "'",
   'ʼ': "'",
   '′': "'",
+  '＇': "'",
+  '`': "'",
   '–': '-',
   '—': '-',
   '‐': '-',
@@ -52,6 +55,8 @@ export const TYPOGRAPHIC_EQUIVALENTS: Readonly<Record<string, string>> = {
   '‒': '-',
   '―': '-',
   '−': '-',
+  '\u2043': '-',
+  ...Object.fromEntries([...'\u058a\u05be\u1400\u1806\u2e17\u2e1a\u2e3a\u2e3b\u2e40\u2e5d\u301c\u3030\u30a0\ufe31\ufe32\ufe58\ufe63\uff0d\u{10d6e}\u{10ead}'].map((dash) => [dash, '-'])),
 };
 
 /**
@@ -90,8 +95,12 @@ const ESCAPE = 'ESC-';
 const MARKER = /\[\[TERM-(\d{3})\]\]/g;
 /** A letter, a digit or a mark: what a term's edge must not touch. `_` is none, so `QA_García` names García (EVL-D7). */
 const WORD = /[\p{L}\p{N}\p{M}]/u;
-/** Characters nobody sees: a term with one would never match clean text, and one inside a name must not hide it. */
-const INVISIBLE = /\p{Cf}/u;
+/** Format characters: nobody sees them, so a term may not carry one. */
+const FORMAT = /\p{Cf}/u;
+/** What a match ignores: they and whatever else Unicode tells a renderer to ignore. One inside a name must not hide it. */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+/** What composes with the character before it: marks, and the vowels and finals of a Hangul syllable. */
+const JOINS = /[\p{M}\u1160-\u11ff\ud7b0-\ud7ff]/u;
 const fold = (term: string) => term.normalize('NFC').toLowerCase();
 
 /**
@@ -107,11 +116,12 @@ export function validatePseudonymTerms(terms: readonly string[]): PseudonymTermI
   terms.forEach((written, index) => {
     const term = written.isWellFormed() ? written.normalize('NFC') : written;
     const length = [...term].length;
+    const visible = [...term].filter((c) => !INVISIBLE.test(c)).length;
     if (index >= PSEUDONYM_LIMITS.maxTerms) issues.push({ index, code: 'too_many' });
-    if (length < PSEUDONYM_LIMITS.minLength) issues.push({ index, code: 'too_short' });
+    if (visible < PSEUDONYM_LIMITS.minLength) issues.push({ index, code: 'too_short' });
     if (length > PSEUDONYM_LIMITS.maxLength) issues.push({ index, code: 'too_long' });
     if (term !== term.trim()) issues.push({ index, code: 'untrimmed' });
-    if (/\p{Cc}/u.test(term) || INVISIBLE.test(term) || !term.isWellFormed()) issues.push({ index, code: 'control' });
+    if (/\p{Cc}/u.test(term) || FORMAT.test(term) || !term.isWellFormed()) issues.push({ index, code: 'control' });
     if (MARKER_LIKE.test(term)) issues.push({ index, code: 'marker' });
     const key = fold(term);
     if (seen.has(key)) issues.push({ index, code: 'duplicate' });
@@ -133,6 +143,8 @@ const MARKER_PREFIX = '[[term-';
 
 const SPACE = 0x20;
 const SKIP = 0;
+/** A unit that may compose with what comes before it: read on the slow path. */
+const JOIN = 1;
 /** One character without its case, as Unicode's simple folding does it (one character to one: `ß` is `ẞ`, never `SS`). */
 function withoutCase(c: string): string {
   // Dotless i has no simple folding, though its uppercase is I.
@@ -141,7 +153,9 @@ function withoutCase(c: string): string {
   const lower = (upper.length === c.length ? upper : c).toLowerCase();
   return lower.length === c.length ? lower : c;
 }
-/** What each UTF-16 unit of the Basic Multilingual Plane is compared as: its unit, SPACE for white space, SKIP for an invisible character. */
+/** One visible character that is no white space, as it is compared. */
+const foldedCharacter = (c: string) => TYPOGRAPHIC_EQUIVALENTS[c] ?? withoutCase(c);
+/** What each UTF-16 unit of the Basic Multilingual Plane is compared as: its unit, or SPACE, SKIP or JOIN. */
 let foldedUnits: Uint16Array | undefined;
 function unitTable(): Uint16Array {
   if (foldedUnits) return foldedUnits;
@@ -150,50 +164,86 @@ function unitTable(): Uint16Array {
     const c = String.fromCharCode(u);
     if (u >= 0xd800 && u <= 0xdfff) table[u] = u;
     else if (INVISIBLE.test(c)) table[u] = SKIP;
+    else if (JOINS.test(c)) table[u] = JOIN;
     else if (/\s/u.test(c)) table[u] = SPACE;
-    else table[u] = (TYPOGRAPHIC_EQUIVALENTS[c] ?? withoutCase(c)).charCodeAt(0);
+    else table[u] = foldedCharacter(c).charCodeAt(0);
   }
   return (foldedUnits = table);
 }
 
-/** A text as terms are matched on it, with the offset in the text each of its `length` units comes from. */
+/** A text as terms are matched on it, with where in the text each of its `length` units comes from (`to` excluded). */
 interface Folded {
   units: Uint16Array;
-  at: Int32Array;
+  from: Int32Array;
+  to: Int32Array;
   length: number;
 }
 
 /**
  * `text` (in NFC) without what a match ignores: case, the form of quotes and dashes, invisible
- * characters, and the length and kind of each run of white space (one space: a line break in a PDF must not leak a name).
+ * characters, and the length and kind of each run of white space (one space: a line break in a PDF
+ * must not leak a name). A letter and its marks are composed after the invisible characters between
+ * them are gone, since one there keeps NFC from doing it; every unit of such a group comes from all of it.
  */
 function foldText(text: string): Folded {
   const table = unitTable();
   const units = new Uint16Array(text.length);
-  const at = new Int32Array(text.length);
+  const from = new Int32Array(text.length);
+  const to = new Int32Array(text.length);
   let length = 0;
-  for (let i = 0; i < text.length; i++) {
+  // The last letter: where it starts, its visible characters so far and its units' place.
+  let start = -1;
+  let letter = '';
+  let place = 0;
+  const put = (folded: string, begin: number, end: number) => {
+    for (let k = 0; k < folded.length; k++) {
+      units[length] = folded.charCodeAt(k);
+      from[length] = begin;
+      to[length++] = end;
+    }
+  };
+  for (let i = 0; i < text.length; ) {
     const u = text.charCodeAt(i);
-    if (u >= 0xd800 && u <= 0xdbff && i + 1 < text.length) {
-      const c = String.fromCodePoint(text.codePointAt(i) as number);
-      if (c.length === 2) {
-        if (!INVISIBLE.test(c)) {
-          const folded = withoutCase(c);
-          for (let k = 0; k < 2; k++) {
-            units[length] = folded.charCodeAt(k);
-            at[length++] = i + k;
-          }
-        }
-        i++;
-        continue;
+    let folded = table[u] as number;
+    let c = '';
+    if (u >= 0xd800 && u <= 0xdbff) {
+      c = String.fromCodePoint(text.codePointAt(i) as number);
+      if (c.length === 2) folded = INVISIBLE.test(c) ? SKIP : JOINS.test(c) ? JOIN : u;
+      else c = '';
+    }
+    let end = i + (c.length || 1);
+    if (folded === SPACE) {
+      if (length === 0 || units[length - 1] !== SPACE) put(' ', i, end);
+      start = -1;
+    } else if (folded === JOIN && start >= 0) {
+      // All its marks at once: composing after each one would be quadratic in a long run of them.
+      const marks = [c || text.charAt(i)];
+      for (let j = end; j < text.length; ) {
+        const next = String.fromCodePoint(text.codePointAt(j) as number);
+        j += next.length;
+        if (JOINS.test(next) && !INVISIBLE.test(next)) {
+          marks.push(next);
+          end = j;
+        } else if (!INVISIBLE.test(next)) break;
+      }
+      length = place;
+      put(Array.from((letter + marks.join('')).normalize('NFC'), foldedCharacter).join(''), start, end);
+    } else if (folded !== SKIP) {
+      start = i;
+      place = length;
+      if (c !== '' || folded === JOIN) {
+        letter = c || text.charAt(i);
+        put(foldedCharacter(letter), i, end);
+      } else {
+        letter = text.charAt(i);
+        units[length] = folded;
+        from[length] = i;
+        to[length++] = end;
       }
     }
-    const folded = table[u] as number;
-    if (folded === SKIP || (folded === SPACE && length > 0 && units[length - 1] === SPACE)) continue;
-    units[length] = folded;
-    at[length++] = i;
+    i = end;
   }
-  return { units, at, length };
+  return { units, from, to, length };
 }
 
 const isWord = (c: string | undefined) => c !== undefined && WORD.test(c) && !(c in TYPOGRAPHIC_EQUIVALENTS);
@@ -228,6 +278,8 @@ function matcherOf(terms: readonly string[]): Matcher {
   const add = (index: number, term: string) => {
     const folded = foldText(term);
     const units = folded.units.slice(0, folded.length);
+    // Only a list of earlier rules has a term of one visible character.
+    if (units.length < 2) return;
     const entry = { index, units, wordStart: isWord(after(term, 0)), wordEnd: isWord(before(term, term.length)) };
     (buckets[bucketOf(units[0] as number, units[1] as number)] ??= []).push(entry);
   };
@@ -235,7 +287,7 @@ function matcherOf(terms: readonly string[]): Matcher {
   terms.forEach((term, index) => add(index, term));
   return {
     *matches(text) {
-      const { units, at, length } = foldText(text);
+      const { units, from, to, length } = foldText(text);
       for (let i = 0; i + 1 < length; i++) {
         const bucket = buckets[bucketOf(units[i] as number, units[i + 1] as number)];
         if (!bucket) continue;
@@ -245,11 +297,13 @@ function matcherOf(terms: readonly string[]): Matcher {
           let k = 0;
           while (k < size && units[i + k] === term.units[k]) k++;
           if (k < size) continue;
-          const begin = at[i] as number;
-          const end = (at[i + size - 1] as number) + 1;
+          // Not a piece of a letter with its marks.
+          if ((i > 0 && from[i - 1] === from[i]) || (i + size < length && from[i + size] === from[i + size - 1])) continue;
+          const begin = from[i] as number;
+          const end = to[i + size - 1] as number;
           if (term.index < 0) {
             // With something invisible inside it is no marker, for verification either.
-            if (end - begin === size) yield { begin, end, index: -1 };
+            if (!INVISIBLE.test(text.slice(begin, end))) yield { begin, end, index: -1 };
           } else if (!(term.wordStart && isWord(before(text, begin))) && !(term.wordEnd && isWord(after(text, end)))) {
             yield { begin, end, index: term.index };
           }
@@ -305,6 +359,17 @@ export function firstTermIn(terms: readonly string[], text: string): number {
   return first;
 }
 
+/** The terms in marker order: longest first (code points), then by their case-folded form, then as written. */
+const inMarkerOrder = (terms: readonly string[]) =>
+  terms.map((term) => term.normalize('NFC')).sort((a, b) => [...b].length - [...a].length || compare(fold(a), fold(b)) || compare(a, b));
+
+/**
+ * A list's fingerprint: SHA-256 of the canonical JSON of its terms in marker order, what a snapshot and
+ * the audit event record. Never the terms. Of any stored list, also one that today's rules refuse, so
+ * that it can be read and replaced (AI-D8); only createPseudonymizer asks for a valid one.
+ */
+export const pseudonymTermsSha256 = (terms: readonly string[]): string => sha256Hex(canonicalJson(inMarkerOrder(terms)));
+
 /**
  * The pseudonymizer of a valid term list (it throws on an invalid one). Terms are ordered longest
  * first (code points), then by their case-folded form, then as written; that order gives each its
@@ -321,10 +386,8 @@ export function firstTermIn(terms: readonly string[], text: string): number {
  */
 export function createPseudonymizer(terms: readonly string[]): TermPseudonymizer {
   if (validatePseudonymTerms(terms).length > 0) throw new TypeError('invalid pseudonym terms');
-  const ordered = terms
-    .map((term) => term.normalize('NFC'))
-    .sort((a, b) => [...b].length - [...a].length || compare(fold(a), fold(b)) || compare(a, b));
-  const base = { termCount: ordered.length, termsSha256: sha256Hex(canonicalJson(ordered)), schemeVersion: PSEUDONYM_SCHEME_VERSION };
+  const ordered = inMarkerOrder(terms);
+  const base = { termCount: ordered.length, termsSha256: pseudonymTermsSha256(terms), schemeVersion: PSEUDONYM_SCHEME_VERSION };
   if (ordered.length === 0) {
     return {
       ...base,

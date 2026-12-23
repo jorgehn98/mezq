@@ -14,7 +14,7 @@ import {
 } from '@mezq/contracts/evaluations';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { AiError, validatePseudonymTerms, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
+import { AiError, InvalidPseudonymTerms, type OrganizationPseudonymTerms } from '../cores/ai/index.ts';
 import { administratorUnderLock } from '../cores/organizations/index.ts';
 import type { Cases } from '../cores/cases/index.ts';
 import type { EvaluationRefusal, Evaluations } from '../cores/evaluations/index.ts';
@@ -154,9 +154,6 @@ export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<Org
   routes.put('/', async (c) => {
     const body = await readBody(c, pseudonymTermsRequest);
     if (!body) return fail(c, 'invalid_request', 400);
-    // Judged as the channel judges them (AI-D8, in NFC), so each issue comes with its position.
-    const issues = validatePseudonymTerms(body.terms.map((t) => (t.isWellFormed() ? t.normalize('NFC') : t)));
-    if (issues.length > 0) return c.json<PseudonymTermsError>({ error: 'invalid_terms', issues }, 422);
     const { user } = c.get('session');
     const { orgId } = scope(c);
     try {
@@ -178,6 +175,7 @@ export function pseudonymTermRoutes(terms: OrganizationPseudonymTerms): Hono<Org
       return c.json<CommandResponse>({ status: outcome });
     } catch (error) {
       if (!(error instanceof AiError) || error.code !== 'invalid_request') throw error;
+      if (error instanceof InvalidPseudonymTerms) return c.json<PseudonymTermsError>({ error: 'invalid_terms', issues: error.issues }, 422);
       const named = REASON_TERM.exec(error.message);
       if (named) return c.json<PseudonymTermsError>({ error: 'reason_contains_term', list: named[1] as 'new' | 'previous', position: Number(named[2]) }, 422);
       // A duplicate the index found and validation did not (a writer outside the lock got there first).

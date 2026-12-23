@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPseudonymizer, firstTermIn, PSEUDONYM_SCHEME_VERSION, validatePseudonymTerms } from './pseudonymize.ts';
+import { createPseudonymizer, firstTermIn, PSEUDONYM_SCHEME_VERSION, pseudonymTermsSha256, TYPOGRAPHIC_EQUIVALENTS, validatePseudonymTerms } from './pseudonymize.ts';
 
 /** Sends `text` and restores `answer` the way an evaluation does: the restorer knows only what was sent. */
 const roundTrip = (p: ReturnType<typeof createPseudonymizer>, text: string, answer?: (sent: string) => string) => {
@@ -111,6 +111,63 @@ describe('createPseudonymizer', () => {
   ])('takes the %s for an apostrophe, also right after a term', (_name, apostrophe) => {
     expect(createPseudonymizer(["O'Brien"]).forward(`Firma O${apostrophe}Brien.`)).toBe('Firma [[TERM-001]].');
     expect(createPseudonymizer(['Acme']).forward(`Acme${apostrophe}s site`)).toBe(`[[TERM-001]]${apostrophe}s site`);
+  });
+
+  it('takes for a dash every character Unicode calls one, and for an apostrophe its fullwidth form and the grave accent', () => {
+    const dashes: string[] = ['\u2043', '\u2212'];
+    for (let c = 0; c <= 0x10ffff; c++) if (/\p{Pd}/u.test(String.fromCodePoint(c)) && c !== 0x2d) dashes.push(String.fromCodePoint(c));
+    expect(dashes.length).toBeGreaterThan(20);
+    expect(dashes.filter((d) => TYPOGRAPHIC_EQUIVALENTS[d] !== '-').map((d) => d.codePointAt(0)?.toString(16))).toEqual([]);
+    const lot = createPseudonymizer(['PF210-26-117']);
+    for (const d of dashes) {
+      expect(lot.forward(`Lote PF210${d}26${d}117.`), d.codePointAt(0)?.toString(16)).toBe('Lote [[TERM-001]].');
+      // A literal marker written with it is still no marker.
+      expect(lot.forward(`[[TERM${d}001]]`)).toBe(`[[TERM${d}ESC-001]]`);
+    }
+    for (const a of ['\uff07', '\u0060']) expect(createPseudonymizer(["O'Brien"]).forward(`O${a}Brien`)).toBe('[[TERM-001]]');
+  });
+
+  it('matches a letter kept apart from its accent by an invisible character, in every path', () => {
+    const p = createPseudonymizer(['García', '각하님']);
+    for (const text of ['Garci\u200b\u0301a', 'Garci\u00ad\u200d\u0301a', 'Garci\u0301a', 'Gar\ufe0fcía', 'Gar\u034fcía']) {
+      expect(p.forward(`Firma ${text}.`), JSON.stringify(text)).toBe('Firma [[TERM-001]].');
+      expect(firstTermIn(['Acme', 'García'], `Alta de ${text}`)).toBe(1);
+    }
+    expect(p.forward('\u1100\u200b\u1161\u11a8하님')).toBe('[[TERM-002]]');
+    // Another letter is another word: neither its accent nor a mark that composes with nothing is dropped.
+    expect(p.forward('Garcia, Garcí\u200ba\u0327')).toBe('Garcia, Garcí\u200ba\u0327');
+  });
+
+  it('takes a long run of marks in linear time', () => {
+    const p = createPseudonymizer(['García']);
+    const started = performance.now();
+    expect(p.forward(`e${'\u0301\u200b'.repeat(200_000)} García`).endsWith(' [[TERM-001]]')).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it('leaves no term in clear, whatever invisible characters, decomposition, dashes, apostrophes, spaces or case it is written with', () => {
+    const terms = ['María García-López', "O'Brien & Hijos", 'Muñoz Peña', 'PF210-26-117', 'Ångström Việt', 'Zürich'];
+    const p = createPseudonymizer(terms);
+    const ordered = [...terms].sort((a, b) => [...b].length - [...a].length);
+    let seed = 20261223;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    const pick = (s: readonly string[]) => s[random(s.length)] as string;
+    const invisible = ['\u00ad', '\u200b', '\u200c', '\u200d', '\u2060', '\u200e', '\u202a', '\u202c', '\ufeff', '\u061c', '\u{e0041}'];
+    const like = (ascii: string) => [ascii, ...Object.keys(TYPOGRAPHIC_EQUIVALENTS).filter((c) => TYPOGRAPHIC_EQUIVALENTS[c] === ascii)];
+    for (let i = 0; i < 20_000; i++) {
+      const term = pick(terms);
+      const characters = [...term].flatMap((c) => {
+        const cased = random(3) === 0 ? c.toUpperCase() : c;
+        if (c === '-' || c === "'") return [pick(like(c))];
+        if (c === ' ') return [pick([' ', '\n', '\u00a0', '  '])];
+        return random(2) === 0 ? [...cased.normalize('NFD')] : [cased];
+      });
+      const written = characters.map((c, k) => (k > 0 && random(3) === 0 ? pick(invisible) + c : c)).join('');
+      const marker = `[[TERM-00${ordered.indexOf(term) + 1}]]`;
+      if (p.forward(`x ${written} y`) !== `x ${marker} y` || firstTermIn(terms, `x ${written} y`) !== terms.indexOf(term)) {
+        expect.fail(`${term} written ${JSON.stringify(written)} gave ${JSON.stringify(p.forward(`x ${written} y`))}`);
+      }
+    }
   });
 
   it('protects a term written inside a literal marker, and still gives the text back exactly', () => {
@@ -231,6 +288,19 @@ describe('validatePseudonymTerms', () => {
     ['more than 500', Array.from({ length: 501 }, (_, i) => `term${i}`), 'too_many'],
   ])('refuses %s', (_name, terms, code) => {
     expect(validatePseudonymTerms(terms).map((i) => i.code)).toContain(code);
+  });
+
+  it('counts what can be seen: two letters among invisible characters are too short', () => {
+    expect(validatePseudonymTerms(['a\ufe0f\ufe0fb']).map((i) => i.code)).toContain('too_short');
+  });
+
+  it('gives a list stored under earlier rules its fingerprint, the one a snapshot has, and still builds nothing with it', () => {
+    const list = ['Acme\u200b Pharma', 'Beta Labs'];
+    expect(pseudonymTermsSha256(list)).toBe(pseudonymTermsSha256([...list].reverse()));
+    expect(pseudonymTermsSha256(['Beta Labs', 'Acme'])).toBe(createPseudonymizer(['Acme', 'Beta Labs']).termsSha256);
+    expect(() => createPseudonymizer(list)).toThrow(TypeError);
+    // Its terms are still looked for: an audited reason may not name one.
+    expect(firstTermIn(list, 'Baja de Acme Pharma')).toBe(0);
   });
 
   it('accepts 500 valid terms of 3 to 200 characters, counting code points', () => {

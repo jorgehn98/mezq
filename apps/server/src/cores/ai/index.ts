@@ -40,6 +40,7 @@ export {
   identityPseudonymizer,
   PSEUDONYM_LIMITS,
   PSEUDONYM_SCHEME_VERSION,
+  pseudonymTermsSha256,
   TYPOGRAPHIC_EQUIVALENTS,
   validatePseudonymTerms,
   type Protector,
@@ -47,4 +48,4 @@ export {
   type Restorer,
   type TermPseudonymizer,
 } from './pseudonymize.ts';
-export { organizationPseudonymTerms, pseudonymTerms, pseudonymTermsSha256, setPseudonymTerms, type OrganizationPseudonymTerms, type PseudonymTermsChange } from './terms.ts';
+export { organizationPseudonymTerms, InvalidPseudonymTerms, pseudonymTerms, setPseudonymTerms, type OrganizationPseudonymTerms, type PseudonymTermsChange } from './terms.ts';

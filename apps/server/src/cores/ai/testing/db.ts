@@ -79,6 +79,11 @@ export async function budget(owner: pg.Pool, organizationId: string, microUsd: n
   );
 }
 
+/** Stores a term as the rules of an earlier scheme took it, which setPseudonymTerms would refuse today. */
+export async function termOfEarlierRules(owner: pg.Pool, organizationId: string, term: string, userId: string): Promise<void> {
+  await owner.query('insert into ai.pseudonym_terms (organization_id, term, created_by) values ($1, $2, $3)', [organizationId, term, userId]);
+}
+
 export interface CallRow {
   id: string;
   request_id: string;
