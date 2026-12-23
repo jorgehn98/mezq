@@ -289,6 +289,28 @@ const cases: Case[] = [
     to: `${id}/testing/task.ts`,
   },
   {
+    // Read as text in one place and run in another: it runs.
+    rule: 'imports-sibling',
+    files: {
+      [`${id}/task-both.ts`]:
+        "import { readFileSync } from 'node:fs';\ndeclare function run(u: URL): void;\nconst F = new URL('../organizations/index.ts', import.meta.url);\nexport const x = readFileSync(F);\nrun(F);\n",
+    },
+    from: `${id}/task-both.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-dirname.ts`]: "import { join } from 'node:path';\nexport const TASK = join(import.meta.dirname, '../organizations', 'index.ts');\n" },
+    from: `${id}/task-dirname.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-resolve.ts`]: "export const TASK = import.meta.resolve('../organizations/index.ts');\n" },
+    from: `${id}/task-resolve.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
     rule: 'unresolved-import',
     files: { [`${id}/task-missing.ts`]: "export const TASK = new URL('./gone.ts', import.meta.url);\n" },
     from: `${id}/task-missing.ts`,
@@ -437,6 +459,26 @@ const cases: Case[] = [
     'update-from': "declare const db: any;\nexport const x = db.updateTable('identity.users').from('organizations.members');\n",
     'dash-string': "declare const client: any;\nexport const x = client.query(\"select '--', id from organizations.members\");\n",
     'block-string': "declare const client: any;\nexport const x = client.query(\"select '/*', id from organizations.members where a = '*/'\");\n",
+    // Constants of the same file, wherever a query uses them.
+    'raw-table-const': "import { sql } from 'kysely';\nconst T = 'organizations.members';\nexport const x = sql.raw(`select 1 from ${T}`);\n",
+    'query-table-const': "declare const client: any;\nconst T = 'organizations.members';\nexport const x = client.query('select 1 from ' + T);\n",
+    'schema-const': "declare const client: any;\nexport function f() {\n  const S = 'organizations' as const;\n  return client.query(`select 1 from ${S}.members`);\n}\n",
+    'select-from-const': "declare const db: any;\nconst T = 'organizations.members';\nexport const x = db.selectFrom(T);\n",
+    // A fragment inside another query: every argument of sql.raw is read.
+    'raw-fragment': "import { sql } from 'kysely';\nconst alias = 'm';\nexport const q = sql`select * from ${sql.raw(`organizations.members as ${alias}`)}`;\n",
+    'raw-fragment-runtime': "import { sql } from 'kysely';\nexport const q = (n: string) => sql`select * from ${sql.raw(`organizations.members as ${n}`)}`;\n",
+    'raw-either': "import { sql } from 'kysely';\nexport const q = (all: boolean) => sql`select * from ${sql.raw(all ? 'identity.users' : 'organizations.members')}`;\n",
+    // Statements in a constant, whatever they begin with.
+    'with-const': "export const Q = 'with u as (select 1) select 1 from u, organizations.members m';\n",
+    'comment-const': "export const Q = '-- who belongs where\\nselect 1 from users u, organizations.members m';\n",
+    'grant-const': "export const Q = 'grant select on organizations.members to mezq_app';\n",
+    'do-const': "export const Q = 'do $$ begin perform organizations.f(); end $$';\n",
+    'update-const': "export const Q = 'update organizations.members set id = id';\n",
+    'delete-const': "export const Q = 'delete from only organizations.members';\n",
+    'insert-const': "export const Q = 'insert into \"organizations\".\"members\" values ($1)';\n",
+    'call-const': "export const Q = 'call organizations.sync($1)';\n",
+    'function-const': "export const Q = 'select organizations.f($1)';\n",
+    'update-chain-from': "declare const db: any;\nconst q = db.updateTable('identity.users').set({});\nexport const x = q.from('organizations.members');\n",
   }).map(([name, text]) => ({
     rule: 'foreign-schema-sql',
     files: { [`${id}/${name}.ts`]: text },
@@ -831,19 +873,39 @@ describe('guardian rules', () => {
     expect(report.unexpected).toContainEqual({ rule, from, to });
   });
 
-  // What looks like a crossing and is not.
-  it.each(
-    Object.entries({
-      'an audit action': "export const ACTION = 'organizations.member.added';\nexport const FROM = 'documents from ./organizations.ts';\n",
-      'a name inside a string or a comment of the SQL':
-        "declare const client: any;\nexport const x = client.query(\"select 'organizations.members' /* organizations.members */ from identity.users -- organizations.members\");\n",
-      'a source file read as text': "import { readFileSync } from 'node:fs';\nexport const x = readFileSync(new URL('../organizations/index.ts', import.meta.url), 'utf8');\n",
-      'a URL that is not a module': "export const x = new URL('../organizations/data.json', import.meta.url);\nexport const y = new URL('https://mezq.test/a.ts', import.meta.url);\n",
-    }),
-  )('find nothing in %s', (_name, text) => {
-    expect(runGuardians(fixture({ [`${id}/fine.ts`]: text })).violations).toEqual([]);
+  // What looks like a crossing and is not. Three schemas are ordinary words, as in the real map.
+  const words = {
+    patch: (m: OwnerMap) => {
+      m.owners.library = { kind: 'core', level: 1, paths: ['apps/server/src/cores/library'], schemas: ['documents', 'exports', 'corpus'] };
+    },
+    files: { 'apps/server/src/cores/library/index.ts': 'export {};\n', [`${mig}/20260101000400_library__init.sql`]: 'create schema documents;\ncreate schema exports;\ncreate schema corpus;\n' },
+  };
+  it.each<[string, string, string?]>([
+    ['an audit action', "export const ACTION = 'organizations.member.added';\nexport const FROM = 'documents from ./organizations.ts';\n"],
+    [
+      'a name inside a string or a comment of the SQL',
+      "declare const client: any;\nexport const x = client.query(\"select 'organizations.members' /* organizations.members */ from identity.users -- organizations.members\");\n",
+    ],
+    ['a value a query binds', "import { sql } from 'kysely';\nconst ACTION = 'organizations.member.added';\nexport const x = sql`select id from identity.users where action = ${ACTION}`;\n"],
+    [
+      'the texts of the interface',
+      "export const en = {\n  a: 'Select the documents. The others stay as they are.',\n  b: 'Delete unused exports. They can be created again.',\n  c: 'Update the corpus. Then run the regression.',\n  d: 'Select one from the documents. Others stay.',\n};\n",
+      'apps/web/src/i18n/en.ts',
+    ],
+    ['the title of a test', "declare function it(name: string, fn: () => void): void;\nit('takes the names from organizations.members', () => undefined);\n", `${id}/names.test.ts`],
+    [
+      'the bytes or items of a text',
+      "export const x = [Buffer.from('documents.csv'), Buffer.from('organizations.member.added'), Array.from('organizations.member.added'), Uint8Array.from('corpus.pdf' as never)];\n",
+    ],
+    ['a source file read as text', "import { readFileSync } from 'node:fs';\nexport const x = readFileSync(new URL('../organizations/index.ts', import.meta.url), 'utf8');\n"],
+    [
+      'one read through a constant or its path',
+      "import { readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nconst F = new URL('../organizations/index.ts', import.meta.url);\nconst P = fileURLToPath(new URL('../ai/index.ts', import.meta.url));\nexport const x = [readFileSync(F), readFileSync(P, 'utf8'), readFileSync(fileURLToPath(new URL('../ai/index.ts', import.meta.url)))];\n",
+    ],
+    ['a URL that is not a module', "export const x = new URL('../organizations/data.json', import.meta.url);\nexport const y = new URL('https://mezq.test/a.ts', import.meta.url);\n"],
+  ])('find nothing in %s', (_name, text, file = `${id}/fine.ts`) => {
+    expect(runGuardians(fixture({ ...words.files, [file]: text }, words.patch)).violations).toEqual([]);
   });
-
   it('have a fixture for every rule', () => {
     expect([...new Set(cases.map((c) => c.rule))].sort()).toEqual([...RULES].sort());
   });

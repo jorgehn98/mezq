@@ -27,11 +27,14 @@ export interface FileFacts {
   dynamicImports: number;
   /**
    * SQL and table names from literals: kysely `sql` templates (under any local name), `sql.raw/table/
-   * ref/id`, `CompiledQuery.raw`, `.query()` and the table argument of query-builder methods. Also any
-   * string, template or concatenation that reads as SQL, wherever it is written: a constant or a query
-   * object reaches the driver too.
+   * ref/id`, `CompiledQuery.raw`, `.query()` and the table argument of query-builder methods.
    */
   sqlTexts: string[];
+  /**
+   * Every string, template, concatenation and joined list, whole: a constant or a query object reaches
+   * the driver too. data-access.ts tells the ones that are SQL.
+   */
+  texts: string[];
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
   schemaArgs: (string | null)[];
   /**
@@ -117,23 +120,47 @@ function templateText(node: ts.TemplateLiteral): string {
     : node.head.text + node.templateSpans.map((s) => ` ? ${s.literal.text}`).join('');
 }
 
-/** The literal text of a string, a template or a `+` concatenation, with ` ? ` for each part known only at runtime. */
-function textOf(node: ts.Expression): string {
-  if (ts.isStringLiteral(node)) return node.text;
-  if (ts.isTemplateLiteral(node)) return templateText(node);
-  if (ts.isParenthesizedExpression(node)) return textOf(node.expression);
-  return isConcatenation(node) ? textOf(node.left) + textOf(node.right) : ' ? ';
-}
-
 const isConcatenation = (node: ts.Node): node is ts.BinaryExpression =>
   ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
 
+/** `['select 1', 'from x'].join(' ')`. */
+const isJoinedList = (node: ts.Node): node is ts.CallExpression =>
+  ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'join' && ts.isArrayLiteralExpression(node.expression.expression);
+
+/** The value of the `const` of this file a name stands for, from the nearest scope that declares it. */
+function constantOf(id: ts.Identifier): ts.Expression | undefined {
+  for (let scope: ts.Node = id.parent; scope !== undefined; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === id.text)) return undefined;
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope) && !ts.isCaseOrDefaultClause(scope)) continue;
+    for (const statement of scope.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      const found = statement.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === id.text);
+      if (found) return statement.declarationList.flags & ts.NodeFlags.Const ? found.initializer : undefined;
+    }
+  }
+  return undefined;
+}
+
 /**
- * Text that reads as SQL: it starts like a statement, or a clause of it names a schema-qualified
- * table. A dotted name alone does not count: audit actions (`corpus.release.activated`) look the same.
+ * The text an expression gives, as far as this file says: strings, templates, concatenations, joined
+ * lists, both sides of a choice, and the constants of the file they name. ` ? ` stands for the rest.
  */
-const SQL_TEXT =
-  /^\s*(?:select|insert|update|delete|merge|truncate|call)\b|\b(?:from|join|into|update|using|table)\s+(?:only\s+)?"?[a-z_][a-z0-9_]*"?\."?[a-z_]/i;
+function textOf(node: ts.Expression, depth = 0): string {
+  const unknown = ' ? ';
+  if (depth > 20) return unknown;
+  const inner = (e: ts.Expression) => textOf(e, depth + 1);
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((s) => inner(s.expression) + s.literal.text).join('');
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return inner(node.expression);
+  if (isConcatenation(node)) return inner(node.left) + inner(node.right);
+  if (ts.isConditionalExpression(node)) return `${inner(node.whenTrue)} ${inner(node.whenFalse)}`;
+  if (isJoinedList(node)) {
+    const list = (node.expression as ts.PropertyAccessExpression).expression as ts.ArrayLiteralExpression;
+    return list.elements.map(inner).join(node.arguments[0] ? inner(node.arguments[0]) : ',');
+  }
+  const value = ts.isIdentifier(node) ? constantOf(node) : undefined;
+  return value ? inner(value) : unknown;
+}
 
 const nameOf = (expr: ts.Expression): string | undefined =>
   ts.isIdentifier(expr) ? expr.text : ts.isPropertyAccessExpression(expr) ? expr.name.text : undefined;
@@ -157,20 +184,59 @@ const TABLE_METHODS = new Set([
   'leftJoinLateral',
   'crossJoinLateral',
   'using',
-  'from',
 ]);
+/** The methods that begin a query: `.from()` names a table only after one of them (not in `Buffer.from`). */
+const QUERY_STARTS = new Set(['selectFrom', 'insertInto', 'replaceInto', 'updateTable', 'deleteFrom', 'mergeInto']);
+
+/** Whether a method is called on a query being built, in the same chain or through a constant of the file. */
+function onQuery(target: ts.Expression): boolean {
+  let node: ts.Expression | undefined = target;
+  for (let depth = 0; node && depth < 200; depth++) {
+    if (ts.isCallExpression(node)) {
+      if (QUERY_STARTS.has(nameOf(node.expression) ?? '')) return true;
+      node = node.expression;
+    } else if (ts.isPropertyAccessExpression(node)) node = node.expression;
+    else node = ts.isIdentifier(node) ? constantOf(node) : undefined;
+  }
+  return false;
+}
 
 /**
- * The module a child process or a worker runs, named as `new URL('./task.ts', import.meta.url)`: it
- * runs like an import. A source file that is only read as text (`readFileSync(new URL(…))`) is not.
+ * The module a child process or a worker runs, by its path from the file that names it:
+ * `new URL('./task.ts', import.meta.url)`, `import.meta.resolve('./task.ts')` or
+ * `join(import.meta.dirname, 'task.ts')`. It runs like an import, unless the file is only read as text.
  */
 function taskModule(node: ts.Node): string | undefined {
-  if (!ts.isNewExpression(node) || nameOf(node.expression) !== 'URL') return undefined;
-  const [path, base] = node.arguments ?? [];
-  if (!path || !ts.isStringLiteralLike(path) || !/^(?![a-z]+:|\/).*\.ts$/i.test(path.text)) return undefined;
-  if (base?.getText() !== 'import.meta.url') return undefined;
-  const read = ts.isCallExpression(node.parent) && /^readFile(?:Sync)?$/.test(nameOf(node.parent.expression) ?? '');
-  return read ? undefined : path.text;
+  let parts: readonly ts.Expression[] = [];
+  if (ts.isNewExpression(node) && nameOf(node.expression) === 'URL') {
+    const [path, base] = node.arguments ?? [];
+    if (path && base?.getText() === 'import.meta.url') parts = [path];
+  } else if (ts.isCallExpression(node)) {
+    if (node.expression.getText() === 'import.meta.resolve') parts = node.arguments;
+    else if (/^(?:join|resolve)$/.test(nameOf(node.expression) ?? '') && node.arguments[0]?.getText() === 'import.meta.dirname') parts = node.arguments.slice(1);
+  }
+  if (parts.length === 0 || !parts.every((p) => ts.isStringLiteralLike(p))) return undefined;
+  const path = parts.map((p) => (p as ts.StringLiteralLike).text).join('/');
+  if (!/^(?![a-z]+:|\/).*\.ts$/i.test(path) || (ts.isCallExpression(node) && node.expression.getText() === 'import.meta.resolve' && !path.startsWith('.'))) return undefined;
+  return onlyRead(node) ? undefined : path;
+}
+
+/** Whether a file's URL or path only ever goes to `readFile` or `readFileSync`, directly, through `fileURLToPath` or a constant that no other file sees. */
+function onlyRead(node: ts.Expression): boolean {
+  const { parent } = node;
+  if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+    const callee = nameOf(parent.expression) ?? '';
+    return /^readFile(?:Sync)?$/.test(callee) || (callee === 'fileURLToPath' && onlyRead(parent));
+  }
+  if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name) || ts.getCombinedModifierFlags(parent) & ts.ModifierFlags.Export) return false;
+  const { name } = parent;
+  const uses: ts.Identifier[] = [];
+  const collect = (n: ts.Node): void => {
+    if (ts.isIdentifier(n) && n !== name && n.text === name.text) uses.push(n);
+    ts.forEachChild(n, collect);
+  };
+  collect(node.getSourceFile());
+  return uses.length > 0 && uses.every(onlyRead);
 }
 
 type Bound = 'sql' | 'CompiledQuery' | 'schemaDb';
@@ -258,8 +324,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
         true,
       );
       const isKysely = bindingsOf(source);
-      const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
-      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [], literals: [] };
+      const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], texts: [], schemaArgs: [], tenantContext: [], unresolved: [], literals: [] };
 
       /** A file named by its path: it must exist, and its real path decides the owner it counts as an import of. */
       const addFile = (specifier: string, path: string) => {
@@ -309,9 +374,9 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
             if (pattern.test(node.text) && !facts.tenantContext.includes(form)) facts.tenantContext.push(form);
           }
         }
-        if (ts.isStringLiteral(node) || ts.isTemplateLiteral(node) || isConcatenation(node)) {
-          const text = textOf(node);
-          if (SQL_TEXT.test(text)) facts.sqlTexts.push(text);
+        if (ts.isStringLiteral(node) || ts.isTemplateLiteral(node) || isConcatenation(node) || isJoinedList(node)) {
+          // What a tagged template interpolates is a value it binds, not text.
+          facts.texts.push(ts.isTemplateLiteral(node) && ts.isTaggedTemplateExpression(node.parent) ? templateText(node) : textOf(node));
         }
         const task = taskModule(node);
         if (task !== undefined) addFile(task, join(dirname(abs), task));
@@ -342,20 +407,16 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
             const method = node.expression.name.text;
             const target = node.expression.expression;
             if (method === 'query' && first) {
-              if (ts.isStringLiteral(first)) facts.sqlTexts.push(first.text);
-              else if (ts.isTemplateLiteral(first)) facts.sqlTexts.push(templateText(first));
+              const config = ts.isObjectLiteralExpression(first) ? first.properties.find((p) => p.name?.getText() === 'text') : undefined;
+              const text = config && (ts.isPropertyAssignment(config) ? config.initializer : ts.isShorthandPropertyAssignment(config) ? config.name : undefined);
+              facts.sqlTexts.push(textOf(text ?? first));
             }
-            if (SQL_HELPERS.has(method) && isKysely(target, 'sql')) {
-              // sql.id('schema', 'table') names one identifier in parts.
-              const parts = method === 'id' ? node.arguments.map(literal) : [literal(first)];
-              if (parts.every((p) => p !== undefined)) facts.sqlTexts.push(parts.join('.'));
-            }
-            if (method === 'raw' && isKysely(target, 'CompiledQuery') && literal(first) !== undefined) {
-              facts.sqlTexts.push(literal(first) as string);
-            }
-            if (TABLE_METHODS.has(method) && first) {
-              const tables = ts.isArrayLiteralExpression(first) ? first.elements.map(literal) : [literal(first)];
-              for (const table of tables) if (table !== undefined) facts.sqlTexts.push(table);
+            // sql.id('schema', 'table') names one identifier in parts.
+            if (SQL_HELPERS.has(method) && isKysely(target, 'sql')) facts.sqlTexts.push(node.arguments.map((a) => textOf(a)).join(method === 'id' ? '.' : ' '));
+            if (method === 'raw' && isKysely(target, 'CompiledQuery') && first) facts.sqlTexts.push(textOf(first));
+            if (first && (TABLE_METHODS.has(method) || (method === 'from' && onQuery(target)))) {
+              const tables = ts.isArrayLiteralExpression(first) ? [...first.elements] : [first];
+              facts.sqlTexts.push(...tables.map((t) => textOf(t)));
             }
           }
           const schemaArg = isKysely(node.expression, 'schemaDb')
