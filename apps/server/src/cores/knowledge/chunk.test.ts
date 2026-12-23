@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { chunk, chunkId, embeddingText, MAX_TOKENS } from './chunk.ts';
 import { openZip } from '../../kernel/files.ts';
+import { textPdf } from './testing/documents.ts';
 import { DOCX_ZIP_LIMITS, extract as extractWith, type Block, type Extraction, type AnchorProfile, type SourceFormat } from './extract/index.ts';
 
 /** As the isolated task runs it, here in the test's own process. */
@@ -114,6 +115,22 @@ describe('chunk', () => {
       [['5 Procedimiento'], '5 Procedimiento'],
       [['6 Registros'], '6 Registros'],
     ]);
+  });
+
+  it.each([
+    ['leader dots', (title: string, page: number) => `${title} ${'.'.repeat(40)} ${page}`],
+    ['spaced dots', (title: string, page: number) => `${title} . . . . . ${page}`],
+    ['only its page number', (title: string, page: number) => `${title} ${page}`],
+  ])('reads the lines of a contents page with %s as text, and the sections after it as sections', async (_, entry) => {
+    const sections = ['1 Objeto', '2 Alcance', '2.1 Exclusiones', '3 Registros'];
+    const pdf = textPdf([['Contenido', ...sections.map((s, i) => entry(s, i + 2))], sections.flatMap((s) => [s, `Texto de ${s.slice(2)}.`])]);
+    const x = await extract(pdf, 'pdf', 'document');
+    expect(chunk(x).map((c) => [c.pageStart, c.sectionPath])).toEqual([[1, []], [2, ['1 Objeto']], [2, ['2 Alcance']], [2, ['2 Alcance', '2.1 Exclusiones']], [2, ['3 Registros']]]);
+  });
+
+  it('keeps a section whose title ends in a number when no later heading has the rest of it', () => {
+    const x = blocks(['heading', '1 Fase 2', 1, true], ['paragraph', 'Uno.'], ['heading', '2 Fase 3', 1, true], ['paragraph', 'Dos.']);
+    expect(chunk(x).map((c) => c.sectionPath)).toEqual([['1 Fase 2'], ['2 Fase 3']]);
   });
 
   it('tells a step that reaches the next section’s number from that section by its length', () => {

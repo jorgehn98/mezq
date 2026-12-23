@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { fieldsOf, withFields, type Annotation } from './pdf-fields.ts';
+import { linesOf, type Line, type Viewport } from './pdf-lines.ts';
 import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, TextBuilder, type AnchorProfile, type Extraction, type Page } from './text.ts';
 
 /**
@@ -11,10 +13,12 @@ import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, Te
  * memory ceiling, because pdf.js inflates streams outside the JavaScript heap.
  *
  * Text comes page by page in reading order as pdf.js lays it out, placed on the page as it is shown
- * (its /Rotate applied). Lines repeated in the top or bottom tenth of most pages (running headers and footers, page numbers) are left out of the
- * canonical text, unless they are headings. Headings are the document's bookmarks when it has them,
- * else lines numbered as the anchor profile says. Each page records its printed label (PageLabels) and its span of the text. A page
- * left with no line once its running header and footer are gone counts as a page without text.
+ * (its /Rotate applied), with exponents on their line (pdf-lines.ts) and each form field and FreeText
+ * note as a paragraph of its own (pdf-fields.ts). Lines repeated in the top or bottom tenth of most pages (running headers and
+ * footers, page numbers) are left out of the canonical text, unless they are headings. Headings are
+ * the document's bookmarks when any of them is a line of the text, else lines numbered as the anchor
+ * profile says. Each page records its printed label (PageLabels) and its span of the text. A page left
+ * with no printed line once its running header and footer are gone counts as a page without text.
  */
 
 const pdfjsRoot = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
@@ -24,52 +28,6 @@ const LOCAL_FILES = {
   standardFontDataUrl: `${join(pdfjsRoot, 'standard_fonts')}/`,
   wasmUrl: `${join(pdfjsRoot, 'wasm')}/`,
 };
-
-/** A line as the page is shown: `y` is its baseline from the top of the rotated page, growing downwards. */
-interface Line {
-  text: string;
-  y: number;
-  height: number;
-}
-
-/** The page as shown (its /Rotate applied): where a point of the page's own space lands. */
-interface Viewport {
-  height: number;
-  convertToViewportPoint(x: number, y: number): number[];
-}
-
-/**
- * pdf.js text items to lines, in the coordinates of the page as shown: a new line at an end-of-line
- * mark or where the baseline moves. A page rotated by /Rotate reads like any other.
- */
-function linesOf(items: readonly unknown[], viewport: Viewport): Line[] {
-  const lines: Line[] = [];
-  let current: (Line & { right: number }) | undefined;
-  for (const item of items) {
-    if (typeof item !== 'object' || item === null || !('str' in item)) continue;
-    const { str, transform, width, height, hasEOL } = item as { str: string; transform: number[]; width: number; height: number; hasEOL: boolean };
-    const [x = 0, y = 0] = viewport.convertToViewportPoint(transform[4] ?? 0, transform[5] ?? 0);
-    const size = Math.abs(height || transform[3] || 0);
-    if (current && Math.abs(y - current.y) > Math.max(2, size / 2)) {
-      lines.push(current);
-      current = undefined;
-    }
-    if (str !== '') {
-      if (!current) current = { text: '', y, height: size, right: x };
-      // Words drawn apart without a space between them, as in table cells.
-      else if (x > current.right + 1 && !/\s$/.test(current.text) && !/^\s/.test(str)) current.text += ' ';
-      current.text += str;
-      current.right = x + (width || 0);
-      current.height = Math.max(current.height, size);
-    }
-    if (hasEOL && current) {
-      lines.push(current);
-      current = undefined;
-    }
-  }
-  if (current) lines.push(current);
-  return lines.filter((line) => line.text.trim() !== '');
-}
 
 /** A page's lines and its height, as shown. */
 interface PageLines {
@@ -93,7 +51,7 @@ function batesSeries(pages: readonly PageLines[]): Set<string> {
   const seen = new Map<string, { page: number; value: number }[]>();
   pages.forEach((page, index) => {
     for (const line of page.lines) {
-      const match = inMargin(line, page) ? BATES.exec(lineKey(line.text)) : null;
+      const match = !line.filled && inMargin(line, page) ? BATES.exec(lineKey(line.text)) : null;
       if (!match) continue;
       const series = `${match[1] as string}#${(match[2] as string).length}`;
       seen.set(series, [...(seen.get(series) ?? []), { page: index, value: Number(match[2]) }]);
@@ -131,23 +89,46 @@ function runningLines(pages: readonly PageLines[], bates: ReadonlySet<string>): 
   if (pages.length < 3) return new Set();
   const counts = new Map<string, number>();
   for (const page of pages) {
-    const keys = new Set(page.lines.filter((l) => inMargin(l, page)).map((l) => runningKey(l.text, bates)));
+    const keys = new Set(page.lines.filter((l) => !l.filled && inMargin(l, page)).map((l) => runningKey(l.text, bates)));
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
   return new Set([...counts].filter(([, n]) => n >= threshold).map(([key]) => key));
 }
 
-/** Titles of the bookmarks, by key, with their depth (1 is the top). */
-async function bookmarks(doc: PDFDocumentProxy): Promise<Map<string, number>> {
-  const titles = new Map<string, number>();
-  const walk = (items: readonly { title: string; items: readonly unknown[] }[] | null, depth: number) => {
+/** A bookmark's title: its depth (1 is the top) and its page, undefined when several have it or it is not known. */
+interface Title {
+  depth: number;
+  page?: number;
+}
+
+/** The page (1-based) a bookmark's destination is on. */
+async function pageOf(doc: PDFDocumentProxy, dest: unknown): Promise<number | undefined> {
+  try {
+    const explicit: unknown = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+    const target: unknown = Array.isArray(explicit) ? explicit[0] : undefined;
+    if (typeof target === 'number') return target + 1;
+    return typeof target === 'object' && target !== null ? (await doc.getPageIndex(target as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1 : undefined;
+  } catch {
+    // A destination to nowhere.
+    return undefined;
+  }
+}
+
+/** Titles of the bookmarks, by key. */
+async function bookmarks(doc: PDFDocumentProxy): Promise<Map<string, Title>> {
+  const titles = new Map<string, Title>();
+  type Item = { title: string; dest: unknown; items: Item[] };
+  const walk = async (items: readonly Item[] | null, depth: number) => {
     for (const item of items ?? []) {
-      if (!titles.has(lineKey(item.title))) titles.set(lineKey(item.title), depth);
-      if (depth < 6) walk(item.items as { title: string; items: unknown[] }[], depth + 1);
+      const key = lineKey(item.title);
+      const known = titles.get(key);
+      if (known) known.page = undefined;
+      else titles.set(key, { depth, page: await pageOf(doc, item.dest) });
+      if (depth < 6) await walk(item.items, depth + 1);
     }
   };
-  walk(await doc.getOutline(), 1);
+  await walk((await doc.getOutline()), 1);
   return titles;
 }
 
@@ -164,13 +145,43 @@ async function refuseActiveContent(doc: PDFDocumentProxy): Promise<void> {
   if (await doc.getJSActions()) throw new ExtractionError('pdf_javascript');
 }
 
-async function refuseActivePage(page: { getAnnotations(): Promise<unknown[]>; getJSActions(): Promise<unknown> }): Promise<void> {
+/** The page's annotations, once none of them attaches a file or runs an action. */
+async function inertAnnotations(page: { getAnnotations(): Promise<unknown[]>; getJSActions(): Promise<unknown> }): Promise<Annotation[]> {
   if (await page.getJSActions()) throw new ExtractionError('pdf_javascript');
-  for (const annotation of await page.getAnnotations()) {
-    const { subtype, actions } = annotation as { subtype?: string; actions?: Record<string, unknown> | null };
+  const annotations = (await page.getAnnotations()) as Annotation[];
+  for (const { subtype, actions } of annotations) {
     if (subtype === 'FileAttachment') throw new ExtractionError('pdf_embedded_file');
     if (actions && Object.keys(actions).length > 0) throw new ExtractionError('pdf_javascript');
   }
+  return annotations;
+}
+
+/** A word cut at the end of a line, with its hyphen, and the start of a line that may go on with it. */
+const CUT_WORD = /(\p{L}[\p{L}\p{M}]*(?:[-‐]\p{L}[\p{L}\p{M}]*)*)[-‐]$/u;
+const REST = /^\p{Ll}[\p{L}\p{M}]*(?:[-‐]\p{L}[\p{L}\p{M}]*)*/u;
+/** Between «pre-» and «post-» the hyphen is suspended: the word after it is not the rest of the first. */
+const CONJUNCTION = /^(?:y|e|o|u|ni|and|or|nor)$/u;
+const WORDS = /\p{L}[\p{L}\p{M}]*(?:[-‐]\p{L}[\p{L}\p{M}]*)*/gu;
+
+/**
+ * Joins the lines of a paragraph with a space, or without one after a word cut by a hyphen (KNW-D2).
+ * The hyphen goes only when the document writes the whole word elsewhere without it and never with
+ * it: «investi-gación» becomes «investigación» there, and «risk-based» stays.
+ */
+function joinLines(lines: readonly string[], words: () => ReadonlySet<string>): string {
+  const joined: string[] = [];
+  for (const line of lines) {
+    const before = joined.at(-1);
+    // The end of the line is enough: no word is longer.
+    const cut = before === undefined ? undefined : CUT_WORD.exec(before.slice(-100))?.[1]?.toLowerCase().replaceAll('‐', '-');
+    const rest = REST.exec(line)?.[0].toLowerCase().replaceAll('‐', '-');
+    if (before === undefined) joined.push(line);
+    else if (cut === undefined || rest === undefined) joined.push(' ', line);
+    else if (words().has(cut + rest) && !words().has(`${cut}-${rest}`)) joined.splice(-1, 1, before.slice(0, -1), line);
+    else if (CONJUNCTION.test(rest)) joined.push(' ', line);
+    else joined.push(line);
+  }
+  return joined.join('');
 }
 
 /** Reads a PDF into the canonical text with its page anchors. */
@@ -200,55 +211,84 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     const labels = await doc.getPageLabels();
     const titles = await bookmarks(doc);
 
-    const pageLines: PageLines[] = [];
+    const layers = await doc.getOptionalContentConfig();
+    const read: { lines: Line[]; annotations: Annotation[]; viewport: Viewport }[] = [];
     let characters = 0;
     for (let number = 1; number <= doc.numPages; number++) {
       const page = await doc.getPage(number);
-      await refuseActivePage(page);
+      const annotations = await inertAnnotations(page);
       const viewport = page.getViewport({ scale: 1 });
       const lines = linesOf((await page.getTextContent()).items, viewport);
       page.cleanup();
       characters += lines.reduce((n, l) => n + l.text.length, 0);
       // The canonical text's cap, checked as pages arrive so a huge document stops early.
       if (characters > MAX_CHARS) throw new ExtractionError('extraction_limits');
-      pageLines.push({ lines, height: viewport.height });
+      read.push({ lines, annotations, viewport });
     }
-
-    // A heading is never a running header, even when it repeats in the margins.
-    const headingOf = (line: Line) => (titles.size > 0 ? titles.get(lineKey(line.text)) : headingLevel(clean(line.text), profile));
+    // pdf.js took the bytes for itself: it gives them back.
+    const file = read.some(({ annotations }) => annotations.some((a) => a.subtype === 'Widget')) ? Buffer.from(await doc.getData()) : Buffer.alloc(0);
+    const fields = fieldsOf(read, file, (layer) => layers.isVisible(layer) as boolean);
+    // Bookmarks that name no line of the text (a file's name, titles without their number) tell no heading.
+    const bookmarked = read.some((page) => page.lines.some((line) => titles.has(lineKey(line.text))));
+    // What somebody filled in is never a heading, nor part of one.
+    const headingOf = (line: Line) => (line.filled ? undefined : bookmarked ? titles.get(lineKey(line.text))?.depth : headingLevel(line.text, profile));
+    const pageLines: PageLines[] = read.map(({ lines, viewport }, index) => ({
+      lines: withFields(lines, fields[index] ?? [], (line) => headingOf(line) !== undefined),
+      height: viewport.height,
+    }));
     const bates = batesSeries(pageLines);
     const running = runningLines(pageLines, bates);
-    // Counted on what is left: a page with only its header and footer (a scan between them) has no text.
+    // On how many pages a margin has each bookmarked title.
+    const repeated = new Map<string, number>();
+    for (const page of pageLines) {
+      const keys = new Set(page.lines.filter((line) => !line.filled && inMargin(line, page)).map((line) => lineKey(line.text)));
+      for (const key of keys) if (titles.has(key)) repeated.set(key, (repeated.get(key) ?? 0) + 1);
+    }
+    /** Whether a line is a running header or footer of its page. */
+    const isHeader = (line: Line, page: PageLines, number: number) => {
+      if (line.filled || !inMargin(line, page)) return false;
+      if (headingOf(line) === undefined) return running.has(runningKey(line.text, bates));
+      // A bookmarked title is one on the pages after its own, when the margins repeat it.
+      const key = lineKey(line.text);
+      const target = bookmarked ? titles.get(key)?.page : undefined;
+      return target !== undefined && number > target && (repeated.get(key) ?? 0) > 1;
+    };
+    let vocabulary: Set<string> | undefined;
+    const words = () => (vocabulary ??= new Set(pageLines.flatMap((page) => page.lines.flatMap((line) => line.text.toLowerCase().replaceAll('‐', '-').match(WORDS) ?? []))));
+    // Counted on what is left: a page with only its header and footer (a scan between them) has no
+    // text, nor has one with only filled fields over a scan.
     const withoutText: number[] = [];
     const builder = new TextBuilder();
     const pages: Page[] = [];
     pageLines.forEach((page, index) => {
       const number = index + 1;
-      const lines = page.lines.filter((line) => !(inMargin(line, page) && running.has(runningKey(line.text, bates)) && headingOf(line) === undefined));
-      if (lines.length === 0) withoutText.push(number);
+      const lines = page.lines.filter((line) => !isHeader(line, page, number));
+      if (lines.every((line) => line.filled)) withoutText.push(number);
       const start = builder.text === '' ? 0 : builder.text.length + 2;
       let paragraph: string[] = [];
       let previous: Line | undefined;
       const flush = () => {
-        if (paragraph.length > 0) builder.add(paragraph.join(' '), { kind: 'paragraph', page: number });
+        if (paragraph.length > 0) builder.add(joinLines(paragraph, words), { kind: 'paragraph', page: number });
         paragraph = [];
       };
       for (const line of lines) {
         const level = headingOf(line);
         if (level !== undefined) {
           flush();
-          builder.add(line.text, { kind: 'heading', level, page: number, ...(titles.size > 0 ? {} : { inferred: true }) });
+          builder.add(line.text, { kind: 'heading', level, page: number, ...(bookmarked ? {} : { inferred: true }) });
           previous = undefined;
           continue;
         }
-        // A gap of more than one and a half lines starts another paragraph.
-        if (previous && line.y - previous.y > 1.5 * Math.max(previous.height, line.height, 1)) flush();
+        // A gap of more than one and a half lines starts another paragraph; what was filled in is one.
+        if (line.filled || previous?.filled || (previous && line.y - previous.y > 1.5 * Math.max(previous.height, line.height, 1))) flush();
         paragraph.push(line.text);
         previous = line;
       }
       flush();
       const end = builder.text.length;
-      pages.push({ number, label: labels?.[index] ?? null, start: Math.min(start, end), end });
+      // A label's null characters are no part of it: PostgreSQL cannot store them.
+      const label = clean((labels?.[index] ?? '').replaceAll('\0', ''));
+      pages.push({ number, label: label || null, start: Math.min(start, end), end });
     });
 
     const text = builder.text;
