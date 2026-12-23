@@ -14,7 +14,6 @@ import {
   type SectionView,
   type Support,
 } from '@mezq/contracts/evaluations';
-import { TYPOGRAPHIC_EQUIVALENTS, type Protector } from '../ai/index.ts';
 import { checkOutput } from './output.ts';
 
 /**
@@ -59,65 +58,130 @@ export const QUOTE_MIN_WORDS = 4;
 
 /** A character with the combining marks that follow it: the unit NFC composes, so each maps back to its span. */
 const CLUSTER = /\P{M}\p{M}*|\p{M}+/gsu;
-const TYPOGRAPHIC = new RegExp(`[${Object.keys(TYPOGRAPHIC_EQUIVALENTS).join('')}]`, 'g');
+/** The typographic forms that say the same as the plain one, and nothing else: a prime is a unit, not a quote. */
+const EQUIVALENTS: readonly (readonly [RegExp, string])[] = [
+  [/[‐‑‒–—―−]/g, '-'],
+  [/[“”„‟«»]/g, '"'],
+  [/[‘’‚‛‹›ʼ]/g, "'"],
+];
+const LIGATURE = /[ﬀ-ﬆ]/g;
+const LINE_BREAK = /[\n\v\f\r\u2028\u2029]/;
 
 /**
  * The form quotes and passages are compared in, with where each of its UTF-16 units comes from in
- * `text` (`from` and `to`, end excluded): NFC (cluster by cluster), typographic quotes and
- * dashes as their ASCII forms (TYPOGRAPHIC_EQUIVALENTS, the table term matching uses too), every
- * run of white space as one space and none at the ends. Case is not touched here: it is ignored only
- * while comparing.
+ * `text` (`from` and `to`, end excluded). A quote is literal (EVL-D5): letters keep their case and
+ * their marks, and every other character is what it is. Only NFC, white space (any run is one space,
+ * none at the ends) and the typographic forms of dashes, quotes and ligatures are made equal. A line
+ * break between two figures is kept as one: «12» and «500 mg» on two lines are not 12 500 mg.
  */
-function normalized(text: string): { text: string; from: number[]; to: number[] } {
+function literal(text: string): { text: string; from: number[]; to: number[] } {
   let out = '';
   const from: number[] = [];
   const to: number[] = [];
-  let space: [number, number] | null = null;
-  for (const m of text.matchAll(CLUSTER)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    const cluster = m[0].normalize('NFC').replace(TYPOGRAPHIC, (c) => TYPOGRAPHIC_EQUIVALENTS[c] ?? c);
-    if (/^\s+$/.test(cluster)) {
-      space = space ? [space[0], end] : [start, end];
-      continue;
-    }
-    if (space && out.length > 0) {
-      out += ' ';
-      from.push(space[0]);
-      to.push(space[1]);
-    }
-    space = null;
-    for (let i = 0; i < cluster.length; i++) {
+  // Whether what was written last ends in a figure; never read back from `out`, which would copy it each time.
+  let figure = false;
+  const put = (written: string, start: number, end: number) => {
+    out += written;
+    figure = /\p{N}$/u.test(written);
+    for (let i = 0; i < written.length; i++) {
       from.push(start);
       to.push(end);
     }
-    out += cluster;
+  };
+  let space = null as { start: number; end: number; broken: boolean } | null;
+  for (const m of text.matchAll(CLUSTER)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (/^\s+$/.test(m[0])) {
+      space = { start: space?.start ?? start, end, broken: LINE_BREAK.test(m[0]) || space?.broken === true };
+      continue;
+    }
+    if (space && out !== '') put(space.broken && figure && /^\p{N}/u.test(m[0]) ? '\n' : ' ', space.start, space.end);
+    space = null;
+    put(EQUIVALENTS.reduce((written, [forms, plain]) => written.replace(forms, plain), m[0].normalize('NFC')).replace(LIGATURE, (l) => l.normalize('NFKC')), start, end);
   }
   return { text: out, from, to };
 }
 
-export const normalize = (text: string): string => normalized(text).text;
-
-/** Lowercase that keeps every character's length, so an offset in the folded text is one in the original. */
-const fold = (text: string) =>
-  Array.from(text, (c) => {
-    const lower = c.toLowerCase();
-    return lower.length === c.length ? lower : c;
-  }).join('');
+export const normalize = (text: string): string => literal(text).text;
 
 /** Words of a normalized text: the pieces between spaces with a letter or a digit, so «—» or «...» is none and a marker is one. */
-const wordsOf = (text: string) => text.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+const wordsOf = (text: string) => text.split(/\s/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
+/** A marker of a protected term: one word, whatever it is made of. */
+const MARKER = /\[\[TERM-\d{3}\]\]/g;
+/**
+ * What may be right before a quote and right after it, in normalized text: nothing, white space, a
+ * bracket, a quotation mark (not an apostrophe, which has a letter on its other side) or the
+ * punctuation of a sentence (not that of a figure or an acronym, which goes on). Anything else joined
+ * to it is part of what it says: «non-», «can't», «mg/mL», «5%», «≤0,5».
+ */
+const BEFORE = /(?:^|[\s()[\]{}"¿¡…]|(?:^|[\s([{"])')$/u;
+const AFTER = /^(?:$|[\s()[\]{}"]|'(?![\p{L}\p{N}])|[.,;:!?…](?![\p{L}\p{Nd}]))/u;
+/** A division, joined or not: 25 mg / mL is no 25 mg. */
+const DIVIDED = [/[/⁄∕] ?$/u, /^ ?[/⁄∕]/u] as const;
+/**
+ * What a figure at the start of a quote may not come after, joined or not: a sign, a comparison or a
+ * range, another figure's decimals, a factor or a power, and its own thousands («1 250»).
+ */
+const FIGURE_AFTER: readonly RegExp[] = [/[-+±∓≤≥<>≲≳≮≯≈~] ?$/u, /\p{N}[.,] ?$/u, /(?:[×·⋅*^]|(?:^|[\s\p{N}])[xX]) ?$/u];
+/** What may not come after a figure at the end of a quote, joined or not: a factor or a power, a tolerance or a range, a percentage or a degree. */
+const FIGURE_BEFORE: readonly RegExp[] = [/^ ?(?:[×·⋅*^xX]|[-+±]) ?\p{N}/u, /^ ?[%‰°º℃℉]/u, /^\(\p{N}/u];
+const THOUSANDS: readonly (readonly [RegExp, RegExp])[] = [
+  [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})* $/u, /^\p{N}{3}(?!\p{N})/u],
+  [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})*$/u, /^ \p{N}{3}(?!\p{N})/u],
+];
+
+/** Whether a quote that starts (or ends) at `at` cuts a word, a marker or a quantity of `text` (normalized). */
+function cuts(text: string, at: number, starts: boolean): boolean {
+  const left = text.slice(Math.max(at - 24, 0), at);
+  const right = text.slice(at, at + 24);
+  if (!(starts ? BEFORE.test(left) : AFTER.test(right))) return true;
+  if (DIVIDED[0].test(left) || DIVIDED[1].test(right)) return true;
+  for (const m of (left + right).matchAll(MARKER)) if (m.index < left.length && m.index + m[0].length > left.length) return true;
+  if (THOUSANDS.some(([before, after]) => before.test(left) && after.test(right))) return true;
+  return starts ? /^\p{N}/u.test(right) && FIGURE_AFTER.some((r) => r.test(left)) : /\p{N}$/u.test(left) && FIGURE_BEFORE.some((r) => r.test(right));
+}
 
 /**
- * Where a restored quote is in a passage's content as stored, compared as verification compares
- * (normalized, case ignored): the first occurrence, as offsets in the raw content. Null when it is not
- * there in clear, as when it crosses a term masked at the chunk boundary.
+ * The quote with its first letter in the other case, as a quote that starts mid sentence may write it.
+ * Null when that letter is a symbol's: another capital follows in its word (`mPa`, `MPa`).
+ */
+function otherCase(quote: string): string | null {
+  const m = /^([^\p{L}\p{N}]*)(\p{L})(?!\p{L}*\p{Lu})/u.exec(quote);
+  if (!m) return null;
+  const [lead, letter] = [m[1] as string, m[2] as string];
+  const other = letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase();
+  return other === letter || other.length !== letter.length ? null : lead + other + quote.slice(lead.length + letter.length);
+}
+
+/**
+ * Where a quote is in a text, both normalized: the first occurrence that cuts nothing at its ends, or
+ * -1. Its first letter may be in the other case, but not after a figure, where it is a unit (5 M, 5 m).
+ */
+function placeOf(text: string, quote: string): number {
+  const first = (written: string, unit: boolean): number => {
+    for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
+      if (!cuts(text, at, true) && !cuts(text, at + written.length, false) && !(unit && /\p{N}\s?$/u.test(text.slice(Math.max(at - 3, 0), at)))) return at;
+    }
+    return -1;
+  };
+  const at = first(quote, false);
+  const other = at === 0 ? null : otherCase(quote);
+  const otherAt = other === null ? -1 : first(other, true);
+  return at < 0 || (otherAt >= 0 && otherAt < at) ? otherAt : at;
+}
+
+/**
+ * Where a restored quote is in a passage's content as stored, compared as verification compares: the
+ * first occurrence, as offsets in the raw content. Null when it is not there in clear, as when it
+ * crosses a term masked at the chunk boundary, or one the passage writes in another form than the list.
  */
 function locate(content: string, quote: string): QuoteMatch | null {
   const needle = normalize(quote);
   if (needle === '') return null;
-  const map = normalized(content);
-  const start = fold(map.text).indexOf(fold(needle));
+  const map = literal(content);
+  const start = placeOf(map.text, needle);
   if (start < 0) return null;
   return { start: map.from[start] as number, end: map.to[start + needle.length - 1] as number };
 }
@@ -125,18 +189,19 @@ function locate(content: string, quote: string): QuoteMatch | null {
 /**
  * Whether a citation holds (stage E4, «Salida estructurada y citas»): its handle is a passage of the
  * snapshot, the quote has at least 20 characters (code points) and 4 words, and it is literally in
- * that passage. The comparison happens where the model read: the quote, restored by the gateway,
- * goes through `forward` again and is compared with the text the passage was sent as, both
- * normalized and ignoring case. A verified quote's `match` is then looked for in the passage's
- * clear content with the same equivalence (`locate`).
+ * that passage, no word or quantity cut at its ends. The comparison happens where the model read: the
+ * quote as it wrote it, markers included, against the text the passage was sent as. Never the
+ * restored quote: a name the model typed itself, or added beside a marker, would pass for the term.
+ * `restored`, the quote with its terms back, is only looked for in the passage's clear content, for a
+ * verified quote's `match` (`locate`).
  */
-export function verifyCitation(passages: readonly CitablePassage[], ref: string, quote: string, pseudonymizer: Protector): CitationCheck {
+export function verifyCitation(passages: readonly CitablePassage[], ref: string, written: string, restored: string = written): CitationCheck {
   const passage = passages.find((p) => p.handle === ref);
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
-  const needle = normalize(pseudonymizer.forward(quote));
+  const needle = normalize(written);
   if ([...needle].length < QUOTE_MIN_CHARS || wordsOf(needle) < QUOTE_MIN_WORDS) return { verified: false, match: null, reason: 'too_short' };
-  if (!fold(normalize(passage.sent)).includes(fold(needle))) return { verified: false, match: null, reason: 'not_found' };
-  return { verified: true, match: locate(passage.content, quote), reason: null };
+  if (placeOf(normalize(passage.sent), needle) < 0) return { verified: false, match: null, reason: 'not_found' };
+  return { verified: true, match: locate(passage.content, restored), reason: null };
 }
 
 /**
@@ -169,14 +234,14 @@ const VALUE_OF: Partial<Record<OutputSection, string>> = { classification: 'prop
  * supported claim becomes `insufficient_evidence`; and a section's value is null unless the section
  * stays `assessed` with a supported claim. Nothing is dropped. The failed rules come first, as
  * findings of origin `rule` that never went through the model. Claims are numbered again in output
- * order (`c01`…): the model's ids may repeat and nothing refers to them. An answer in another
- * language than the case's throws EvaluationOutputError (`language_mismatch`).
+ * order (`c01`…): the model's ids may repeat and nothing refers to them. What is stored is `output`, with
+ * the terms restored; `written`, the same answer as the model wrote it, is what the citations are
+ * checked with. An answer in another language than the case's throws EvaluationOutputError (`language_mismatch`).
  */
 export function applyVerification(
-  output: EvaluationOutputV1,
+  { output, written }: { output: EvaluationOutputV1; written: EvaluationOutputV1 },
   passages: readonly CitablePassage[],
   ruleResults: readonly RuleResult[],
-  pseudonymizer: Protector,
   language: Locale,
 ): Verification {
   checkOutput(output, language);
@@ -207,9 +272,11 @@ export function applyVerification(
   for (const key of OUTPUT_SECTIONS) {
     const section = output.sections[key];
     let supported = 0;
-    for (const claim of section.claims) {
-      const citations = claim.citations.map(({ ref, quote }) => {
-        const check = verifyCitation(passages, ref, quote, pseudonymizer);
+    for (const [i, claim] of section.claims.entries()) {
+      const citations = claim.citations.map(({ ref, quote }, j) => {
+        const asWritten = written.sections[key].claims[i]?.citations[j];
+        if (!asWritten) throw new TypeError('the answer as written is not the same answer');
+        const check = verifyCitation(passages, asWritten.ref, asWritten.quote, quote);
         return { ref, quote, verified: check.verified, match: check.match };
       });
       const verified = citations.filter((c) => c.verified).length;
@@ -242,4 +309,16 @@ export function applyVerification(
     sections.push({ section: SECTION_OF_OUTPUT[key], status, value: status === 'assessed' ? value : null });
   }
   return { findings, sections, counts };
+}
+
+/**
+ * Whether the model's proposal contradicts what the same evaluation shows: complete for the QA
+ * decision, while a finding of high severity stands, a failed rule's or a supported claim's. The value
+ * is never changed: whoever reviews sees both and decides (EVL-D5).
+ */
+export function recommendationConflict(sections: readonly SectionView[], findings: readonly Pick<FindingDraft, 'severity' | 'support'>[]): boolean {
+  return (
+    sections.some((s) => s.section === 'recommendation' && s.value === 'complete_for_qa_decision') &&
+    findings.some((f) => f.severity === 'high' && f.support === 'supported')
+  );
 }

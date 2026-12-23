@@ -9,7 +9,7 @@ import { reserve, settle, type Settlement } from './calls.ts';
 import { microUsdFromUsd, worstCaseMicroUsd } from './cost.ts';
 import { AiError } from './errors.ts';
 import { known, openRouterClient, routeProblem, routing, type Fetch, type Operation } from './openrouter.ts';
-import { PROFILES, profileHash, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
+import { PROFILES, profileHash, type CompletionProfile, type CompletionProfileId, type EmbeddingProfileId, type Profile } from './profiles.ts';
 import type { Restorer } from './pseudonymize.ts';
 
 /** Most texts per embeddings request. */
@@ -104,6 +104,11 @@ export interface Completion<T> {
   profileId: string;
   profileHash: string;
   value: T;
+  /**
+   * The same value as the model wrote it, markers included: what to compare with the texts that were
+   * sent. Restoring loses the difference between a term and the same name typed by the model (EVL-D5).
+   */
+  written: T;
 }
 
 export interface Ai {
@@ -272,19 +277,20 @@ export function createAi(options: AiOptions): Ai {
     },
 
     async complete<T>(request: CompleteRequest<T>) {
-      const profile = PROFILES[request.profile];
+      const profile: CompletionProfile = PROFILES[request.profile];
       if (!PROMPT_VERSION.test(request.promptVersion)) throw new AiError('invalid_request', 'promptVersion is a lowercase version identifier');
       if (request.messages.length === 0) throw new AiError('invalid_request', 'at least one message');
       if (request.requestId !== undefined && !UUID.test(request.requestId)) throw new AiError('invalid_request', 'requestId is a lowercase UUID');
       const body = JSON.stringify({
         model: profile.model,
         messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
-        temperature: profile.temperatureMilli / 1000,
+        ...(profile.temperatureMilli === undefined ? {} : { temperature: profile.temperatureMilli / 1000 }),
+        ...(profile.reasoningEffort === undefined ? {} : { reasoning: { effort: profile.reasoningEffort } }),
         max_tokens: profile.maxTokens,
         response_format: { type: 'json_schema', json_schema: { name: request.output.name, strict: true, schema: request.output.schema } },
         provider: routing(profile),
       });
-      const { callId, value } = await run(
+      const { callId, value: answer } = await run(
         {
           requestId: request.requestId ?? null,
           organizationId: request.organizationId,
@@ -296,9 +302,9 @@ export function createAi(options: AiOptions): Ai {
           body,
           retryUnknown: false,
         },
-        (answer) => outputOf(answer, request.parse, request.restorer),
+        (body) => outputOf(body, request.parse, request.restorer),
       );
-      return { callId, profileId: profile.id, profileHash: profileHash(profile), value };
+      return { callId, profileId: profile.id, profileHash: profileHash(profile), ...answer };
     },
   };
 }
@@ -343,7 +349,7 @@ function restoreLeaves(value: unknown, reverse: (text: string) => string): unkno
  * markers included, and the terms go back into the parsed strings, so a term with `"` or `\` never
  * breaks the JSON. The output hash is the raw answer's.
  */
-async function outputOf<T>(answer: Record<string, unknown>, parse: (value: unknown) => T | Promise<T>, restorer?: Pick<Restorer, 'reverse'>): Promise<Interpreted<T>> {
+async function outputOf<T>(answer: Record<string, unknown>, parse: (value: unknown) => T | Promise<T>, restorer?: Pick<Restorer, 'reverse'>): Promise<Interpreted<{ value: T; written: T }>> {
   const choice: unknown = Array.isArray(answer.choices) ? answer.choices[0] : undefined;
   if (!isObject(choice) || !isObject(choice.message) || typeof choice.message.content !== 'string') return { ok: false, code: 'invalid_output' };
   // `length` means max_tokens cut the answer: never parse a partial one.
@@ -358,8 +364,9 @@ async function outputOf<T>(answer: Record<string, unknown>, parse: (value: unkno
   try {
     // Awaited here, so a validator's rejection is caught like a throw; its message, which may quote
     // the answer, is dropped.
-    const value = await parse(parsed);
-    return { ok: true, value: (restorer ? restoreLeaves(value, (text) => restorer.reverse(text)) : value) as T, outputHash: sha256Hex(raw) };
+    const written = await parse(parsed);
+    const value = (restorer ? restoreLeaves(written, (text) => restorer.reverse(text)) : written) as T;
+    return { ok: true, value: { value, written }, outputHash: sha256Hex(raw) };
   } catch {
     return { ok: false, code: 'schema_mismatch' };
   }

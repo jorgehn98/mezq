@@ -17,6 +17,13 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       const kept: string[] = [];
       for (let i = 0; ; i++) kept.push(`${i}`.repeat(1000));
     }
+    case 'huge':
+      // The matches of a replace go to one array: a single allocation far past the heap.
+      return '#41'.repeat(20_000_000).replace(/#../g, () => 'A').length;
+    case 'abort':
+      return process.abort();
+    case 'killed':
+      return process.kill(process.pid, 'SIGKILL');
     case 'env':
       return Object.keys(process.env);
     case 'big':
@@ -40,6 +47,13 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       // The server's environment, as a thread could read it.
       try {
         return readFileSync(`/proc/${process.ppid}/environ`).length > 0 ? 'readable' : 'empty';
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
+    case 'contracts':
+      // The workspace's packages: only for a task whose limits ask for them.
+      try {
+        return readFileSync(new URL('../../../../../packages/contracts/package.json', import.meta.url)).length > 0 ? 'readable' : 'empty';
       } catch (error) {
         return (error as { code?: string }).code;
       }

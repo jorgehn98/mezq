@@ -130,7 +130,8 @@ describe('the review routes', () => {
       expect(passage?.content).toMatch(/cajas/i);
       expect((await w.auditor.browser.call('GET', `${w.url}/review/passages${w.q}`)).status).toBe(200);
       expect((await w.reviewer.browser.call('GET', `${w.url}/review/passages?evaluationId=${w.revisionId}`)).status).toBe(404);
-      const quote = (passage?.content as string).slice(0, 60);
+      // Whole words: a quote that cuts one does not verify (EVL-D5).
+      const quote = (passage?.content as string).slice(0, 60).replace(/\s+\S*$/, '');
       const check = (text: string) => w.reviewer.browser.call('POST', `${w.url}/review/quote-checks`, { evaluationId: w.evaluationId, ref: passage?.handle, quote: text });
       expect((await check(quote)).body).toMatchObject({ verified: true });
       expect((await check('corto')).body).toEqual({ verified: false, match: null, reason: 'too_short' });

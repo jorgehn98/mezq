@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { Locale } from '@mezq/contracts';
-import type { CaseDocumentRole, RuleResult } from '@mezq/contracts/cases';
+import type { CaseContentV1, CaseDocumentRole, EvidenceKind, RuleResult } from '@mezq/contracts/cases';
 import type { PassageKind } from '@mezq/contracts/evaluations';
 import { now } from '../../kernel/clock.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { PROFILES, type Ai, type EmbeddingProfileId, type TermPseudonymizer } from '../ai/index.ts';
+import { withTenant } from '../../kernel/tenant.ts';
+import { createPseudonymizer, PROFILES, pseudonymTerms, pseudonymTermsSha256, type Ai, type EmbeddingProfileId } from '../ai/index.ts';
 import type { RevisionSnapshot } from '../cases/index.ts';
 import { activeRelease, searchActiveRelease, type ActiveRelease, type CorpusHit } from '../corpus/index.ts';
 import { currentSops, EMBEDDING_PROFILE, SOURCE_KIND } from '../documents/index.ts';
-import { chunksOf, search, type SearchHit } from '../knowledge/index.ts';
-import type { Trx } from './actions.ts';
-import { CONSUMER } from './actions.ts';
-import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, MAX_REQUEST_BYTES, REQUEST_BYTE_BUDGET, type ContextPassage, type QueryHits } from './context.ts';
-import { buildMessages, ruleLines, type BlockPassage } from './prompt.ts';
+import { chunksOf, search, textsOf, type SearchHit, type SourceChunk } from '../knowledge/index.ts';
+import { CONSUMER, type EvaluationsDb, type Trx } from './actions.ts';
+import { CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, MAX_REQUEST_BYTES, nearHits, REQUEST_BYTE_BUDGET, type Context, type ContextPassage, type DocumentSize, type QueryHits } from './context.ts';
+import { buildContextIsolated, PLAN_CHARS, planContextIsolated } from './context-isolated.ts';
+import { buildMessages, promptDocuments, ruleLines, type BlockPassage, type PromptDocument } from './prompt.ts';
 import { queriesFor, RETRIEVAL_VERSION, type RetrievalQuery } from './queries.ts';
 
 /**
@@ -68,80 +69,207 @@ function passageHash(p: ContextPassage): string {
   return sha256Hex(canonicalJson({ ...rest, tokens, provenance }));
 }
 
-/** The messages as they would be with every text in clear: the run's input_sha256, the same whatever the terms (EVL-D8). */
-function clearInputSha256(language: Locale, caseFacts: unknown, failedRules: readonly RuleResult[], passages: readonly ContextPassage[]): string {
+/** The messages as they would be with every text in clear: the snapshot's input_sha256, the same whatever the terms (EVL-D8). A run records the hash of what it sent. */
+function clearInputSha256({ language, caseFacts, failedRules, documents, passages }: Context): string {
   const messages = buildMessages({
     language,
     factsText: canonicalJson(caseFacts),
     rulesText: failedRules.length > 0 ? ruleLines(failedRules) : '',
+    documents,
     passages: passages.map((p) => ({ ...p, sent: p.content })),
   });
   return sha256Hex(canonicalJson(messages));
 }
 
+// The day an open investigation's duration counts to (CAS-D7).
+const BRUSSELS_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Brussels', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** What retrieving takes. */
+export type RetrieveInput = {
+  organizationId: string;
+  prepared: Prepared;
+  vectors: QueryVectors;
+  corpus: CorpusReader;
+  /** For tests: the submission's day instead of the real one (EvaluationsOptions.submittedOn). */
+  submittedOn?: (content: CaseContentV1) => string;
+  signal?: AbortSignal;
+};
+
+/** A linked document in the snapshot's sources. */
+type LinkedSource = { role: CaseDocumentRole; evidenceKind: EvidenceKind | null; documentId: string; versionId: string; sha256: string; pagesWithoutText: number[] };
+
+/** Everything a snapshot holds, read and built but not written yet, with what `unchanged` compares. */
+export type Retrieved = {
+  prepared: Prepared;
+  vectors: QueryVectors;
+  release: ActiveRelease;
+  context: Context;
+  pseudonymization: { enabled: boolean; termCount: number; termsSha256: string; schemeVersion: string };
+  sources: { documents: LinkedSource[]; sops: { documentId: string; versionId: string; number: number; sha256: string }[] };
+  /** The text each linked version and each SOP version found had when it was read (textMark). */
+  texts: ReadonlyMap<string, string>;
+};
+
+/** The text stored for each version: another extraction of it gives another mark, or none. */
+async function textMarks(trx: Trx, organizationId: string, versionIds: readonly string[]) {
+  const texts = await textsOf(trx, { organizationId }, SOURCE_KIND, versionIds);
+  return { texts, marks: new Map([...texts].map(([id, t]) => [id, `${t.pipelineVersion}:${t.contentSha256}`])) };
+}
+
 /**
- * Retrieves and freezes the snapshot of one evaluation in the caller's transaction (stage E4,
- * «Recuperación»): the linked documents whole in their order, search within them, the current SOPs
- * not linked and the corpus' `current` items, the context built and pseudonymized with the
- * organization's terms, then the snapshot and its passages written, both copied texts and their
- * hashes. Returns the context's failure code when it does not fit, or `corpus_unavailable` when the
- * release changed since `prepare`.
+ * Why nothing was retrieved: the context's code; `corpus_unavailable`, the vectors are not of the
+ * active release's profile; `unavailable`, its process crashed (context-isolated.ts); `changed`, a
+ * document was replaced meanwhile and it is worth another try.
  */
-export async function freeze(
-  trx: Trx,
-  input: { organizationId: string; evaluationId: string; prepared: Prepared; vectors: QueryVectors; pseudonymizer: TermPseudonymizer; corpus: CorpusReader },
-): Promise<{ ok: true; snapshotId: string } | { ok: false; code: 'case_too_large' | 'context_too_large' | 'corpus_unavailable' }> {
-  const { organizationId, evaluationId, prepared, vectors, pseudonymizer } = input;
-  const { revision, release, queries } = prepared;
+type Unretrieved = { ok: false; code: 'case_too_large' | 'context_too_large' | 'corpus_unavailable' | 'unavailable' | 'changed' };
+/** The size of a document not measured yet, in a plan whose answer is not the last. */
+const UNMEASURED: DocumentSize = { tokens: 0, bytes: 0, chunks: 0 };
+
+/**
+ * Retrieves what an evaluation reads and builds its context (stage E4, «Recuperación»): the linked
+ * documents whole in their order, search within the rest, the current SOPs not linked and the corpus'
+ * `current` items, pseudonymized with the organization's terms in a child process. It writes nothing
+ * and holds no lock: with a large library it takes seconds, and the transaction that writes the
+ * snapshot holds the job's row, which its heartbeat needs (decision 0004).
+ *
+ * Neither this process nor the child ever holds the text of every linked document: they are read and
+ * measured a few at a time (planContext), then only what can enter is read again, the documents that go whole
+ * and what surrounds the hits of the others (EVL-D2). Its reads are therefore several short
+ * transactions, and `unchanged` says afterwards whether what they read still holds.
+ */
+export async function retrieve(db: EvaluationsDb, input: RetrieveInput): Promise<{ ok: true; retrieved: Retrieved } | Unretrieved> {
+  const { organizationId, prepared, vectors, signal } = input;
+  const { revision, queries } = prepared;
   const scope = { organizationId };
   const linked = revision.documents;
-  const documents = [];
-  for (const link of linked) {
-    const chunks = await chunksOf(trx, scope, { kind: SOURCE_KIND, id: link.versionId });
-    documents.push({ versionId: link.versionId, documentId: link.documentId, role: link.role, evidenceKind: link.evidenceKind, chunks });
-  }
   const linkedIds = linked.map((l) => l.versionId);
-  const sops = await currentSops(trx, organizationId);
-  const sopIds = sops.map((s) => s.versionId).filter((id) => !linkedIds.includes(id));
+  const reading = <T>(fn: (trx: Trx) => Promise<T>) => withTenant(db, organizationId, null, fn, { snapshot: true });
+  const chunksIn = (trx: Trx, id: string) => chunksOf(trx, scope, { kind: SOURCE_KIND, id });
 
+  const first = await reading(async (trx) => ({ terms: await pseudonymTerms(trx, organizationId), ...(await textMarks(trx, organizationId, linkedIds)) }));
+  const { terms } = first;
+  const pagesWithoutText = (versionId: string) => first.texts.get(versionId)?.pagesWithoutText ?? [];
+  const submittedOn = input.submittedOn?.(revision.content) ?? (revision.ruleRun && BRUSSELS_DAY.format(revision.ruleRun.submittedAt));
   const failedRules = (revision.ruleRun?.results ?? []).filter((r) => r.outcome === 'failed');
-  const sopHits: QueryHits<SearchHit>[] = [];
-  const corpusHits: QueryHits<CorpusHit>[] = [];
-  const vectorOf = (i: number) => ({ profile: EMBEDDING_PROFILE, values: vectors.library[i] as number[] });
-  for (const [i, query] of queries.entries()) {
-    if (sopIds.length > 0) sopHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector: vectorOf(i), sourceIds: sopIds, limit: CONTEXT_LIMITS.hitsPerQuery }) });
-    const found = await input.corpus.searchActiveRelease(trx, { query: query.text, vector: vectors.corpus[i], limit: CONTEXT_LIMITS.hitsPerQuery, states: ['current'] });
-    // Another release activated since prepare: its vectors may be of another profile.
-    if (!found || found.release.id !== release.id) return { ok: false, code: 'corpus_unavailable' };
-    corpusHits.push({ queryId: query.id, hits: found.hits });
-  }
+  const base = { content: revision.content, submittedOn, ruleResults: failedRules, terms };
 
-  // Which linked documents do not go whole does not depend on what search finds within them: a first
-  // build without those hits tells, and search looks within those documents only, so a document that
-  // went whole never takes their hits' places (EVL-D8).
-  const whole = buildContext({ content: revision.content, ruleResults: failedRules, documents, documentHits: [], sopHits, corpusHits, pseudonymizer });
-  if (!whole.ok) return whole;
-  const notWhole = whole.context.omittedDocuments;
-  const documentHits: QueryHits<SearchHit>[] = [];
-  if (notWhole.length > 0) {
-    for (const [i, query] of queries.entries()) {
-      documentHits.push({ queryId: query.id, hits: await search(trx, { scope, query: query.text, vector: vectorOf(i), sourceIds: notWhole, limit: CONTEXT_LIMITS.hitsPerQuery }) });
+  // Which linked documents go whole does not depend on what search finds within the others, so it is
+  // decided first, and search looks within those others only: a document that went whole never takes
+  // their hits' places (EVL-D8).
+  const sizes = new Map<string, DocumentSize>();
+  const documentsWith = (texts: ReadonlyMap<string, SourceChunk[]>, size: (versionId: string) => DocumentSize | undefined) =>
+    linked.map((l) => ({ versionId: l.versionId, documentId: l.documentId, role: l.role, evidenceKind: l.evidenceKind, pagesWithoutText: pagesWithoutText(l.versionId), chunks: texts.get(l.versionId) ?? [], size: size(l.versionId) }));
+  let batch = new Map<string, SourceChunk[]>();
+  let chars = 0;
+  const measure = async () => {
+    const texts = batch;
+    batch = new Map();
+    chars = 0;
+    const plan = await planContextIsolated({ ...base, documents: documentsWith(texts, (id) => (texts.has(id) ? undefined : (sizes.get(id) ?? UNMEASURED))) }, signal);
+    if (plan.ok) for (const [id, size] of Object.entries(plan.sizes)) sizes.set(id, size);
+    return plan;
+  };
+  for (const id of linkedIds) {
+    const chunks = await reading((trx) => chunksIn(trx, id));
+    const length = chunks.reduce((n, c) => n + c.content.length, 0);
+    if (batch.size > 0 && chars + length > PLAN_CHARS) {
+      const plan = await measure();
+      if (!plan.ok) return plan;
     }
+    batch.set(id, chunks);
+    chars += length;
   }
-  const built = notWhole.length > 0 ? buildContext({ content: revision.content, ruleResults: failedRules, documents, documentHits, sopHits, corpusHits, pseudonymizer }) : whole;
-  if (!built.ok) return built;
-  const context = built.context;
+  // The last one has every size: it decides.
+  const plan = await measure();
+  if (!plan.ok) return plan;
+  const notWhole = new Set(plan.notWhole);
 
+  const read = await reading(async (trx) => {
+    // Another release since prepare is as good while its vectors are of the profile already asked for.
+    const release = await input.corpus.activeRelease(trx);
+    if (!release || release.embeddingProfile !== prepared.release.embeddingProfile) return null;
+    /** The best hits of each query within some versions of the library. */
+    const within = async (sourceIds: readonly string[]): Promise<QueryHits<SearchHit>[]> => {
+      const found: QueryHits<SearchHit>[] = [];
+      if (sourceIds.length === 0) return found;
+      for (const [i, query] of queries.entries()) {
+        signal?.throwIfAborted();
+        const vector = { profile: EMBEDDING_PROFILE, values: vectors.library[i] as number[] };
+        found.push({ queryId: query.id, hits: await search(trx, { scope, query: query.words, vector, sourceIds: [...sourceIds], limit: CONTEXT_LIMITS.hitsPerQuery }) });
+      }
+      return found;
+    };
+    const sops = await currentSops(trx, organizationId);
+    const sopHits = await within(sops.map((s) => s.versionId).filter((id) => !linkedIds.includes(id)));
+    const corpusHits: QueryHits<CorpusHit>[] = [];
+    for (const [i, query] of queries.entries()) {
+      signal?.throwIfAborted();
+      const found = await input.corpus.searchActiveRelease(trx, { query: query.words, vector: vectors.corpus[i], limit: CONTEXT_LIMITS.hitsPerQuery, states: ['current'] });
+      if (!found || found.release.id !== release.id) return null;
+      corpusHits.push({ queryId: query.id, hits: found.hits });
+    }
+    const documentHits = await within(plan.notWhole);
+    const hits = documentHits.flatMap((q) => q.hits);
+    const hitIds = new Set(hits.map((h) => h.chunkId));
+    const texts = new Map<string, SourceChunk[]>();
+    for (const id of linkedIds) {
+      if (!notWhole.has(id)) texts.set(id, await chunksIn(trx, id));
+      else if (hits.some((h) => h.sourceId === id)) texts.set(id, nearHits(await chunksIn(trx, id), hitIds));
+    }
+    const { marks } = await textMarks(trx, organizationId, [...new Set(sopHits.flatMap((q) => q.hits.map((h) => h.sourceId)))]);
+    return { release, sops, sopHits, corpusHits, documentHits, texts, marks };
+  });
+  if (!read) return { ok: false, code: 'corpus_unavailable' };
+  // Replaced since it was measured: its place in the context was decided on another text.
+  if (![...read.texts].every(([id, chunks]) => notWhole.has(id) || chunks.length === sizes.get(id)?.chunks)) return { ok: false, code: 'changed' };
+
+  const { release, sops, sopHits, corpusHits, documentHits } = read;
+  const built = await buildContextIsolated({ ...base, documents: documentsWith(read.texts, (id) => sizes.get(id)), documentHits, sopHits, corpusHits }, signal);
+  if (!built.ok) return built;
+  const { enabled, termCount, termsSha256, schemeVersion } = createPseudonymizer(terms);
+  return {
+    ok: true,
+    retrieved: {
+      prepared,
+      vectors,
+      release,
+      context: built.context,
+      pseudonymization: { enabled, termCount, termsSha256, schemeVersion },
+      sources: {
+        documents: linked.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: pagesWithoutText(l.versionId) })),
+        sops: sops.map((s) => ({ documentId: s.documentId, versionId: s.versionId, number: s.number, sha256: s.sha256 })),
+      },
+      texts: new Map([...read.marks, ...first.marks]),
+    },
+  };
+}
+
+/**
+ * Whether what a snapshot is about to hold is still so, in the transaction that writes it: the active
+ * release, the list of terms, the text of every linked document, and every SOP quoted still current
+ * with the text that was read. An SOP added meanwhile, or a new version of one that was not quoted,
+ * changes nothing the model is told, and does not count: a library being loaded would never let an evaluation freeze.
+ */
+export async function unchanged(trx: Trx, organizationId: string, corpus: CorpusReader, { release, context, pseudonymization, sources, texts }: Retrieved): Promise<boolean> {
+  if ((await corpus.activeRelease(trx))?.id !== release.id) return false;
+  if (pseudonymTermsSha256(await pseudonymTerms(trx, organizationId)) !== pseudonymization.termsSha256) return false;
+  const quoted = [...new Set(context.passages.flatMap((p) => (p.kind === 'sop' && p.sourceId !== null ? [p.sourceId] : [])))];
+  const current = new Set((await currentSops(trx, organizationId)).map((s) => s.versionId));
+  if (!quoted.every((id) => current.has(id))) return false;
+  const used = [...sources.documents.map((d) => d.versionId), ...quoted];
+  const { marks } = await textMarks(trx, organizationId, used);
+  return used.every((id) => marks.get(id) === texts.get(id));
+}
+
+/** Writes the snapshot of one evaluation and its passages, with both texts and their hashes, in the caller's transaction. */
+export async function freeze(trx: Trx, organizationId: string, evaluationId: string, retrieved: Retrieved): Promise<void> {
+  const { context, release, vectors, sources, pseudonymization } = retrieved;
+  const { revision, queries } = retrieved.prepared;
   const snapshotId = randomUUID();
   const frozenAt = now();
   const passages = context.passages.map((p) => ({ id: randomUUID(), passage: p, sha256: passageHash(p) }));
-  const pseudonymization = { enabled: pseudonymizer.enabled, termCount: pseudonymizer.termCount, termsSha256: pseudonymizer.termsSha256, schemeVersion: pseudonymizer.schemeVersion };
-  const sources = {
-    documents: linked.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256 })),
-    sops: sops.map((s) => ({ documentId: s.documentId, versionId: s.versionId, number: s.number, sha256: s.sha256 })),
-  };
   const corpusRelease = { id: release.id, number: release.number, manifestSha256: release.manifestSha256, embeddingProfile: release.embeddingProfile };
-  const inputSha256 = clearInputSha256(context.language, context.caseFacts, context.failedRules, context.passages);
+  const inputSha256 = clearInputSha256(context);
   const snapshotSha256 = sha256Hex(
     canonicalJson({
       evaluationId,
@@ -236,7 +364,6 @@ export async function freeze(
       )
       .execute();
   }
-  return { ok: true, snapshotId };
 }
 
 /** A stored passage as a run sends and verifies it. */
@@ -249,22 +376,23 @@ export type StoredSnapshot = {
   factsText: string;
   rulesText: string;
   failedRules: RuleResult[];
+  /** The linked documents as the messages list them. */
+  documents: PromptDocument[];
   passages: StoredPassage[];
-  termsSha256: string;
-  inputSha256: string;
+  pseudonymization: { enabled: boolean; termsSha256: string; schemeVersion: string };
 };
 
 /** The snapshot of an evaluation, with its passages by handle; undefined before it is frozen. */
 export async function storedSnapshot(trx: Trx, evaluationId: string): Promise<StoredSnapshot | undefined> {
   const row = await trx
     .selectFrom('snapshots')
-    .select(['id', 'language', 'facts_sent', 'rules_sent', 'failed_rules', 'pseudonymization', 'input_sha256'])
+    .select(['id', 'language', 'facts_sent', 'rules_sent', 'failed_rules', 'pseudonymization', 'sources', 'partial_documents', 'omitted_documents'])
     .where('evaluation_id', '=', evaluationId)
     .executeTakeFirst();
   if (!row) return undefined;
   const passages = await trx
     .selectFrom('passages')
-    .select(['id', 'handle', 'kind', 'path', 'role', 'corpus', 'sent', 'content'])
+    .select(['id', 'handle', 'kind', 'path', 'role', 'source_id', 'corpus', 'sent', 'content'])
     .where('snapshot_id', '=', row.id)
     .orderBy('handle')
     .execute();
@@ -274,17 +402,18 @@ export async function storedSnapshot(trx: Trx, evaluationId: string): Promise<St
     factsText: row.facts_sent,
     rulesText: row.rules_sent,
     failedRules: row.failed_rules as unknown as RuleResult[],
+    documents: promptDocuments((row.sources as unknown as { documents: (Omit<LinkedSource, 'pagesWithoutText'> & Partial<LinkedSource>)[] }).documents, row.partial_documents, row.omitted_documents),
     passages: passages.map((p) => ({
       id: p.id,
       handle: p.handle,
       kind: p.kind as PassageKind,
       path: p.path,
       role: p.role as CaseDocumentRole | null,
+      sourceId: p.source_id,
       corpus: p.corpus as unknown as ContextPassage['corpus'],
       sent: p.sent,
       content: p.content,
     })),
-    termsSha256: (row.pseudonymization as { termsSha256: string }).termsSha256,
-    inputSha256: row.input_sha256,
+    pseudonymization: row.pseudonymization as unknown as StoredSnapshot['pseudonymization'],
   };
 }

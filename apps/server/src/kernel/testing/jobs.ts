@@ -99,6 +99,12 @@ export async function expireLease(ownerPool: pg.Pool, jobId: string): Promise<vo
   if (res.numUpdatedRows !== 1n) throw new Error('the job is not running');
 }
 
+/** Whether nobody holds the job's row locked: a running handler that did would stop its own heartbeat (decision 0004). */
+export async function jobRowIsFree(ownerPool: pg.Pool, jobId: string): Promise<boolean> {
+  const db = schemaDb<KernelDB>(ownerPool, 'kernel');
+  return (await db.transaction().execute((trx) => trx.selectFrom('jobs').select('id').where('id', '=', jobId).forUpdate().skipLocked().executeTakeFirst())) !== undefined;
+}
+
 /** A job of `kind` written as it would be queued, then set to `state` (`failed`: a failure not handled yet; `parked`: queued at PARKED_UNTIL). */
 export async function addJob(pool: pg.Pool, job: { kind: string; organizationId: string; subjectId: string; state: 'queued' | 'failed' | 'parked' }): Promise<string> {
   const db = schemaDb<KernelDB>(pool, 'kernel');

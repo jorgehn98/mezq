@@ -127,6 +127,40 @@ describe('search', () => {
     expect(english[0]?.sectionPath).toEqual(['3 Deviations']);
   });
 
+  it('matches on any word and ranks a rare one, such as an exact code, above words every procedure repeats', async () => {
+    const org = randomUUID();
+    const common = 'La desviación de temperatura en la cámara se registra, se investiga y se evalúa su impacto en el lote afectado.';
+    const texts = [common, `${common} ${common}`, `Registro de desviación. ${common}`, 'Procedimiento PNT-PRO-003 de la encartonadora EQ-114.', `${common} Se avisa a calidad.`];
+    const sources = [];
+    for (const [i, t] of texts.entries()) sources.push(await indexed(org, await txt(t), 20 + i));
+    const find = (query: string) => inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query }));
+    // A case's prose: no text holds all of it, and one holds only the code.
+    const prose = 'Desviación de temperatura en la cámara durante la noche: el lote afectado se investiga según';
+    for (const code of ['PNT-PRO-003', 'EQ-114']) {
+      const hits = await find(`${prose} ${code}`);
+      expect(hits).toHaveLength(5);
+      expect([hits[0]?.sourceId, hits[0]?.textRank]).toEqual([sources[3]?.id, 1]);
+    }
+    expect(await find(`${prose} EQ-114`)).toEqual(await find(`${prose} EQ-114`));
+  });
+
+  it('reads the query as plain text: no word of it is an operator, and stop words of either language find nothing', async () => {
+    const org = randomUUID();
+    const src = await indexed(org, await txt('El lote 2411 queda en el congelador a 80 grados. Se revisa la línea de llenado.'));
+    const find = (query: string) => inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query })).then((hits) => hits.map((h) => h.sourceId));
+    for (const query of ['Excursión del congelador - lote 2411', 'tubo de 5" en línea - llenado', "congelador & | ! ( ) <-> 'x' \\ :*", 'congelador or caldera', '- 80']) expect(await find(query), query).toEqual([src.id]);
+    // «en», «la», «de» are Spanish stop words, «the» and «of» English ones: the other language alone would keep them.
+    for (const query of ['en la de el', 'the of', '- " &']) expect(await find(query), query).toEqual([]);
+  });
+
+  it('searches by the vector alone when there are no words', async () => {
+    const org = randomUUID();
+    const src = await indexed(org, await txt('Procedimiento de limpieza.'), 3);
+    const hits = await inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query: '', vector: { profile: PROFILE, values: unit(3) } }));
+    expect(hits.map((h) => [h.sourceId, h.textRank, h.vectorRank])).toEqual([[src.id, null, 1]]);
+    await expect(inOrg(org, (trx) => search(trx, { scope: { organizationId: org }, query: ' ' }))).rejects.toThrow('a query of');
+  });
+
   it('fuses the full-text and the vector rankings with RRF, deterministically', async () => {
     const org = randomUUID();
     const src = await indexed(org, await txt(body), 10);
@@ -217,7 +251,7 @@ describe('the corpus', () => {
     const chunkId = (await admin.query<{ id: string }>('select id from knowledge.corpus_chunks where source_id = $1', [src.id])).rows[0]?.id as string;
     await expect(inOrg(org, (trx) => storeEmbeddings(trx, { scope: 'corpus', profile: 'other-profile', vectors: [{ chunkId, values: unit(1) }] }))).rejects.toThrow();
     await expect(inOrg(org, (trx) => remove(trx, 'corpus', src))).rejects.toThrow('never removed');
-    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1, pipelineVersion: 2 });
+    expect(await inPlatform((trx) => textOf(trx, 'corpus', src))).toMatchObject({ status: 'complete', chunks: 1, pipelineVersion: 3 });
   });
 
   it('never replaces nor removes a text: a release froze it (CRP-D3)', async () => {

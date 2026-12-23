@@ -21,8 +21,8 @@ const REFUSAL = /^(?:pdf|docx|txt|extraction)_[a-z0-9_]+$/;
 
 /**
  * Extracts `bytes` in a child process (KNW-D3). A document the extraction refuses, or that exhausts
- * the process's memory or time, throws ExtractionError with its code (`extraction_limits` for the
- * last two: a retry would meet the same ceiling). Anything else (the process could not start, it
+ * the process's memory or time or aborts it, throws ExtractionError with its code (`extraction_limits`
+ * for the last three: a retry would end the same). Anything else (the process could not start, it
  * died otherwise) throws IsolateError, which a job may retry.
  */
 export async function extractText(bytes: Uint8Array, format: SourceFormat, profile: AnchorProfile, signal?: AbortSignal, limits: ProcessLimits = EXTRACTION_LIMITS): Promise<Extraction> {
@@ -31,7 +31,7 @@ export async function extractText(bytes: Uint8Array, format: SourceFormat, profi
   } catch (error) {
     if (!(error instanceof IsolateError)) throw error;
     if (REFUSAL.test(error.code)) throw new ExtractionError(error.code);
-    if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout' || error.code === 'isolate_input_too_large' || error.code === 'isolate_output_too_large') {
+    if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout' || error.code === 'isolate_crashed' || error.code === 'isolate_input_too_large' || error.code === 'isolate_output_too_large') {
       throw new ExtractionError('extraction_limits');
     }
     throw error;

@@ -1,10 +1,24 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { IsolateError, runInProcess, runIsolated, type ProcessLimits } from './isolate.ts';
 
 // Most tests start a worker or a child process (Node and its permission model, a gigabyte of
 // allocations for the memory ceiling): fast here, several times slower on CI's runner. 30 s, not 5.
 vi.setConfig({ testTimeout: 30_000 });
+
+// The real spawn, which a test may point at a prlimit that is not there; every child it starts is kept.
+const missing = vi.hoisted(() => ({ prlimit: false, spawned: [] as ChildProcess[] }));
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  const spawn = (command: string, ...rest: [string[], object]) => {
+    const child = real.spawn(missing.prlimit ? '/nonexistent/prlimit' : command, ...rest);
+    missing.spawned.push(child);
+    return child;
+  };
+  return { ...real, spawn };
+});
+/** The children still running. */
+const children = () => missing.spawned.filter((c) => c.pid !== undefined && c.exitCode === null && c.signalCode === null);
 
 const tasks = new URL('./testing/isolate-tasks.ts', import.meta.url);
 const limits: ProcessLimits = { memoryMb: 32, dataMb: 1024, timeoutMs: 10_000, maxInputBytes: 1024 * 1024, maxOutputBytes: 1024 * 1024 };
@@ -107,11 +121,49 @@ describe('runInProcess', () => {
     }
   });
 
+  it('survives a task that aborts V8, telling memory, any other crash and a kill from outside apart', async () => {
+    // One array too big for the heap: in a worker thread this aborts the whole process, the server's.
+    expect(await failure(runInProcess(tasks, { task: 'huge' }, limits))).toEqual({ code: 'isolate_out_of_memory', message: 'isolate_out_of_memory' });
+    expect(await failure(runInProcess(tasks, { task: 'abort' }, limits))).toEqual({ code: 'isolate_crashed', message: 'isolate_crashed' });
+    // The host's out-of-memory killer, for one: not the input's fault.
+    expect(await failure(runInProcess(tasks, { task: 'killed' }, limits))).toEqual({ code: 'isolate_failed', message: 'isolate_failed' });
+    expect(await runInProcess(tasks, { task: 'echo', text: 'a' }, limits)).toMatchObject({ upper: 'A' });
+  });
+
+  it('reports a system without prlimit as a start failure, logged', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    missing.prlimit = true;
+    try {
+      expect(await failure(runInProcess(tasks, { task: 'echo', text: 'x' }, limits))).toEqual({ code: 'isolate_start_failed', message: 'isolate_start_failed' });
+      expect(logged.mock.calls).toEqual([['isolated task did not start: ENOENT']]);
+    } finally {
+      missing.prlimit = false;
+      logged.mockRestore();
+    }
+  });
+
+  it('kills the child at once when the job is aborted or its deadline passes', async () => {
+    const abort = new AbortController();
+    const running = failure(runInProcess(tasks, { task: 'spin' }, limits, abort.signal));
+    const late = failure(runInProcess(tasks, { task: 'spin' }, { ...limits, timeoutMs: 500 }));
+    await vi.waitFor(() => expect(children()).toHaveLength(2));
+    abort.abort(new Error('shutdown'));
+    expect(await running).toEqual(new Error('shutdown'));
+    expect(await late).toMatchObject({ code: 'isolate_timeout' });
+    await vi.waitFor(() => expect(children()).toEqual([]));
+  });
+
   it('writes nothing, starts no process and builds no code from strings', async () => {
     expect(await runInProcess(tasks, { task: 'write' }, limits)).toBe('ERR_ACCESS_DENIED');
     expect(await runInProcess(tasks, { task: 'spawn' }, limits)).toBe('ERR_ACCESS_DENIED');
     expect(await runInProcess(tasks, { task: 'eval' }, limits)).toBe('EvalError');
     expect(await runInProcess(tasks, { task: 'function' }, limits)).toBe('EvalError');
+  });
+
+  it('reads the workspace’s contracts only when its limits say so: a parser has no use for them', async () => {
+    expect(await runInProcess(tasks, { task: 'contracts' }, limits)).toBe('ERR_ACCESS_DENIED');
+    expect(await runInProcess(tasks, { task: 'contracts' }, { ...limits, readsContracts: true })).toBe('readable');
+    expect(await runInProcess(tasks, { task: 'environ' }, { ...limits, readsContracts: true })).toBe('ERR_ACCESS_DENIED');
   });
 
   it('cannot read the server’s environment through /proc, as a thread could', async () => {

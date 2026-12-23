@@ -46,6 +46,7 @@ const manifest: EvaluationManifest = {
       profile: { id: 'generation-1', hash: h('1') },
       prompt: { version: 'evaluation-1.0.0', sha256: h('2') },
       outputSchema: { version: 'mezq.evaluation.v1', sha256: h('3') },
+      inputSha256: h('f'),
       aiRequestId: u(12),
       outputSha256: h('4'),
       calls: [],
