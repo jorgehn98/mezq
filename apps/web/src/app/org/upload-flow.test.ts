@@ -35,13 +35,13 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 const intent = { documentId: 'doc-1', versionId: 'ver-1', uploadUrl: '/api/orgs/lab/documents/uploads/ver-1' };
 
 /** The server: the intent always succeeds; the cancel command and the version's read answer as given. */
-function server(cancel: () => Response | Promise<Response>, state?: string) {
+function server(cancel: () => Response | Promise<Response>, state?: string, failure: { code: string } | null = null, answerIntent: () => Response | Promise<Response> = () => json(201, intent)) {
   const calls: string[] = [];
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
     calls.push(`${init.method} ${path}`);
-    if (path === '/api/orgs/lab/documents/uploads') return json(201, intent);
+    if (path === '/api/orgs/lab/documents/uploads') return answerIntent();
     if (path.endsWith('/cancel')) return cancel();
-    if (path === '/api/orgs/lab/documents/doc-1') return json(200, { id: 'doc-1', name: 'x', createdAt: '', updatedAt: '', versions: [{ id: 'ver-1', state }] });
+    if (path === '/api/orgs/lab/documents/doc-1') return state === undefined ? json(503, { error: 'internal' }) : json(200, { id: 'doc-1', name: 'x', createdAt: '', updatedAt: '', versions: [{ id: 'ver-1', state, failure }] });
     throw new Error(`unexpected ${path}`);
   });
   return calls;
@@ -104,5 +104,79 @@ describe('cancelling an upload', () => {
     await run.done;
     expect(xhr.aborted).toBe(true);
     expect(item.status).toBe('stopped');
+  });
+
+  it('says «cancelled», not why the bytes were refused, when that refusal arrives before the cancel’s answer', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    server(() => new Promise((resolve) => (answer = resolve)));
+    const { item, run, xhr } = await started();
+    run.cancel();
+    xhr.answer(410);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Nothing is said until the server has said what became of the cancel.
+    expect(item.status).toBeUndefined();
+    answer(new Response(null, { status: 204 }));
+    await run.done;
+    expect(item.status).toBe('cancelled');
+  });
+
+  it('says «cancelled» when only the cancel’s answer was lost and the version says so', async () => {
+    server(() => Promise.reject(new TypeError('Failed to fetch')), 'failed', { code: 'upload_cancelled' });
+    const { item, run } = await started();
+    run.cancel();
+    await run.done;
+    expect(item.status).toBe('cancelled');
+  });
+
+  it('can be asked for again when neither the cancel nor the version’s read answered', async () => {
+    let up = false;
+    const calls = server(() => (up ? new Response(null, { status: 204 }) : json(503, { error: 'internal' })));
+    const { item, run } = await started();
+    run.cancel();
+    await vi.waitFor(() => expect(calls).toContain('GET /api/orgs/lab/documents/doc-1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    up = true;
+    run.cancel();
+    await run.done;
+    expect(item.status).toBe('cancelled');
+  });
+
+  it('sends nothing once cancelled before the intent answered, whatever the server says to the cancel', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    server(() => json(503, { error: 'internal' }), undefined, null, () => new Promise((resolve) => (answer = resolve)));
+    const item: Partial<UploadItem> = {};
+    const run = runUpload('lab', new File(['texto'], 'informe.txt'), undefined, (change) => Object.assign(item, change));
+    run.cancel();
+    answer(json(201, intent));
+    await run.done;
+    expect(FakeXhr.last).toBeUndefined();
+    expect(item.status).toBe('stopped');
+  });
+
+  it('is cut at once by a sign-out', async () => {
+    server(() => json(500, {}));
+    const { item, run, xhr } = await started();
+    run.stop();
+    await run.done;
+    expect(xhr.aborted).toBe(true);
+    expect(item.status).toBe('stopped');
+  });
+});
+
+describe('a file refused before anything is sent', () => {
+  it.each([
+    ['empty', new File([], 'informe.pdf'), 'file_empty'],
+    ['named with a separator', new File(['x'], 'a\\b.pdf'), 'file_name_invalid'],
+    ['named with a control character', new File(['x'], 'a\tb.pdf'), 'file_name_invalid'],
+    ['of another format', new File(['x'], 'a.exe'), 'unsupported_format'],
+    ['with a name too long', new File(['x'], `${'a'.repeat(252)}.pdf`), 'file_name_too_long'],
+  ])('says why: %s', async (_, file, code) => {
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    const item: Partial<UploadItem> = {};
+    await runUpload('lab', file, undefined, (change) => Object.assign(item, change)).done;
+    vi.unstubAllGlobals();
+    expect(item).toMatchObject({ status: 'failed', error: { code } });
+    expect(fetched).not.toHaveBeenCalled();
   });
 });

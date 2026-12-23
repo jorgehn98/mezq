@@ -2,19 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { isAuthPath, signOutOrAsk, unsavedChanges } from './unsaved.ts';
 
 describe('unsaved changes', () => {
-  it('holds what the page last reported', () => {
+  it('holds each kind of work apart, as last reported', () => {
     const holder = unsavedChanges();
-    expect(holder.get()).toBe(false);
-    holder.set(true);
-    expect(holder.get()).toBe(true);
+    expect(holder.has('content', 'decisions', 'uploads')).toBe(false);
+    holder.set('decisions', true);
+    holder.set('uploads', true);
+    holder.set('uploads', false);
+    expect(holder.has('decisions')).toBe(true);
+    expect(holder.has('content', 'uploads')).toBe(false);
   });
 
-  it('signs out at once without unsaved changes, and only asks with them', () => {
+  it.each(['content', 'decisions', 'uploads'] as const)('signs out at once with nothing to lose, and only asks with %s', (kind) => {
     const holder = unsavedChanges();
     const calls: string[] = [];
     const run = () => signOutOrAsk(holder, () => calls.push('ask'), () => calls.push('signOut'));
     run();
-    holder.set(true);
+    holder.set(kind, true);
     run();
     expect(calls).toEqual(['signOut', 'ask']);
   });
