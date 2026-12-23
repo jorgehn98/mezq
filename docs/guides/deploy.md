@@ -19,12 +19,15 @@ Los dos servicios salen del mismo repositorio y construyen con la raíz del repo
 | Watch paths | — | `infra/clamav/**` |
 | Región y réplicas | `EU West Metal`, 1 | `EU West Metal`, 1 |
 | Healthcheck | HTTP, `/api/health/ready`, 60 s | TCP, puerto 3310, 300 s |
-| Restart policy | `Always` | `Always` |
+| Liveness Checks (*Settings → Feature-flags*) | **desactivado** | desactivado |
+| Restart policy y máximo de reinicios | `Always`, 10 | `Always`, 10 |
 | Draining time | 30 s | — |
 | Custom start command | el de «Certificado de la base de datos» | — (el de la imagen) |
 | Autodeploy | desactivado (ver «Orden de una entrega») | desactivado |
 
-`Always` y no `On Failure`: Railway sigue consultando el healthcheck con el servicio en marcha y reinicia la réplica que deja de pasarlo, y `On Failure` se rinde a los 10 reinicios. Una caída larga de la base, que deja la readiness en 503, terminaría con la aplicación parada aunque la base volviera.
+**Liveness Checks desactivado en `app`.** Es un ajuste por servicio, en acceso anticipado, que sigue consultando el healthcheck después del despliegue y reinicia la réplica que deja de pasarlo ([changelog del 11-12-2026](https://railway.com/changelog/2026-12-11-railway-websites)). La readiness de `app` depende de la base: con la base caída, o con el pool ocupado, reiniciaría un proceso sano, cortando subidas y evaluaciones ya enviadas. Así la readiness decide el despliegue y no reinicia nada después. Comprobarlo en *Settings → Feature-flags* al crear el servicio, porque la [página de healthchecks](https://docs.railway.com/deployments/healthchecks) lo describe como general (leídos el 23-12-2026). En `clamav` no hace falta: el contenedor termina si clamd muere.
+
+La restart policy actúa, entonces, solo cuando el proceso termina. `Always` lo reinicia sea cual sea su código de salida, y `On Failure` (la de Railway por defecto, con 10 reinicios) solo si no es 0. **Las dos se rinden al llegar al máximo de reinicios**, que se puede cambiar en los planes de pago: un servicio que lo agota se queda parado hasta desplegarlo de nuevo.
 
 ## Variables del servicio `app`
 
@@ -76,7 +79,7 @@ Comprobado en local el 23-12-2026 con la imagen de producción, ese comando de a
 
 ## Rol y límites de la base de datos
 
-- **Rol.** Con el usuario `postgres` en lugar de `mezq_app` todo parecería funcionar, pero las lecturas que solo filtra la RLS devolverían datos de todas las organizaciones. En producción cada conexión comprueba su rol antes de usarse. Uno equivocado detiene el arranque con `MEZQ_APP_DATABASE_URL must connect as mezq_app…` (o la del operador). Si la base no responde al arrancar, el servidor arranca igual, con la readiness en 503, y lo comprueba en cuanto vuelve.
+- **Rol.** Con el usuario `postgres` en lugar de `mezq_app` todo parecería funcionar, pero las lecturas que solo filtra la RLS devolverían datos de todas las organizaciones. En producción cada pool comprueba su rol en su primera conexión válida, antes de entregarla a nadie. Uno equivocado detiene el arranque con `MEZQ_APP_DATABASE_URL must connect as mezq_app…` (o la del operador). Si la base no responde al arrancar, el servidor arranca igual, con la readiness en 503, y lo comprueba en cuanto vuelve.
 - **Límites.** La migración `kernel__role_limits` fija en los dos roles `lock_timeout` a 10 s e `idle_in_transaction_session_timeout` a 60 s. Son ajustes del rol, que se aplican al abrir la conexión, y en el proyecto alojado la abre el pooler. Hay que comprobar que llegan a través de él, con la URL de cada rol, tras la primera `db push` y antes de abrir el servicio:
 
   ```sh
@@ -167,9 +170,9 @@ Una migración debe ser compatible con la versión de la app que sigue en marcha
 ## Health checks
 
 - `GET /api/health`: liveness. Responde 200 `{"status":"ok"}` mientras el proceso atiende peticiones; no consulta la base.
-- `GET /api/health/ready`: readiness. Responde 200 si la base contesta a `select 1` en menos de 2 s a los dos roles, y 503 `{"status":"unavailable"}` si no, también mientras no se haya comprobado el rol de cada conexión. No expone versiones ni detalles del error.
+- `GET /api/health/ready`: readiness. Responde 200 si la base contesta a `select 1` en menos de 2 s a los dos roles, y 503 `{"status":"unavailable"}` si no, también mientras algún pool no haya comprobado su rol. No expone versiones ni detalles del error.
 
-Railway usa la readiness para decidir si un despliegue nuevo recibe tráfico; si no pasa en 60 s, el despliegue anterior sigue activo. Después la sigue consultando, y reinicia una réplica que deja de responder 200 según su *restart policy* ([healthchecks continuos](https://docs.railway.com/deployments/healthchecks), leído el 23-12-2026). El de `clamav` es TCP, no un `PING`: una recarga de firmas deja a clamd unos segundos sin contestar, pero el puerto sigue aceptando conexiones.
+Railway usa la readiness para decidir si un despliegue nuevo recibe tráfico; si no pasa en 60 s, el despliegue anterior sigue activo. Después no la usa, con *Liveness Checks* desactivado (ver «Servicios»): si la base cae, la readiness da 503 y el proceso sigue en marcha hasta que vuelve. El healthcheck de `clamav` es TCP y solo decide su despliegue.
 
 ## Parada ordenada
 
@@ -191,7 +194,7 @@ Imagen oficial `clamav/clamav` fijada por versión y digest en `infra/clamav/Doc
 
 El `clamd.conf` (decisión 0014) convierte en detección mucho de lo que clamd se saltaría (`AlertExceedsMax`, `AlertEncrypted`, `AlertOLE2Macros`), y sus límites (`StreamMaxLength` y `MaxFileSize` de 100 MiB, entre otros) quedan por encima de la subida de 50 MiB, que debe seguir por debajo de ambos. No falla cerrado en todo, comprobado con 1.5.5: un miembro de archivo mayor que `MaxFileSize` se recorta y se analiza solo su principio sin aviso, y un PDF cifrado con contraseña de usuario vacía no se marca. Por eso la app no se fía solo de ClamAV: el cliente (`kernel/scan.ts`) solo acepta un `OK` tras enviar el contenido entero, el lector ZIP (`kernel/files.ts`) rechaza entradas por encima de `MaxFileSize` y partes de tipos no admitidos, y verifica a su vez los OOXML anidados, y la comprobación estructural del kernel (`kernel/inspect.ts`, que usan `documents` y `corpus`) revisa PDF y DOCX.
 
-`pnpm test:db` arranca esta misma imagen con este `clamd.conf` (sin freshclam, en un puerto de loopback que elige Docker) y comprueba EICAR, cifrado, anidamiento y el corte por tamaño; cualquier cambio de la configuración pasa por esos tests. Cada ejecución crea su propio contenedor (`mezq-clamd-test-<id>`, etiqueta `mezq.clamd-test`) y solo borra ese; `pnpm test:e2e` usa el mismo arranque. Si un SIGKILL deja uno, sin ninguna otra ejecución en marcha, `docker rm -f $(docker ps -aq --filter label=mezq.clamd-test)` los limpia.
+`pnpm test:db` arranca la imagen oficial del `FROM` con este `clamd.conf` (sin freshclam, en un puerto de loopback que elige Docker) y comprueba EICAR, cifrado, anidamiento y el corte por tamaño; cualquier cambio de la configuración pasa por esos tests. No construye el `Dockerfile`, así que el cambio de `/init` no lo cubre ningún test: se comprueba a mano, como arriba, al actualizar la imagen. Cada ejecución crea su propio contenedor (`mezq-clamd-test-<id>`, etiqueta `mezq.clamd-test`) y solo borra ese; `pnpm test:e2e` usa el mismo arranque. Si un SIGKILL deja uno, sin ninguna otra ejecución en marcha, `docker rm -f $(docker ps -aq --filter label=mezq.clamd-test)` los limpia.
 
 Medido en local con la imagen fijada: unos 955 MiB estables y un pico de 1,6 GiB durante la primera actualización de firmas. El servicio necesita por tanto un límite de memoria de 2 GB; si el pico se acerca a ese límite tras una actualización de ClamAV, hay que escalarlo antes de desplegar.
 

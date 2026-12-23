@@ -13,6 +13,7 @@
         "numReplicas": 1
       }
     },
-    "restartPolicyType": "ALWAYS"
+    "restartPolicyType": "ALWAYS",
+    "restartPolicyMaxRetries": 10
   }
 }
