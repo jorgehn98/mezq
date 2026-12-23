@@ -27,7 +27,7 @@ Elegida la primera, con dos firmas. Un registro pequeño, por referencia e indep
 
 ### Decisiones del orquestador (2026-12-18)
 - **Qué se decide.** Cada hallazgo de la ejecución revisada, también los degradados (solo aceptar o descartar, nunca corregir), y las cuatro propuestas de sección que conservaron su valor tras la verificación.
-- **Comentario** obligatorio al rechazar y al corregir; opcional al aceptar.
+- **Comentario** obligatorio al rechazar y al corregir; opcional al aceptar, salvo si se sustituye una decisión que ya cubrió un envío firmado (REV-D2, precisado el 2026-12-23).
 - **Citas manuales** solo de pasajes de la instantánea de la evaluación revisada.
 - **Documentos en el PDF** por referencia (rol, nombre, versión y SHA-256), nunca incrustados.
 - **Idiomas.** Los dos PDF, ES y EN, se generan al aprobar.

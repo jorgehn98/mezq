@@ -28,6 +28,7 @@ import {
   clockNow,
   currentDecisions,
   evaluated,
+  insufficientSections,
   recordOf,
   reviewRows,
   signatureView,
@@ -98,7 +99,7 @@ async function manualFindingViews<DB>(trx: Transaction<DB>, organizationId: stri
       createdBy: member(m.created_by),
       createdRole: m.created_role as Role,
       createdAt: iso(m.created_at),
-      retracted: r ? { by: member(r.retracted_by), at: iso(r.retracted_at) } : null,
+      retracted: r ? { by: member(r.retracted_by), at: iso(r.retracted_at), reason: r.reason } : null,
       citations: rows.citations
         .filter((c) => c.manual_finding_id === m.id)
         .map((c) => {
@@ -132,10 +133,10 @@ function submissionViews(submissions: readonly VerifiedSubmission[], member: (id
   }));
 }
 
-/** A QA review read whole: its rows, the context of its evaluation and its verified submissions. */
-async function loaded<DB>(trx: Transaction<DB>, organizationId: string, header: CaseHeader, review: ReviewRow) {
+/** A QA review read whole: its rows, the context of its evaluation, verified (evaluated), and its verified submissions. */
+export async function loaded<DB>(trx: Transaction<DB>, organizationId: string, header: CaseHeader, review: ReviewRow, options?: { snapshot: boolean }) {
   const rows = await reviewRows(trx, organizationId, review);
-  const ev = await evaluated(trx, organizationId, review);
+  const ev = await evaluated(trx, organizationId, review, options);
   return { rows, ev, submissions: verifySubmissions(organizationId, header.reference, ev, rows) };
 }
 
@@ -245,6 +246,7 @@ async function viewOf<DB>(trx: Transaction<DB>, organizationId: string, access: 
     manualFindings: manual.views,
     submissions: submissionViews(submissions, member),
     progress: { decided: total - missing, total },
+    insufficientSections: insufficientSections(ev.evaluation),
     recordSha256,
     permissions,
     refusals,
@@ -264,7 +266,7 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   const review = (await reviewView(trx, organizationId, caseId, userId)) ?? null;
   const evaluationId = access.case.evaluationId;
   if (review && evaluationId !== null && review.evaluationId === evaluationId) {
-    return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress };
+    return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
   }
   // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
   const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
@@ -282,6 +284,7 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
     permissions: Object.fromEntries(keys.map((k) => [k, answers[k] === null])) as ReviewPermissions,
     refusals: Object.fromEntries(keys.flatMap((k) => (answers[k] === null ? [] : [[k, answers[k]]]))),
     progress: { decided: 0, total },
+    insufficientSections: completed ? insufficientSections(evaluation) : [],
   };
 }
 
@@ -292,7 +295,8 @@ export async function listReviews<DB>(trx: Transaction<DB>, organizationId: stri
   const reviews = await reviewsView(trx).selectFrom('reviews').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', caseId).orderBy('opened_at').orderBy('id').execute();
   const out: ReviewSummary[] = [];
   for (const review of reviews) {
-    const { rows, submissions } = await loaded(trx, organizationId, header, review);
+    // A list of cycles shows nothing of their evaluations: reading one (cycleView) checks its snapshot too.
+    const { rows, submissions } = await loaded(trx, organizationId, header, review, { snapshot: false });
     const member = await namer(trx, peopleOf(rows));
     out.push({
       id: review.id,
@@ -309,6 +313,18 @@ export async function listReviews<DB>(trx: Transaction<DB>, organizationId: stri
   return out;
 }
 
+/** A signed submission as the report prints it: who signed it, as the signature copied them, the record it chains and how it ended. */
+export interface SubmissionReport {
+  id: string;
+  number: number;
+  signedBy: { userId: string; name: string; email: string | null };
+  role: Role;
+  submittedAt: string;
+  recordSha256: string;
+  previousRecordSha256: string | null;
+  returned: { by: string; role: Role; reason: string; at: string } | null;
+}
+
 /** What exports draws the report of an approved QA review from (EXP-D*), verified against the rows. */
 export interface ReviewReport {
   review: { id: string; caseId: string; revisionId: string; revisionNumber: number; revisionSha256: string; evaluationId: string; runId: string; outputSha256: string; ruleRunId: string };
@@ -317,16 +333,12 @@ export interface ReviewReport {
   record: ReviewRecordV1;
   recordSha256: string;
   /** Every submission, by number, with the record it chains and how it ended. */
-  submissions: {
-    id: string;
-    number: number;
-    submittedBy: string;
-    submittedRole: Role;
-    submittedAt: string;
-    recordSha256: string;
-    previousRecordSha256: string | null;
-    returned: { by: string; role: Role; reason: string; at: string } | null;
-  }[];
+  submissions: SubmissionReport[];
+  /**
+   * The other QA reviews of the same revision that were submitted, by opening, each verified: the
+   * approver returned them and the revision was evaluated again, which began this one (REV-D2).
+   */
+  earlierReviews: { id: string; evaluationId: string; submissions: SubmissionReport[] }[];
   signatures: { review: SignatureView; approval: SignatureView };
   /** Every decision, superseded ones included, oldest first. */
   decisions: DecisionView[];
@@ -336,9 +348,22 @@ export interface ReviewReport {
   manualPassages: SnapshotPassageView[];
 }
 
+const submissionReports = (submissions: readonly VerifiedSubmission[]): SubmissionReport[] =>
+  submissions.map((s) => ({
+    id: s.row.id,
+    number: s.row.number,
+    signedBy: { userId: s.reviewSignature.signer_user_id, name: s.reviewSignature.signer_name, email: s.reviewSignature.signer_email },
+    role: s.reviewSignature.signer_role as Role,
+    submittedAt: iso(s.row.submitted_at),
+    recordSha256: s.row.record_sha256,
+    previousRecordSha256: s.previousRecordSha256,
+    returned: s.returned && { by: s.returned.returned_by, role: s.returned.returned_role as Role, reason: s.returned.reason, at: iso(s.returned.returned_at) },
+  }));
+
 /**
  * The channel for exports: an approved QA review of the organization by its id, with its approved
- * submission's record and both signatures verified against the rows; undefined when there is no such
+ * submission's record and both signatures verified against the rows, and the earlier signed reviews
+ * of its revision, verified too; undefined when there is no such
  * review or it is not approved. Throws ReviewIntegrityError when anything does not verify: exports
  * never draws a report from a signature that does not.
  */
@@ -352,6 +377,12 @@ export async function reviewForReport<DB>(trx: Transaction<DB>, organizationId: 
   const approved = submissions.at(-1) as VerifiedSubmission;
   const member = await namer(trx, peopleOf(rows));
   const manual = await manualFindingViews(trx, organizationId, rows, member);
+  const others = await reviewsView(trx).selectFrom('reviews').selectAll().where('organization_id', '=', organizationId).where('case_id', '=', review.case_id).where('revision_id', '=', review.revision_id).where('id', '!=', review.id).orderBy('opened_at').orderBy('id').execute();
+  const earlierReviews: ReviewReport['earlierReviews'] = [];
+  for (const other of others) {
+    const { submissions: signed } = await loaded(trx, organizationId, header, other);
+    if (signed.length > 0) earlierReviews.push({ id: other.id, evaluationId: other.evaluation_id, submissions: submissionReports(signed) });
+  }
   return {
     review: {
       id: review.id,
@@ -367,16 +398,8 @@ export async function reviewForReport<DB>(trx: Transaction<DB>, organizationId: 
     caseReference: header.reference,
     record: approved.record,
     recordSha256: approved.row.record_sha256,
-    submissions: submissions.map((s) => ({
-      id: s.row.id,
-      number: s.row.number,
-      submittedBy: s.row.submitted_by,
-      submittedRole: s.row.submitted_role as Role,
-      submittedAt: iso(s.row.submitted_at),
-      recordSha256: s.row.record_sha256,
-      previousRecordSha256: s.previousRecordSha256,
-      returned: s.returned && { by: s.returned.returned_by, role: s.returned.returned_role as Role, reason: s.returned.reason, at: iso(s.returned.returned_at) },
-    })),
+    submissions: submissionReports(submissions),
+    earlierReviews,
     signatures: { review: signatureView(approved.reviewSignature), approval: signatureView(approved.approvalSignature as NonNullable<VerifiedSubmission['approvalSignature']>) },
     decisions: rows.decisions.map(decisionView(member)),
     manualFindings: manual.views,

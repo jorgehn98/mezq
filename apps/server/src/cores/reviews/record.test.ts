@@ -1,8 +1,9 @@
 import type { EvaluationManifest } from '@mezq/contracts/evaluations';
 import { reviewRecordV1, type ReviewRecordV1 } from '@mezq/contracts/reviews';
 import { describe, expect, it } from 'vitest';
-import { canonicalJson } from '../../kernel/hash.ts';
+import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { buildReviewRecord, reviewRecordSha256, ReviewRecordError, type RecordDecision, type ReviewRecordInput } from './record.ts';
+import { signatureManifestSha256, type SignatureFields } from './state.ts';
 
 /** A fixed UUID per number, so the pinned hash does not depend on randomness. */
 const u = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -35,6 +36,7 @@ const manifest: EvaluationManifest = {
     libraryEmbeddingProfile: 'embed-1',
     corpusRelease: { id: RELEASE, number: 2, manifestSha256: h('d'), embeddingProfile: 'embed-1' },
     embeddingCallIds: [],
+    linkedDocuments: [],
     pseudonymization: { enabled: false, termCount: 0, termsSha256: h('e'), schemeVersion: 'pseudonym-1' },
     inputSha256: h('f'),
   },
@@ -294,5 +296,37 @@ describe('the canonical review record', () => {
     ['an invalid date', withDecision(31, { decidedAt: new Date(Number.NaN) })],
   ])('refuses %s', (_, change) => {
     expect(() => buildReviewRecord(change(fixture()))).toThrow(ReviewRecordError);
+  });
+});
+
+describe('a signature’s manifest (REV-D3)', () => {
+  const fields: SignatureFields = {
+    id: u(101),
+    organizationId: ORG,
+    submissionId: u(102),
+    kind: 'review',
+    signerUserId: REVIEWER,
+    signerName: 'Ana García',
+    signerEmail: 'ana.garcia@example.test',
+    signerRole: 'qa_reviewer',
+    meaningCode: 'qa_review_reviewed',
+    meaningVersion: 1,
+    meaningLocale: 'es',
+    meaningText: 'text',
+    declarationVersion: 1,
+    signedAt: '2026-12-18T12:00:00.000Z',
+    method: 'password_totp',
+    recordSha256: h('r'),
+    previousSignatureSha256: null,
+  };
+
+  it('covers the account of the signer: two people of one name never sign alike', () => {
+    expect(signatureManifestSha256({ ...fields, signerEmail: 'ana.garcia.2@example.test' })).not.toBe(signatureManifestSha256(fields));
+    expect(signatureManifestSha256(fields)).toBe(sha256Hex(canonicalJson({ schema: 'mezq.signature-manifest.v2', ...fields })));
+  });
+
+  it('of before the account was part of it is still the first version’s', () => {
+    const v1 = Object.fromEntries(Object.entries({ schema: 'mezq.signature-manifest.v1', ...fields }).filter(([key]) => key !== 'signerEmail'));
+    expect(signatureManifestSha256({ ...fields, signerEmail: null })).toBe(sha256Hex(canonicalJson(v1)));
   });
 });

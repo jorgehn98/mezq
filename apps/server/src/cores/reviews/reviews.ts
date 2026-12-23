@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { EvaluationReview } from '@mezq/contracts/evaluations';
 import type { Role } from '@mezq/contracts/orgs';
-import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
+import { hasVisibleText } from '@mezq/contracts/auth';
+import { decisionRequest, manualFindingRequest, MEANING_OF_SIGNATURE, retractionRequest, returnRequest, signRequest, type ReviewRecordV1, type SignatureKind, type SignRequest } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureMeaningText } from '@mezq/contracts/signatures';
 import type pg from 'pg';
 import type { DB as ReviewsDB } from '../../kernel/db/types/reviews.ts';
@@ -21,6 +22,7 @@ import { cycleView, listReviews, reviewTab, reviewView } from './reads.ts';
 import { reviewRecordSha256 } from './record.ts';
 import {
   clockNow,
+  covered,
   currentDecisions,
   evaluated,
   recordOf,
@@ -268,7 +270,7 @@ export function createReviews(options: ReviewsOptions) {
   }
 
   /**
-   * Inserts a signature with its manifest and returns both. The signer's name is copied now, and the
+   * Inserts a signature with its manifest and returns both. The signer's name and email are copied now, and the
    * stored text is filled from the meaning the request names, already checked (meaningRefusal).
    */
   async function sign(trx: Trx, t: Target, input: { submissionId: string; kind: SignatureKind; role: Role; at: Date; recordSha256: string; previous: string | null; reference: string; revisionNumber: number; meaning: Meaning }) {
@@ -282,6 +284,7 @@ export function createReviews(options: ReviewsOptions) {
       kind: input.kind,
       signerUserId: t.actor.userId,
       signerName: profile.displayName,
+      signerEmail: profile.email,
       signerRole: input.role,
       meaningCode,
       meaningVersion,
@@ -303,6 +306,7 @@ export function createReviews(options: ReviewsOptions) {
         kind: fields.kind,
         signer_user_id: fields.signerUserId,
         signer_name: fields.signerName,
+        signer_email: fields.signerEmail,
         signer_role: fields.signerRole,
         meaning_code: fields.meaningCode,
         meaning_version: fields.meaningVersion,
@@ -318,6 +322,9 @@ export function createReviews(options: ReviewsOptions) {
       .execute();
     return { signatureId: fields.id, manifestSha256 };
   }
+
+  /** When each submission of the QA review was signed. */
+  const submissionsOf = (trx: Trx, t: Target, reviewId: string) => trx.selectFrom('submissions').select('submitted_at').where('organization_id', '=', t.organizationId).where('review_id', '=', reviewId).execute();
 
   const setState = (trx: Trx, reviewId: string, state: 'open' | 'submitted' | 'approved', at: Date) => trx.updateTable('reviews').set({ state, updated_at: at }).where('id', '=', reviewId).execute();
 
@@ -342,8 +349,11 @@ export function createReviews(options: ReviewsOptions) {
     /**
      * Records a decision on a finding of the reviewed run or on a section proposal (REV-D2), on top of
      * the target's current one (`expectedDecisionId`, null for the first; `stale` otherwise). A
-     * downgraded finding is accepted or rejected, never corrected; a proposal is corrected to another
-     * value of its list; rejecting and correcting need a comment. Opens the QA review if needed.
+     * downgraded finding is accepted or rejected, never corrected; a correction changes something: a
+     * proposal's value, or the statement or the severity of a finding of the model (a rule's text is
+     * the catalog's, so any statement changes it). Rejecting and correcting need a comment, and so
+     * does whatever replaces a decision a signed submission covered: the reason of undoing it.
+     * Opens the QA review if needed.
      */
     async decide(t: Target & { request: unknown }): Promise<{ reviewId: string; decisionId: string } | ReviewRefusal> {
       const parsed = decisionRequest.safeParse(t.request);
@@ -356,9 +366,13 @@ export function createReviews(options: ReviewsOptions) {
         const target = targetsOf(evaluation).find((x) => x.key === targetKey(request.target));
         if (!target) return refuse('not_found');
         if (request.decision === 'corrected' && (target.downgraded || (target.aiValue !== null && request.correctedValue === target.aiValue))) return refuse('invalid_correction');
+        const finding = request.target.kind === 'finding' ? evaluation.findings.find((f) => `finding:${f.id}` === target.key) : undefined;
+        const sameText = finding?.statement != null && finding.statement.normalize('NFC').trim() === request.correctedStatement;
+        if (request.decision === 'corrected' && sameText && (request.correctedSeverity ?? finding?.severity) === finding?.severity) return refuse('invalid_correction');
         const decisions = located.review ? await trx.selectFrom('decisions').selectAll().where('organization_id', '=', t.organizationId).where('review_id', '=', located.review.id).execute() : [];
         const current = currentDecisions(decisions).get(target.key) ?? null;
         if ((current?.id ?? null) !== request.expectedDecisionId) return refuse('stale');
+        if (current && request.comment === undefined && covered(await submissionsOf(trx, t, current.review_id), current.decided_at)) return refuse('comment_required');
         const events: AuditEvent[] = [];
         const review = located.review ?? (await open(trx, t, located.access, evaluation, events));
         const role = located.access.editsAs as Role;
@@ -473,20 +487,27 @@ export function createReviews(options: ReviewsOptions) {
       });
     },
 
-    /** Retracts a manual finding of an open QA review (REV-D2): it stays, out of the next record. Twice is `stale`. */
-    async retractManualFinding(t: Target & { manualFindingId: string }): Promise<{ reviewId: string } | ReviewRefusal> {
+    /**
+     * Retracts a manual finding of an open QA review (REV-D2): it stays, out of the next record. With a
+     * reason, required once a signed submission covered it (`reason_required`). Twice is `stale`.
+     */
+    async retractManualFinding(t: Target & { manualFindingId: string; request: unknown }): Promise<{ reviewId: string } | ReviewRefusal> {
+      const parsed = retractionRequest.safeParse(t.request);
+      if (!parsed.success) return refuse('invalid');
+      const { reason } = parsed.data;
       return command(t, async (trx) => {
         const start = await editable(trx, t);
         if (isRefusal(start)) return start;
         const review = start.located.review;
         if (!review || !UUID.test(t.manualFindingId)) return refuse('not_found');
-        const finding = await trx.selectFrom('manual_findings').select('id').where('organization_id', '=', t.organizationId).where('review_id', '=', review.id).where('id', '=', t.manualFindingId).executeTakeFirst();
+        const finding = await trx.selectFrom('manual_findings').select(['id', 'created_at']).where('organization_id', '=', t.organizationId).where('review_id', '=', review.id).where('id', '=', t.manualFindingId).executeTakeFirst();
         if (!finding) return refuse('not_found');
         const done = await trx.selectFrom('manual_finding_retractions').select('id').where('manual_finding_id', '=', finding.id).executeTakeFirst();
         if (done) return refuse('stale');
+        if (reason === undefined && covered(await submissionsOf(trx, t, review.id), finding.created_at)) return refuse('reason_required');
         const role = start.located.access.editsAs as Role;
-        await trx.insertInto('manual_finding_retractions').values({ id: randomUUID(), organization_id: t.organizationId, manual_finding_id: finding.id, retracted_by: t.actor.userId }).execute();
-        await audit(trx, [event(t, role, actions.manualFindingRetracted, review.id, { new: { manual_finding_id: finding.id } })]);
+        await trx.insertInto('manual_finding_retractions').values({ id: randomUUID(), organization_id: t.organizationId, manual_finding_id: finding.id, retracted_by: t.actor.userId, reason: reason ?? null }).execute();
+        await audit(trx, [event(t, role, actions.manualFindingRetracted, review.id, { new: { manual_finding_id: finding.id } }, reason)]);
         return { reviewId: review.id };
       });
     },
@@ -553,7 +574,7 @@ export function createReviews(options: ReviewsOptions) {
      */
     async return(t: Target & { request: unknown }): Promise<{ reviewId: string; returnId: string } | ReviewRefusal> {
       const raw = (t.request as { reason?: unknown } | null)?.reason;
-      if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return refuse('reason_required');
+      if (raw === undefined || raw === null || (typeof raw === 'string' && !hasVisibleText(raw))) return refuse('reason_required');
       const parsed = returnRequest.safeParse(t.request);
       if (!parsed.success) return refuse('invalid');
       const { reason, expectedSubmissionId } = parsed.data;
@@ -666,6 +687,11 @@ export function createReviews(options: ReviewsOptions) {
     /** One QA review of the case by its id, read only: an earlier cycle's decisions and manual findings (cycleView). */
     cycleView(organizationId: string, userId: string, caseId: string, reviewId: string) {
       return withTenant(db, organizationId, userId, (trx) => cycleView(trx, organizationId, caseId, reviewId, userId), { snapshot: true });
+    },
+
+    /** The ids of a case's QA reviews, for its audit trail: unverified, so the trail also reads when one no longer verifies. */
+    idsOfCase(organizationId: string, userId: string, caseId: string): Promise<string[]> {
+      return withTenant(db, organizationId, userId, async (trx) => (await trx.selectFrom('reviews').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id));
     },
 
     /** Every QA review of the case, oldest first, approved ones of reopened revisions marked historic. */
