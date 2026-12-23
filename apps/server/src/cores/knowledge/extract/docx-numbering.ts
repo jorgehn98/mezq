@@ -3,9 +3,9 @@ import { isOn, wordAttr, wordCount, wordElements } from './docx-xml.ts';
 
 /**
  * The automatic numbers of a DOCX's paragraphs (KNW-D2), counted as Word shows them from
- * `word/numbering.xml`. A wrong number in a citation is worse than none, so a label that cannot be
- * computed for certain is left out: a format not read here, a level above that was never counted, or
- * a paragraph that may or may not count.
+ * `word/numbering.xml`. A wrong number in a citation is worse than none: a label in a format not read
+ * here is left out, and after a paragraph that may or may not count, or one whose level above was
+ * never counted, the list gives no more labels until one of its lists starts it again.
  */
 
 interface Level {
@@ -36,9 +36,11 @@ interface List {
   levels: Map<number, Level>;
 }
 
-/** Where a list goes: the last number of each level, undefined before its first and null when unknown. */
+/** Where a list goes: the last number of each level, undefined before its first. */
 interface Count {
-  numbers: (number | null | undefined)[];
+  numbers: (number | undefined)[];
+  /** What it says from here on is not certain. */
+  doubtful: boolean;
   /** The lists (`w:num`) of this definition already used, whose restarts are spent. */
   used: Set<number>;
 }
@@ -94,8 +96,8 @@ export class Numbering {
 
   /**
    * Counts a paragraph at a level of a list and gives its label with what separates it from the text,
-   * or '' for none. `certain` is false when the paragraph may not count (a hidden one, or one that a
-   * tracked deletion joins to the next): the numbers after it are unknown until the level restarts.
+   * or '' for none. `certain` is false when Word may not count the paragraph (a hidden one, one in a
+   * merged cell, or one that a tracked deletion joins to the next).
    */
   next(numId: number, at: number, certain: boolean): string {
     const list = this.#lists.get(numId);
@@ -103,21 +105,23 @@ export class Numbering {
     if (!list || !definition || at >= LEVELS) return '';
     const levelOf = (n: number) => list.levels.get(n) ?? definition.levels.get(n);
     let count = this.#counts.get(definition);
-    if (!count) this.#counts.set(definition, (count = { numbers: [], used: new Set() }));
+    if (!count) this.#counts.set(definition, (count = { numbers: [], doubtful: false, used: new Set() }));
     const { numbers, used } = count;
     if (!used.has(numId)) {
       used.add(numId);
       for (const n of list.starts.keys()) numbers[n] = undefined;
+      // Only a list that starts the top level again, from it, leaves the doubt behind.
+      if (at === 0 && list.starts.has(0)) count.doubtful = false;
     }
-    // A level above never counted: Word shows some number for it, and counts on from there.
-    for (let n = 0; n < at; n++) if (numbers[n] === undefined) numbers[n] = null;
+    // Word and others do not agree on what follows a level that skips the one above.
+    if (!certain || numbers.slice(0, at).includes(undefined) || numbers.length < at) count.doubtful = true;
     const last = numbers[at];
-    const start = list.starts.get(at) ?? levelOf(at)?.start ?? 0;
-    numbers[at] = !certain || last === null ? null : last === undefined ? start : last + 1;
+    numbers[at] = last === undefined ? (list.starts.get(at) ?? levelOf(at)?.start ?? 0) : last + 1;
     for (let n = at + 1; n < LEVELS; n++) {
       const restart = levelOf(n)?.restart;
       if (restart === undefined || at < restart) numbers[n] = undefined;
     }
+    if (count.doubtful) return '';
 
     const level = levelOf(at);
     if (!level || level.hidden || level.format === 'bullet') return '';
@@ -125,7 +129,7 @@ export class Numbering {
     const label = level.text.replace(/%([1-9])/g, (_, digit: string) => {
       const number = numbers[Number(digit) - 1];
       const format = level.legal ? 'decimal' : levelOf(Number(digit) - 1)?.format;
-      const shown = number === undefined || number === null || format === undefined ? undefined : formatNumber(number, format);
+      const shown = number === undefined || format === undefined ? undefined : formatNumber(number, format);
       if (shown === undefined) known = false;
       return shown ?? '';
     });

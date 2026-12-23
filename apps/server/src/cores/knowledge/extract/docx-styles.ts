@@ -34,26 +34,30 @@ export function takeRunProperty(run: RunProperties, event: Open): void {
   }
 }
 
-interface Style {
-  name?: string;
-  basedOn?: string;
-  outline?: number;
-  numId?: number;
-  ilvl?: number;
-  run: RunProperties;
-}
-
-/** The numbering a paragraph's style gives it. `style` is the one of its chain that names the list. */
+/** The numbering a paragraph's style gives it. `style` is the one, of those it inherits, that names the list. */
 export interface StyleNumbering {
   numId?: number;
   ilvl?: number;
   style?: string;
 }
 
+interface Style extends StyleNumbering {
+  name?: string;
+  basedOn?: string;
+  outline?: number;
+  run: RunProperties;
+}
+
+/** A style with what it inherits. `heading` is null for one that says it is body text. */
+interface Resolved extends StyleNumbering {
+  heading?: number | null;
+  run: RunProperties;
+}
+
 /** The styles of a document, each with what it inherits (`w:basedOn`), the nearest value first. */
 export class Styles {
   readonly #styles = new Map<string, Style>();
-  readonly #chains = new Map<string, readonly { id: string; style: Style }[]>();
+  readonly #resolved = new Map<string, Resolved>();
   /** The style of a paragraph that names none. */
   #default: string | undefined;
 
@@ -75,48 +79,53 @@ export class Styles {
     }
   }
 
-  /** A style and those it is based on, nearest first; the default paragraph style's when a paragraph names none. */
-  #chain(id: string | undefined): readonly { id: string; style: Style }[] {
-    if (id === undefined) return [];
-    const known = this.#chains.get(id);
-    if (known) return known;
-    const chain: { id: string; style: Style }[] = [];
+  /** A style with what it inherits, the nearest value first; each is worked out once. */
+  #resolve(id: string | undefined): Resolved {
+    const pending: [string, Style][] = [];
     const seen = new Set<string>();
-    for (let at: string | undefined = id; at !== undefined && !seen.has(at); ) {
+    let at = id;
+    let result: Resolved = { run: {} };
+    while (at !== undefined && !seen.has(at)) {
+      const known = this.#resolved.get(at);
       const style = this.#styles.get(at);
-      if (!style) break;
+      if (known) result = known;
+      if (known || !style) break;
       seen.add(at);
-      chain.push({ id: at, style });
+      pending.push([at, style]);
       at = style.basedOn;
     }
-    this.#chains.set(id, chain);
-    return chain;
-  }
-
-  #ofParagraph(id: string | undefined) {
-    return this.#chain(id !== undefined && this.#styles.has(id) ? id : this.#default);
-  }
-
-  /**
-   * Heading level of a paragraph style (1 is the top): its own `w:outlineLvl` (0-based, 9 is body
-   * text), else its built-in name (`heading N`, which Word stores in English whatever the language,
-   * or `Title`), else its parent's.
-   */
-  heading(id: string | undefined): number | undefined {
-    for (const { style } of this.#ofParagraph(id)) {
-      if (style.outline !== undefined) return headingOf(style.outline);
-      const named = /^heading ([1-9])$/i.exec(style.name ?? '');
-      if (named) return Number(named[1]);
-      if (/^title$/i.test(style.name ?? '')) return 1;
+    for (const [name, style] of pending.reverse()) {
+      const list = style.numId === undefined ? result : { numId: style.numId, style: name };
+      const { run } = result;
+      result = {
+        heading: headingOfStyle(style) ?? (style.outline === undefined ? result.heading : null),
+        numId: list.numId,
+        style: list.style,
+        ilvl: style.ilvl ?? result.ilvl,
+        run: {
+          vanish: style.run.vanish ?? run.vanish,
+          vertical: style.run.vertical ?? run.vertical,
+          ascii: style.run.ascii ?? run.ascii,
+          other: style.run.other ?? run.other,
+        },
+      };
+      this.#resolved.set(name, result);
     }
-    return undefined;
+    return result;
+  }
+
+  #ofParagraph(id: string | undefined): Resolved {
+    return this.#resolve(id !== undefined && this.#styles.has(id) ? id : this.#default);
+  }
+
+  /** Heading level of a paragraph style (1 is the top), its own or inherited. */
+  heading(id: string | undefined): number | undefined {
+    return this.#ofParagraph(id).heading ?? undefined;
   }
 
   /** The list and level a paragraph style gives, each from the nearest style that sets it. */
   numbering(id: string | undefined): StyleNumbering {
-    const chain = this.#ofParagraph(id);
-    const named = chain.find((c) => c.style.numId !== undefined);
-    return { numId: named?.style.numId, style: named?.id, ilvl: chain.find((c) => c.style.ilvl !== undefined)?.style.ilvl };
+    return this.#ofParagraph(id);
   }
 
   /**
@@ -124,17 +133,25 @@ export class Styles {
    * Hidden text is a toggle: a paragraph style and a character style that both hide cancel out.
    */
   run(paragraph: string | undefined, own: RunProperties): Omit<RunProperties, 'style'> {
-    const inChain = <K extends keyof RunProperties>(chain: readonly { style: Style }[], key: K) => chain.find((c) => c.style.run[key] !== undefined)?.style.run[key];
-    const character = this.#chain(own.style);
-    const block = this.#ofParagraph(paragraph);
-    const nearest = <K extends 'vertical' | 'ascii' | 'other'>(key: K) => own[key] ?? inChain(character, key) ?? inChain(block, key);
+    const character = this.#resolve(own.style).run;
+    const block = this.#ofParagraph(paragraph).run;
     return {
-      vanish: own.vanish ?? (inChain(character, 'vanish') ?? false) !== (inChain(block, 'vanish') ?? false),
-      vertical: nearest('vertical'),
-      ascii: nearest('ascii'),
-      other: nearest('other'),
+      vanish: own.vanish ?? (character.vanish ?? false) !== (block.vanish ?? false),
+      vertical: own.vertical ?? character.vertical ?? block.vertical,
+      ascii: own.ascii ?? character.ascii ?? block.ascii,
+      other: own.other ?? character.other ?? block.other,
     };
   }
+}
+
+/**
+ * The level a style gives by itself: its `w:outlineLvl` (0-based, 9 is body text), else its built-in
+ * name (`heading N`, which Word stores in English whatever the language, or `Title`).
+ */
+function headingOfStyle({ name = '', outline }: Style): number | undefined {
+  if (outline !== undefined) return headingOf(outline);
+  const named = /^heading ([1-9])$/i.exec(name);
+  return named ? Number(named[1]) : /^title$/i.test(name) ? 1 : undefined;
 }
 
 /** The heading level (1 is the top) of a `w:outlineLvl`, or undefined for body text. */

@@ -48,11 +48,12 @@ export interface PdfPage {
  * A PDF with one page per entry, each body line written in Helvetica (one of the standard fonts
  * pdf.js reads from its own files) 16 points below the last from y = 740; an empty line leaves a
  * paragraph gap. `catalogExtra` and `pageExtra` add keys to the catalog and to every page;
- * `outline` adds bookmarks with those titles, all pointing at the first page.
+ * `extra` adds objects after the pages' (6 on, with one page and no outline).
+ * `outline` adds bookmarks with those titles, pointing at the first page or at the one given.
  */
 export function textPdf(
   pages: (string[] | PdfPage)[],
-  { catalogExtra = '', pageExtra = '', outline = [] }: { catalogExtra?: string; pageExtra?: string; outline?: string[] } = {},
+  { catalogExtra = '', pageExtra = '', outline = [], extra = [] }: { catalogExtra?: string; pageExtra?: string; outline?: (string | [title: string, page: number])[]; extra?: PdfObject[] } = {},
 ): Buffer {
   const outlinesAt = 4 + 2 * pages.length;
   const objects: PdfObject[] = [
@@ -80,11 +81,13 @@ export function textPdf(
   if (outline.length > 0) {
     const first = outlinesAt + 1;
     objects.push({ body: `<< /Type /Outlines /First ${first} 0 R /Last ${first + outline.length - 1} 0 R /Count ${outline.length} >>` });
-    outline.forEach((title, i) => {
+    outline.forEach((entry, i) => {
+      const [title, page] = typeof entry === 'string' ? [entry, 1] : entry;
       const links = `${i > 0 ? `/Prev ${first + i - 1} 0 R ` : ''}${i < outline.length - 1 ? `/Next ${first + i + 1} 0 R ` : ''}`;
-      objects.push({ body: `<< /Title (${escape(title)}) /Parent ${outlinesAt} 0 R ${links}/Dest [4 0 R /XYZ 0 842 0] >>` });
+      objects.push({ body: `<< /Title (${escape(title)}) /Parent ${outlinesAt} 0 R ${links}/Dest [${2 + 2 * page} 0 R /XYZ 0 842 0] >>` });
     });
   }
+  objects.push(...extra);
   return pdfOf(objects);
 }
 

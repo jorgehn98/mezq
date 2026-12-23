@@ -34,12 +34,14 @@ describe('symbols', () => {
   it('reads text typed in a symbol font as the signs it shows, and leaves Unicode ones and other fonts alone', async () => {
     const symbol = '<w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/>';
     expect(await line(run('5 ') + run('m', symbol) + run('g, 25 ') + run('\uf0b1', symbol) + run(' 2, pH ') + run('≤', symbol) + run(' 7 mg'))).toBe('5 μg, 25 ± 2, pH ≤ 7 mg');
-    // Without its font, only the codes that mean the same in every symbol font are read (as in a PDF).
-    expect(await line(run('25 \uf0b1 2, pH \uf0a3 7, \uf0fe Conforme'))).toBe('25 ± 2, pH \ufffd 7, ☑ Conforme');
+    // Without its font none is known, as in a PDF: 0xD8 is ¬ in one and an arrow in another, 0xFE a brace or a ticked box.
+    expect(await line(run('25 \uf0b1 2, \uf0d8 y \uf0fe Conforme'))).toBe('25 \ufffd 2, \ufffd y \ufffd Conforme');
   });
 
   it('marks a symbol it does not know, and leaves out one in hidden or deleted text', async () => {
     expect(await line(run('Valor ') + sym('Wingdings', 'F024') + run(' y ') + sym('Marlett', 'F061') + run(' y ') + sym('Symbol', 'zz'))).toBe('Valor \ufffd y \ufffd y \ufffd');
+    // A font it does not know, whatever the code, and half a character.
+    expect(await line(sym('Custom', '0031') + run(' ') + sym('Custom', 'F031') + run(' ') + sym('MS Gothic', '2612') + run(' ') + sym('Symbol', 'D800'))).toBe('\ufffd \ufffd \ufffd \ufffd');
     expect(await line(run('Valor') + sym('Symbol', 'F0B1', '<w:vanish/>') + `<w:del w:id="1" w:author="QA">${sym('Symbol', 'F0B1')}</w:del>`)).toBe('Valor');
   });
 });
@@ -66,19 +68,44 @@ describe('equations', () => {
   const namespaces = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
   const r = (text: string) => `<m:r><w:rPr><w:rFonts w:ascii="Cambria Math"/></w:rPr><m:t>${text}</m:t></m:r>`;
   const math = (inner: string) => line(`${run('N = ')}<m:oMath>${inner}</m:oMath>${run(' UFC/ml')}`, { namespaces });
-  const power = (base: string, exponent: string) => `<m:sSup><m:sSupPr><m:ctrlPr/></m:sSupPr><m:e>${r(base)}</m:e><m:sup>${r(exponent)}</m:sup></m:sSup>`;
+  const superpower = (base: string, exponent: string) => `<m:sSup><m:sSupPr><m:ctrlPr/></m:sSupPr><m:e>${base}</m:e><m:sup>${r(exponent)}</m:sup></m:sSup>`;
+  const power = (base: string, exponent: string) => superpower(r(base), exponent);
+  const fraction = (over: string, under: string) => `<m:f><m:num>${r(over)}</m:num><m:den>${r(under)}</m:den></m:f>`;
+  const index = (base: string, sub: string) => `<m:sSub><m:e>${r(base)}</m:e><m:sub>${r(sub)}</m:sub></m:sSub>`;
 
   it.each([
     ['a power', r('2×') + power('10', '-6'), '2×10⁻⁶'],
-    ['an exponent that is not a number', power('a+b', 'n+1'), '(a+b)^(n+1)'],
-    ['a fraction', `<m:f><m:num>${r('10')}</m:num><m:den>${r('3')}</m:den></m:f>`, '10/3'],
-    ['a fraction of sums', `<m:f><m:num>${r('a+b')}</m:num><m:den>${r('2')}</m:den></m:f>`, '(a+b)/2'],
-    ['an index', `<m:sSub><m:e>${r('C')}</m:e><m:sub>${r('max')}</m:sub></m:sSub>`, 'Cmax'],
+    ['an exponent that is not a number', power('x', 'n+1') + r('+') + power('x', 'n'), 'x^(n+1)+x^n'],
+    ['a power of a power', superpower(power('10', '2'), '3'), '(10²)³'],
+    ['a power of a bracket', superpower(`<m:d><m:e>${r('a+b')}</m:e></m:d>`, '2'), '(a+b)²'],
+    ['a power whose base ends where the page does not say, which it only marks', power('−10', '2') + r('+') + power('a+b', '2'), '\ufffd+\ufffd'],
+    ['a power beside figures', r('3') + power('10', '6') + r('5'), '3 10⁶ 5'],
+    ['a fraction', fraction('10', '3'), '(10/3)'],
+    ['a fraction of sums', fraction('a+b', '2'), '((a+b)/2)'],
+    ['a mixed number', r('5') + fraction('1', '2'), '5 (1/2)'],
+    ['a fraction before a figure and another fraction', fraction('1', '2') + r('5') + fraction('10', '2') + fraction('5', '3'), '(1/2) 5 (10/2) (5/3)'],
+    ['a power of a fraction', superpower(fraction('1', '2'), '2'), '(1/2)²'],
+    ['a binomial, which it only marks', `<m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num>${r('5')}</m:num><m:den>${r('2')}</m:den></m:f>`, '\ufffd'],
+    ['an index', index('C', 'max') + r('5'), 'Cmax 5'],
+    ['a figure with an index, which it only marks', index('10', '2'), '\ufffd'],
+    ['a function', `<m:func><m:fName>${index('log', '10')}</m:fName><m:e>${r('5')}</m:e></m:func>`, 'log10(5)'],
+    ['a root with its degree, which it only marks', `${r('2')}<m:rad><m:deg>${r('3')}</m:deg><m:e>${r('8')}</m:e></m:rad>`, '2 \ufffd'],
     ['a root', `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${r('x+1')}</m:e></m:rad>`, '√(x+1)'],
     ['brackets', `<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>${r('x')}</m:e></m:d>`, '[x]'],
     ['a sum, which it only marks', `${r('2+')}<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub>${r('i')}</m:sub><m:sup/><m:e>${r('x')}</m:e></m:nary>`, '2+\ufffd'],
   ])('writes %s on one line', async (_, inner, expected) => {
     expect(await math(inner)).toBe(`N = ${expected} UFC/ml`);
+  });
+
+  it('keeps an equation apart from the figures and letters of the text beside it, not from its signs', async () => {
+    const half = `<m:oMath>${fraction('1', '2')}</m:oMath>`;
+    expect(await line(run('Dosis 5') + half + run('mg, ') + half + run(', (') + half + run(')'), { namespaces })).toBe('Dosis 5 (1/2) mg, (1/2), ((1/2))');
+  });
+
+  it('leaves nothing of a construction deleted under revision', async () => {
+    const del = (inner: string) => `<w:del w:id="1" w:author="QA">${inner}</w:del>`;
+    const marked = `<m:f><m:fPr><m:ctrlPr><w:rPr/>${del('')}</m:ctrlPr></m:fPr><m:num>${del(r('1'))}</m:num><m:den>${del(r('2'))}</m:den></m:f>`;
+    expect(await math(r('5') + del(fraction('1', '2')) + marked + r('6'))).toBe('N = 56 UFC/ml');
   });
 });
 
@@ -158,6 +185,19 @@ describe('text hidden by a style', () => {
   });
 });
 
+describe('hostile sizes', () => {
+  // Quadratic, each of these took tens of seconds or hundreds of megabytes.
+  it('reads a paragraph of many exponents and a long chain of styles in time and memory linear in them', async () => {
+    const chain = Array.from({ length: 5_000 }, (_, i) => `<w:style w:type="character" w:styleId="S${i}"><w:name w:val="S${i}"/>${i ? `<w:basedOn w:val="S${i - 1}"/>` : ''}${i ? '' : '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>'}</w:style>`).join('');
+    const body = Array.from({ length: 5_000 }, (_, i) => run('x') + run('2n', `<w:rStyle w:val="S${i}"/>`)).join('') + (run('lorem ipsum ') + up('2n')).repeat(60_000);
+    const started = performance.now();
+    const text = await line(body, { styles: chain });
+    expect(performance.now() - started).toBeLessThan(6_000);
+    expect(text.startsWith('x^2nx^2n')).toBe(true);
+    expect(text.length).toBe(5_000 * 4 + 60_000 * 14);
+  }, 60_000);
+});
+
 describe('automatic numbering', () => {
   const level = (n: number, format: string, text: string, extra = '', start = 1) => `<w:lvl w:ilvl="${n}"><w:start w:val="${start}"/><w:numFmt w:val="${format}"/>${extra}<w:lvlText w:val="${text}"/></w:lvl>`;
   const abstract = (id: number, ...levels: string[]) => `<w:abstractNum w:abstractNumId="${id}">${levels.join('')}</w:abstractNum>`;
@@ -187,10 +227,11 @@ describe('automatic numbering', () => {
     expect(await labels(abstract(0, level(0, 'decimal', '%1.'), level(1, 'decimal', 'Art. %2', '<w:lvlRestart w:val="0"/>')) + list(1, 0), [[1, 0], [1, 1], [1, 0], [1, 1]])).toEqual(['1.', 'Art. 1', '2.', 'Art. 2']);
   });
 
-  it('gives no label rather than a doubtful one, until the level starts again', async () => {
+  it('gives no label rather than a doubtful one, until the list starts again', async () => {
     // A level above never counted: Word and LibreOffice do not agree on what follows.
-    expect(await labels(outline + list(1, 0), [[1, 1], [1, 0], [1, 1]])).toEqual(['·', '·', '·']);
-    expect(await labels(outline + list(1, 0), [[1, 0], [1, 2], [1, 1], [1, 0], [1, 1]])).toEqual(['1.', 'a)', '·', '2.', '2.1']);
+    const lists = outline + list(1, 0) + list(2, 0, restart(0, 1)) + list(3, 0, restart(1, 1));
+    expect(await labels(lists, [[1, 1], [1, 0], [1, 1]])).toEqual(['·', '·', '·']);
+    expect(await labels(lists, [[1, 0], [1, 2], [1, 1], [1, 0], [3, 1], [2, 0], [2, 1], [1, 0]])).toEqual(['1.', '·', '·', '·', '·', '1.', '1.1', '2.']);
     // Formats not read, bullets, and letters after «n», which may be «ñ» or «o».
     expect(await labels(abstract(0, level(0, 'ordinalText', '%1')) + list(1, 0), [[1, 0]])).toEqual(['·']);
     expect(await labels(abstract(0, level(0, 'bullet', '\uf0b7')) + list(1, 0), [[1, 0]])).toEqual(['·']);
@@ -224,6 +265,12 @@ describe('automatic numbering', () => {
     const numbering = outline + list(1, 0);
     expect(await read(p(run('Uno'), numPr(1)) + p(gone, numPr(1) + deletedMark) + p(run('Dos'), numPr(1)), { numbering })).toEqual(['paragraph 1. Uno', 'paragraph 2. Dos']);
     expect(await read(p(run('Uno'), numPr(1)) + p(run('Medio'), numPr(1) + deletedMark) + p(run('Tres'), numPr(1)), { numbering })).toEqual(['paragraph 1. Uno', 'paragraph Medio', 'paragraph Tres']);
+    // Nor does it know whether Word counts an empty paragraph in a cell merged with the one above, one that ends a section or a text box.
+    const cell = (inner: string, tcPr = '') => `<w:tc>${tcPr && `<w:tcPr>${tcPr}</w:tcPr>`}${inner}</w:tc>`;
+    const table = (merge: string) => `<w:tbl><w:tr>${cell(p(run('Uno'), numPr(1)), '<w:vMerge w:val="restart"/>')}</w:tr><w:tr>${cell(p('', numPr(1)), merge)}</w:tr><w:tr>${cell(p(run('Dos'), numPr(1)))}</w:tr></w:tbl>`;
+    expect(await read(table('<w:vMerge/>'), { numbering })).toEqual(['row 1. Uno', 'row Dos']);
+    expect(await read(table(''), { numbering })).toEqual(['row 1. Uno', 'row 3. Dos']);
+    expect(await read(p(run('Uno'), numPr(1)) + p('', `${numPr(1)}<w:sectPr/>`) + p(run('Dos'), numPr(1)), { numbering })).toEqual(['paragraph 1. Uno', 'paragraph Dos']);
     // The numbering a tracked change replaced does not count.
     expect(await read(p(run('Uno'), `<w:pPrChange w:id="1" w:author="QA"><w:pPr>${numPr(1)}</w:pPr></w:pPrChange>`), { numbering })).toEqual(['paragraph Uno']);
   });

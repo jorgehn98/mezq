@@ -35,19 +35,10 @@ const FONTS = new Map<string, ReadonlyMap<number, string>>([
 const fontTable = (font: string | undefined) => (font === undefined ? undefined : FONTS.get(font.toLowerCase().replace(/[\s-]/g, '')));
 
 /**
- * Codes read without knowing the font, as in a PDF: those whose sign in the other symbol fonts is an
- * ornament nobody writes in a document. The rest stay unreadable: 0xA3 is ≤ in Symbol and an empty
- * box in Wingdings 2, 0x6D is μ in Symbol and a bullet in Wingdings.
- */
-const ANY_FONT = new Map<number, string>([
-  [0xb0, '°'], [0xb1, '±'], [0xb3, '≥'], [0xb4, '×'], [0xb7, '•'],
-  [0xa7, '▪'], [0xa8, '☐'], [0xd8, '➢'], [0xdf, '←'], [0xe0, '→'], [0xfb, '✗'], [0xfc, '✓'], [0xfd, '☒'], [0xfe, '☑'],
-]);
-
-/**
  * `text` with the characters its font draws as signs replaced by them, and by U+FFFD the ones not
  * known. `ascii` is the font of its ASCII characters and `other` that of the rest, as `w:rFonts`
- * tells them apart. A character that is already Unicode (≤, ☒) stays.
+ * tells them apart. A character that is already Unicode (≤, ☒) stays. Without a font, as in a PDF,
+ * no code is known: 0xD8 is ¬ in Symbol and an arrow in Wingdings, 0xA3 is ≤ or an empty box.
  */
 export function symbolText(text: string, ascii?: string, other: string | undefined = ascii): string {
   const table = fontTable(ascii);
@@ -55,14 +46,12 @@ export function symbolText(text: string, ascii?: string, other: string | undefin
     const code = c.charCodeAt(0);
     if (code < 0x80) return table?.get(code) ?? UNREADABLE;
     if (code === 0xf020) return ' ';
-    return (fontTable(other) ?? ANY_FONT).get(code - 0xf000) ?? UNREADABLE;
+    return fontTable(other)?.get(code - 0xf000) ?? UNREADABLE;
   });
 }
 
-/** The character of a `w:sym`: its hexadecimal code in its font, with or without the U+F000 offset. */
+/** The character of a `w:sym`: its hexadecimal code in a font known here, with or without the U+F000 offset. */
 export function symbolOf(font: string | undefined, char: string | undefined): string {
-  if (char === undefined || !/^[0-9a-f]{1,4}$/i.test(char)) return UNREADABLE;
-  const code = parseInt(char, 16);
-  if (code < 0x20) return UNREADABLE;
-  return symbolText(String.fromCharCode(code < 0x100 && fontTable(font) ? 0xf000 + code : code), undefined, font);
+  const code = /^(?:f0)?([0-9a-f]{2})$/i.exec(char?.replace(/^00(?=..$)/, '') ?? '')?.[1];
+  return code === undefined ? UNREADABLE : symbolText(String.fromCharCode(0xf000 + parseInt(code, 16)), undefined, font);
 }

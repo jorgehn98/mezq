@@ -114,18 +114,57 @@ export function clean(raw: string): string {
 const SUPERSCRIPTS = new Map([...'0123456789+-−–'].map((c, i): [string, string] => [c, '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻'.charAt(i)]));
 
 /**
- * Raised text as it is written after `before` (KNW-D2), so that 10⁶ never reads 106: digits and
- * signs as superscript characters; anything else as it is, after a `^` when it holds a digit and
- * follows a letter or a digit directly (`10^2n`, but `1er`).
+ * Text put together piece by piece with its raised runs written so that 10⁶ never reads 106
+ * (KNW-D2): digits and signs as superscript characters; anything else as it is, after a `^` when it
+ * holds a digit and follows a letter or a digit directly (`10^2n`, but `1er`).
  */
-export function superscript(before: string, raised: string): string {
-  const core = raised.trim();
-  if (core === '') return raised;
-  const at = raised.indexOf(core);
-  // A sign may be set apart from its number, as formulas do.
-  const exponent = /^(?:[\d+\-−–]+|[+\-−–]\s+\d+)$/.test(core);
-  const written = exponent ? Array.from(core, (c) => SUPERSCRIPTS.get(c) ?? '').join('') : at === 0 && /\d/.test(core) && /[\p{L}\p{N}]$/u.test(before.slice(-2)) ? `^${core}` : core;
-  return raised.slice(0, at) + written + raised.slice(at + core.length);
+export class ExponentText {
+  #text = '';
+  /** The last characters of the text, kept apart: reading them from it would cost its whole length. */
+  #end = '';
+  #raised = '';
+
+  get length(): number {
+    return this.#text.length + this.#raised.length;
+  }
+
+  add(text: string, raised = false): void {
+    if (raised) {
+      this.#raised += text;
+      return;
+    }
+    this.#settle();
+    this.#put(text);
+  }
+
+  #put(text: string): void {
+    this.#text += text;
+    this.#end = (this.#end + text.slice(-2)).slice(-2);
+  }
+
+  #settle(): void {
+    const raised = this.#raised;
+    this.#raised = '';
+    const core = raised.trim();
+    if (core === '') return this.#put(raised);
+    const at = raised.indexOf(core);
+    // A sign may be set apart from its number, as formulas do.
+    const exponent = /^(?:[\d+\-−–]+|[+\-−–]\s+\d+)$/.test(core);
+    const after = at === 0 && /\d/.test(core) && /[\p{L}\p{N}]$/u.test(this.#end);
+    const written = exponent ? Array.from(core, (c) => SUPERSCRIPTS.get(c) ?? '').join('') : after ? `^${core}` : core;
+    this.#put(raised.slice(0, at) + written + raised.slice(at + core.length));
+  }
+
+  /** The end of the text, enough to tell what goes beside it. */
+  get end(): string {
+    this.#settle();
+    return this.#end;
+  }
+
+  toString(): string {
+    this.#settle();
+    return this.#text;
+  }
 }
 
 /** Builds the canonical text block by block, keeping each block's offsets and the caps. */

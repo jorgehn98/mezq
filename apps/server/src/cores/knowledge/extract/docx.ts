@@ -1,11 +1,11 @@
 import type { ZipArchive } from '../../../kernel/files.ts';
 import { XmlError, xmlEvents, type XmlEvent } from '../../../kernel/xml.ts';
-import { isMath, MathReader } from './docx-math.ts';
+import { beside, isMath, MathReader } from './docx-math.ts';
 import { Numbering } from './docx-numbering.ts';
 import { headingOf, Styles, takeRunProperty, type RunProperties } from './docx-styles.ts';
 import { isOn, isWord, MC, wordAttr, wordCount } from './docx-xml.ts';
 import { symbolOf, symbolText } from './symbols.ts';
-import { ExtractionError, superscript, TextBuilder, type Extraction } from './text.ts';
+import { ExponentText, ExtractionError, TextBuilder, type Extraction } from './text.ts';
 
 /**
  * The DOCX reader (KNW-D2): the WordprocessingML subset that carries a document's visible text,
@@ -44,16 +44,17 @@ function part(archive: ZipArchive, name: string): string | undefined {
 }
 
 interface Paragraph {
-  text: string;
-  /** Raised text after `text`, held until it ends to be written as one exponent. */
-  raised: string;
+  text: ExponentText;
+  /** The end of the equation just read, until the text that follows it comes. */
+  equation: string;
   style?: string;
   outline?: number;
   numId?: number;
   ilvl?: number;
-  /** Its paragraph mark is hidden, or deleted under revision: Word may not count it in its list. */
+  /** Its paragraph mark is hidden, deleted under revision or a section break: Word may not count it in its list. */
   markHidden?: boolean;
   markDeleted?: boolean;
+  section?: boolean;
 }
 
 interface Table {
@@ -61,6 +62,8 @@ interface Table {
   cells: string[];
   cell: string[];
   span: number;
+  /** The current cell is covered by the one it is merged with. */
+  merged: boolean;
   /** The current row is deleted under revision. */
   deleted: boolean;
 }
@@ -74,9 +77,6 @@ interface Field {
   /** Where its result starts in the paragraph. */
   at: number;
 }
-
-const lengthOf = (p: Paragraph | undefined) => (p ? p.text.length + p.raised.length : 0);
-const settled = (p: Paragraph) => p.text + superscript(p.text, p.raised);
 
 /** Reads the main document part of a verified DOCX archive into the canonical text. */
 export function extractDocx(archive: ZipArchive): Extraction {
@@ -110,17 +110,16 @@ export function extractDocx(archive: ZipArchive): Extraction {
     if (run.vanish) return;
     const shown = typed ? symbolText(text, run.ascii, run.other) : text;
     if (math.reading) math.text(shown);
-    else if (run.vertical === 'superscript') p.raised += shown;
     else {
-      p.text = settled(p) + shown;
-      p.raised = '';
+      const raised = run.vertical === 'superscript';
+      p.text.add((raised ? '' : beside(p.equation, shown)) + shown, raised);
+      p.equation = '';
     }
   };
 
   /** The automatic number of a paragraph that ends, with its separation from the text. */
   const labelOf = (p: Paragraph, text: string): string => {
-    // A text box is numbered apart from the text around it, in an order Mezq does not know.
-    if (unseen > 0 || paragraphs.length > 0) return '';
+    if (unseen > 0) return '';
     const style = styles.numbering(p.style);
     const numId = p.numId ?? style.numId;
     if (numId === undefined || numId === 0) return '';
@@ -128,8 +127,11 @@ export function extractDocx(archive: ZipArchive): Extraction {
     // Deleted whole, it is gone from the list; deleted in part, it joins the next paragraph.
     if (deleted && text.trim() === '') return '';
     const hidden = p.markHidden ?? styles.run(p.style, {}).vanish;
+    // A text box is numbered apart from the text around it, in an order Mezq does not know.
+    const boxed = paragraphs.length > 0;
+    const covered = tables.some((t) => t.merged) || (p.section === true && text.trim() === '');
     const level = p.ilvl ?? (style.style === undefined ? undefined : numbering.levelOfStyle(numId, style.style)) ?? style.ilvl ?? 0;
-    return numbering.next(numId, level, !deleted && !hidden);
+    return numbering.next(numId, level, !deleted && !hidden && !boxed && !covered);
   };
 
   for (const event of events(xml)) {
@@ -139,8 +141,8 @@ export function extractDocx(archive: ZipArchive): Extraction {
       if ((word && UNSEEN.has(event.local)) || (event.uri === MC && event.local === 'Fallback')) unseen++;
       if (isMath(event)) {
         // Equations of one paragraph of them (`m:oMathPara`) are shown one under the other.
-        if (event.local === 'oMath' && inside('oMathPara') && paragraphs.at(-1)?.text) append('\n');
-        math.open(event.local, event.attributes.find((a) => a.local === 'val')?.value);
+        if (event.local === 'oMath' && inside('oMathPara') && paragraphs.at(-1)?.text.length) append('\n');
+        math.open(event.local, event.attributes.find((a) => a.local === 'val')?.value, unseen > 0);
         if (event.local === 'r') runs.push({});
       }
       if (!word) continue;
@@ -149,7 +151,7 @@ export function extractDocx(archive: ZipArchive): Extraction {
       const field = fields.at(-1);
       switch (event.local) {
         case 'p':
-          paragraphs.push({ text: '', raised: '' });
+          paragraphs.push({ text: new ExponentText(), equation: '' });
           break;
         case 'pStyle':
           if (p && inside('pPr', 'p')) p.style = wordAttr(event, 'val');
@@ -167,6 +169,10 @@ export function extractDocx(archive: ZipArchive): Extraction {
         case 'moveFrom':
           if (p && inside('rPr', 'pPr', 'p')) p.markDeleted = true;
           else if (table && inside('trPr', 'tr')) table.deleted = true;
+          else if (math.reading && stack.some((e) => e.local === 'ctrlPr' && isMath(e))) math.delete();
+          break;
+        case 'sectPr':
+          if (p && inside('pPr', 'p')) p.section = true;
           break;
         case 'r':
           runs.push({});
@@ -187,12 +193,12 @@ export function extractDocx(archive: ZipArchive): Extraction {
           break;
         case 'fldChar': {
           const type = wordAttr(event, 'fldCharType');
-          if (type === 'begin') fields.push({ entries: [], at: lengthOf(p) });
+          if (type === 'begin') fields.push({ entries: [], at: p?.text.length ?? 0 });
           else if (type === 'end') {
             // Word keeps a drop-down's choice only in its data; another producer may also write it as text.
             const ended = fields.pop();
             const choice = ended?.entries[ended.selected ?? 0];
-            if (ended && choice !== undefined && lengthOf(p) <= ended.at) append(choice);
+            if (ended && choice !== undefined && (p?.text.length ?? 0) <= ended.at) append(choice);
           }
           break;
         }
@@ -210,16 +216,21 @@ export function extractDocx(archive: ZipArchive): Extraction {
           if (field && inside('ddList', 'ffData')) field.entries.push(wordAttr(event, 'val') ?? '');
           break;
         case 'tbl':
-          tables.push({ cells: [], cell: [], span: 1, deleted: false });
+          tables.push({ cells: [], cell: [], span: 1, merged: false, deleted: false });
           break;
         case 'tc':
           if (table) {
             table.cell = [];
             table.span = 1;
+            table.merged = false;
           }
           break;
         case 'gridSpan':
           if (table && inside('tcPr', 'tc')) table.span = Math.min(wordCount(event) ?? 1, MAX_COLUMNS);
+          break;
+        case 'vMerge':
+        case 'hMerge':
+          if (table && inside('tcPr', 'tc')) table.merged = wordAttr(event, 'val') !== 'restart';
           break;
         case 'gridBefore':
           if (table && inside('trPr', 'tr')) table.cells.push(...Array<string>(Math.min(wordCount(event) ?? 0, MAX_COLUMNS)).fill(''));
@@ -240,7 +251,11 @@ export function extractDocx(archive: ZipArchive): Extraction {
       if (closed.local === 'r' && (word || isMath(closed))) runs.pop();
       if (isMath(closed)) {
         const equation = math.close();
-        if (equation !== undefined) append(equation);
+        const p = paragraphs.at(-1);
+        if (equation && p) {
+          append(beside(p.text.end, equation) + equation);
+          p.equation = equation.slice(-2);
+        }
       }
       if (!word) continue;
       if (closed.local === 'checkBox' && stack.at(-1)?.local === 'ffData') {
@@ -248,7 +263,7 @@ export function extractDocx(archive: ZipArchive): Extraction {
         if (field) append((field.checked ?? field.unchecked === false) ? '☒' : '☐');
       } else if (closed.local === 'p') {
         const p = paragraphs.pop() as Paragraph;
-        const text = settled(p);
+        const text = p.text.toString();
         const label = labelOf(p, text);
         const shown = text.trim() === '' ? '' : label + text;
         const table = tables.at(-1);
