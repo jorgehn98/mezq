@@ -368,10 +368,13 @@ export type EvaluationErrorCode =
   /** The answer passed the schema in another language than the case's (EVL-D4): the run fails with this code. */
   | 'language_mismatch'
   /**
-   * The organization's pseudonym terms changed after the snapshot was frozen: its markers would be
-   * restored to other terms, so nothing is sent (EVL-D8). A new evaluation freezes with the new list.
+   * The organization's pseudonym terms, or the scheme that replaces them, changed after the snapshot
+   * was frozen: its markers would be restored to other terms, or a term it left in clear sent again,
+   * so nothing is sent (EVL-D8). A new evaluation freezes with today's.
    */
   | 'pseudonym_terms_changed'
+  /** The organization's list has a term today's rules refuse, stored under earlier ones (AI-D8): nothing is sent until it is corrected. */
+  | 'pseudonym_terms_invalid'
   /**
    * The case was submitted again (another rule run) after the order and before its snapshot was
    * frozen: the run evaluated nothing (EVL-D8). That submission needs an evaluation of its own.

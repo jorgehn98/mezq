@@ -429,6 +429,7 @@ describe('complete()', () => {
     // The schema saw what the model wrote, markers included; the caller gets the terms back.
     expect(seen).toEqual([{ who: '[[TERM-001]]', quote: 'proveedor [[TERM-001]] entregó' }]);
     expect(result.value).toEqual({ who: 'Acme Pharma', quote: 'proveedor Acme Pharma entregó' });
+    expect(result.written).toEqual({ who: '[[TERM-001]]', quote: 'proveedor [[TERM-001]] entregó' });
     // Nothing is pseudonymized again on the way out: the template's example and the protected text go as they are.
     const sent = fake.inferences()[0]?.body as { messages: { content: string }[] };
     expect(sent.messages.map((m) => m.content)).toEqual(['Un ejemplo de marcador: [[TERM-001]].', 'El proveedor [[TERM-001]] entregó el lote.']);

@@ -474,6 +474,18 @@ export async function remove<DB>(trx: Transaction<DB>, scope: Scope, source: Sou
   return Number(deleted.numDeletedRows) > 0;
 }
 
+/** Which text is stored for each of several sources of one kind, by source id; one with nothing stored is left out. */
+export async function textsOf<DB>(trx: Transaction<DB>, scope: Scope, kind: string, sourceIds: readonly string[]): Promise<Map<string, { contentSha256: string; pipelineVersion: number; pagesWithoutText: number[] }>> {
+  if (sourceIds.length === 0) return new Map();
+  const rows = await view(trx)
+    .selectFrom(tablesOf(scope).texts)
+    .select(['source_id', 'content_sha256', 'pipeline_version', 'pages_without_text'])
+    .where('source_kind', '=', kind)
+    .where('source_id', 'in', [...sourceIds])
+    .execute();
+  return new Map(rows.map((r) => [r.source_id, { contentSha256: r.content_sha256, pipelineVersion: r.pipeline_version, pagesWithoutText: r.pages_without_text }]));
+}
+
 /** What is stored for a source: its status, the PDF pages without text and how many chunks; undefined if nothing. */
 export async function textOf<DB>(trx: Transaction<DB>, scope: Scope, source: SourceRef): Promise<{ status: Extraction['status']; contentSha256: string; pipelineVersion: number; pagesWithoutText: number[]; chunks: number } | undefined> {
   assertSource(source);

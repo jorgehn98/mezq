@@ -5,8 +5,8 @@ import { createPseudonymizer, identityPseudonymizer, type Protector } from '../a
 import { requestBytes } from './prompt.ts';
 import type { CorpusHit } from '../corpus/index.ts';
 import type { SearchHit } from '../knowledge/index.ts';
-import { buildContextIsolated } from './context-isolated.ts';
-import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, REQUEST_BYTE_BUDGET, sentTexts, type ContextInput, type DocumentChunk, type LinkedDocument, type QueryHits } from './context.ts';
+import { buildContextIsolated, CONTEXT_PROCESS_LIMITS, planContextIsolated } from './context-isolated.ts';
+import { buildContext, CONTEXT_LIMITS, CONTEXT_TOKEN_BUDGET, nearHits, planContext, REQUEST_BYTE_BUDGET, sentTexts, type ContextInput, type DocumentChunk, type DocumentSize, type LinkedDocument, type QueryHits } from './context.ts';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 /** A chunk of about `tokens` estimated tokens (4 characters each), overhead aside. */
@@ -30,6 +30,7 @@ const doc = (n: number, role: LinkedDocument['role'], chunks: DocumentChunk[]): 
   documentId: uuid(500 + n),
   role,
   evidenceKind: role === 'evidence' ? 'batch_record' : null,
+  pagesWithoutText: [],
   chunks,
 });
 const hit = (c: DocumentChunk, sourceId: string, score: number): SearchHit => ({ ...c, sourceKind: 'document', sourceId, score, textRank: 1, vectorRank: 2 });
@@ -271,6 +272,22 @@ describe('buildContext', () => {
     for (const label of ['documento del expediente 1: deviation_report>>>', 'documento del expediente 3: evidence (batch_record)>>>', 'documento del expediente 4: evidence (laboratory_result)>>>']) expect(user).toContain(label);
   });
 
+  it('never calls whole a document with pages without text, and asks the model not to claim what they lack', () => {
+    const gaps = (d: LinkedDocument): LinkedDocument => ({ ...d, pagesWithoutText: [2] });
+    const big = (n: number) => doc(n, 'evidence', Array.from({ length: 40 }, (_, i) => chunk(n * 1_000 + i, i, 4_000)));
+    const documents = [gaps(doc(9, 'investigation_report', [chunk(1, 0)])), gaps(big(2)), gaps(big(3))];
+    const documentHits = [{ queryId: 'event', hits: [hit(big(3).chunks[0]!, uuid(3), 0.5)] }];
+    const ctx = build({ documents, documentHits });
+    const [system, user] = ctx.messages.map((m) => m.content);
+    expect(user).toContain(
+      ['- 1: investigation_report, con páginas sin texto (recibes el resto)', '- 2: evidence (batch_record), omitido (sin texto)', '- 3: evidence (batch_record), parcial (solo fragmentos) y con páginas sin texto', ''].join('\n'),
+    );
+    expect(system).toContain('ni que un documento parcial, omitido o con páginas sin texto no contiene algo');
+    const en = build({ content: { ...content, header: { ...content.header, language: 'en' } }, documents, documentHits }).messages.map((m) => m.content);
+    expect(en[1]).toContain('- 1: investigation_report, with pages without text (you receive the rest)\n');
+    expect(en[0]).toContain('nor that a partial document, an omitted one or one with pages without text does not contain something');
+  });
+
   it('reserves the list of linked documents: two hundred of them still fit the budget', () => {
     const many = Array.from({ length: 200 }, (_, n) => doc(n, 'evidence', [chunk(5_000 + n, 0, 1_000)]));
     const ctx = build({ documents: many });
@@ -285,14 +302,62 @@ describe('buildContext', () => {
     expect(ctx.tokens.documents).toBeGreaterThan(room - 1_100);
   });
 
-  it('gives the same context in its worker thread as here (context-isolated.ts)', async () => {
+  it('gives the same context in its child process as here (context-isolated.ts)', async () => {
     const terms = ['Acme Pharma', 'texto'];
     const report = doc(1, 'deviation_report', [{ ...chunk(1, 0), content: 'Informe de Acme' }, { ...chunk(2, 1), content: 'Pharma sobre la cámara.' }]);
     const documents = [report, doc(2, 'evidence', Array.from({ length: 40 }, (_, i) => chunk(100 + i, i, 4_000)))];
     const isolated = await buildContextIsolated({ content, submittedOn: '2026-09-01', ruleResults: [failedRule], documents, documentHits: [], sopHits: [], corpusHits: [], terms });
     expect(isolated).toEqual(buildContext(input({ documents, pseudonymizer: createPseudonymizer(terms) })));
     expect(isolated).toMatchObject({ ok: true, context: { omittedDocuments: [uuid(2)] } });
+    const plan = await planContextIsolated({ content, submittedOn: '2026-09-01', ruleResults: [failedRule], documents, terms });
+    expect(plan).toMatchObject({ ok: true, notWhole: [uuid(2)], sizes: { [uuid(1)]: { chunks: 2 }, [uuid(2)]: { chunks: 40 } } });
   });
+
+  it('is the same built from sizes measured a few documents at a time, with only the chunks near the hits of those that do not fit', () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    const terms = ['Laboratorios Pérez', 'Pérez Hermanos S.A.', 'García López', 'Ana García', 'a'.repeat(200)];
+    const p = createPseudonymizer(terms);
+    const words = ['Laboratorios', 'Pérez', 'Hermanos', 'S.A.', 'Ana', 'García', 'López', 'lote', 'cabezal', 'a'.repeat(100), 'a'.repeat(200)];
+    let truncated = 0;
+    for (let round = 0; round < 10; round++) {
+      let n = 0;
+      const documents = Array.from({ length: 4 + random(6) }, (_, i) =>
+        doc(i + 1, (['deviation_report', 'investigation_report', 'sop', 'evidence', 'evidence'] as const)[random(5)] as LinkedDocument['role'], Array.from({ length: 1 + random(500) }, (_, ordinal) => {
+          let written = '';
+          for (const size = random(4) === 0 ? 5 : 1_900; written.length < size; ) written += `${words[random(words.length)]} `;
+          return { ...chunk(round * 100_000 + ++n, ordinal), content: written.trim().slice(0, 2_000) };
+        })),
+      );
+      const hits = documents.flatMap((d) => d.chunks.filter(() => random(20) === 0).map((c) => hit(c, d.versionId, random(1_000) / 1_000)));
+      const documentHits = ['event', 'capa'].map((queryId, i) => ({ queryId, hits: hits.filter((_, k) => k % 2 === i).sort((a, b) => b.score - a.score || (a.chunkId < b.chunkId ? -1 : 1)).slice(0, 10) }));
+      const plain = input({ documents, pseudonymizer: p });
+      const sizes = new Map<string, DocumentSize>();
+      let notWhole: string[] = [];
+      for (const now of documents) {
+        const plan = planContext({ ...plain, documents: documents.map((d) => (d === now ? d : { ...d, chunks: [], size: sizes.get(d.versionId) ?? { tokens: 0, bytes: 0, chunks: 0 } })) });
+        if (!plan.ok) throw new Error(plan.code);
+        for (const [id, size] of Object.entries(plan.sizes)) sizes.set(id, size);
+        notWhole = plan.notWhole;
+      }
+      const wanted = new Set(documentHits.flatMap((q) => q.hits.map((h) => h.chunkId)));
+      const parts = documents.map((d) => ({ ...d, size: sizes.get(d.versionId), chunks: notWhole.includes(d.versionId) ? nearHits(d.chunks, wanted) : d.chunks }));
+      const whole = buildContext(input({ documents, documentHits, pseudonymizer: p }));
+      expect(buildContext(input({ documents: parts, documentHits, pseudonymizer: p }))).toEqual(whole);
+      if (!whole.ok) throw new Error(whole.code);
+      expect(notWhole).toEqual(whole.context.contextTruncated ? expect.arrayContaining([...whole.context.partialDocuments, ...whole.context.omittedDocuments]) : []);
+      if (whole.context.partialDocuments.length > 0) truncated++;
+      expect(parts.reduce((k, d) => k + d.chunks.length, 0)).toBeLessThanOrEqual(documents.reduce((k, d) => k + d.chunks.length, 0));
+    }
+    expect(truncated).toBeGreaterThan(5);
+  });
+
+  it('takes the longest document within its process, and one that crashes it ends as unavailable, never the server', async () => {
+    const longest = doc(1, 'evidence', Array.from({ length: 2_500 }, (_, i) => ({ ...chunk(i, i), content: `${'Acme ñandú € '.repeat(160)}`.slice(0, 2_000) })));
+    const plan = { content, submittedOn: null, ruleResults: [], documents: [longest], terms: ['Acme'] };
+    expect(await planContextIsolated(plan)).toMatchObject({ ok: true, notWhole: [uuid(1)] });
+    expect(await planContextIsolated(plan, undefined, { ...CONTEXT_PROCESS_LIMITS, memoryMb: 24 })).toEqual({ ok: false, code: 'unavailable' });
+  }, 60_000);
 
   it('measures the request it builds: the serialized messages and the wrapper', () => {
     const ctx = build({ documents: [doc(1, 'deviation_report', [chunk(1, 0), chunk(2, 1)])] });

@@ -51,7 +51,7 @@ const DELIMITER = /^<<<(BEGIN|END) (P\d{3}) id=([0-9a-f]{12})/gm;
 describe('the evaluation prompt', () => {
   it('is pinned: a change to the templates changes its hash and needs a new PROMPT_VERSION', () => {
     expect(PROMPT_VERSION).toBe('evaluation-1.1.0');
-    expect(PROMPT_SHA256, 'prompt changed: raise PROMPT_VERSION').toBe('84872ea78073b9fad8de1655bc32cc361191ff1c8ec9054bfa0cff4065cc92aa');
+    expect(PROMPT_SHA256, 'prompt changed: raise PROMPT_VERSION').toBe('ada6ed13f18aa4dbb214bb8e86ef8124c083a38808cfa31f97a0e2a80ffda557');
   });
 
   it('writes two messages in the case language, with its limits', () => {

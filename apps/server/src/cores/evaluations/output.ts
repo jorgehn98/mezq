@@ -2,9 +2,10 @@ import type { Locale } from '@mezq/contracts';
 import { EVALUATION_OUTPUT_JSON_SCHEMA, EVALUATION_OUTPUT_SCHEMA_VERSION, evaluationOutputV1, type EvaluationOutputV1 } from '@mezq/contracts/evaluations';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 
-// The model's output, mezq.evaluation.v1 (EVL-D4). Both forms of the schema live in
-// @mezq/contracts/evaluations, the only package that carries zod; a contracts test checks that they
-// accept and refuse the same answers. Here they meet ai.complete().
+// The model's output, mezq.evaluation.v1 (EVL-D4). Both forms of the contract's schema live in
+// @mezq/contracts/evaluations, the only package that carries zod. They are not equivalent: zod also
+// refuses what JSON Schema cannot say (the total of claims, text that cannot be stored), and what is
+// sent is a third form, the JSON Schema without the keywords the provider refuses. Zod has the last word.
 
 /**
  * What is sent of the contract's schema: `transport.1` leaves out REFUSED_KEYWORDS. The answer it asks

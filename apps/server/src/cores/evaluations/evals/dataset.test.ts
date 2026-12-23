@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { runRules, type LinkedVersion } from '../../cases/rules/rules.ts';
 import { CONTEXT_TOKEN_BUDGET } from '../context.ts';
 import { queriesFor } from '../queries.ts';
-import { identityPseudonymizer } from '../../ai/index.ts';
 import { RULE_SECTION, verifyCitation } from '../verify.ts';
 import { COVERAGE, contentSha256, documentText, submissionDay, type Anchor, type CaseSpec, type DocumentSpec } from './dataset.ts';
 import { GOLDEN_V1, GOLDEN_V1_FAKE } from './golden-v1/index.ts';
@@ -51,7 +50,7 @@ function anchorText(c: CaseSpec, anchor: Anchor): string | undefined {
   return undefined;
 }
 /** As the core verifies it: a scripted quote cut inside a word would be downgraded without meaning to. */
-const contains = (text: string, quote: string) => verifyCitation([{ handle: 'P001', content: text, sent: text }], 'P001', quote, identityPseudonymizer).verified;
+const contains = (text: string, quote: string) => verifyCitation([{ handle: 'P001', content: text, sent: text }], 'P001', quote).verified;
 
 /** The rules of a case as its submission runs them, on a given day. */
 function rulesOn(c: CaseSpec, submittedAt: string) {

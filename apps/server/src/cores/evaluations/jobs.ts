@@ -8,14 +8,14 @@ import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { enqueue, holdsClaim, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler, type JobKind } from '../../kernel/jobs/worker.ts';
 import { withTenant } from '../../kernel/tenant.ts';
-import { abandonDispatched, AiError, createPseudonymizer, PROFILES, profileHash, pseudonymTerms, requestCalls, type Ai } from '../ai/index.ts';
+import { abandonDispatched, AiError, createPseudonymizer, PROFILES, profileHash, pseudonymTerms, pseudonymTermsSha256, PSEUDONYM_SCHEME_VERSION, requestCalls, validatePseudonymTerms, type Ai } from '../ai/index.ts';
 import { record } from '../audit/index.ts';
 import { endEvaluation, revisionSnapshot, type EvaluationOutcome } from '../cases/index.ts';
 import { actions, AI_FAILURE, ATTEMPT_IN_FLIGHT_MS, COMPLETION_PROFILE, CONSUMER, RECONCILE_AFTER_MS, RECONCILE_JOB, RUN_JOB, runCodeOf, SYSTEM, type EvaluationsDb, type Trx } from './actions.ts';
 import { MAX_REQUEST_BYTES, sentTexts } from './context.ts';
 import { EvaluationOutputError, OUTPUT_FORMAT, OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION, parseEvaluationOutput } from './output.ts';
 import { buildMessages, PROMPT_SHA256, PROMPT_VERSION, requestBytes } from './prompt.ts';
-import { embedQueries, freeze, prepare, storedSnapshot, type CorpusReader, type Prepared } from './snapshot.ts';
+import { embedQueries, freeze, prepare, retrieve, storedSnapshot, unchanged, type CorpusReader, type Prepared } from './snapshot.ts';
 import { applyVerification } from './verify.ts';
 
 // The run's cycle (stage E4, «Ciclo, valla y leases»; EVL-D8): freeze once per evaluation, the
@@ -27,6 +27,9 @@ type EvaluationRow = Selectable<Evaluations>;
 type Locked = { run: RunRow; evaluation: EvaluationRow };
 
 const TERMINAL = ['completed', 'failed', 'outcome_unknown'];
+
+/** How many times one claim retrieves again, with the vectors it has, because what it read changed before the snapshot was written. */
+const MAX_RETRIEVALS = 3;
 
 /**
  * The profile, prompt and output schema of this process, with their hashes. A run gets them when it
@@ -45,7 +48,7 @@ export const runVersions = () => ({
 /**
  * Only the claim that owns the run's job writes on the run (EVL-D8): checked first in each of the
  * handler's transactions, which then holds the job's row so it cannot change owner before the
- * commit. A claim whose lease ran out while it waited (on embeddings, a lock) writes nothing and
+ * commit. A claim whose lease ran out while it waited (on embeddings, a build, a lock) writes nothing and
  * fails retryably; its failure is not recorded either (the kernel's fail needs the token), so the
  * owner's run goes on untouched.
  */
@@ -185,6 +188,12 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
         await endRun(trx, locked, { state: 'outcome_unknown' }, jobsRunAfter);
         return 'done';
       }
+      // Nothing is evaluated, nor paid for, with a list today's rules refuse (one stored under earlier
+      // ones): what it leaves in clear is not known. The administration has to correct it (AI-D8).
+      if (validatePseudonymTerms(await pseudonymTerms(trx, organizationId)).length > 0) {
+        await endRun(trx, locked, { state: 'failed', code: 'pseudonym_terms_invalid' }, jobsRunAfter);
+        return 'done';
+      }
       const snapshot = await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst();
       if (snapshot) return 'dispatch';
       if (locked.run.state === 'queued') await setState(trx, locked, 'retrieving');
@@ -205,7 +214,8 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
     if (start === 'done') return;
 
     if (start !== 'dispatch') {
-      // Step 3: the query vectors outside any transaction, then the snapshot in one.
+      // Step 3: the query vectors, the searches and the context outside this job's transactions, whose
+      // hold on its row would stop its heartbeat, then the snapshot in a short one.
       let vectors;
       try {
         vectors = await embedQueries(ai, organizationId, start, signal);
@@ -217,28 +227,36 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
         await endWhileRetrieving(db, organizationId, runId, job, { state: 'failed', code: AI_FAILURE[error.code] }, jobsRunAfter);
         return;
       }
-      const frozen = await withTenant(db, organizationId, null, async (trx) => {
-        await assertOwner(trx, job);
-        const locked = await lockRun(trx, runId);
-        if (!locked || TERMINAL.includes(locked.run.state)) return 'done';
-        // An earlier claim of this job dispatched it before losing its lease: never left behind (step 7).
-        if (locked.run.state === 'dispatched') {
-          await endRun(trx, locked, { state: 'outcome_unknown' }, jobsRunAfter);
-          return 'done';
-        }
-        if (locked.run.state !== 'retrieving') return 'done';
-        if (await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst()) return 'frozen';
-        const terms = await pseudonymTerms(trx, organizationId);
-        const result = await freeze(trx, { organizationId, evaluationId: locked.evaluation.id, prepared: start, vectors, terms, corpus, signal, ...(submittedOn ? { submittedOn } : {}) });
+      for (let tries = 1; ; tries++) {
+        const result = await retrieve(db, { organizationId, prepared: start, vectors, corpus, signal, ...(submittedOn ? { submittedOn } : {}) });
+        signal.throwIfAborted();
         if (!result.ok) {
-          // Another release since prepare: freeze again from the start.
+          // A release of another profile since prepare: the queries need other vectors.
           if (result.code === 'corpus_unavailable') throw new JobError('corpus_unavailable', true);
-          await endRun(trx, locked, { state: 'failed', code: result.code }, jobsRunAfter);
-          return 'done';
+          if (result.code !== 'changed') {
+            await endWhileRetrieving(db, organizationId, runId, job, { state: 'failed', code: result.code }, jobsRunAfter);
+            return;
+          }
         }
-        return 'frozen';
-      });
-      if (frozen === 'done') return;
+        const frozen = !result.ok ? 'changed' : await withTenant(db, organizationId, null, async (trx) => {
+          await assertOwner(trx, job);
+          const locked = await lockRun(trx, runId);
+          if (!locked || TERMINAL.includes(locked.run.state)) return 'done';
+          // An earlier claim of this job dispatched it before losing its lease: never left behind (step 7).
+          if (locked.run.state === 'dispatched') {
+            await endRun(trx, locked, { state: 'outcome_unknown' }, jobsRunAfter);
+            return 'done';
+          }
+          if (locked.run.state !== 'retrieving') return 'done';
+          if (await trx.selectFrom('snapshots').select('id').where('evaluation_id', '=', locked.evaluation.id).executeTakeFirst()) return 'frozen';
+          if (!(await unchanged(trx, organizationId, corpus, result.retrieved))) return 'changed';
+          await freeze(trx, organizationId, locked.evaluation.id, result.retrieved);
+          return 'frozen';
+        });
+        if (frozen === 'done') return;
+        if (frozen === 'frozen') break;
+        if (tries === MAX_RETRIEVALS) throw new JobError('unavailable', true);
+      }
     }
 
     signal.throwIfAborted();
@@ -256,14 +274,16 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
       }
       const snapshot = await storedSnapshot(trx, locked.evaluation.id);
       if (!snapshot) throw new JobError('unavailable', true);
-      const pseudonymizer = createPseudonymizer(await pseudonymTerms(trx, organizationId));
+      const terms = await pseudonymTerms(trx, organizationId);
       // The snapshot's markers belong to the list it was frozen with, and what they cover to its scheme:
-      // under another, a form it left in clear would be sent again (EVL-D8).
+      // under another, a form it left in clear would be sent again. An empty list is no exception: a
+      // snapshot of an earlier scheme also lacks facts today's prompt says it has (EVL-D8).
       const frozenWith = snapshot.pseudonymization;
-      if (pseudonymizer.termsSha256 !== frozenWith.termsSha256 || (pseudonymizer.enabled && pseudonymizer.schemeVersion !== frozenWith.schemeVersion)) {
+      if (pseudonymTermsSha256(terms) !== frozenWith.termsSha256 || PSEUDONYM_SCHEME_VERSION !== frozenWith.schemeVersion) {
         await endRun(trx, locked, { state: 'failed', code: 'pseudonym_terms_changed' }, jobsRunAfter);
         return null;
       }
+      const pseudonymizer = createPseudonymizer(terms);
       const messages = buildMessages({ language: snapshot.language, factsText: snapshot.factsText, rulesText: snapshot.rulesText, documents: snapshot.documents, passages: snapshot.passages });
       if (requestBytes(messages) > MAX_REQUEST_BYTES) {
         await endRun(trx, locked, { state: 'failed', code: 'context_too_large' }, jobsRunAfter);
@@ -311,7 +331,7 @@ export function evaluationJobs({ db, ai, corpus, jobsRunAfter, submittedOn }: Ru
     await fenced(async (trx, locked) => {
       let verification;
       try {
-        verification = applyVerification(output, snapshot.passages, snapshot.failedRules, pseudonymizer, snapshot.language);
+        verification = applyVerification({ output, written: completion.written }, snapshot.passages, snapshot.failedRules, snapshot.language);
       } catch (error) {
         if (!(error instanceof EvaluationOutputError)) throw error;
         await endRun(trx, locked, { state: 'failed', code: error.code }, jobsRunAfter);

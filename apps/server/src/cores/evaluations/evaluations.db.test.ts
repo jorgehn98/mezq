@@ -16,7 +16,7 @@ import { claimJob, jobsOf, makeDue, reconcileJobFailures } from '../../kernel/te
 import { urls } from '../../kernel/testing/db.ts';
 import { localStorageConfig } from '../../kernel/testing/local-db.ts';
 import { PROFILES, profileHash, setPseudonymTerms } from '../ai/index.ts';
-import { ageDispatched, budget, callsOf, fakeAi, platformBudget } from '../ai/testing/db.ts';
+import { ageDispatched, budget, callsOf, fakeAi, platformBudget, termOfEarlierRules } from '../ai/testing/db.ts';
 import { streamEvents } from '../audit/testing.ts';
 import { createCases } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
@@ -61,6 +61,17 @@ import {
 
 vi.setConfig({ testTimeout: 90_000 });
 
+/** How the context's child process fails for the evaluations of an organization's case, by the case's title; the rest run it. */
+const crashes = vi.hoisted(() => new Map<string, string>());
+vi.mock('../../kernel/isolate.ts', async (original) => {
+  const real = await original<typeof import('../../kernel/isolate.ts')>();
+  const runInProcess: typeof real.runInProcess = (task, input, limits, signal) => {
+    const code = crashes.get((input as { plan?: { content: CaseContentV1 } }).plan?.content.header.title ?? '');
+    return code ? Promise.reject(new real.IsolateError(code)) : real.runInProcess(task, input, limits, signal);
+  };
+  return { ...real, runInProcess };
+});
+
 const app = new pg.Pool({ connectionString: urls.app, max: 8 });
 const owner = new pg.Pool({ connectionString: urls.admin, max: 4 });
 afterAll(() => Promise.all([app.end(), owner.end()]));
@@ -87,17 +98,17 @@ const QUERY_DIRECTION = Array.from({ length: DIMENSIONS }, (_, i) => (i + 1) / 1
 const AXIS = Array.from({ length: DIMENSIONS }, (_, i) => (i === 0 ? 1 : 0));
 
 /** Stores a version's text in knowledge, as extraction would, with a vector for each chunk so every search finds them. */
-async function indexText(organizationId: string, versionId: string, text: string, values: number[] = AXIS): Promise<void> {
+async function indexText(organizationId: string, versionId: string, text: string, values: number[] = AXIS, pagesWithoutText: number[] = []): Promise<void> {
   await withTenant(db, organizationId, null, async (trx) => {
     const source = { kind: 'document_version', id: versionId };
-    await ingest(trx, { scope: { organizationId }, source, title: 'texto.txt', extraction: extractTxt(Buffer.from(text, 'utf8'), 'document') });
+    await ingest(trx, { scope: { organizationId }, source, title: 'texto.txt', extraction: { ...extractTxt(Buffer.from(text, 'utf8'), 'document'), ...(pagesWithoutText.length > 0 ? { status: 'with_gaps', pagesWithoutText } : {}) } });
     const chunks = await chunksOf(trx, { organizationId }, source);
     await storeEmbeddings(trx, { scope: { organizationId }, profile: PROFILE, vectors: chunks.map((c) => ({ chunkId: c.chunkId, values })) });
   });
 }
 
 /** An organization with a reviewer and an administrator, 10 USD of budget, a deviation report and a current SOP, and a case submitted with them. */
-async function world(options: { content?: CaseContentV1; report?: { text: string; vector: number[] }; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
+async function world(options: { content?: CaseContentV1; report?: { text: string; vector: number[]; pagesWithoutText?: number[] }; prepare?: (org: string) => Promise<{ role: 'evidence'; evidenceKind: 'other'; versionId: string }[]> } = {}) {
   const org = await addOrganization();
   const reviewer = randomUUID();
   const admin = randomUUID();
@@ -107,7 +118,7 @@ async function world(options: { content?: CaseContentV1; report?: { text: string
   await addMember(org, admin, ['org_admin']);
   await budget(owner, org, 10_000_000);
   const report = await addVersion(org, { state: 'indexed', name: 'informe.txt' });
-  await indexText(org, report.versionId, options.report?.text ?? REPORT, options.report?.vector);
+  await indexText(org, report.versionId, options.report?.text ?? REPORT, options.report?.vector, options.report?.pagesWithoutText);
   const sop = await addVersion(org, { state: 'indexed', kind: 'sop', name: 'PNT-ACO-002.txt' });
   await indexText(org, sop.versionId, SOP);
   const extra = (await options.prepare?.(org)) ?? [];
@@ -175,6 +186,10 @@ function setup(options: { reader?: CorpusReader; timeoutMs?: number } = {}) {
 /** A worker of the core's kinds for one organization only. */
 const laneWorker = (evaluations: Evaluations, organizationId: string, options: { leaseMs?: number; heartbeatMs?: number } = {}) =>
   startJobWorker(app, evaluations.jobKinds(), { idleMs: 20, organizationId, ...options });
+
+/** The organization's administration replaces its terms to pseudonymize. */
+const changeTerms = (w: World, terms: string[]) =>
+  withTenant(db, w.org, w.admin, (trx) => setPseudonymTerms(trx, { organizationId: w.org, terms, actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }));
 
 const TERMINAL = ['completed', 'failed', 'outcome_unknown'];
 
@@ -836,10 +851,183 @@ describe('an evaluation', () => {
     const listed = await evaluations.listEvaluations(w.org, w.reviewer, w.caseId);
     expect(listed[0]).toMatchObject({ contextTruncated: true, partialDocumentVersionIds: [large] });
   });
+  it('tells the model which linked document has pages without text, from the text it froze, and a rerun tells it again', async () => {
+    // Page 2 of the report was scanned: its version may be submitted (extracted_with_gaps), and the rest of its text is there.
+    const w = await world({ report: { text: REPORT, vector: AXIS, pagesWithoutText: [2] } });
+    const { fake, requested } = await unknownEvaluation(w);
+    const line = '- 1: deviation_report, con páginas sin texto (recibes el resto)\n';
+    const user = (from: typeof fake) => (chats(from)[0]?.body as { messages: { content: string }[] }).messages[1]?.content;
+    expect(user(fake)).toContain(line);
+    const { rows } = await owner.query<{ documents: unknown }>("select sources -> 'documents' as documents from evaluations.snapshots where evaluation_id = $1", [requested.evaluationId]);
+    expect(rows[0]?.documents).toEqual([expect.objectContaining({ versionId: w.report.versionId, pagesWithoutText: [2] })]);
+    // The rerun reads the snapshot, not the library.
+    await indexText(w.org, w.report.versionId, `${REPORT}\n\nLa página 2, ya con texto.`);
+    const again = setup();
+    again.fake.next({ content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    await again.evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    expect(await settle(again.evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+    expect(user(again.fake)).toBe(user(fake));
+  });
+
+  it('never supports a finding with a name the model put beside a marker, though restored it reads as a listed one', async () => {
+    const w = await world({ report: { text: `${REPORT}\n\nGarcía López firmó el registro del lote afectado.`, vector: AXIS } });
+    await changeTerms(w, ['Ana García', 'García López']);
+    const { fake, evaluations } = setup();
+    const chat = heldAnswer();
+    fake.next({}, chat.scripted);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const settled = settle(evaluations, w.org, requested.evaluationId);
+    await until(async () => (await runRow(requested.runId))?.state === 'dispatched', 'the dispatch');
+    const report = (await passagesOf(requested.evaluationId)).find((p) => p.sent.includes('[[TERM-001]] firmó'));
+    const cite = (statement: string, quote: string) => ({ statement, citations: [{ ref: report?.handle as string, quote }] });
+    chat.release(answer('es', { impact: [cite('Firmó Ana.', 'Ana [[TERM-001]] firmó el registro del lote afectado'), cite('Firmó.', '[[TERM-001]] firmó el registro del lote afectado')] }));
+    expect(await settled).toMatchObject({ state: 'completed' });
+    const { rows } = await owner.query('select f.support, c.verified, c.quote from evaluations.findings f join evaluations.citations c on c.finding_id = f.id where f.run_id = $1 order by f.ordinal', [requested.runId]);
+    expect(rows).toEqual([
+      { support: 'insufficient_evidence', verified: false, quote: 'Ana García López firmó el registro del lote afectado' },
+      { support: 'supported', verified: true, quote: 'García López firmó el registro del lote afectado' },
+    ]);
+  });
+
+  it('fails pseudonym_terms_invalid before paying for anything with a list stored under earlier rules, and evaluates once it is corrected', async () => {
+    const w = await world();
+    await termOfEarlierRules(owner, w.org, 'Acondi\u200bcionamiento', w.admin);
+    const { fake, evaluations } = setup();
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'failed' });
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'failed', error_code: 'pseudonym_terms_invalid', dispatch_token: null });
+    expect(fake.inferences()).toHaveLength(0);
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    await changeTerms(w, ['Acondicionamiento']);
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const fresh = await evaluations.request(w.request({ reason: 'Lista corregida' }));
+    if (typeof fresh === 'string') throw new Error(fresh);
+    expect(await settle(evaluations, w.org, fresh.evaluationId)).toMatchObject({ state: 'completed' });
+    expect(chats(fake)[0]?.text).not.toContain('Acondicionamiento, línea');
+  });
+
+  it.each([
+    ['isolate_crashed', 1],
+    ['isolate_out_of_memory', 1],
+    // The server's fault, not the case's: the job tries again, three times at most.
+    ['isolate_start_failed', 3],
+  ])('ends unavailable, without a generation call, when the process that builds the context fails with %s, and can be run again', async (code, attempts) => {
+    const title = `Caso ${randomUUID()}`;
+    const w = await world({ content: { ...CONTENT, header: { ...CONTENT.header, title } } });
+    const { fake, evaluations } = setup();
+    crashes.set(title, code);
+    const requested = await evaluations.request(w.request());
+    if (typeof requested === 'string') throw new Error(requested);
+    const worker = laneWorker(evaluations, w.org);
+    try {
+      await until(async () => {
+        // A retry waits its turn: here it is due at once.
+        for (const job of await jobsOf(app, RUN_JOB, requested.runId)) if (job.state === 'queued') await makeDue(app, job.id);
+        return (await runRow(requested.runId))?.state === 'failed';
+      }, 'the failure');
+    } finally {
+      await worker.stop();
+      crashes.delete(title);
+    }
+    expect(await runRow(requested.runId)).toMatchObject({ state: 'failed', error_code: 'unavailable', dispatch_token: null });
+    expect(await jobsOf(app, RUN_JOB, requested.runId)).toEqual([expect.objectContaining({ attempts })]);
+    expect(chats(fake)).toHaveLength(0);
+    expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const again = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    if (typeof again === 'string') throw new Error(again);
+    expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+  });
+
+  describe('while it retrieves', () => {
+    const ok = { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) };
+    /** The corpus reader, whose searches run `during` on the first of each retrieval: what happens while the context is being gathered. */
+    function reader(during: (retrieval: number) => Promise<void>) {
+      const { reader: plain } = corpusReader();
+      let searches = 0;
+      const each = queriesFor(CONTENT).length;
+      const wrapped: CorpusReader = {
+        ...plain,
+        searchActiveRelease: async (trx, request) => {
+          if (searches++ % each === 0) await during(Math.ceil(searches / each));
+          return plain.searchActiveRelease(trx, request);
+        },
+      };
+      return { reader: wrapped, retrievals: () => searches / each };
+    }
+
+    it('holds no lock on its job: the heartbeat keeps a lease shorter than the work', async () => {
+      const w = await world();
+      const slow = reader(() => sleep(1_500));
+      const { fake, evaluations } = setup({ reader: slow.reader });
+      fake.next({}, ok);
+      const requested = await evaluations.request(w.request());
+      if (typeof requested === 'string') throw new Error(requested);
+      const worker = laneWorker(evaluations, w.org, { leaseMs: 900, heartbeatMs: 200 });
+      try {
+        await until(async () => TERMINAL.includes((await evaluationRow(requested.evaluationId))?.state ?? ''), 'the end');
+      } finally {
+        await worker.stop();
+      }
+      expect(await evaluationRow(requested.evaluationId)).toMatchObject({ state: 'completed' });
+      expect(slow.retrievals()).toBe(1);
+      expect(await jobsOf(app, RUN_JOB, requested.runId)).toEqual([expect.objectContaining({ state: 'succeeded', attempts: 1 })]);
+    });
+
+    it.each([
+      ['the terms', (w: World) => changeTerms(w, ['Acondicionamiento'])],
+      ['the text of a linked document', (w: World) => indexText(w.org, w.report.versionId, `${REPORT}\n\nPárrafo nuevo.`)],
+      ['the text of an SOP it quotes', (w: World) => indexText(w.org, w.sop.versionId, `${SOP}\n\nPárrafo nuevo.`)],
+    ])('writes nothing it read before a change of %s: it retrieves again, with the vectors it has', async (_what, change) => {
+      const w = await world();
+      const changed = reader(async (n) => {
+        if (n === 1) await change(w);
+      });
+      const { fake, evaluations } = setup({ reader: changed.reader });
+      fake.next({}, ok);
+      const requested = await evaluations.request(w.request());
+      if (typeof requested === 'string') throw new Error(requested);
+      expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+      expect(changed.retrievals()).toBe(2);
+      expect(fake.inferences().filter((r) => r.url.endsWith('/embeddings'))).toHaveLength(1);
+      const passages = await passagesOf(requested.evaluationId);
+      if (_what === 'the terms') expect(passages.some((p) => p.sent.includes('[[TERM-001]]'))).toBe(true);
+      else expect(passages.some((p) => p.content.includes('Párrafo nuevo.'))).toBe(true);
+    });
+
+    it('does not wait for a library that is being loaded: an SOP added meanwhile changes nothing it read', async () => {
+      const w = await world();
+      const loading = reader(async () => {
+        const added = await addVersion(w.org, { state: 'indexed', kind: 'sop', name: 'otro.txt' });
+        await indexText(w.org, added.versionId, 'Otro procedimiento que llega mientras tanto.');
+      });
+      const { fake, evaluations } = setup({ reader: loading.reader });
+      fake.next({}, ok);
+      const requested = await evaluations.request(w.request());
+      if (typeof requested === 'string') throw new Error(requested);
+      expect(await settle(evaluations, w.org, requested.evaluationId)).toMatchObject({ state: 'completed' });
+      expect(loading.retrievals()).toBe(1);
+    });
+
+    it('a claim that lost its lease writes no snapshot', async () => {
+      const w = await world();
+      const slow = reader(() => pastShortLease());
+      const { fake, evaluations } = setup({ reader: slow.reader });
+      fake.next({});
+      const requested = await evaluations.request(w.request());
+      if (typeof requested === 'string') throw new Error(requested);
+      await expect(evaluations.jobKinds()[RUN_JOB].run(await claimFor(w.org, SHORT_LEASE_MS), new AbortController().signal)).rejects.toMatchObject({ code: 'claim_lost', retryable: true });
+      expect((await owner.query('select id from evaluations.snapshots where evaluation_id = $1', [requested.evaluationId])).rows).toEqual([]);
+      expect(await runRow(requested.runId)).toMatchObject({ state: 'retrieving' });
+    });
+  });
+
   it('sends no pseudonymized term to the model and restores them in what it stores; the snapshot keeps only their count and hash', async () => {
     const w = await world();
     const terms = ['Producto ficticio PF-210', 'Acondicionamiento'];
-    await withTenant(db, w.org, w.admin, (trx) => setPseudonymTerms(trx, { organizationId: w.org, terms, actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }));
+    await changeTerms(w, terms);
     const { fake, evaluations } = setup();
     // In marker order (longest first), the product is [[TERM-001]].
     fake.next({}, { content: answer('es', { impact: [{ statement: 'El producto [[TERM-001]] no salió de la planta.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
@@ -949,9 +1137,7 @@ describe('a rerun', () => {
   it('fails pseudonym_terms_changed without calling the model when the terms changed since the snapshot froze', async () => {
     const w = await world();
     const { requested } = await unknownEvaluation(w);
-    await withTenant(db, w.org, w.admin, (trx) =>
-      setPseudonymTerms(trx, { organizationId: w.org, terms: ['Acondicionamiento'], actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }),
-    );
+    await changeTerms(w, ['Acondicionamiento']);
     const { fake, evaluations } = setup();
     const rerun = await evaluations.rerun({ organizationId: w.org, evaluationId: requested.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
     if (typeof rerun === 'string') throw new Error(rerun);
@@ -960,11 +1146,12 @@ describe('a rerun', () => {
     expect(fake.inferences()).toHaveLength(0);
     expect(await caseState(w)).toEqual({ state: 'ready_for_evaluation', evaluationInProgress: false });
   });
-  it('of a snapshot frozen under an earlier pseudonymization scheme sends nothing: that scheme may have left a term in clear', async () => {
+  it.each([
+    ['that scheme may have left a term in clear', ['Acondicionamiento']],
+    ['with no terms either, whose text lacks facts today’s prompt promises', []],
+  ])('of a snapshot frozen under an earlier pseudonymization scheme sends nothing: %s', async (_why, terms) => {
     const w = await world();
-    const terms = (list: string[]) =>
-      withTenant(db, w.org, w.admin, (trx) => setPseudonymTerms(trx, { organizationId: w.org, terms: list, actor: { userId: w.admin, name: 'Ada', email: 'ada@example.test', role: 'org_admin' }, reason: 'Nombres internos' }));
-    await terms(['Acondicionamiento']);
+    if (terms.length > 0) await changeTerms(w, terms);
     const { requested } = await unknownEvaluation(w);
     await frozenUnderAnotherScheme(requested.evaluationId);
     const { fake, evaluations } = setup();
@@ -1074,13 +1261,26 @@ describe('what a run says it sent (EVL-D8)', () => {
     if (typeof requested === 'string') throw new Error(requested);
     const { runId } = requested;
     const kept = /only when it is dispatched/;
+    const back = /never goes back/;
     await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set({ prompt_version: 'otra' }).where('id', '=', runId).execute())).rejects.toThrow(kept);
     await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set({ state: 'retrieving', input_sha256: sha256Hex('x') }).where('id', '=', runId).execute())).rejects.toThrow(kept);
     await expect(owner.query("update evaluations.runs set profile_id = 'otro' where id = $1", [runId])).rejects.toThrow(kept);
     // Dispatched, they are settled: not even a second write in the same state.
-    await owner.query("update evaluations.runs set state = 'dispatched', dispatch_token = gen_random_uuid(), prompt_version = 'al-despachar' where id = $1", [runId]);
+    const dispatch = { state: 'dispatched', dispatch_token: randomUUID(), dispatched_at: new Date('2026-12-23T10:00:00Z'), prompt_version: 'al-despachar', input_sha256: sha256Hex('enviado') };
+    await withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set(dispatch).where('id', '=', runId).execute());
     await expect(owner.query("update evaluations.runs set prompt_version = 'después' where id = $1", [runId])).rejects.toThrow(kept);
-    expect(await versionsOf(runId)).toMatchObject({ prompt_version: 'al-despachar' });
+    // Nor in two steps, going back first: neither the server's role nor the owner.
+    for (const state of ['queued', 'retrieving'] as const) {
+      await expect(withTenant(db, w.org, null, (trx) => trx.updateTable('runs').set({ state, dispatch_token: null }).where('id', '=', runId).execute())).rejects.toThrow(back);
+      await expect(owner.query('update evaluations.runs set state = $2, dispatch_token = null where id = $1', [runId, state])).rejects.toThrow(back);
+    }
+    // Nor its token or instant, in the same state or as it ends.
+    for (const set of ['dispatch_token = gen_random_uuid()', 'dispatched_at = now()', "input_sha256 = repeat('0', 64)", "state = 'failed', error_code = 'refused', finished_at = now(), dispatch_token = null"]) {
+      await expect(owner.query(`update evaluations.runs set ${set} where id = $1`, [runId])).rejects.toThrow(kept);
+    }
+    await owner.query("update evaluations.runs set state = 'failed', error_code = 'refused', finished_at = now() where id = $1", [runId]);
+    const { rows } = await owner.query('select state, dispatch_token, dispatched_at, prompt_version, input_sha256 from evaluations.runs where id = $1', [runId]);
+    expect(rows).toEqual([{ ...dispatch, state: 'failed' }]);
   });
 
   it('fails as invalid_output, not as an unknown outcome, when the answer has text that cannot be stored', async () => {

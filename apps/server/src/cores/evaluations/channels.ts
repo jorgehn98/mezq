@@ -26,7 +26,7 @@ import type {
 } from '@mezq/contracts/evaluations';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { DB as EvaluationsDB, Evaluations, Passages, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
-import { identityPseudonymizer, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
+import { maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
 import { versionsForCase } from '../documents/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
@@ -307,7 +307,7 @@ export async function verifyQuote<DB>(trx: Transaction<DB>, organizationId: stri
   const snapshot = (await evaluationRow(trx, organizationId, evaluationId)) && (await snapshotOf(trx, organizationId, evaluationId));
   if (!snapshot) return undefined;
   const passage = await view(trx).selectFrom('passages').select(['handle', 'content']).where('organization_id', '=', organizationId).where('snapshot_id', '=', snapshot.id).where('handle', '=', ref).executeTakeFirst();
-  return verifyCitation(passage ? [{ handle: passage.handle, content: passage.content, sent: passage.content }] : [], ref, quote, identityPseudonymizer);
+  return verifyCitation(passage ? [{ handle: passage.handle, content: passage.content, sent: passage.content }] : [], ref, quote);
 }
 
 /** Before asking (the launch dialog): the most one evaluation reserves and what is left of the organization's month (AI-D4). */

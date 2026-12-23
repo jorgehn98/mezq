@@ -78,6 +78,7 @@ const KNOWN_CODES: readonly EvaluationErrorCode[] = [
   'lease_expired',
   'language_mismatch',
   'pseudonym_terms_changed',
+  'pseudonym_terms_invalid',
   'submission_changed',
   'refused',
   'unavailable',

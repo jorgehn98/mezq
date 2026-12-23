@@ -236,7 +236,7 @@ export async function seedEvaluation(
           retrieval_version: RETRIEVAL_VERSION,
           retrieval_params: JSON.stringify(RETRIEVAL_PARAMS),
           sources: JSON.stringify({
-            documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256 })),
+            documents: start.documents.map((l) => ({ role: l.role, evidenceKind: l.evidenceKind, documentId: l.documentId, versionId: l.versionId, sha256: l.sha256, pagesWithoutText: [] })),
             sops: sop ? [{ documentId: sop.documentId, versionId: sop.versionId, number: sop.number, sha256: sop.sha256 }] : [],
           }),
           queries: '[]',

@@ -8,6 +8,9 @@ import { applyVerification, normalize, recommendationConflict, verifyCitation, t
 const citable = (contents: string[], p: Protector = identityPseudonymizer): CitablePassage[] =>
   contents.map((content, i) => ({ handle: `P${String(i + 1).padStart(3, '0')}`, content, sent: p.forward(content) }));
 
+/** A quote as the gateway hands it over: checked as the model wrote it, shown with its terms back. */
+const asModel = (p: ReturnType<typeof createPseudonymizer>, passages: CitablePassage[], ref: string, written: string) => verifyCitation(passages, ref, written, p.restorer(passages.map((x) => x.sent)).reverse(written));
+
 const CONTENTS = [
   'La excursión de temperatura duró 3 horas en la cámara 2.\nNo se evaluó el impacto en otros lotes.',
   'El operario “olvidó” registrar la limpieza — según el informe de Acme Pharma.',
@@ -25,11 +28,11 @@ describe('verifyCitation', () => {
     ['other case', 'P003', 'THE CAPA PLAN LISTS A SINGLE corrective action', { start: 0, end: 46 }],
     ['composed letters, runs of spaces and guillemets in the passage', 'P004', 'Café con "leche" templada', { start: 0, end: 29 }],
   ])('verifies %s, with offsets in the raw content', (_name, ref, quote, match) => {
-    expect(verifyCitation(PASSAGES, ref, quote, identityPseudonymizer)).toEqual({ verified: true, match, reason: null });
+    expect(verifyCitation(PASSAGES, ref, quote)).toEqual({ verified: true, match, reason: null });
   });
 
   it('points into the stored content as it is: the slice is the raw text', () => {
-    const { match } = verifyCitation(PASSAGES, 'P004', 'Café con "leche" templada', identityPseudonymizer);
+    const { match } = verifyCitation(PASSAGES, 'P004', 'Café con "leche" templada');
     expect(CONTENTS[3]!.slice(match!.start, match!.end)).toBe('Café   con  «leche» templada');
   });
 
@@ -41,7 +44,7 @@ describe('verifyCitation', () => {
     ['a quote that only exists in another passage', 'P001', 'The CAPA plan lists a single corrective action', 'not_found'],
     ['a paraphrase', 'P001', 'No se evaluó el impacto sobre los demás lotes.', 'not_found'],
   ])('refuses %s', (_name, ref, quote, reason) => {
-    expect(verifyCitation(PASSAGES, ref, quote, identityPseudonymizer)).toEqual({ verified: false, match: null, reason });
+    expect(verifyCitation(PASSAGES, ref, quote)).toEqual({ verified: false, match: null, reason });
   });
 
   it.each([
@@ -51,12 +54,12 @@ describe('verifyCitation', () => {
     ['a figure cut at its decimals', 'Se midieron 1,25 mg de impureza en el lote 7.', '25 mg de impureza en el lote 7'],
     ['a figure cut before its decimals', 'La temperatura máxima registrada fue 8.5 °C.', 'La temperatura máxima registrada fue 8'],
   ])('refuses a quote with %s', (_name, content, quote) => {
-    expect(verifyCitation(citable([content]), 'P001', quote, identityPseudonymizer)).toEqual({ verified: false, match: null, reason: 'not_found' });
+    expect(verifyCitation(citable([content]), 'P001', quote)).toEqual({ verified: false, match: null, reason: 'not_found' });
   });
 
   it('takes a later whole occurrence when an earlier one is inside a word, and points at it', () => {
     const content = 'Es inaceptable para el lote 7. Resulta aceptable para el lote 7.';
-    const { verified, match } = verifyCitation(citable([content]), 'P001', 'aceptable para el lote 7', identityPseudonymizer);
+    const { verified, match } = verifyCitation(citable([content]), 'P001', 'aceptable para el lote 7');
     expect(verified).toBe(true);
     expect(match).toEqual({ start: 39, end: 63 });
   });
@@ -66,36 +69,37 @@ describe('verifyCitation', () => {
     ['a sentence that ends in a figure', 'Se retuvieron las cajas del lote 7. Nada más.', 'Se retuvieron las cajas del lote 7'],
     ['the start and the end of the passage', 'la limpieza no se registró', 'la limpieza no se registró'],
   ])('takes for a boundary %s', (_name, content, quote) => {
-    expect(verifyCitation(citable([content]), 'P001', quote, identityPseudonymizer).verified).toBe(true);
+    expect(verifyCitation(citable([content]), 'P001', quote).verified).toBe(true);
   });
 
   it('takes a minus sign for a hyphen, as the terms do', () => {
-    expect(verifyCitation(citable(['La cámara bajó a −5 °C durante la noche.']), 'P001', 'bajó a -5 °C durante la noche', identityPseudonymizer).verified).toBe(true);
+    expect(verifyCitation(citable(['La cámara bajó a −5 °C durante la noche.']), 'P001', 'bajó a -5 °C durante la noche').verified).toBe(true);
   });
 
   it('compares where the model read, and locates the restored quote in clear', () => {
     const p = createPseudonymizer(['Acme Pharma']);
     const passages = citable(CONTENTS, p);
-    // The gateway restored the term the model wrote as «[[TERM-001]]».
-    expect(verifyCitation(passages, 'P002', 'según el informe de Acme Pharma.', p)).toEqual({ verified: true, match: { start: 45, end: 77 }, reason: null });
+    expect(asModel(p, passages, 'P002', 'según el informe de [[TERM-001]].')).toEqual({ verified: true, match: { start: 45, end: 77 }, reason: null });
+    // The model never read the name: writing it is a guess, not a quote.
+    expect(asModel(p, passages, 'P002', 'según el informe de Acme Pharma.')).toMatchObject({ verified: false, reason: 'not_found' });
     // A marker that survives the restorer was not among the texts sent: as text, it is not in the passage.
-    expect(verifyCitation(passages, 'P002', 'según el informe de [[TERM-001]].', p)).toMatchObject({ verified: false, reason: 'not_found' });
+    expect(asModel(p, passages, 'P002', 'según el informe de [[TERM-002]].')).toMatchObject({ verified: false, reason: 'not_found' });
   });
 
   it('counts a marker as one word: a four-word term is one', () => {
     const p = createPseudonymizer(['Laboratorio Central de Calidad']);
     const passages = citable(['Informe del Laboratorio Central de Calidad sobre el lote.'], p);
-    expect(verifyCitation(citable(['Informe del Laboratorio Central de Calidad sobre el lote.']), 'P001', 'del Laboratorio Central de Calidad', identityPseudonymizer).verified).toBe(true);
-    expect(verifyCitation(passages, 'P001', 'del Laboratorio Central de Calidad', p)).toMatchObject({ verified: false, reason: 'too_short' });
+    expect(verifyCitation(citable(['Informe del Laboratorio Central de Calidad sobre el lote.']), 'P001', 'del Laboratorio Central de Calidad').verified).toBe(true);
+    expect(asModel(p, passages, 'P001', 'Informe del [[TERM-001]]')).toMatchObject({ verified: false, reason: 'too_short' });
   });
 
   it('never takes a literal marker of the passage for the term it would name', () => {
     const p = createPseudonymizer(['Acme Pharma']);
     // The document itself contains the text «[[TERM-001]]»; the model claims it stands for the term.
     const passages = citable(['El proveedor [[TERM-001]] retuvo el lote 117 en cuarentena.'], p);
-    expect(verifyCitation(passages, 'P001', 'El proveedor Acme Pharma retuvo el lote 117', p)).toMatchObject({ verified: false, reason: 'not_found' });
-    // Quoting the literal text as it is still holds, in clear too.
-    expect(verifyCitation(passages, 'P001', 'El proveedor [[TERM-001]] retuvo el lote 117', p)).toEqual({ verified: true, match: { start: 0, end: 44 }, reason: null });
+    for (const quote of ['El proveedor Acme Pharma retuvo el lote 117', 'El proveedor [[TERM-001]] retuvo el lote 117']) expect(asModel(p, passages, 'P001', quote)).toMatchObject({ verified: false, reason: 'not_found' });
+    // Quoting the literal text as it was sent, escaped, still holds, in clear too.
+    expect(asModel(p, passages, 'P001', 'El proveedor [[TERM-ESC-001]] retuvo el lote 117')).toEqual({ verified: true, match: { start: 0, end: 44 }, reason: null });
   });
 
   it.each([
@@ -106,9 +110,13 @@ describe('verifyCitation', () => {
     const p = createPseudonymizer(['Acme Pharma']);
     // Compared ignoring case and dashes, each of these would equal the term's marker if left as it is.
     const passages = citable([`El proveedor ${literal} retuvo el lote 117 en cuarentena.`], p);
-    expect(verifyCitation(passages, 'P001', 'El proveedor Acme Pharma retuvo el lote 117', p)).toMatchObject({ verified: false, reason: 'not_found' });
-    const claim = { id: 'c01', kind: 'gap' as const, severity: 'high' as const, statement: 'El proveedor retuvo el lote.', citations: [{ ref: 'P001', quote: 'El proveedor Acme Pharma retuvo el lote 117' }], ruleRef: null };
-    const v = applyVerification(output({ impact: { status: 'assessed', claims: [claim] } }), passages, [], p, 'es');
+    expect(asModel(p, passages, 'P001', 'El proveedor [[TERM-001]] retuvo el lote 117')).toMatchObject({ verified: false, reason: 'not_found' });
+    const claim = { id: 'c01', kind: 'gap' as const, severity: 'high' as const, statement: 'El proveedor retuvo el lote.', citations: [{ ref: 'P001', quote: 'El proveedor [[TERM-001]] retuvo el lote 117' }], ruleRef: null };
+    const written = output({ impact: { status: 'assessed', claims: [claim] } });
+    const restored = output({ impact: { status: 'assessed', claims: [{ ...claim, citations: [{ ref: 'P001', quote: 'El proveedor Acme Pharma retuvo el lote 117' }] }] } });
+    const v = applyVerification({ output: restored, written }, passages, [], 'es');
+    // Stored as it is shown: with the term.
+    expect(v.findings[0]!.citations[0]).toMatchObject({ quote: 'El proveedor Acme Pharma retuvo el lote 117', verified: false });
     expect(v.findings[0]).toMatchObject({ support: 'insufficient_evidence', downgraded: true });
     expect(v.sections.find((s) => s.section === 'impact')!.status).toBe('insufficient_evidence');
   });
@@ -118,10 +126,53 @@ describe('verifyCitation', () => {
     const contents = ['Informe del proveedor Acme', 'Pharma sobre el lote 117 retenido en cuarentena.'];
     const sent = p.forwardSequence(contents);
     const passages = contents.map((content, i) => ({ handle: `P00${i + 1}`, content, sent: sent[i]! }));
-    expect(verifyCitation(passages, 'P002', 'Acme Pharma sobre el lote 117 retenido', p)).toEqual({ verified: true, match: null, reason: null });
-    expect(verifyCitation(passages, 'P002', 'sobre el lote 117 retenido en cuarentena', p)).toEqual({ verified: true, match: { start: 7, end: 47 }, reason: null });
+    expect(asModel(p, passages, 'P002', '[[TERM-001]] sobre el lote 117 retenido')).toEqual({ verified: true, match: null, reason: null });
+    expect(asModel(p, passages, 'P002', 'sobre el lote 117 retenido en cuarentena')).toEqual({ verified: true, match: { start: 7, end: 47 }, reason: null });
     // «Pharma» alone was not sent: the model never read it.
-    expect(verifyCitation(passages, 'P002', 'Pharma sobre el lote 117 retenido', p)).toMatchObject({ verified: false, reason: 'not_found' });
+    expect(asModel(p, passages, 'P002', 'Pharma sobre el lote 117 retenido')).toMatchObject({ verified: false, reason: 'not_found' });
+  });
+
+  it('never takes for a quote a name the model added beside a marker, though restoring them makes a listed name', () => {
+    const p = createPseudonymizer(['Ana García', 'García López']);
+    const passages = citable(['García López firmó el registro de lote.'], p);
+    expect(passages[0]!.sent).toBe('[[TERM-001]] firmó el registro de lote.');
+    // Restored it reads «Ana García López…», which pseudonymized again would be the passage's own text.
+    expect(asModel(p, passages, 'P001', 'Ana [[TERM-001]] firmó el registro de lote.')).toEqual({ verified: false, match: null, reason: 'not_found' });
+    expect(asModel(p, passages, 'P001', '[[TERM-001]] firmó el registro de lote.')).toEqual({ verified: true, match: { start: 0, end: 39 }, reason: null });
+  });
+
+  it('verifies a literal quote across terms that overlap, whatever restoring it gives', () => {
+    const p = createPseudonymizer(['García López', 'María García', 'Ana García']);
+    const passages = citable(['La desviación la firmó Ana María García López sin fecha.'], p);
+    expect(passages[0]!.sent).toBe('La desviación la firmó Ana [[TERM-001]] sin fecha.');
+    // The span is restored as its longest term, which is not the passage's text: no place to show.
+    expect(asModel(p, passages, 'P001', 'la firmó Ana [[TERM-001]] sin fecha.')).toEqual({ verified: true, match: null, reason: null });
+  });
+
+  it.each([
+    ['its sign cut', 'El congelador estuvo a -20 °C durante la noche.', '20 °C durante la noche.'],
+    ['its minus sign (U+2212) cut', 'La temperatura fue de −20 °C durante toda la noche.', '20 °C durante toda la noche'],
+    ['its tolerance sign cut', 'El peso varió ±5 mg entre las dos pesadas.', '5 mg entre las dos pesadas'],
+    ['its thousands cut', 'Se midieron 1 250 mg de impureza en el lote 7.', '250 mg de impureza en el lote 7'],
+    ['its thousands cut by a non-breaking space', 'Se midieron 1\u00a0250\u00a0000 UFC de carga en la sala.', '000 UFC de carga en la sala'],
+    ['its last thousands cut', 'La carga microbiana medida fue de 1 250 UFC.', 'La carga microbiana medida fue de 1'],
+    ['the hour cut', 'Duró 10:30 horas en total según el registro.', '30 horas en total según el registro'],
+    ['the minutes cut', 'La alarma saltó en la sala a las 10:30 horas.', 'La alarma saltó en la sala a las 10'],
+    ['the start of its range cut', 'La cámara se mantiene entre 2-8 °C durante todo el año.', '8 °C durante todo el año'],
+    ['its number cut', 'Según [[TERM-001]] firmó el registro de lote.', '001]] firmó el registro de lote'],
+    ['its name whole', 'Según [[TERM-001]] firmó el registro de lote.', ']] firmó el registro de lote'],
+    ['its last bracket', 'El registro de lote lo firmó [[TERM-001]] ayer.', 'El registro de lote lo firmó [[TERM-001]'],
+  ])('refuses a quote with a figure or marker that loses %s', (_name, content, quote) => {
+    expect(verifyCitation(citable([content]), 'P001', quote)).toEqual({ verified: false, match: null, reason: 'not_found' });
+  });
+
+  it.each([
+    ['a figure with its sign', 'El congelador estuvo a -20 °C durante la noche.', '-20 °C durante la noche.'],
+    ['a figure with its thousands', 'Se midieron 1 250 mg de impureza en el lote 7.', '1 250 mg de impureza en el lote 7'],
+    ['a figure after another that is no group of three', 'En la línea 2 se vieron 12 cajas sin lote legible.', '12 cajas sin lote legible'],
+    ['a year before a figure', 'En agosto de 2026 125 cajas quedaron retenidas.', '125 cajas quedaron retenidas'],
+  ])('verifies a quote that starts with %s', (_name, content, quote) => {
+    expect(verifyCitation(citable([content]), 'P001', quote).verified).toBe(true);
   });
 
   it('normalizes NFC, white space, quotes and dashes, and keeps case', () => {
@@ -151,7 +202,7 @@ const output = (sections: Partial<EvaluationOutputV1['sections']>, language: 'es
 const GOOD = { ref: 'P001', quote: 'No se evaluó el impacto en otros lotes.' };
 const BAD = { ref: 'P001', quote: 'Se evaluó el impacto en todos los lotes.' };
 const claim = (id: string, citations: { ref: string; quote: string }[]) => ({ id, kind: 'gap' as const, severity: 'high' as const, statement: `Afirmación ${id}`, citations, ruleRef: null });
-const verify = (o: EvaluationOutputV1, rules: RuleResult[] = []) => applyVerification(o, PASSAGES, rules, identityPseudonymizer, 'es');
+const verify = (o: EvaluationOutputV1, rules: RuleResult[] = []) => applyVerification({ output: o, written: o }, PASSAGES, rules, 'es');
 
 describe('applyVerification', () => {
   it('keeps a claim supported when one of its two citations holds', () => {

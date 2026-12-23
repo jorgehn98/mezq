@@ -14,7 +14,7 @@ import {
   type SectionView,
   type Support,
 } from '@mezq/contracts/evaluations';
-import { TYPOGRAPHIC_EQUIVALENTS, type Protector } from '../ai/index.ts';
+import { TYPOGRAPHIC_EQUIVALENTS } from '../ai/index.ts';
 import { checkOutput } from './output.ts';
 
 /**
@@ -59,7 +59,7 @@ export const QUOTE_MIN_WORDS = 4;
 
 /** A character with the combining marks that follow it: the unit NFC composes, so each maps back to its span. */
 const CLUSTER = /\P{M}\p{M}*|\p{M}+/gsu;
-const TYPOGRAPHIC = new RegExp(`[${Object.keys(TYPOGRAPHIC_EQUIVALENTS).join('')}]`, 'g');
+const TYPOGRAPHIC = new RegExp(`[${Object.keys(TYPOGRAPHIC_EQUIVALENTS).join('')}]`, 'gu');
 
 /**
  * The form quotes and passages are compared in, with where each of its UTF-16 units comes from in
@@ -109,25 +109,37 @@ const fold = (text: string) =>
 const wordsOf = (text: string) => text.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
 const WORD = /[\p{L}\p{N}\p{M}]/u;
-const DIGIT = /\p{N}/u;
-/** Whether `at` splits a word or a figure of `text`: between two letters or digits, or beside the point or comma of a decimal. */
-function insideWord(text: string, at: number): boolean {
-  const left = [...text.slice(Math.max(at - 4, 0), at)];
-  const right = [...text.slice(at, at + 4)];
-  const [a, b, c, d] = [left.at(-2) ?? '', left.at(-1) ?? '', right[0] ?? '', right[1] ?? ''];
-  if (WORD.test(b) && WORD.test(c)) return true;
-  const separator = (x: string) => x === '.' || x === ',';
-  return (DIGIT.test(a) && separator(b) && DIGIT.test(c)) || (DIGIT.test(b) && separator(c) && DIGIT.test(d));
+/** A marker of a protected term, in folded text: one word, whatever it is made of. */
+const MARKER = /\[\[term-\d{3}\]\]/g;
+/**
+ * What ends right before a place inside a figure, and what starts right after it. Between two digits, a
+ * decimal point or comma, a colon, or the hyphen, slash or apostrophe of a range, a code, a date or
+ * thousands; before a digit, its sign; and the space of a figure in groups of three («1 250»).
+ */
+const FIGURE_CUTS: readonly (readonly [RegExp, RegExp])[] = [
+  [/\p{N}[.,:/'-]$/u, /^\p{N}/u],
+  [/\p{N}$/u, /^[.,:/'-]\p{N}/u],
+  [/[-+±]$/u, /^\p{N}/u],
+  [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})* $/u, /^\p{N}{3}(?!\p{N})/u],
+  [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})*$/u, /^ \p{N}{3}(?!\p{N})/u],
+];
+/** Whether `at` splits a word, a marker or a figure of `text` (folded and normalized). */
+function splits(text: string, at: number): boolean {
+  const left = text.slice(Math.max(at - 24, 0), at);
+  const right = text.slice(at, at + 24);
+  if (WORD.test([...left].at(-1) ?? '') && WORD.test([...right][0] ?? '')) return true;
+  for (const m of (left + right).matchAll(MARKER)) if (m.index < left.length && m.index + m[0].length > left.length) return true;
+  return FIGURE_CUTS.some(([before, after]) => before.test(left) && after.test(right));
 }
 
 /**
  * Where a quote is in a text, both folded and normalized: the first occurrence that starts and ends
- * at word boundaries, or -1. «adequate» is not in «inadequate», nor «25 mg» in «125 mg» or «1,25 mg»:
- * a cut word can say the opposite of what the passage says.
+ * at word boundaries, or -1. «adequate» is not in «inadequate», nor «25 mg» in «125 mg» or «1,25 mg», nor
+ * «20 °C» in «-20 °C»: a cut word or figure can say the opposite of what the passage says.
  */
 function wholeWordsAt(text: string, quote: string): number {
   for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
-    if (!insideWord(text, at) && !insideWord(text, at + quote.length)) return at;
+    if (!splits(text, at) && !splits(text, at + quote.length)) return at;
   }
   return -1;
 }
@@ -149,18 +161,19 @@ function locate(content: string, quote: string): QuoteMatch | null {
 /**
  * Whether a citation holds (stage E4, «Salida estructurada y citas»): its handle is a passage of the
  * snapshot, the quote has at least 20 characters (code points) and 4 words, and it is literally in
- * that passage, no word or figure cut at its ends. The comparison happens where the model read: the quote, restored by the gateway,
- * goes through `forward` again and is compared with the text the passage was sent as, both
- * normalized and ignoring case. A verified quote's `match` is then looked for in the passage's
- * clear content with the same equivalence (`locate`).
+ * that passage, no word or figure cut at its ends. The comparison happens where the model read: the
+ * quote as it wrote it, markers included, against the text the passage was sent as, both normalized
+ * and ignoring case. Never the restored quote: a name the model typed itself, or added beside a
+ * marker, would pass for the term. `restored`, the quote with its terms back, is only looked for in
+ * the passage's clear content, for a verified quote's `match` (`locate`).
  */
-export function verifyCitation(passages: readonly CitablePassage[], ref: string, quote: string, pseudonymizer: Protector): CitationCheck {
+export function verifyCitation(passages: readonly CitablePassage[], ref: string, written: string, restored: string = written): CitationCheck {
   const passage = passages.find((p) => p.handle === ref);
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
-  const needle = normalize(pseudonymizer.forward(quote));
+  const needle = normalize(written);
   if ([...needle].length < QUOTE_MIN_CHARS || wordsOf(needle) < QUOTE_MIN_WORDS) return { verified: false, match: null, reason: 'too_short' };
   if (wholeWordsAt(fold(normalize(passage.sent)), fold(needle)) < 0) return { verified: false, match: null, reason: 'not_found' };
-  return { verified: true, match: locate(passage.content, quote), reason: null };
+  return { verified: true, match: locate(passage.content, restored), reason: null };
 }
 
 /**
@@ -193,14 +206,14 @@ const VALUE_OF: Partial<Record<OutputSection, string>> = { classification: 'prop
  * supported claim becomes `insufficient_evidence`; and a section's value is null unless the section
  * stays `assessed` with a supported claim. Nothing is dropped. The failed rules come first, as
  * findings of origin `rule` that never went through the model. Claims are numbered again in output
- * order (`c01`…): the model's ids may repeat and nothing refers to them. An answer in another
- * language than the case's throws EvaluationOutputError (`language_mismatch`).
+ * order (`c01`…): the model's ids may repeat and nothing refers to them. What is stored is `output`, with
+ * the terms restored; `written`, the same answer as the model wrote it, is what the citations are
+ * checked with. An answer in another language than the case's throws EvaluationOutputError (`language_mismatch`).
  */
 export function applyVerification(
-  output: EvaluationOutputV1,
+  { output, written }: { output: EvaluationOutputV1; written: EvaluationOutputV1 },
   passages: readonly CitablePassage[],
   ruleResults: readonly RuleResult[],
-  pseudonymizer: Protector,
   language: Locale,
 ): Verification {
   checkOutput(output, language);
@@ -231,9 +244,11 @@ export function applyVerification(
   for (const key of OUTPUT_SECTIONS) {
     const section = output.sections[key];
     let supported = 0;
-    for (const claim of section.claims) {
-      const citations = claim.citations.map(({ ref, quote }) => {
-        const check = verifyCitation(passages, ref, quote, pseudonymizer);
+    for (const [i, claim] of section.claims.entries()) {
+      const citations = claim.citations.map(({ ref, quote }, j) => {
+        const asWritten = written.sections[key].claims[i]?.citations[j];
+        if (!asWritten) throw new TypeError('the answer as written is not the same answer');
+        const check = verifyCitation(passages, asWritten.ref, asWritten.quote, quote);
         return { ref, quote, verified: check.verified, match: check.match };
       });
       const verified = citations.filter((c) => c.verified).length;

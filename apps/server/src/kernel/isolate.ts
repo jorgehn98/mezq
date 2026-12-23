@@ -169,10 +169,10 @@ export interface ProcessLimits extends IsolateLimits {
 const PRLIMIT = '/usr/bin/prlimit';
 /**
  * What a child may read: the server's sources and the installed packages (apps/server/src,
- * apps/server/node_modules and the workspace's node_modules). Not /proc (the server's environment
+ * apps/server/node_modules, the workspace's node_modules and its packages, which those link to). Not /proc (the server's environment
  * and memory), not configuration, not the rest of the file system.
  */
-const READABLE = ['../', '../../node_modules/', '../../../../node_modules/'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+const READABLE = ['../', '../../node_modules/', '../../../../node_modules/', '../../../../packages/'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
 /** The argument that tells a task module it runs in runInProcess()'s child, followed by the result's cap. */
 const CHILD_FLAG = '--mezq-isolated-task';
 /** The byte a child writes once it has its whole input: from then on a death is the task's, not a start failure. */
