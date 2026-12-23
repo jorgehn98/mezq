@@ -68,7 +68,7 @@ Antes del primer despliegue con documentos:
 2. Crear las claves S3 dedicadas y definir las seis variables `MEZQ_S3_*` y `MEZQ_CLAMD_*` del servicio `app`. Van juntas: con una parte definida el servidor no arranca.
 3. Confirmar que el servicio `clamav` responde por la red privada antes de abrir la subida a usuarios.
 
-Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), una a la vez por instancia porque el worker ejecuta un job cada vez: el servicio `app` necesita ese margen sobre su consumo normal, así que su límite de memoria no debe bajar de 2 GB. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
+Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. Nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez: el servicio `app` necesita ese margen una sola vez sobre su consumo normal, así que su límite de memoria no debe bajar de 2 GB. Las evaluaciones van en otro worker y sí pueden coincidir: lo que ellas reserven se suma. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
 ## Primer operador
 
@@ -143,7 +143,7 @@ Para actualizar ClamAV:
 
 ## Verificación local
 
-Con el Supabase local en marcha (`pnpm db:start`), `pnpm test:image` construye la imagen, la arranca en modo producción con las variables obligatorias (valores locales e inventados, en `scripts/image.mjs`), comprueba la readiness, la web y la API, la detiene y exige que salga con código 0. Usa una base vacía propia, que borra al terminar, para que su worker no tome los jobs de la base local, y ningún correo sale del equipo.
+Con el Supabase local en marcha (`pnpm db:start`), `pnpm test:image` construye la imagen, la arranca en modo producción con las variables obligatorias (valores locales e inventados, en `scripts/image.mjs`), comprueba la readiness, la web y la API, ejecuta dentro la comprobación estructural de una subida (su proceso hijo necesita `prlimit`), la detiene y exige que salga con código 0. Usa una base vacía propia, que borra al terminar, para que su worker no tome los jobs de la base local, y ningún correo sale del equipo.
 
 ClamAV, con el mismo protocolo TCP que usará la app: `INSTREAM` recibe el contenido en trozos precedidos de su longitud (4 bytes, big-endian) y termina con un trozo de longitud cero. El fichero de prueba EICAR mide 68 bytes (`\x44`):
 

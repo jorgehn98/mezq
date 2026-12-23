@@ -1,14 +1,14 @@
 import { inflateSync } from 'node:zlib';
 import { isXml, type ZipArchive } from './files.ts';
-import { IsolateError, runIsolated } from './isolate.ts';
+import { IsolateError, runInProcess, type ProcessLimits } from './isolate.ts';
 import { isRelationshipId, relationshipsOf, wordParts } from './ooxml.ts';
 import { attributeOf, isSvg, XmlError, xmlEvents, type XmlEvent } from './xml.ts';
 
 /**
  * The structural check of an upload (DOC-D8), after clamd and before promotion: what antimalware
  * does not judge, or misses (decision 0014: an encrypted PDF with an empty user password passes
- * clamd). The checks are pure and synchronous; structuralCheck() runs them in an isolate
- * (inspect-task.ts) for documents and corpus alike. Every refusal is an InspectionError whose code is
+ * clamd). The checks are pure and synchronous; structuralCheck() runs them in a child
+ * process (inspect-task.ts) for documents and corpus alike. Every refusal is an InspectionError whose code is
  * stored as the upload's rejection; nothing quotes the content.
  */
 export class InspectionError extends Error {
@@ -26,20 +26,33 @@ const TASK = new URL('./inspect-task.ts', import.meta.url);
 const REFUSAL = /^(?:pdf|docx|zip|text)_[a-z0-9_]+$/;
 
 /**
- * Runs the structural check of `bytes` in an isolate with its own heap and deadline (the inflation
- * is synchronous, and the bytes are hostile until this says otherwise). Resolves undefined when they
- * pass, or the refusal code: the checks' own, or `inspection_limits` for a file that exhausts the
- * check's memory or time, which is refused, never let through. Any other failure of the isolate
- * throws its IsolateError, for the job to try again.
+ * The check's child process: a 50 MiB upload, one inflated part of 100 MiB with its text, and the heap,
+ * under one ceiling. The worker runs one job at a time, so this never adds to the extraction's 1.5 GiB (KNW-D3).
  */
-export async function structuralCheck(format: 'pdf' | 'docx' | 'txt', bytes: Uint8Array, signal?: AbortSignal): Promise<string | undefined> {
+export const INSPECTION_LIMITS: ProcessLimits = {
+  memoryMb: 256,
+  dataMb: 1536,
+  timeoutMs: 120_000,
+  maxInputBytes: 51 * 1024 * 1024,
+  maxOutputBytes: 1024,
+};
+
+/**
+ * Runs the structural check of `bytes` in a child process with its own memory and deadline: the
+ * inflation is synchronous, the bytes are hostile until this says otherwise, and a file can make V8
+ * abort the process that reads it. Resolves undefined when they pass, or the refusal code: the checks'
+ * own, or `inspection_limits` for a file that exhausts the check's memory or time or aborts it, which is
+ * refused, never let through and never tried again. Any other failure (the child could not start, the
+ * host killed it) is not the file's: it throws its IsolateError, for the job to try again.
+ */
+export async function structuralCheck(format: 'pdf' | 'docx' | 'txt', bytes: Uint8Array, signal?: AbortSignal, limits: ProcessLimits = INSPECTION_LIMITS): Promise<string | undefined> {
   try {
-    await runIsolated(TASK, { format, bytes }, { memoryMb: 256, timeoutMs: 120_000, maxInputBytes: bytes.length + 1024, maxOutputBytes: 1024 }, signal);
+    await runInProcess(TASK, { format, bytes }, limits, signal);
     return undefined;
   } catch (error) {
     if (!(error instanceof IsolateError)) throw error;
     if (REFUSAL.test(error.code)) return error.code;
-    if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout') return 'inspection_limits';
+    if (error.code === 'isolate_out_of_memory' || error.code === 'isolate_timeout' || error.code === 'isolate_crashed') return 'inspection_limits';
     throw error;
   }
 }
@@ -95,7 +108,7 @@ const NAME = /\/([^\0\t\n\f\r ()<>[\]{}/%]{3,})/g;
 /**
  * Longest name decoded, three characters for each of the longest one looked for here: past it a name is
  * none of them. Replacing millions of escapes in one name takes an array that V8 cannot fit in the
- * isolate's heap, and then it aborts the whole process, not the thread.
+ * check's heap, and then it aborts the process.
  */
 const MAX_NAME = 3 * Math.max(...[...REFUSED_NAMES.keys()].map((name) => name.length));
 const decodeName = (raw: string) => (raw.length > MAX_NAME ? raw : raw.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))));

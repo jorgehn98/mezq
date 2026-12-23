@@ -200,7 +200,7 @@ interface Budget {
  * must be able to scan every byte whole.
  *
  * Inflation is synchronous and can take seconds on a large archive: call it only inside a task of
- * runIsolated() (isolate.ts), never on the server's event loop.
+ * runInProcess() (isolate.ts), never in the server's process.
  */
 export function openZip(bytes: Uint8Array, limits: ZipLimits): ZipArchive {
   if (limits.maxEntryBytes > MAX_ZIP_ENTRY_BYTES || limits.maxTotalBytes > MAX_ZIP_TOTAL_BYTES || limits.maxEntries > MAX_ZIP_ENTRIES) {

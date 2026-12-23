@@ -41,7 +41,7 @@ export function* relationshipsOf(xml: string): Generator<Relationship> {
  * fragment, white space, empty segments or a way out of the package.
  */
 function targetPart(source: string, target: string): string | undefined {
-  // No part of a ZIP has a longer name; splitting a huge target could exhaust the isolate's heap.
+  // No part of a ZIP has a longer name; splitting a huge target could exhaust the task's heap.
   if (target.length > 0xffff || /[%?#\\:\s]/.test(target)) return undefined;
   const absolute = target.startsWith('/');
   const path = absolute ? [] : source.split('/').slice(0, -1);

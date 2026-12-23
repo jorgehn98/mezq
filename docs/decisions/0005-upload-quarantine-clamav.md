@@ -30,4 +30,4 @@ Elegida: "subida por Node con ClamAV propio", porque no añade subencargados que
 - Dos buckets privados en lugar de dos prefijos: `quarantine` y `documents`. La clave de objeto es `<orgId>/<versionId>`; el nombre del fichero solo vive en la base de datos.
 - La subida va en dos pasos: una intención en JSON y un `PUT` binario (`application/octet-stream`) en streaming, con la excepción CSRF de esa ruta. El límite de 50 MiB lo impone la aplicación: el S3 de Supabase no aplica el límite global de tamaño.
 - `clamd.conf` falla cerrado (`AlertExceedsMax`, `AlertEncrypted`, `AlertOLE2Macros`). ClamAV recorta sin aviso un miembro de archivo mayor que `MaxFileSize`, así que todo DOCX pasa además por el inspector ZIP del kernel, que rechaza esos miembros y las bombas.
-- El análisis estructural y la extracción de PDF y DOCX corren aislados en `worker_threads`, con límite de memoria y de tiempo.
+- El análisis estructural y la extracción de PDF y DOCX corren aislados, cada uno en su proceso hijo (al principio en `worker_threads`; KNW-D3 y DOC-D8), con límite de memoria y de tiempo.

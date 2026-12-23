@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, openZip } from './files.ts';
-import { inspectDocx, inspectPdf, inspectText, InspectionError, structuralCheck } from './inspect.ts';
+import { inspectDocx, inspectPdf, inspectText, InspectionError, INSPECTION_LIMITS, structuralCheck } from './inspect.ts';
 import { docx, emptyPasswordPdf, objectStream, OLE2, pdf, rels, wordml } from './testing/uploads.ts';
 
 const codeOf = (run: () => void): string | undefined => {
@@ -310,8 +310,26 @@ describe('inspectText', () => {
 });
 
 describe('structuralCheck', () => {
-  it('outlives small files that inflate to one huge name or target, which V8 cannot hold in the isolate’s heap', async () => {
-    // A single allocation past the heap limit aborts the whole process, not the isolate: the server, or here the test runner.
+  /** A field code of 98 MiB in few pieces, within every cap: joined, one string of 196 MiB, more than a small heap holds. */
+  const heavy = () =>
+    docx({ documentBody: `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>中${`${'x'.repeat(1_000_000)}<!---->`.repeat(98)}</w:instrText></w:r></w:p>` });
+
+  it('refuses a file that makes V8 abort, for good, and goes on checking others', async () => {
+    // Read here, or in a worker thread, this file would end the server, and the test runner with it.
+    expect(await structuralCheck('docx', heavy(), undefined, { ...INSPECTION_LIMITS, memoryMb: 64 })).toBe('inspection_limits');
+    expect(await structuralCheck('docx', heavy())).toBeUndefined();
+    expect(await structuralCheck('pdf', pdf({ catalogExtra: '/OpenAction << /S /Launch >> ' }))).toBe('pdf_launch');
+  }, 60_000);
+
+  it('throws, for the job to try again, when the check could not run: that says nothing of the file', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // Too low a ceiling for Node itself to start.
+    await expect(structuralCheck('pdf', pdf(), undefined, { ...INSPECTION_LIMITS, dataMb: 256 })).rejects.toMatchObject({ code: 'isolate_start_failed' });
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
+  }, 60_000);
+
+  it('reads small files that inflate to one huge name or target within its memory', async () => {
     const name = Buffer.concat([Buffer.from('/'), Buffer.alloc(99 * 1024 * 1024, '#41')]);
     const stream = Buffer.concat([Buffer.from('<< /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode >>\nstream\n'), deflateSync(name), Buffer.from('\nendstream')]);
     expect(await structuralCheck('pdf', pdf({ objects: [stream] }))).toBeUndefined();

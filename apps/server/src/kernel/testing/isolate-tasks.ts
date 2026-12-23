@@ -17,6 +17,13 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       const kept: string[] = [];
       for (let i = 0; ; i++) kept.push(`${i}`.repeat(1000));
     }
+    case 'huge':
+      // The matches of a replace go to one array: a single allocation far past the heap.
+      return '#41'.repeat(20_000_000).replace(/#../g, () => 'A').length;
+    case 'abort':
+      return process.abort();
+    case 'killed':
+      return process.kill(process.pid, 'SIGKILL');
     case 'env':
       return Object.keys(process.env);
     case 'big':

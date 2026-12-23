@@ -72,7 +72,7 @@ function isReadAsDeclared(xml: string, from: number, to: number): boolean {
 /**
  * Ceilings far above real documents. Depth: their tables and drawings reach some dozens. Attributes of an
  * element, and references in one text or value: gathering millions at once takes an array that V8 cannot
- * fit in the isolate's heap, and then it aborts the whole process, not the thread.
+ * fit in the heap of an isolated task, and then it aborts the process.
  */
 const MAX_DEPTH = 1000;
 const MAX_ATTRIBUTES = 10_000;
