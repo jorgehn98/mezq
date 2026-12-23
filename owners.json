@@ -15,7 +15,7 @@
       "grants": {
         "mezq_app": {
           "schema kernel": ["usage"],
-          "kernel.jobs": ["select", "insert", "update"],
+          "kernel.jobs": ["select", "insert", "update", "delete"],
           "schema probe": ["usage"],
           "probe.items": ["select", "insert", "update", "delete"]
         }

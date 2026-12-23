@@ -27,7 +27,7 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
 
 ### Operación de la cola (2026-12-23)
 - **Una consulta por vuelta.** El worker pregunta primero, en una sentencia, qué tipos tienen algo pendiente (`dueKinds`: un job vencido, una lease caducada o un fallo por entregar) y solo reclama y concilia esos. Una vuelta sin trabajo son 1 sentencia en lugar de 109. Es solo una pista: `claim` y `reconcileFailures` vuelven a decidir.
-- **Carriles.** Cada carril ejecuta un job a la vez: `accounts` (los correos, el ban de Auth, los eventos pendientes de `platform` y las copias de eventos de acceso), `documents` (biblioteca, corpus, informes) y `evaluations`. Un correo de seguridad ya no espera detrás de una extracción. La extracción sigue siendo una a la vez, por memoria.
+- **Carriles.** Cada carril ejecuta un job a la vez: `accounts` (los correos, el ban de Auth, los eventos pendientes de `platform` y las copias de eventos de acceso), `documents` (biblioteca, corpus, informes y la purga) y `evaluations`. Un correo de seguridad ya no espera detrás de una extracción. La extracción sigue siendo una a la vez, por memoria.
 - **Reintentos por tipo.** La espera por defecto es 2, 4, 8… 512 s y después 15 min. Lo que depende de un servicio externo aguanta alrededor de una hora caído (13 intentos, 62 min de espera, `HOUR_OF_ATTEMPTS`); agotada, el fallo visible y «Reintentar» siguen igual.
 
 | Tipo | Intentos | Por qué |
@@ -41,9 +41,16 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
 | `documents.upload_expiry`, `corpus.upload_cleanup`, `corpus.date_check`, `reviews.approved` | 5 (30 s) | Su `onFailure` ya insiste sin límite: la conciliación lo aplaza y lo repite, o encola otro. |
 | `evaluations.run` | 3 | Sin cambios (EVL-D8). |
 | `evaluations.reconcile` | 5 (30 s) | Solo base; lo que deje sin conciliar sale en `pnpm ai:stale-calls`. |
+| `kernel.purge_jobs` | 5 (30 s) | Solo base; falle o no, queda encolada la del día siguiente. |
 
 - **Límite aceptado:** tras una caída larga del correo, varios envíos pendientes de la misma recuperación o invitación salen seguidos, y cada uno anula el enlace del anterior: solo vale el último correo recibido (IDN-D8, ORG-D5).
 - **Log.** Un error inesperado deja una línea con tipo, id del job, intento y código (`job error …`), y todo job que termina `failed` o `dead`, también por `lease_expired`, otra (`job failed|dead …`). Nunca el mensaje.
+- **Retención.** `kernel.purge_jobs` borra cada día los jobs `succeeded` de hace más de 30 días y los `failed` o `dead` de hace más de 180, en lotes de 5000; un fallo que su core aún no ha podido registrar se conserva. `mezq_app` gana `delete` sobre `kernel.jobs`. Borrar un job libera su clave de idempotencia, y ninguna se vuelve a pedir después de ese plazo:
+  - con ventana de tiempo, instante o UUID propio (`identity.*`, `organizations.invitation_mail`, `kernel.purge_jobs`): la clave no se repite;
+  - por fila y número de reintento (`documents.*`, `corpus.scan|extract|index`, `exports.render`, `evaluations.*`) o por reserva (`corpus.upload_cleanup`): se encola en la misma transacción que un cambio de estado que solo ocurre una vez;
+  - por firma o evento copiado (`reviews.approved`, `organizations.lock_notice`): la firma y la copia son únicas en sus tablas;
+  - por release y día (`corpus.date_check`): el día es siempre futuro cuando se encola.
+- Los ids de job que guardan los cores (`active_job_id`, `job_id`, `enroll_token_job`) no son claves foráneas y solo se comparan con el job en curso. El borrado de una organización (E7) tiene que cubrir además los jobs que queden.
 
 ### Consequences
 * Good: sin dependencia ni esquema ajeno; idempotencia en el dominio.

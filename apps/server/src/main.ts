@@ -17,6 +17,7 @@ import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { assertVerifiedTls, createPool, DatabaseRoleError, type ExpectedRole } from './kernel/db.ts';
 import { errorCode } from './kernel/error-code.ts';
+import { jobPurge } from './kernel/jobs/purge.ts';
 import { startJobWorker, type JobHandler, type JobKind } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { createObjectStore } from './kernel/storage.ts';
@@ -164,12 +165,14 @@ if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
 // The job workers, a lane each (http/jobs.ts): security mail never waits behind a document, nor a
 // document behind an evaluation, which holds its worker for minutes (AI-D1).
+const purge = pool && jobPurge(pool);
 const lanes: Record<string, Record<string, JobHandler | JobKind>> = {
   accounts: accountJobs({ identity, organizations, mailer }),
-  documents: documentJobs({ documents, corpus, reports }),
+  documents: { ...documentJobs({ documents, corpus, reports }), ...purge?.kinds },
   ...(evaluations?.aiAvailable ? { evaluations: evaluations.jobKinds() } : {}),
 };
 const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, kinds) })) : [];
+purge?.start().catch((error: unknown) => console.error(`the purge of finished jobs was not queued code=${errorCode(error)}`));
 
 const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
