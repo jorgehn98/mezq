@@ -1,8 +1,10 @@
 import type { FindingView, SectionView } from '@mezq/contracts/evaluations';
 import { describe, expect, it } from 'vitest';
 import type { ReportView } from '@mezq/contracts/exports';
-import type { ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
-import { orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, utcInstant } from './review-data.ts';
+import type { DecisionView, ReviewSummary, ReviewView, SubmissionView } from '@mezq/contracts/reviews';
+import { ApiError } from '../../api.ts';
+import { utcInstant } from '../../format.ts';
+import { caseBehind, decisionsSigned, draftOf, isOutdated, isUnsaved, orderFindings, readsDisagree, reportsAwaited, reviewTargets, segregationReason, signedIn } from './review-data.ts';
 
 const finding = (id: string, ordinal: number, severity: FindingView['severity'], downgraded = false): FindingView => ({
   id,
@@ -86,6 +88,68 @@ describe('the reads of the tab', () => {
     expect(readsDisagree(shown('now', 'approved', null), cycles, [report('a-now', false)])).toBe(true);
     // A report of an approval no cycle shows yet.
     expect(readsDisagree(shown('now', 'approved'), cycles, [report('a-next', false)])).toBe(true);
+  });
+});
+
+describe('the case behind the review', () => {
+  const tab = (state: ReviewView['state'] | undefined, evaluationId: string | null = 'e1') => ({ evaluationId, review: state && ({ evaluationId: 'e1', state } as ReviewView) }) as Parameters<typeof caseBehind>[0];
+  it('is read again when someone else sent, returned or approved the review', () => {
+    expect(caseBehind(tab('approved'), 'in_approval')).toBe(true);
+    expect(caseBehind(tab('open'), 'in_approval')).toBe(true);
+    expect(caseBehind(tab('submitted'), 'evaluated')).toBe(true);
+  });
+  it('is not when they agree, an approval that a reopening left in history included', () => {
+    expect(caseBehind(tab('submitted'), 'in_approval')).toBe(false);
+    expect(caseBehind(tab('approved'), 'review_approved')).toBe(false);
+    expect(caseBehind(tab('approved', null), 'draft')).toBe(false);
+    expect(caseBehind(tab(undefined), 'evaluated')).toBe(false);
+  });
+});
+
+describe('a refusal that says the page is behind', () => {
+  it('is a change of the record, the state or the assignment; not a busy account, a changed meaning or what was typed', () => {
+    for (const code of ['stale', 'superseded', 'already_submitted']) expect(isOutdated(new ApiError(409, code))).toBe(true);
+    expect(isOutdated(new ApiError(422, 'same_person'))).toBe(true);
+    for (const code of ['busy', 'meaning_changed']) expect(isOutdated(new ApiError(409, code))).toBe(false);
+    expect(isOutdated(new ApiError(422, 'invalid_citation'))).toBe(false);
+    expect(isOutdated(new ApiError(401, 'invalid_credentials'))).toBe(false);
+    expect(isOutdated(new TypeError('Failed to fetch'))).toBe(false);
+  });
+});
+
+describe('decisions, saved and not', () => {
+  const decision = (id: string, decidedAt: string, patch: Partial<DecisionView> = {}, findingId = 'f1') =>
+    ({ id, target: { kind: 'finding', findingId }, decision: 'accepted', comment: null, correctedStatement: null, correctedSeverity: null, correctedValue: null, decidedAt, ...patch }) as DecisionView;
+
+  it('a draft counts as unsaved only while it says something the saved decision does not', () => {
+    const saved = decision('d1', '2026-12-18T10:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' });
+    const draft = draftOf(saved);
+    expect(isUnsaved(draft, saved)).toBe(false);
+    expect(isUnsaved({ ...draft, decision: 'accepted' }, saved)).toBe(true);
+    // Put back as it was.
+    expect(isUnsaved({ ...draft, decision: 'rejected', comment: 'No aplica.' }, saved)).toBe(false);
+    // A failed save, or another decision taken meanwhile elsewhere, is still something to settle.
+    expect(isUnsaved({ ...draft, failure: new Error('x') }, saved)).toBe(true);
+    expect(isUnsaved(draft, decision('d2', '2026-12-18T11:00:00.000Z', { decision: 'rejected', comment: 'No aplica.' }))).toBe(true);
+    expect(isUnsaved(draftOf(undefined), undefined)).toBe(false);
+  });
+
+  it('a submission signed the last decision each target had by then, whatever was decided since', () => {
+    const history = [
+      decision('first', '2026-12-18T10:00:00.000Z', { decision: 'rejected' }),
+      decision('other', '2026-12-18T10:01:00.000Z', {}, 'f2'),
+      decision('second', '2026-12-18T10:05:00.000Z', { decision: 'corrected' }),
+      decision('third', '2026-12-18T12:00:00.000Z'),
+    ];
+    const submissions = [
+      { number: 1, submittedAt: '2026-12-18T11:00:00.000Z' },
+      { number: 2, submittedAt: '2026-12-18T13:00:00.000Z' },
+    ] as SubmissionView[];
+    expect([...decisionsSigned(history, '2026-12-18T11:00:00.000Z')].map(([key, d]) => [key, d.id])).toEqual([
+      ['finding:f1', 'second'],
+      ['finding:f2', 'other'],
+    ]);
+    expect(history.map((d) => signedIn(d, history, submissions))).toEqual([[], [1, 2], [1], [2]]);
   });
 });
 

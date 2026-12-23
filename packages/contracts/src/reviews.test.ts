@@ -7,6 +7,7 @@ const finding = { kind: 'finding', findingId: ID } as const;
 const proposal = (section: string) => ({ kind: 'proposal', section });
 const decision = (extra: Record<string, unknown>) => ({ target: finding, expectedDecisionId: null, decision: 'accepted', ...extra });
 const manual = (citations: unknown[], extra: Record<string, unknown> = {}) => ({
+  idempotencyKey: ID,
   section: 'root_cause',
   kind: 'gap',
   severity: 'medium',
@@ -66,6 +67,7 @@ const MANUAL: [string, unknown, boolean][] = [
   ['an empty statement', manual([cite('a'.repeat(20))], { statement: '  ' }), false],
   ['a statement of 401 characters', manual([cite('a'.repeat(20))], { statement: 's'.repeat(401) }), false],
   ['an unknown section', manual([cite('a'.repeat(20))], { section: 'summary' }), false],
+  ['a finding without its key', manual([cite('a'.repeat(20))], { idempotencyKey: undefined }), false],
 ];
 
 describe('review requests', () => {

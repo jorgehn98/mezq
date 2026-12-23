@@ -98,6 +98,7 @@ export const REVIEW_ERROR_CODES = [
   /** The signature's meaning, its version, its language or the declaration's version is not the current one for this signer: show it again. */
   'meaning_changed',
   'reason_required',
+  'key_reused',
   'invalid_credentials',
   'too_many_attempts',
   'busy',
@@ -184,8 +185,13 @@ export const decisionRequest = z
   });
 export type DecisionRequest = z.infer<typeof decisionRequest>;
 
-/** A finding the reviewer writes, with 1 or 2 quotes of passages of the reviewed evaluation's snapshot (REV-D2). */
+/**
+ * A finding the reviewer writes, with 1 or 2 quotes of passages of the reviewed evaluation's snapshot
+ * (REV-D2). `idempotencyKey` is made once per finding written and sent again with every attempt: the
+ * same finding is added once, and the key with another one is `key_reused`.
+ */
 export const manualFindingRequest = z.strictObject({
+  idempotencyKey: uuid,
   section: z.enum(FINDING_SECTIONS),
   kind: z.enum(FINDING_KINDS),
   severity: z.enum(FINDING_SEVERITIES),

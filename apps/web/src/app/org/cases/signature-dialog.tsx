@@ -1,7 +1,7 @@
 import { MEANING_OF_SIGNATURE, type SignatureKind } from '@mezq/contracts/reviews';
 import { SIGNATURE_DECLARATION_VERSION, SIGNATURE_MEANING_VERSION, signatureDeclaration, signatureMeaning, signatureMeaningText } from '@mezq/contracts/signatures';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
@@ -12,7 +12,7 @@ import { isApiError } from '../../api.ts';
 import { errorText } from '../../errors.ts';
 import { SESSION_KEY } from '../../session.ts';
 import { TotpField } from '../../auth/totp-field.tsx';
-import { signReview } from './review-data.ts';
+import { isOutdated, signReview } from './review-data.ts';
 
 export interface SignatureTarget {
   slug: string;
@@ -50,15 +50,28 @@ export function reviewErrorText(m: Messages, error: unknown): string {
  * `guard` handles a lost access (access.ts); a 401 here is the secrets' refusal, so the session is
  * read again in case it ended (the fifth wrong secret locks the account).
  */
-export function SignatureDialog({ target, guard, onClose, onSigned }: { target: SignatureTarget | undefined; guard: <T>(request: Promise<T>) => Promise<T>; onClose: () => void; onSigned: () => void }) {
+export function SignatureDialog({ target, ...props }: { target: SignatureTarget | undefined } & Omit<FormProps, 'target' | 'pending' | 'setPending'>) {
+  // A signature on its way is neither taken back nor hidden: the dialog stays until it is answered.
+  const [pending, setPending] = useState(false);
   return (
-    <Dialog open={target !== undefined} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-xl">{target && <SignatureForm target={target} guard={guard} onClose={onClose} onSigned={onSigned} />}</DialogContent>
+    <Dialog busy={pending} open={target !== undefined} onOpenChange={(open) => !open && props.onClose()}>
+      <DialogContent className="max-w-xl">{target && <SignatureForm target={target} pending={pending} setPending={setPending} {...props} />}</DialogContent>
     </Dialog>
   );
 }
 
-function SignatureForm({ target, guard, onClose, onSigned }: { target: SignatureTarget; guard: <T>(request: Promise<T>) => Promise<T>; onClose: () => void; onSigned: () => void }) {
+interface FormProps {
+  target: SignatureTarget;
+  guard: <T>(request: Promise<T>) => Promise<T>;
+  onClose: () => void;
+  onSigned: () => void;
+  /** A refusal: the page reads again what it may no longer be showing right. */
+  onRefused: (refusal: unknown) => void;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+}
+
+function SignatureForm({ target, guard, onClose, onSigned, onRefused, pending, setPending }: FormProps) {
   const m = useMessages();
   const t = m.app.review;
   const s = t.sign;
@@ -70,8 +83,15 @@ function SignatureForm({ target, guard, onClose, onSigned }: { target: Signature
   const [invalid, setInvalid] = useState({ password: false, code: false });
   // The last refusal, said in the language shown now.
   const [error, setError] = useState<unknown>();
-  const [pending, setPending] = useState(false);
+  // What this dialog shows is no longer what would be signed: it signs nothing more, and is closed to see the review as it is.
+  const outdated = isOutdated(error) || (isApiError(error, 409) && error.code === 'meaning_changed');
   const passwordRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // Once the refusal is drawn, the focus goes to where to go on, or to the way out.
+  useEffect(() => {
+    if (error === undefined || pending) return;
+    (outdated ? closeRef.current : passwordRef.current?.querySelector('input'))?.focus();
+  }, [error, pending, outdated]);
   // The meaning as the server will store it: the account's language, the current versions (REV-D6).
   const meaningCode = MEANING_OF_SIGNATURE[target.kind];
   const meaningVersion = SIGNATURE_MEANING_VERSION[meaningCode];
@@ -103,15 +123,15 @@ function SignatureForm({ target, guard, onClose, onSigned }: { target: Signature
           ...secrets,
         }),
       );
+      setPending(false);
       onSigned();
       onClose();
     } catch (refusal) {
       // The secrets' 401 may have ended the session, and a changed meaning may be the account's language: read it again.
       if (isApiError(refusal, 401) || (isApiError(refusal, 409) && refusal.code === 'meaning_changed')) void queryClient.invalidateQueries({ queryKey: SESSION_KEY });
       setError(refusal);
-      passwordRef.current?.querySelector('input')?.focus();
-    } finally {
       setPending(false);
+      onRefused(refusal);
     }
   }
 
@@ -157,8 +177,10 @@ function SignatureForm({ target, guard, onClose, onSigned }: { target: Signature
       </div>
       <TotpField label={s.code} value={code} onChange={setCode} error={invalid.code ? s.codeRequired : undefined} />
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" type="button" />}>{m.app.cancel}</DialogClose>
-        <Button type="submit" disabled={pending}>
+        <DialogClose ref={closeRef} render={<Button variant="outline" type="button" />}>
+          {outdated ? m.app.close : m.app.cancel}
+        </DialogClose>
+        <Button type="submit" disabled={pending || outdated}>
           {pending ? s.signing : target.kind === 'review' ? s.submitReview : s.submitApproval}
         </Button>
       </DialogFooter>

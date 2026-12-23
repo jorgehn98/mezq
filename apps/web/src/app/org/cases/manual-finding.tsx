@@ -10,8 +10,11 @@ import { Input, NativeSelect, Textarea } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { isApiError } from '../../api.ts';
+import { oddCharacters } from '../../forms.ts';
+import { LoadError } from '../../load-error.tsx';
 import { anchorOf, Citation, KIND_VARIANT } from './evaluation-result.tsx';
-import { addManualFinding, checkQuote, readPassages, utcInstant } from './review-data.ts';
+import { utcInstant } from '../../format.ts';
+import { addManualFinding, checkQuote, readPassages } from './review-data.ts';
 import { reviewErrorText } from './signature-dialog.tsx';
 
 /** A manual finding as the review lists it: «Manual», its kind and severity, the person's sentence, its verified quotes, and its retraction if it was retracted. */
@@ -70,14 +73,15 @@ interface ManualContext {
  * does not verify saves nothing.
  */
 export function ManualFindingDialog({ open, ctx, onClose, onAdded }: { open: boolean; ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
+  const [pending, setPending] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} />}</DialogContent>
+    <Dialog busy={pending} open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-2xl">{open && <ManualForm ctx={ctx} onClose={onClose} onAdded={onAdded} pending={pending} setPending={setPending} />}</DialogContent>
     </Dialog>
   );
 }
 
-function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: () => void; onAdded: () => void }) {
+function ManualForm({ ctx, onClose, onAdded, pending, setPending }: { ctx: ManualContext; onClose: () => void; onAdded: () => void; pending: boolean; setPending: (pending: boolean) => void }) {
   const m = useMessages();
   const t = m.app.review.manual;
   const e = m.app.evaluation;
@@ -91,7 +95,9 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   const [quote, setQuote] = useState('');
   const [errors, setErrors] = useState({ statement: false, passage: false, quote: false });
   const [failure, setFailure] = useState<unknown>();
-  const [pending, setPending] = useState(false);
+  // One key per finding written: an attempt repeated because its answer was lost adds nothing twice.
+  // Another content is another finding, with its own key.
+  const [key, setKey] = useState<{ id: string; of: string }>();
   const term = useSettled(search.trim(), 300);
   const typed = useSettled(quote, 400);
   const passages = useInfiniteQuery({
@@ -113,7 +119,11 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const body = { section, kind, severity, statement, citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [] };
+    const content = { section, kind, severity, statement, citations: passage ? [{ evaluationId: ctx.evaluationId, ref: passage.handle, quote }] : [] };
+    const of = JSON.stringify(content);
+    const id = key?.of === of ? key.id : crypto.randomUUID();
+    setKey({ id, of });
+    const body = { idempotencyKey: id, ...content };
     const parsed = manualFindingRequest.safeParse(body);
     const issues = parsed.success ? [] : parsed.error.issues;
     const found = { statement: issues.some((i) => i.path[0] === 'statement'), passage: !passage, quote: Boolean(passage) && issues.some((i) => i.path[0] === 'citations') };
@@ -178,7 +188,7 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
           )}
         </Field>
       </div>
-      <Field label={t.statement} hint={t.statementHint} error={errors.statement ? t.statementRequired : undefined}>
+      <Field label={t.statement} hint={t.statementHint} error={errors.statement ? (oddCharacters(statement) ? m.auth.fields.characters : t.statementRequired) : undefined}>
         {(control) => <Input {...control} maxLength={400} value={statement} onChange={(ev) => setStatement(ev.target.value)} />}
       </Field>
       {passage ? (
@@ -206,15 +216,15 @@ function ManualForm({ ctx, onClose, onAdded }: { ctx: ManualContext; onClose: ()
           </Field>
           {/* Said as it settles, in this dialog's own words; the page's live region is outside the modal. */}
           <p role="status" className="text-sm">
-            {quote.trim() === '' ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : ''}
+            {quote.trim() === '' ? '' : settling ? <span className="text-muted-foreground">{t.checking}</span> : verdict?.verified ? <span className="text-success">{t.verified}</span> : verdict ? <span className="text-danger">{t.reasons[verdict.reason]}</span> : check.error ? <span className="text-muted-foreground">{t.checkFailed}</span> : ''}
           </p>
         </section>
       ) : (
         <section aria-label={t.passages} className="grid gap-2" data-invalid={errors.passage ? 'true' : undefined} tabIndex={errors.passage ? -1 : undefined}>
           <Field label={t.search} hint={t.searchHint} error={errors.passage ? t.passageRequired : undefined}>
-            {(control) => <Input {...control} type="search" value={search} onChange={(ev) => setSearch(ev.target.value)} />}
+            {(control) => <Input {...control} type="search" maxLength={200} value={search} onChange={(ev) => setSearch(ev.target.value)} />}
           </Field>
-          {passages.error && <FormMessage tone="error">{t.loadFailed}</FormMessage>}
+          {passages.error && <LoadError text={t.loadFailed} onRetry={() => void (passages.isFetchNextPageError ? passages.fetchNextPage() : passages.refetch())} />}
           {passages.data && items.length === 0 && <p className="text-sm text-muted-foreground">{t.noPassages}</p>}
           <ul aria-label={t.passages} className="grid max-h-72 gap-2 overflow-y-auto">
             {items.map((p) => (

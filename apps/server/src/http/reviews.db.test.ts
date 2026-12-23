@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CaseDetail } from '@mezq/contracts/cases';
 import type { EvaluationDetail, SnapshotPassagePage } from '@mezq/contracts/evaluations';
 import type { ReportView } from '@mezq/contracts/exports';
@@ -134,13 +135,17 @@ describe('the review routes', () => {
       expect((await check('corto')).body).toEqual({ verified: false, match: null, reason: 'too_short' });
       expect((await check('Una frase que no aparece en ningún pasaje del expediente')).body).toEqual({ verified: false, match: null, reason: 'not_found' });
       const manual = { section: 'impact', kind: 'gap', severity: 'high', statement: 'Falta evaluar el impacto en otros lotes.' };
-      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote: 'Una frase que no aparece en ningún pasaje del expediente' }] })).toMatchObject({
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, idempotencyKey: randomUUID(), citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote: 'Una frase que no aparece en ningún pasaje del expediente' }] })).toMatchObject({
         status: 422,
         body: { error: 'invalid_citation', citation: 0, reason: 'not_found' },
       });
-      const added = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
+      // A finding whose first answer was lost is sent again, whole: it is added once.
+      const written = { ...manual, idempotencyKey: randomUUID(), citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] };
+      const added = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, written);
       expect(added.status).toBe(201);
-      const extra = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, statement: 'Hallazgo que se retira.', citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, written)).toMatchObject({ status: 201, body: added.body });
+      expect(await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...written, statement: 'Otro enunciado.' })).toMatchObject({ status: 422, body: { error: 'key_reused' } });
+      const extra = await w.reviewer.browser.call('POST', `${w.url}/review/manual-findings${w.q}`, { ...manual, idempotencyKey: randomUUID(), statement: 'Hallazgo que se retira.', citations: [{ evaluationId: w.evaluationId, ref: passage?.handle, quote }] });
       expect(await w.reviewer.browser.call('DELETE', `${w.url}/review/manual-findings/${extra.body?.manualFindingId as string}${w.q}`)).toMatchObject({ status: 200 });
       expect(await w.reviewer.browser.call('DELETE', `${w.url}/review/manual-findings/${extra.body?.manualFindingId as string}${w.q}`)).toMatchObject({ status: 409, body: { error: 'stale' } });
 

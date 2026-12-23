@@ -207,7 +207,7 @@ describe('a QA review from the first decision to the approval (SC-14)', () => {
     ok(
       await w.reviews.addManualFinding({
         ...w.as(w.reviewer),
-        request: { section: 'missing_evidence', kind: 'missing_evidence', severity: 'medium', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] },
+        request: { idempotencyKey: randomUUID(), section: 'missing_evidence', kind: 'missing_evidence', severity: 'medium', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] },
       }),
     );
 
@@ -329,7 +329,7 @@ describe('manual findings', () => {
     const w = await world();
     const other = await submittedCase(w.org, w.reviewer, w.approver, w.ctx);
     const add = (citations: object[]) =>
-      w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'missing_evidence', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations } });
+      w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'missing_evidence', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations } });
     const good = { evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote };
     expect(await add([{ ...good, quote: 'Esta frase no aparece en ningún pasaje' }])).toEqual({ error: 'invalid_citation', citation: 0, reason: 'not_found' });
     expect(await add([good, { ...good, quote: 'Registro de desviación.' }])).toEqual({ error: 'invalid_citation', citation: 1, reason: 'too_short' });
@@ -343,6 +343,28 @@ describe('manual findings', () => {
     expect(await w.reviews.retractManualFinding({ ...w.as(w.reviewer), manualFindingId: added.manualFindingId })).toEqual({ reviewId: added.reviewId });
     expect(await w.reviews.retractManualFinding({ ...w.as(w.reviewer), manualFindingId: added.manualFindingId })).toEqual({ error: 'stale' });
     expect((await view(w, w.reviewer)).manualFindings[0]?.retracted).toMatchObject({ by: { userId: w.reviewer.userId } });
+  });
+
+  it('adds a finding once per key, also when it is sent again at the same time or after the review was submitted', async () => {
+    const w = await world();
+    await decideAll(w, w.reviewer);
+    const request = { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] };
+    const add = (patch: object = {}, by: Person = w.reviewer) => w.reviews.addManualFinding({ ...w.as(by), request: { ...request, ...patch } });
+    const [first, second] = await Promise.all([add(), add()]);
+    expect(ok(first)).toEqual(ok(second));
+    expect(ok(first).manualFindingId).toBe(request.idempotencyKey);
+    // Another finding under the same key is not taken for the first one.
+    expect(await add({ statement: 'Otro enunciado.' })).toEqual({ error: 'key_reused' });
+    expect(await add({ citations: [{ ...request.citations[0], ref: 'P099' }] })).toEqual({ error: 'key_reused' });
+    ok(await submit(w, w.reviewer));
+    expect(await add()).toEqual(ok(first));
+    expect((await view(w, w.reviewer)).manualFindings).toHaveLength(1);
+    expect((await reviewEvents(w.org)).filter((e) => e.action === 'reviews.manual_finding.added')).toHaveLength(1);
+    // The key of a finding in another organization names nothing here, and changes nothing there.
+    const other = await world();
+    const elsewhere = { ...request, citations: [{ ...request.citations[0], evaluationId: other.evaluationId }] };
+    expect(await other.reviews.addManualFinding({ ...other.as(other.reviewer), request: elsewhere })).toEqual({ error: 'key_reused' });
+    expect(await other.reviews.reviewView(other.org, other.reviewer.userId, other.caseId)).toBeUndefined();
   });
 });
 
@@ -484,7 +506,7 @@ describe('returning and evaluating again', () => {
     const w = await world();
     await decideAll(w, w.reviewer);
     const manual = ok(
-      await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'high', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }),
+      await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'high', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }),
     );
     const first = ok(await submit(w, w.reviewer));
     expect(await w.reviews.retractManualFinding({ ...w.as(w.reviewer), manualFindingId: manual.manualFindingId })).toEqual({ error: 'already_submitted' });
@@ -534,7 +556,7 @@ describe('returning and evaluating again', () => {
     expect(stale).toMatchObject({ id: old.id, state: 'superseded', permissions: { decide: false, submit: false }, refusals: { decide: 'superseded' } });
     const target = old.decisions[0] as ReviewView['decisions'][number];
     expect(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: target.target, expectedDecisionId: target.id, decision: 'accepted' } })).toEqual({ error: 'superseded' });
-    expect(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } })).toEqual({ error: 'superseded' });
+    expect(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } })).toEqual({ error: 'superseded' });
     expect(await w.reviews.submit({ ...w.as(w.reviewer), request: { expectedRecordSha256: sha('a'), ...signing('review') } })).toEqual({ error: 'superseded' });
 
     const fresh = (await reviewed(w, evaluationId)).findings[0]?.id as string;
@@ -805,7 +827,7 @@ describe('review fixes of PR #24', () => {
 
   it('a manual quote whose passage no longer gives the hash it was signed with is never served', async () => {
     const w = await world();
-    ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
+    ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
     const passageId = (await view(w, w.reviewer)).manualFindings[0]?.citations[0]?.passageId as string;
     await tamperPassageContent(passageId, 'Registro de desviación. Las cajas afectadas se liberaron sin avisar a calidad.');
     await expect(w.reviews.reviewView(w.org, w.reviewer.userId, w.caseId)).rejects.toBeInstanceOf(ReviewIntegrityError);
@@ -922,7 +944,7 @@ describe('second review of PR #24', () => {
 
   it('a passage altered between the pre-flight and the approval’s transaction refuses it: no signature and no notice', async () => {
     const w = await world();
-    ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
+    ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'low', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
     await decideAll(w, w.reviewer);
     const submitted = ok(await submit(w, w.reviewer));
     const passageId = (await view(w, w.approver)).manualFindings[0]?.citations[0]?.passageId as string;
