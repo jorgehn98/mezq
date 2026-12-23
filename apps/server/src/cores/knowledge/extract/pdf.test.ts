@@ -25,9 +25,21 @@ describe('exponents', () => {
 
   it.each([
     ['a small rise', 7, 2],
+    ['just under an exponent’s, more than half its size', 5, 2.6],
+    ['just under an exponent’s', 7, 2.7],
     ['letters almost as large', 10, 4],
   ])('marks a raised digit it cannot tell from its line, never 106 nor 10⁶: %s', async (_, size, rise) => {
     expect(await text([runs(['Recuento: 1 x 10'], ['6', size, rise], [' UFC/ml'])])).toBe('Recuento: 1 x 10\ufffd UFC/ml');
+  });
+
+  it('never leaves a raised figure against its base as an ordinary one, whatever its size and rise', async () => {
+    // At the size of the text and less than a quarter of it up, pdf.js gives one piece of text.
+    for (let size = 3; size < 11; size += 0.5) for (let rise = 1.2; rise <= 11; rise += 0.35) expect([size, rise, await text([runs(['Limite 10'], ['6', size, rise], [' UFC'])])]).not.toEqual([size, rise, 'Limite 106 UFC']);
+  });
+
+  it('keeps apart the text of two columns drawn from right to left', async () => {
+    const at = (t: string, x: number) => `BT /F1 11 Tf ${x} 700 Td (${t}) Tj ET\n`;
+    expect(await text([{ lines: [], content: at('500', 320) + at('12 mg', 72) }])).toBe('500 12 mg');
   });
 
   it('reads the line beside a drop capital as text, not as its exponent', async () => {
@@ -54,14 +66,20 @@ describe('exponents', () => {
 });
 
 describe('form fields and notes', () => {
-  const page = (lines: string[], annotations: string[], content = ''): PdfPage => ({ lines, content, extra: `/Annots [${annotations.map((a) => `<< /Type /Annot ${a} >>`).join(' ')}] ` });
+  const page = (lines: string[], annotations: string[], content = ''): PdfPage => ({ lines, content, extra: `/Annots [${annotations.map((a) => (/^\d/.test(a) ? a : `<< /Type /Annot ${a} >>`)).join(' ')}] ` });
   // textPdf draws its lines at x = 72 and y = 740, 724, 708…
   const widget = (rect: string, rest: string) => `/Subtype /Widget /F 4 /Rect [${rect}] ${rest}`;
   const typed = (rect: string, value: string, rest = '') => widget(rect, `/FT /Tx /T (t${rect}) /V (${value}) ${rest}`);
+  const at = (t: string, x: number, y: number, size = 11) => `BT /F1 ${size} Tf ${x} ${y} Td (${t}) Tj ET\n`;
   const form = { catalogExtra: '/AcroForm << /NeedAppearances true /Fields [] >> ' };
-  const states = '/AP << /N << /On << >> /Off << >> >> >>';
+  const plain = { catalogExtra: '/AcroForm << /Fields [] >> ' };
+  const drawing = (ops: string) => ({ body: `<< /Type /XObject /Subtype /Form /BBox [0 0 160 14] /Resources << /Font << /Helv 3 0 R >> >> /Length ${ops.length} >>`, stream: Buffer.from(ops, 'latin1') });
+  const paragraphs = async (...args: Parameters<typeof read>) => {
+    const x = await read(...args);
+    return x.blocks.map((b) => `${b.kind === 'heading' ? '# ' : ''}${x.text.slice(b.start, b.end)}`);
+  };
 
-  it('puts what was typed and chosen after its label, on its row or under it', async () => {
+  it('gives each value a paragraph of its own after the line of its row or the one above, never joined to what is printed', async () => {
     const lines = ['Producto:', 'Tipo:', 'Descripci\xf3n de los hechos:', '', '', '', 'Firmado en Madrid.'];
     const x = await read(
       [
@@ -74,132 +92,142 @@ describe('form fields and notes', () => {
       ],
       form,
     );
-    expect(x.text).toBe('Producto: Paracetamol 500 mg\nTipo: Mayor\nDescripción de los hechos: Temperatura de 9 °C\nen la cámara 3.\n\nFirmado en Madrid.');
+    expect(x.text.split('\n\n')).toEqual(['Producto:', 'Paracetamol 500 mg', 'Tipo:', 'Mayor', 'Descripción de los hechos:', 'Temperatura de 9 °C\nen la cámara 3.', 'Firmado en Madrid.']);
     expect(x.status).toBe('complete');
   });
 
-  it('puts the values over the blanks of one printed line each after its own, and apart when the blanks do not add up', async () => {
-    const lot = typed('100 737 180 751', 'L-041');
-    const date = (value: string) => typed('222 737 300 751', value);
-    const printed = 'Lote: ______________ Fecha: ______________';
-    expect(await text([page([printed], [lot, date('12/03/2026')])], form)).toBe('Lote: ______________ L-041\nFecha: ______________ 12/03/2026');
-    expect(await text([page([printed], [typed('100 737 180 751', ''), date('12/03/2026')])], form)).toBe('Lote: ______________\nFecha: ______________ 12/03/2026');
-    expect(await text([page([printed], [date('12/03/2026')])], form)).toBe(`${printed}\n\n12/03/2026`);
+  it('never makes one figure of a printed limit and its result, nor of two results', async () => {
+    const content = at('Aerobios', 72, 740) + at('max. 10', 220, 740) + at('UFC/g', 420, 740);
+    expect(await paragraphs([page([], [typed('320 736 360 751', '100'), typed('370 736 410 751', '250')], content)], form)).toEqual(['Aerobios max. 10 UFC/g', '100', '250']);
+    expect(await paragraphs([page(['Lote: ________ Fecha: ________'], [typed('100 737 150 751', 'L-041')])], form)).toEqual(['Lote: ________ Fecha: ________', 'L-041']);
+    // One field over several printed blanks is one value.
+    expect(await paragraphs([page(['________', '________'], [typed('72 716 200 751', 'Nada que informar.')])], form)).toEqual(['________ ________', 'Nada que informar.']);
   });
 
-  /** Text at a place of the page, for forms that are not a column of lines. */
-  const at = (t: string, x: number, y: number) => `BT /F1 11 Tf ${x} ${y} Td (${t}) Tj ET\n`;
-
-  const lines = async (...args: Parameters<typeof text>) => (await text(...args)).split(/\n+/);
-
-  it('gives a tall field the label above it, not those of the column at its side', async () => {
-    const content = at('Lote:', 72, 740) + at('Producto:', 72, 720) + at('Tipo:', 72, 700) + at('Causa:', 320, 740);
-    const left = [typed('110 736 200 751', 'L-041'), typed('130 716 260 731', 'Paracetamol'), typed('110 696 260 711', 'Menor')];
-    expect(await lines([page([], [...left, typed('320 690 540 732', 'Fallo de la sonda')], content)], form)).toEqual(['Lote: L-041', 'Producto: Paracetamol', 'Tipo: Menor', 'Causa: Fallo de la sonda']);
-    // Without a label above, the ones at its side are three: the value stands alone.
-    expect(await lines([page([], [...left, typed('320 690 540 750', 'Fallo de la sonda')], content.replace('(Causa:)', '()'))], form)).toEqual(['Lote: L-041', 'Producto: Paracetamol', 'Tipo: Menor', 'Fallo de la sonda']);
+  it('does not give a value the caption of another field, as when captions are under theirs', async () => {
+    const content = at('Firmado por', 72, 760) + at('Nombre', 72, 722, 9) + at('Cargo', 72, 692, 9);
+    expect(await paragraphs([page([], [typed('72 732 260 746', 'Ana Perez'), typed('72 702 260 716', 'Responsable de QA')], content)], form)).toEqual(['Firmado por', 'Ana Perez', 'Nombre', 'Responsable de QA', 'Cargo']);
   });
 
-  it('goes by the place of labels, not by the order they are drawn in, and an empty field keeps its label', async () => {
-    const columns = at('Caducidad:', 320, 740) + at('Cantidad:', 320, 720) + at('Lote:', 72, 740) + at('Fabricado:', 72, 720);
-    const values = [typed('110 736 200 751', 'L-041'), typed('390 736 500 751', '12/2028'), typed('140 716 200 731', '12/2025'), typed('390 716 500 731', '500')];
-    expect((await lines([page([], values, columns)], form)).sort()).toEqual(['Caducidad: 12/2028', 'Cantidad: 500', 'Fabricado: 12/2025', 'Lote: L-041']);
-    const row = at('Caduca:', 320, 740) + at('Fabricado:', 72, 740);
-    expect(await text([page([], [typed('130 736 200 751', ''), typed('370 736 500 751', '12/03/2026')], row)], form)).toBe('Caduca: 12/03/2026\nFabricado:');
+  it('names a value as the file declares it for people, and never by its internal name', async () => {
+    const declared = [typed('200 737 300 751', '12/03/2026', '/TU (Fecha de inicio:)'), typed('200 721 300 735', '500', '/TU ()'), typed('200 705 300 719', '')];
+    expect(await paragraphs([page(['Inicio', 'Cantidad'], declared)], form)).toEqual(['Inicio', 'Fecha de inicio: 12/03/2026', 'Cantidad', '500']);
   });
 
-  it('leaves on a line of its own a value with two possible labels, or with an empty field before it', async () => {
-    const table = at('Ensayo', 72, 740) + at('Inicial', 200, 740) + at('Final', 320, 740) + at('pH', 72, 722);
-    expect(await text([page([], [typed('200 718 260 733', '7,1')], table)], form)).toBe('Ensayo Inicial Final\n\npH\n\n7,1');
-    // Nothing at its side, the label right above is its own.
-    expect(await text([page([], [typed('320 720 380 735', '8,5')], at('Minimo', 200, 740) + at('Maximo', 320, 740))], form)).toBe('Minimo\nMaximo 8,5');
-    const cells = at('Recuento', 72, 740);
-    expect(await text([page([], [typed('200 736 260 751', ''), typed('320 736 380 751', '120')], cells)], form)).toBe('Recuento\n\n120');
-    expect(await text([page([], [typed('200 736 260 751', '110'), typed('320 736 380 751', '120')], cells)], form)).toBe('Recuento 110 120');
+  it.each([
+    ['numbered', {}],
+    ['bookmarked', { outline: ['1 Objeto', '2 Hechos', '3 Decision'] }],
+  ])('keeps a %s heading with a field under it or beside it, and the value in its section', async (_, options) => {
+    const content = at('1 Objeto', 72, 760) + at('Formulario.', 72, 744) + at('2 Hechos', 72, 710) + at('3 Decision', 72, 600) + at('La toma QA.', 72, 584);
+    const x = await read([page([], [typed('72 640 500 704', '3 Temperaturas de 9 C'), typed('200 597 300 611', 'Aprobado')], content)], { ...form, ...options });
+    expect(chunk(x).map((c) => [c.sectionPath, x.text.slice(c.start, c.end).split('\n\n').slice(1)])).toEqual([
+      [['1 Objeto'], ['Formulario.']],
+      [['2 Hechos'], ['3 Temperaturas de 9 C']],
+      [['3 Decision'], ['Aprobado', 'La toma QA.']],
+    ]);
   });
 
-  it('marks the boxes ticked and those that are not, beside their options', async () => {
-    const box = (x: number, state: string, rest = '') => widget(`${x} 738 ${x + 10} 748`, `/FT /Btn /T (c${x}) /V /${state} /AS /${state} ${states} ${rest}`);
-    const content = 'BT /F1 11 Tf 90 740 Td (Conforme) Tj 90 0 Td (No conforme) Tj 90 0 Td (Pendiente) Tj ET\n';
-    expect(await text([page([], [box(76, 'On'), box(166, 'Off'), box(256, 'On', '/Ff 32768 /Parent << /V /On >>')], content)], form)).toBe('☒ Conforme\n☐ No conforme\n☒ Pendiente');
-    // After its option when it is nearer, and alone when it is as near to the one at each side.
-    const between = (x: number) => page([], [box(x, 'On')], 'BT /F1 11 Tf 72 740 Td (Conforme) Tj 90 0 Td (No conforme) Tj ET\n');
-    expect(await text([between(120)], form)).toBe('Conforme ☒\nNo conforme');
-    expect(await text([between(135)], form)).toBe('Conforme\nNo conforme\n\n☒');
-    // As near to both, but a row of box and option by turns leaves no doubt; one that starts and ends with text does.
-    const turns = 'BT /F1 11 Tf 90 740 Td (Conforme) Tj 65 0 Td (No conforme) Tj ET\n';
-    const boxes = [box(76, 'Off'), box(141, 'On')];
-    expect(await text([page([], boxes, turns)], form)).toBe('☐ Conforme\n☒ No conforme');
-    expect(await text([page([], boxes, `${turns}BT /F1 11 Tf 30 740 Td (Estado:) Tj ET\n`)], form)).toBe('☐ Conforme\nNo conforme\nEstado:\n\n☒');
+  it('keeps the values of a column under its headings, whichever column the file writes first', async () => {
+    const left = at('1 Lote', 72, 740) + at('Texto uno.', 72, 724) + at('2 Equipo', 72, 700);
+    const right = at('3 Causa', 320, 742) + at('Fecha:', 320, 660);
+    const fields = [typed('72 680 200 694', 'E-7'), typed('320 680 500 730', 'Sonda'), typed('370 657 500 671', '12/03/2026')];
+    const [first, second] = [['# 1 Lote', 'Texto uno.', '# 2 Equipo', 'E-7'], ['# 3 Causa', 'Sonda', 'Fecha:', '12/03/2026']];
+    expect(await paragraphs([page([], fields, left + right)], form)).toEqual([...first, ...second]);
+    expect(await paragraphs([page([], fields, right + left)], form)).toEqual([...second, ...first]);
   });
 
-  it('marks a radio button whose state it cannot tell, and reads the others', async () => {
-    const button = (x: number, on: string, rest: string, group = '/V /1') => widget(`${x} 738 ${x + 10} 748`, `/FT /Btn /Ff 32768 /AP << /N << /${on} << >> /Off << >> >> >> ${rest} /Parent << /T (g) ${group} >>`);
-    const content = 'BT /F1 11 Tf 90 740 Td (Conforme) Tj 100 0 Td (No conforme) Tj ET\n';
-    const states = (first: string, second: string, group?: string) => text([page([], [button(76, '0', first, group), button(176, '1', second, group)], content)], form);
-    expect(await states('/AS /Off', '/AS /1')).toBe('☐ Conforme\n☒ No conforme');
-    expect(await states('', '', '/V /Off')).toBe('☐ Conforme\n☐ No conforme');
-    const undecided = '\ufffd Conforme\n\ufffd No conforme';
-    // Two buttons with one export value, one marked only by its appearance, a value of neither, and a default.
-    const names = '/Opt [(Opcion) (Opcion)]';
-    expect(await states(`/AS /Off ${names}`, `/AS /1 ${names}`)).toBe(undecided);
-    expect(await states('/AS /0', '/AS /Off', '')).toBe(undecided);
-    expect(await states('', '', '/V /7')).toBe(undecided);
-    expect(await states('', '', '/DV /1')).toBe(undecided);
+  /** A box at x, drawn by object 6 in each of its states. */
+  const button = (x: number, on: string, rest: string) => widget(`${x} 738 ${x + 10} 748`, `/FT /Btn /AP << /N << /${on} 6 0 R /Off 6 0 R >> >> ${rest}`);
+  const boxes = (annotations: string[], options = plain) => paragraphs([page([], annotations)], { ...options, extra: [drawing('0 0 9 9 re S')] });
+
+  it('marks a checkbox with the name the file gives it, its state’s when that is a word', async () => {
+    const box = (x: number, on: string, state: string, rest = '') => button(x, on, `/T (c${x}) /V /${state} /AS /${state} ${rest}`);
+    const named = [box(76, 'Conforme', 'Conforme'), box(166, 'No#20conforme', 'Off'), box(256, 'On', 'On', '/TU (Pendiente de revisar)')];
+    expect(await boxes(named)).toEqual(['☒ Conforme', '☐ No conforme', '☒ Pendiente de revisar']);
+    // Names nobody reads.
+    expect(await boxes(['On', 'Yes', '1', 'Choice1', 'X', 'Opci#C3#B3n'].map((on, i) => box(76 + 20 * i, on, on)))).toEqual(['☒', '☒', '☒', '☒', '☒', '☒']);
   });
 
-  it('reads what a field shows, not another value it stores, nor a default nobody chose', async () => {
-    const shown = async (value: string, ops: string) => {
-      const stream = `BT /Helv 11 Tf 2 4 Td ${ops} ET`;
-      const pdf = textPdf([page(['Resultado:'], [typed('140 737 300 751', value, '/AP << /N 6 0 R >>')])], { catalogExtra: '/AcroForm << /Fields [] >> ', extra: [{ body: `<< /Type /XObject /Subtype /Form /BBox [0 0 160 14] /Resources << /Font << /Helv 3 0 R >> >> /Length ${stream.length} >>`, stream: Buffer.from(stream, 'latin1') }] });
-      return (await extract(pdf, 'pdf', 'document')).text;
+  it('marks a radio group only when its value, its buttons and what is drawn agree', async () => {
+    const group = (first: string, second: string, shared = '/V /Apto') => {
+      const radio = (x: number, on: string, rest: string) => button(x, on, `/Ff 32768 ${rest} /Parent << /T (g) ${shared} >>`);
+      return boxes([radio(76, 'Apto', first), radio(176, 'Dudoso', second)]);
     };
-    expect(await shown('100', '(10) Tj')).toBe('Resultado: 10');
-    expect(await shown('No conforme', '(conforme) Tj')).toBe('Resultado: conforme');
+    expect(await group('/AS /Apto', '/AS /Off')).toEqual(['☒ Apto', '☐ Dudoso']);
+    expect(await group('/AS /Off', '/AS /Off', '/V /Off')).toEqual(['☐ Apto', '☐ Dudoso']);
+    const undecided = ['\ufffd Apto', '\ufffd Dudoso'];
+    // No value but a state, a value of neither, only a default, a value nothing draws.
+    expect(await group('/AS /Apto', '/AS /Off', '')).toEqual(undecided);
+    expect(await group('', '', '/V /Otro')).toEqual(undecided);
+    expect(await group('/AS /Apto', '/AS /Off', '/DV /Apto')).toEqual(undecided);
+    expect(await group('', '')).toEqual(undecided);
+    // Two buttons with one export value, and one whose export value reads as the state for not ticked.
+    const translated = async (options: string, value: string) => {
+      const kid = (x: number, on: string) => ({ body: `<< /Type /Annot ${button(x, on, `/Ff 32768 /AS /${on === value ? on : 'Off'} /Parent 9 0 R`)} >>` });
+      const parent = { body: `<< /FT /Btn /Ff 32768 /T (g) /V /${value} /Kids [7 0 R 8 0 R] /Opt [${options}] >>` };
+      return paragraphs([page([], ['7 0 R', '8 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), kid(76, '0'), kid(176, '1'), parent] });
+    };
+    expect(await translated('(Apto) (Dudoso)', '1')).toEqual(['☐ Apto', '☒ Dudoso']);
+    expect(await translated('(Igual) (Igual)', '1')).toEqual(['\ufffd Igual', '\ufffd Igual']);
+    expect(await translated('(On) (Off)', 'Off')).toEqual(['\ufffd', '\ufffd']);
+  });
+
+  it('marks as undecided a group whose value and drawn state contradict each other', async () => {
+    const group = async (value: string, first: string, second: string) => {
+      const kid = (x: number, on: string, state: string) => ({ body: `<< /Type /Annot ${button(x, on, `/Ff 32768 /AS /${state} /Parent << /T (g) /V /${value} >>`)} >>` });
+      return paragraphs([page([], ['7 0 R', '8 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), kid(76, 'Apto', first), kid(176, 'Dudoso', second)] });
+    };
+    expect(await group('Apto', 'Apto', 'Off')).toEqual(['☒ Apto', '☐ Dudoso']);
+    for (const [value, first, second] of [['Apto', 'Off', 'Off'], ['Apto', 'Off', 'Dudoso'], ['Apto', 'Apto', 'Dudoso'], ['Off', 'Off', 'Dudoso']] as const) expect(await group(value, first, second)).toEqual(['\ufffd Apto', '\ufffd Dudoso']);
+    const box = async (rest: string) => paragraphs([page([], ['7 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), { body: `<< /Type /Annot ${button(76, 'Apto', `/T (c) ${rest}`)} >>` }] });
+    expect(await box('/V /Off /AS /Apto')).toEqual(['\ufffd Apto']);
+    expect(await box('/V /Apto /AS /Off')).toEqual(['\ufffd Apto']);
+  });
+
+  it('reads what a field shows, not another value it stores', async () => {
+    const shown = async (value: string, ops: string) => (await paragraphs([page([], [typed('140 737 300 751', value, '/AP << /N 6 0 R >>')])], { ...plain, extra: [drawing(`BT /Helv 11 Tf 2 4 Td ${ops} ET`)] })).join('|');
+    expect(await shown('100', '(10) Tj')).toBe('10');
+    expect(await shown('No conforme', '(conforme) Tj')).toBe('conforme');
     // A box for each letter only spaces the value out.
-    expect(await shown('L041', '(L) Tj 20 0 Td (0) Tj 20 0 Td (4) Tj 20 0 Td (1) Tj')).toBe('Resultado: L041');
-
-    const only = (rest: string, options = form) => text([page(['Resultado:'], [widget('140 737 300 751', `/T (r) ${rest}`)])], options);
-    expect(await only('/FT /Tx /DV (Conforme)', { catalogExtra: '/AcroForm << /Fields [] >> ' })).toBe('Resultado:');
-    // Drawn from its value or not, pdf.js gives the default in both cases.
-    expect(await only('/FT /Tx /DV (Conforme)')).toBe('Resultado: \ufffd');
-    expect(await only('/FT /Ch /Opt [[(1) (Menor)] [(1) (Mayor)]] /V (1)')).toBe('Resultado: \ufffd');
+    expect(await shown('L041', '(L) Tj 20 0 Td (0) Tj 20 0 Td (4) Tj 20 0 Td (1) Tj')).toBe('L041');
+    expect(await paragraphs([page([], [widget('140 737 300 751', '/T (r) /FT /Ch /Opt [[(1) (Menor)] [(1) (Mayor)]] /V (1)')])], form)).toEqual(['\ufffd']);
   });
 
-  it('reads a value equal to its default when the file says it is the value', async () => {
-    const field = '<< /Type /Annot /Subtype /Widget /F 4 /Rect [140 737 300 751] /FT /Tx /T (r) /DV (Conforme) /V (Conforme) >>';
-    const pdf = textPdf([{ lines: ['Resultado:'], extra: '/Annots [6 0 R] ' }], { ...form, extra: [{ body: field }] });
-    expect((await extract(pdf, 'pdf', 'document')).text).toBe('Resultado: Conforme');
-    const tick = '<< /Type /Annot /Subtype /Widget /F 4 /Rect [140 738 150 748] /FT /Btn /T (c) /DV /On /AP << /N << /On << >> /Off << >> >> >> STATE >>';
-    const box = async (state: string) => (await extract(textPdf([{ lines: ['Conforme'], extra: '/Annots [6 0 R] ' }], { ...form, extra: [{ body: tick.replace('STATE', state) }] }), 'pdf', 'document')).text;
-    expect([await box('/AS /On'), await box('/AS /Off'), await box('')]).toEqual(['Conforme ☒', 'Conforme ☐', 'Conforme \ufffd']);
+  it('does not take for an answer a default value, unless the field’s own dictionary has it as its value', async () => {
+    const field = async (rest: string, options = form) => (await paragraphs([page([], ['6 0 R'])], { ...options, extra: [{ body: `<< /Type /Annot ${widget('140 737 300 751', `/T (r) ${rest}`)} >>` }] })).join('|');
+    expect(await field('/FT /Tx /DV (Conforme) /V (Conforme)')).toBe('Conforme');
+    expect(await field('/FT /Tx /DV (Conforme)', plain)).toBe('');
+    // It may be drawn: pdf.js gives the same for both.
+    expect(await field('/FT /Tx /DV (Conforme)')).toBe('\ufffd');
+    // «/V» inside a string, a name, a nested dictionary, a comment or without a value is not the key.
+    for (const [value, rest] of [
+      ['5 % p/V', '/DV (5 % p/V)'],
+      ['a \\\\) /V (b', '/DV (a \\) /V \\(b)'],
+      ['5', '/DV (5) /TM (\\(/V \\(5) /MK << /V (5) >> /Q 0 % /V (5)\n'],
+      ['V', '/DV (V) /TI /V'],
+      ['5', '/DV (5) /V null'],
+    ] as const) expect([value, await field(`/FT /Tx ${rest}`, plain)]).toEqual([value, '']);
+    expect(await field('/FT /Tx /DV (5) /#56 (5)', plain)).toBe('5');
+    const tick = '/FT /Btn /DV /On /AP << /N << /On << >> /Off << >> >> >>';
+    expect([await field(`${tick} /AS /On`), await field(`${tick} /AS /Off`), await field(tick)]).toEqual(['☒', '☐', '\ufffd']);
   });
 
-  it('reads the notes written over the page, and no hidden field, password, comment or button', async () => {
-    const x = await read(
-      [
-        page(
-          ['Resultado:'],
-          [
-            '/Subtype /FreeText /F 4 /Rect [140 737 300 751] /DA (/Helv 11 Tf) /Contents (Conforme con reservas)',
-            '/Subtype /Text /F 4 /Rect [400 737 410 751] /Contents (Comentario)',
-            widget('72 700 200 712', '/F 2 /FT /Tx /T (o) /V (Oculto)').replace('/F 4 ', ''),
-            typed('72 680 200 692', 'Clave', '/Ff 8192'),
-            // A barcode, which pdf.js does not show.
-            typed('72 640 200 652', 'Codigo', '/PMD << /Symbology /QRCode >>'),
-            widget('72 660 200 672', '/FT /Btn /T (b) /Ff 65536 /MK << /CA (Enviar) >>'),
-          ],
-        ),
-      ],
-      form,
-    );
-    expect(x.text).toBe('Resultado: Conforme con reservas');
+  it('gives a note a paragraph of its own, and nothing for a hidden field, a password, a comment or a button', async () => {
+    const annotations = [
+      '/Subtype /FreeText /F 4 /Rect [140 737 300 751] /DA (/Helv 11 Tf) /Contents (Conforme con reservas)',
+      '/Subtype /Text /F 4 /Rect [400 737 410 751] /Contents (Comentario)',
+      widget('72 700 200 712', '/F 2 /FT /Tx /T (o) /V (Oculto)').replace('/F 4 ', ''),
+      typed('72 680 200 692', 'Clave', '/Ff 8192'),
+      // A barcode, which pdf.js does not show.
+      typed('72 640 200 652', 'Codigo', '/PMD << /Symbology /QRCode >>'),
+      widget('72 660 200 672', '/FT /Btn /T (b) /Ff 65536 /MK << /CA (Enviar) >>'),
+    ];
+    expect(await paragraphs([page(['Resultado:'], annotations)], form)).toEqual(['Resultado:', 'Conforme con reservas']);
   });
 
-  it('does not read a numbered label with its value as a heading, nor a scan with fields as read', async () => {
-    const x = await read([page(['1 Producto:'], [typed('140 737 300 751', 'Paracetamol')]), { ...page([], [typed('72 700 200 712', 'L-041')]), image: true }], form);
-    expect(x.blocks.map((b) => b.kind)).toEqual(['paragraph', 'paragraph']);
-    expect([x.text, x.status, x.pagesWithoutText]).toEqual(['1 Producto: Paracetamol\n\nL-041', 'with_gaps', [2]]);
+  it('does not count a scan with fields over it as read', async () => {
+    const x = await read([page(['Texto.'], []), { ...page([], [typed('72 700 200 712', 'L-041')]), image: true }], form);
+    expect([x.text, x.status, x.pagesWithoutText]).toEqual(['Texto.\n\nL-041', 'with_gaps', [2]]);
   });
 });
 

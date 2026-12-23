@@ -1,10 +1,12 @@
-import type { Draft, Piece, Viewport } from './pdf-lines.ts';
+import type { Line, Viewport } from './pdf-lines.ts';
 import { UNREADABLE } from './symbols.ts';
+import { clean } from './text.ts';
 
 /**
- * What someone filled in or wrote over a PDF page (KNW-D2): the value each form field and note shows,
- * and the label it goes with. Neither is ever a guess: a state or a value with two readings is
- * U+FFFD, and a value whose label is not certain gets a line of its own.
+ * What someone filled in or wrote over a PDF page (KNW-D2): each form field and note as a paragraph
+ * of its own, with the name the file declares for it. The caption printed beside a field is related
+ * to it only by its place, which Mezq does not read as a statement: value and caption stay apart. A
+ * state or a value with two readings is U+FFFD.
  */
 
 /** What Mezq reads of a pdf.js annotation. */
@@ -19,6 +21,8 @@ export interface Annotation {
   oc?: unknown;
   hasAppearance?: boolean;
   fieldName?: string;
+  /** The name a field declares for people (/TU). */
+  alternativeText?: string;
   fieldType?: string | null;
   fieldValue?: unknown;
   defaultFieldValue?: unknown;
@@ -33,77 +37,115 @@ export interface Annotation {
   contentsObj?: { str?: string };
 }
 
-/** A field or a note where the page shows it; `text` is '' for an empty field, which still takes its label. */
-interface Field {
-  text: string;
-  box: boolean;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
 /** Annotation flags of what is not shown on the screen: hidden, and no view. */
 const NOT_SHOWN = 0x02 | 0x20;
 
-const VALUE = /\/V(?![A-Za-z])/;
-const VALUE_OR_STATE = /\/(?:V|AS)(?![A-Za-z])/;
+/** The state every checkbox and radio button has for «not ticked». */
+const OFF = 'Off';
+
+/** Longest dictionary of a field read. */
+const MAX_DICTIONARY = 64 * 1024;
+/** A comment, a delimiter, a hexadecimal string, the start of a literal one, a name, or a word (ISO 32000-1, 7.2). */
+const TOKEN = /%[^\r\n]*|<<|>>|[[\]{}]|<[^>]*>|\(|\/([^\0\s()<>[\]{}/%]*)|[^\0\s()<>[\]{}/%]+/g;
+
 /**
- * Whether a field's own object in the file sets one of `keys`. pdf.js gives a field nobody filled its
- * default value (/DV) as if it were its value; an object not found (compressed, or with the value in
- * its parent) tells nothing.
+ * The keys of an annotation's own object in the file, each with its value when it is a name. pdf.js
+ * tells neither the state a button is drawn in (/AS) nor whether a value is the field's (/V) or only
+ * its default (/DV). Undefined for an object not found: compressed, or written inside another.
  */
-function sets(bytes: Buffer, id: string | undefined, keys: RegExp): boolean {
+function dictionaryOf(bytes: Buffer, id: string | undefined): Map<string, string | undefined> | undefined {
   const reference = /^(\d+)R(\d*)$/.exec(id ?? '');
-  if (!reference) return false;
+  if (!reference) return undefined;
   const head = `${reference[1] as string} ${reference[2] || '0'} obj`;
   const at = Math.max(bytes.lastIndexOf(`\n${head}`), bytes.lastIndexOf(`\r${head}`));
-  const end = at < 0 ? -1 : bytes.indexOf('endobj', at);
-  return end >= 0 && keys.test(bytes.toString('latin1', at, end));
+  if (at < 0) return undefined;
+  const source = bytes.toString('latin1', at + 1 + head.length, at + MAX_DICTIONARY);
+  const keys = new Map<string, string | undefined>();
+  let depth = 0;
+  // The key whose value comes next.
+  let key: string | undefined;
+  TOKEN.lastIndex = 0;
+  for (let match = TOKEN.exec(source); match; match = TOKEN.exec(source)) {
+    const [token, name] = match;
+    if (token.startsWith('%')) continue;
+    if (token === '>>' && depth === 1) return keys;
+    if (depth === 0 && token !== '<<') return undefined;
+    if (depth === 1 && name !== undefined && key === undefined) {
+      key = name.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      keys.set(key, undefined);
+      continue;
+    }
+    if (depth === 1 && key !== undefined) {
+      if (name !== undefined) keys.set(key, name);
+      // A key without a value is no key.
+      else if (token === 'null') keys.delete(key);
+      key = undefined;
+    }
+    if (token === '<<' || token === '[') depth++;
+    else if (token === '>>' || token === ']') depth--;
+    else if (token === '(') {
+      let open = 1;
+      let end = TOKEN.lastIndex;
+      for (; end < source.length && open > 0; end++) {
+        if (source[end] === '\\') end++;
+        else if (source[end] === '(') open++;
+        else if (source[end] === ')') open--;
+      }
+      TOKEN.lastIndex = end;
+    }
+  }
+  return undefined;
 }
 
 /**
- * The state of each radio button of a document: ticked only when its group's value is its own and no
- * other button's. pdf.js does not tell which button the page draws as chosen (/AS), so a group
- * without a value, with one that no button or several have, or with only a default is undecided.
+ * The marks of the radio buttons of a document. A group is read only when all agree: its value is
+ * that of one button, or no button's («Off»), and the button it names is the one drawn as ticked.
+ * pdf.js gives the value translated by /Opt, which two buttons may share or which may read «Off».
  */
-function radioStates(annotations: readonly Annotation[]): Map<Annotation, string> {
-  const states = new Map<Annotation, string>();
+function radioMarks(annotations: readonly Annotation[], bytes: Buffer): Map<Annotation, string> {
+  const marks = new Map<Annotation, string>();
   for (const buttons of Map.groupBy(annotations.filter((a) => a.radioButton), (a) => a.fieldName ?? '').values()) {
     const values = buttons.map((button) => button.buttonValue);
     const chosen = buttons[0]?.fieldValue;
-    const decided =
-      values.every((value) => typeof value === 'string') &&
+    const agreed =
+      typeof chosen === 'string' &&
+      values.every((value) => typeof value === 'string' && value !== OFF) &&
       new Set(values).size === values.length &&
-      buttons.every((button) => button.fieldValue === chosen) &&
-      (chosen === 'Off' || (values.includes(chosen as string) && chosen !== buttons[0]?.defaultFieldValue));
-    for (const button of buttons) states.set(button, !decided ? UNREADABLE : button.buttonValue === chosen ? '☒' : '☐');
+      (chosen === OFF || (values.includes(chosen) && chosen !== buttons[0]?.defaultFieldValue)) &&
+      buttons.every((button) => {
+        const ticked = button.buttonValue === chosen;
+        const own = dictionaryOf(bytes, button.id);
+        // The state not known, a ticked button at least draws one.
+        return button.fieldValue === chosen && (own ? (own.get('AS') ?? OFF) !== OFF === ticked : !ticked || button.hasAppearance === true);
+      });
+    for (const button of buttons) marks.set(button, !agreed ? UNREADABLE : button.buttonValue === chosen ? '☒' : '☐');
   }
-  return states;
+  return marks;
+}
+
+function checkboxMark({ id, fieldValue, exportValue, defaultFieldValue }: Annotation, bytes: Buffer): string {
+  const own = dictionaryOf(bytes, id);
+  const [value, state] = [own?.get('V'), own?.get('AS')];
+  if (exportValue === OFF || (value !== undefined && state !== undefined && value !== state)) return UNREADABLE;
+  if (typeof fieldValue !== 'string' || fieldValue === OFF || fieldValue !== exportValue) return '☐';
+  return fieldValue !== defaultFieldValue || value !== undefined || state !== undefined ? '☒' : UNREADABLE;
 }
 
 const stringOf = (value: unknown) => (typeof value === 'string' ? value : '');
 
-/** What a field shows, '' when it is empty; undefined for what is not document text or is a password. */
-function shownText(annotation: Annotation, bytes: Buffer): string | undefined {
-  const { subtype, fieldType, fieldValue, defaultFieldValue } = annotation;
+/** The value a text or choice field shows, '' when it is empty. */
+function valueOf(annotation: Annotation, bytes: Buffer): string {
+  const { fieldValue, defaultFieldValue, options } = annotation;
   const drawn = annotation.textContent?.join('\n').trim() ?? '';
-  if (subtype === 'FreeText') return drawn || stringOf(annotation.contentsObj?.str);
-  if (subtype !== 'Widget' || annotation.password) return undefined;
-  if (annotation.checkBox) {
-    if (fieldValue === null || fieldValue === 'Off' || fieldValue !== annotation.exportValue) return '☐';
-    return fieldValue !== defaultFieldValue || sets(bytes, annotation.id, VALUE_OR_STATE) ? '☒' : UNREADABLE;
-  }
-  if (fieldType !== 'Tx' && fieldType !== 'Ch') return undefined;
   const values: unknown[] = Array.isArray(fieldValue) ? fieldValue : [fieldValue];
   let value = values
     .map((chosen) => {
-      const shown = new Set(annotation.options?.filter((o) => o.exportValue === chosen).map((o) => stringOf(o.displayValue)));
+      const shown = new Set(options?.filter((o) => o.exportValue === chosen).map((o) => stringOf(o.displayValue)));
       return shown.size > 1 ? UNREADABLE : ([...shown][0] ?? stringOf(chosen));
     })
     .filter((v) => v !== '')
     .join(', ');
-  const typed = values.length !== 1 || values[0] !== defaultFieldValue || sets(bytes, annotation.id, VALUE);
+  const typed = values.length !== 1 || values[0] !== defaultFieldValue || dictionaryOf(bytes, annotation.id)?.has('V') === true;
   if (!typed) value = annotation.hasAppearance && value !== '' ? UNREADABLE : '';
   if (drawn === '') return value;
   // The appearance may only space the value out, as in a box for each letter; if not, it is what is shown.
@@ -111,195 +153,66 @@ function shownText(annotation: Annotation, bytes: Buffer): string | undefined {
   return bare(value) === bare(drawn) ? value : drawn;
 }
 
+/** Names of a ticked state that producers write and nobody reads; Ã and  are letters read in another encoding. */
+const TECHNICAL = /^(?:on|off|yes|no|true|false|check(?:ed|box)?|choice|option|button|radio|value)$/i;
+const nameOfState = (value: unknown) => {
+  const name = stringOf(value).trim();
+  return /^\p{L}[\p{L} ]*$/u.test(name) && name.length > 2 && !TECHNICAL.test(name) && !/[ÃÂ]/.test(name) ? name : '';
+};
+
+/** What a field or a note says as a paragraph, '' for nothing: an empty field, a password, a button, a signature, a comment. */
+function paragraphOf(annotation: Annotation, marks: ReadonlyMap<Annotation, string>, bytes: Buffer): string {
+  if (annotation.subtype === 'FreeText') return clean(annotation.textContent?.join('\n').trim() || stringOf(annotation.contentsObj?.str));
+  if (annotation.subtype !== 'Widget' || annotation.password) return '';
+  const name = clean(annotation.alternativeText ?? '').replace(/\s+/g, ' ').replace(/\s*:$/, '');
+  const mark = marks.get(annotation) ?? (annotation.checkBox ? checkboxMark(annotation, bytes) : undefined);
+  if (mark !== undefined) return clean(`${mark} ${name || nameOfState(annotation.checkBox ? annotation.exportValue : annotation.buttonValue)}`);
+  if (annotation.fieldType !== 'Tx' && annotation.fieldType !== 'Ch') return '';
+  const value = clean(valueOf(annotation, bytes).replace(/\r\n?/g, '\n'));
+  return value === '' || name === '' ? value : `${name}: ${value}`;
+}
+
 /** The fields and notes each page shows, from top to bottom, for the annotations of every page. */
-export function fieldsOf(pages: readonly { annotations: readonly Annotation[]; viewport: Viewport }[], bytes: Buffer, isVisible: (layer: unknown) => boolean): Field[][] {
-  const radios = radioStates(pages.flatMap((page) => page.annotations));
+export function fieldsOf(pages: readonly { annotations: readonly Annotation[]; viewport: Viewport }[], bytes: Buffer, isVisible: (layer: unknown) => boolean): Line[][] {
+  const marks = radioMarks(pages.flatMap((page) => page.annotations), bytes);
   return pages.map(({ annotations, viewport }) => {
-    const fields: Field[] = [];
+    const fields: Line[] = [];
     for (const annotation of annotations) {
       if (annotation.hidden || ((annotation.annotationFlags ?? 0) & NOT_SHOWN) !== 0 || (annotation.oc && !isVisible(annotation.oc))) continue;
-      const shown = radios.get(annotation) ?? shownText(annotation, bytes);
-      if (shown === undefined) continue;
       const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = annotation.rect ?? [];
       const [ax = 0, ay = 0] = viewport.convertToViewportPoint(x1, y1);
       const [bx = 0, by = 0] = viewport.convertToViewportPoint(x2, y2);
-      const place = { left: Math.min(ax, bx), right: Math.max(ax, bx), top: Math.min(ay, by), bottom: Math.max(ay, by) };
-      const onPage = place.right > 0 && place.left < viewport.width && place.bottom > 0 && place.top < viewport.height;
-      if (!onPage || place.right <= place.left || place.bottom <= place.top) continue;
-      fields.push({ text: shown.replace(/\r\n?/g, '\n').trim(), box: annotation.checkBox === true || annotation.radioButton === true, ...place });
+      const [left, right, y, height] = [Math.min(ax, bx), Math.max(ax, bx), Math.max(ay, by), Math.abs(ay - by)];
+      const shown = right > Math.max(left, 0) && left < viewport.width && height > 0 && y > 0 && y - height < viewport.height;
+      const text = shown ? paragraphOf(annotation, marks, bytes) : '';
+      if (text !== '') fields.push({ text, left, right, y, height, filled: true });
     }
-    return fields.sort((a, b) => a.top + a.bottom - (b.top + b.bottom) || a.left - b.left);
+    return fields.sort((a, b) => a.y - a.height / 2 - (b.y - b.height / 2) || a.left - b.left);
   });
 }
 
-/** Words of a line printed together: a label, a table's cell. */
-interface Segment {
-  line: Draft;
-  pieces: Piece[];
-  left: number;
-  right: number;
-}
-
-/** The middle of a line's small letters: where the field beside it is level with it. */
-const levelOf = (line: Draft) => line.y - line.height * 0.3;
-const within = (value: number, from: number, to: number) => value >= from && value <= to;
-const onRow = (field: Field, line: Draft) => within(levelOf(line), field.top, field.bottom) || Math.abs(levelOf(line) - (field.top + field.bottom) / 2) <= line.height / 2;
-/** Whether two spans of the page's width share more than a touch. */
-const overlaps = (a: { left: number; right: number }, b: { left: number; right: number }) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2;
-/** How far into its label a field may start, as drawn by hand. */
-const slack = (line: Draft) => 0.3 * line.height;
-
-function segmentsOf(lines: readonly Draft[], fields: readonly Field[]): Segment[] {
-  const segments: Segment[] = [];
-  for (const line of lines) {
-    const row = fields.filter((field) => onRow(field, line));
-    let last: Segment | undefined;
-    for (const piece of line.pieces) {
-      if (piece.text.trim() === '') continue;
-      const { x, right } = piece;
-      const between = last && row.some((field) => within((field.left + field.right) / 2, last?.right ?? 0, x));
-      if (last && x >= last.left && x - last.right <= 1.5 * line.height && !between) {
-        last.pieces.push(piece);
-        last.right = Math.max(last.right, right);
-      } else {
-        segments.push((last = { line, pieces: [piece], left: x, right }));
-        if (row.length > 0) piece.first = true;
-      }
-    }
-  }
-  return segments;
-}
-
 /**
- * Puts each value with its label (KNW-D2): after the nearest one at its left on its row, or the one
- * right above it that no other field takes; a box, beside its option, on whichever side is nearer; a
- * value on printed blanks, after its own. The labels of one row go one under the other. When no label
- * is certain (another is as good, an empty field lies between, a tall field has several at its side),
- * the value is a line of its own; those lines are returned.
+ * The lines of a page with its fields in reading order, which says nothing of what they answer: each
+ * after the nearest line that starts at its left on its row, or else after the nearest one above it;
+ * a line above that starts past the end of the one on the row is of another column, the field's.
  */
-export function placeFields(lines: Draft[], fields: readonly Field[]): ReadonlySet<Draft> {
-  const own = new Set<Draft>();
-  const segments = segmentsOf(lines, fields);
-  const done = fillBlanks(segments, fields);
-  const plans = fields.filter((field) => !done.has(field)).map((field) => ({ field, left: field.box ? undefined : labelAtLeft(field, segments, fields) }));
-  const taken = new Set(plans.filter(({ left }) => left?.between.length === 0).map(({ left }) => left?.label));
-  for (const { field, left } of plans) {
-    if (field.text === '') continue;
-    const piece: Piece = { text: field.text, x: field.left, right: field.right, raised: false, filled: true };
-    if (field.box) {
-      if (besideOption(field, piece, segments, fields)) continue;
-    } else {
-      const above = labelAbove(field, segments, fields);
-      const free = above && !taken.has(above) ? above : undefined;
-      const atLeft = left && !left.between.some((f) => f.text === '') ? left : undefined;
-      // Two labels as good as each other are none.
-      const doubt = free && atLeft && (!atLeft.near || field.bottom - field.top > 2.5 * atLeft.label.line.height);
-      const label = doubt ? undefined : (atLeft?.label ?? free);
-      if (label) {
-        putAfter(label, piece);
-        for (const s of segments) if (s.line === label.line && s.pieces[0]) s.pieces[0].first ??= true;
-        continue;
-      }
+export function withFields(lines: readonly Line[], fields: readonly Line[]): Line[] {
+  const after = new Map<Line | undefined, Line[]>();
+  for (const field of fields) {
+    const top = field.y - field.height;
+    let row: Line | undefined;
+    let above: Line | undefined;
+    let any: Line | undefined;
+    for (const line of lines) {
+      // The middle of the small letters.
+      const level = line.y - 0.3 * line.height;
+      if (level > field.y) continue;
+      if (level >= top && line.left <= field.left && (!row || line.left > row.left || (line.left === row.left && line.y >= row.y))) row = line;
+      if (level < top && line.left < field.right && line.right > field.left && (!above || line.y >= above.y)) above = line;
+      if (!any || line.y >= any.y) any = line;
     }
-    const draft: Draft = { pieces: [piece], y: field.bottom, height: Math.min(field.bottom - field.top, 12) };
-    const before = lines.reduce<Draft | undefined>((low, line) => (line.y > field.bottom || (low && low.y > line.y) ? low : line), undefined);
-    lines.splice(before ? lines.indexOf(before) + 1 : 0, 0, draft);
-    own.add(draft);
+    const place = row && above && above.left < row.right ? row : (above ?? row ?? any);
+    after.set(place, [...(after.get(place) ?? []), field]);
   }
-  return own;
-}
-
-/** The nearest label at the left of a field on its row, whether it is beside it, and the fields between them. */
-function labelAtLeft(field: Field, segments: readonly Segment[], fields: readonly Field[]) {
-  const row = segments.filter((s) => onRow(field, s.line));
-  // Drawn over printed text, it is not known what it answers.
-  if (row.some((s) => overlaps(s, field) && s.right > field.left + slack(s.line))) return undefined;
-  const before = row.filter((s) => s.right <= field.left + slack(s.line));
-  const label = before.reduce<Segment | undefined>((best, s) => (best && best.right >= s.right ? best : s), undefined);
-  // Beside a tall field, labels on several rows are not its own.
-  if (!label || before.some((s) => Math.abs(s.line.y - label.line.y) > 2)) return undefined;
-  const between = fields.filter((f) => f !== field && !f.box && onRow(f, label.line) && f.left >= label.right - slack(label.line) && f.right <= field.left + slack(label.line));
-  return { label, near: between.length === 0 && field.left - label.right <= 2 * label.line.height, between };
-}
-
-/** The one label right above a field and over it, with no other field between. */
-function labelAbove(field: Field, segments: readonly Segment[], fields: readonly Field[]): Segment | undefined {
-  const over = segments.filter((s) => overlaps(s, field) && within(field.top - s.line.y, -0.4 * s.line.height, 1.5 * s.line.height));
-  const lowest = Math.max(...over.map((s) => s.line.y));
-  const [label, other] = over.filter((s) => s.line.y >= lowest - 2);
-  if (!label || other) return undefined;
-  return fields.some((f) => f !== field && overlaps(f, field) && within((f.top + f.bottom) / 2, label.line.y, field.top)) ? undefined : label;
-}
-
-/** Puts a piece right after a label and the values that already follow it. */
-function putAfter({ line, pieces }: Segment, piece: Piece): void {
-  let at = line.pieces.indexOf(pieces.at(-1) as Piece) + 1;
-  while (line.pieces[at]?.filled && !line.pieces[at]?.first) at++;
-  line.pieces.splice(at, 0, piece);
-}
-
-/**
- * Puts a box beside its option on its row, before or after it as the page shows them: the text clearly
- * nearer, or, when both sides are as near, the one a row of box and option by turns leaves it.
- */
-function besideOption(field: Field, piece: Piece, segments: readonly Segment[], fields: readonly Field[]): boolean {
-  const distance = (s: Segment) => Math.max(0, s.left >= field.left ? s.left - field.right : field.left - s.right);
-  const row = segments.filter((s) => onRow(field, s.line)).sort((a, b) => distance(a) - distance(b));
-  if (row.some((s) => s.left < field.left && s.right > field.right)) return false;
-  const next = row[1];
-  const option = next && distance(next) < 1.5 * distance(row[0] as Segment) + 1 ? byTurns(field, row, fields) : row[0];
-  if (!option) return false;
-  if (option.left < field.left) {
-    putAfter(option, piece);
-    return true;
-  }
-  // It opens its option's line in its place; a second box before the option follows it.
-  const first = option.pieces[0] as Piece;
-  piece.first = first.first;
-  first.first = false;
-  option.line.pieces.splice(option.line.pieces.indexOf(first), 0, piece);
-  return true;
-}
-
-/** The option of a box in a row that is box, option, box, option… to its end, or option, box…; undefined in any other. */
-function byTurns(field: Field, row: readonly Segment[], fields: readonly Field[]): Segment | undefined {
-  const boxes = fields.filter((f) => f.box && row.some((s) => onRow(f, s.line)));
-  const order = [...boxes, ...row].sort((a, b) => a.left - b.left);
-  const first = 'box' in (order[0] as Field | Segment) ? 0 : 1;
-  if (boxes.length !== row.length || order.some((entry, i) => 'box' in entry !== (i % 2 === first))) return undefined;
-  return order[order.indexOf(field) + (first === 0 ? 1 : -1)] as Segment | undefined;
-}
-
-/** Blanks printed to write on. */
-const BLANKS = /_{2,}|\.{4,}|…+/g;
-
-/**
- * Puts the values drawn over printed blanks (`Name: ____ Date: ____`) each after its own, when a text
- * has as many blanks as fields over it, empty ones included. Gives the fields it is done with.
- */
-function fillBlanks(segments: readonly Segment[], fields: readonly Field[]): ReadonlySet<Field> {
-  const done = new Set<Field>();
-  for (const { line, pieces } of segments) {
-    for (const printed of [...pieces]) {
-      const blanks = [...printed.text.matchAll(BLANKS)];
-      if (blanks.length === 0) continue;
-      const over = fields.filter((f) => !f.box && onRow(f, line) && overlaps({ left: printed.x, right: printed.right }, f)).sort((a, b) => a.left - b.left);
-      if (blanks.length !== over.length) continue;
-      const filled: Piece[] = [];
-      let from = 0;
-      over.forEach((field, i) => {
-        const blank = blanks[i] as RegExpExecArray;
-        const to = blank.index + blank[0].length;
-        filled.push({ ...printed, text: printed.text.slice(from, to), first: i === 0 ? printed.first : true });
-        if (field.text !== '') filled.push({ text: field.text, x: field.left, right: field.right, raised: false, filled: true });
-        from = to;
-        done.add(field);
-      });
-      const rest = printed.text.slice(from);
-      if (rest.trim() !== '') filled.push({ ...printed, text: rest, first: true });
-      line.pieces.splice(line.pieces.indexOf(printed), 1, ...filled);
-      pieces.splice(pieces.indexOf(printed), 1, ...filled);
-    }
-  }
-  return done;
+  return [...(after.get(undefined) ?? []), ...lines.flatMap((line) => [line, ...(after.get(line) ?? [])])];
 }

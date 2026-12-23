@@ -1,5 +1,5 @@
 import { symbolText, UNREADABLE } from './symbols.ts';
-import { ExponentText } from './text.ts';
+import { clean, ExponentText } from './text.ts';
 
 /** The lines of a PDF page, put together from the pieces of text pdf.js gives (KNW-D2). */
 
@@ -10,19 +10,26 @@ export interface Viewport {
   convertToViewportPoint(x: number, y: number): number[];
 }
 
-export interface Piece {
+/** A line as the page is shown: `y` is its baseline from the top of the rotated page, growing downwards. */
+export interface Line {
+  text: string;
+  left: number;
+  right: number;
+  y: number;
+  height: number;
+  /** A form field or a note: a paragraph of its own (pdf-fields.ts), not printed on the page. */
+  filled: boolean;
+}
+
+interface Piece {
   text: string;
   x: number;
   right: number;
   raised: boolean;
-  /** Filled in over the page (a form field's value, a note), not printed on it. */
-  filled?: boolean;
-  /** Starts another label of a line with fields: written on a line of its own. */
-  first?: boolean;
 }
 
-/** A line while it is put together: `y` is its baseline from the top of the page as shown, growing downwards. */
-export interface Draft {
+/** A line while it is put together, piece by piece. */
+interface Draft {
   pieces: Piece[];
   y: number;
   height: number;
@@ -34,7 +41,7 @@ export interface Draft {
  * size, raised 0.33 to 0.46 and within 0.02 of the text before them. A raised digit that touches the
  * text and does not look like that may be an exponent or not: «10» and a 6 read neither 106 nor 10⁶.
  */
-const SCRIPT = { smallest: 0.45, largest: 0.8, shift: 0.6, raised: 0.25, level: 0.1, touching: 0.1, near: 0.3 };
+const SCRIPT = { smallest: 0.45, largest: 0.8, shift: 0.6, raised: 0.25, level: 0.1, near: 0.3 };
 /** An exponent or a reference mark (`1`, `(a)`, `2, 3`) is this long at most. */
 const MARK_LENGTH = 8;
 
@@ -43,7 +50,7 @@ const MARK_LENGTH = 8;
  * mark or where the baseline moves, except for exponents and indexes, which stay on their line. A page
  * rotated by /Rotate reads like any other.
  */
-export function linesOf(items: readonly unknown[], viewport: Viewport): Draft[] {
+export function linesOf(items: readonly unknown[], viewport: Viewport): Line[] {
   const lines: Draft[] = [];
   let current: Draft | undefined;
   // pdf.js marked the end of the line; an exponent may still follow it, or the text after one.
@@ -74,35 +81,37 @@ export function linesOf(items: readonly unknown[], viewport: Viewport): Draft[] 
       const script = isScript(size, current.height) && str.trim().length <= MARK_LENGTH;
       const mark = isScript(current.height, size) && -up >= SCRIPT.raised * size && textOf(current.pieces).trim().length <= MARK_LENGTH;
       const back = afterScript && Math.abs(up) <= SCRIPT.level * tall && gap >= -SCRIPT.near * tall && gap <= 2 * tall;
+      const stays = script || mark || back || (!ended && Math.abs(up) <= Math.max(2, size / 2));
       if (script && up >= SCRIPT.raised * current.height) raised = true;
-      else if (!mark && up > SCRIPT.level * current.height && size <= current.height && Math.abs(gap) <= SCRIPT.touching * tall && Math.abs(up) <= Math.max(2, size / 2)) text = text.replace(/[\d+\-−–]/g, UNREADABLE);
+      else if (stays && up > SCRIPT.level * tall && !isApart(last, x, tall)) text = text.replace(/[\d+\-−–]/g, UNREADABLE);
       if (mark) {
         // The line opened with a raised mark: its baseline is that of the text after it.
         for (const piece of current.pieces) piece.raised = true;
         current.y = y;
-      } else if (!script && !back && (ended || Math.abs(up) > Math.max(2, size / 2))) {
+      } else if (!stays) {
         lines.push(current);
         current = undefined;
       }
       afterScript = script;
     }
     if (!current) current = { pieces: [], y, height: size };
-    // Words drawn apart without a space between them, as in table cells.
-    else if (last && x > last.right + 1 && !/\s$/.test(last.text) && !/^\s/.test(str)) current.pieces.push({ text: ' ', x: last.right, right: x, raised: false });
+    else if (last && !/\s$/.test(last.text) && !/^\s/.test(str) && isApart(last, x, size)) current.pieces.push({ text: ' ', x: last.right, right: x, raised: false });
     current.pieces.push({ text, x, right, raised });
     current.height = Math.max(current.height, size);
     ended = hasEOL;
   }
   if (current) lines.push(current);
-  return lines;
+  return lines
+    .map(({ pieces, y, height }) => ({ text: clean(textOf(pieces)), left: Math.min(...pieces.map((p) => p.x)), right: Math.max(...pieces.map((p) => p.right)), y, height, filled: false }))
+    .filter((line) => line.text !== '');
 }
 
+/** Whether text at `x` is drawn apart from the piece before it, as in table cells: after a blank, a gap, or back at its left. */
+const isApart = (last: Piece, x: number, size: number) => /\s$/.test(last.text) || x > last.right + 1 || x < last.right - size;
+
 /** The text of a line's pieces, its raised runs written as exponents. */
-export function textOf(pieces: readonly Piece[]): string {
+function textOf(pieces: readonly Piece[]): string {
   const text = new ExponentText();
-  for (const piece of pieces) {
-    if (piece.first && text.length > 0) text.add('\n');
-    text.add(piece.filled ? ` ${piece.text} ` : piece.text, piece.raised);
-  }
+  for (const piece of pieces) text.add(piece.text, piece.raised);
   return text.toString();
 }

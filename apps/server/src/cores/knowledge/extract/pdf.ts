@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { fieldsOf, placeFields, type Annotation } from './pdf-fields.ts';
-import { linesOf, textOf, type Draft, type Viewport } from './pdf-lines.ts';
+import { fieldsOf, withFields, type Annotation } from './pdf-fields.ts';
+import { linesOf, type Line, type Viewport } from './pdf-lines.ts';
 import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, TextBuilder, type AnchorProfile, type Extraction, type Page } from './text.ts';
 
 /**
@@ -13,8 +13,8 @@ import { clean, ExtractionError, headingLevel, lineKey, MAX_CHARS, MAX_PAGES, Te
  * memory ceiling, because pdf.js inflates streams outside the JavaScript heap.
  *
  * Text comes page by page in reading order as pdf.js lays it out, placed on the page as it is shown
- * (its /Rotate applied), with exponents on their line (pdf-lines.ts) and the values of form fields and
- * FreeText notes with their labels (pdf-fields.ts). Lines repeated in the top or bottom tenth of most pages (running headers and
+ * (its /Rotate applied), with exponents on their line (pdf-lines.ts) and each form field and FreeText
+ * note as a paragraph of its own (pdf-fields.ts). Lines repeated in the top or bottom tenth of most pages (running headers and
  * footers, page numbers) are left out of the canonical text, unless they are headings. Headings are
  * the document's bookmarks when any of them is a line of the text, else lines numbered as the anchor
  * profile says. Each page records its printed label (PageLabels) and its span of the text. A page left
@@ -28,26 +28,6 @@ const LOCAL_FILES = {
   standardFontDataUrl: `${join(pdfjsRoot, 'standard_fonts')}/`,
   wasmUrl: `${join(pdfjsRoot, 'wasm')}/`,
 };
-
-/** A line as the page is shown: `y` is its baseline from the top of the rotated page, growing downwards. */
-interface Line {
-  text: string;
-  y: number;
-  height: number;
-  /** What is printed of it on the page, without what was filled in over it ('' when nothing is). */
-  printed: string;
-  /** What was filled in over it, '' when nothing was. */
-  filled: string;
-  /** A value whose label is not certain: a paragraph of its own. */
-  own: boolean;
-}
-
-function lineOf({ pieces, y, height }: Draft, own: boolean): Line {
-  const text = clean(textOf(pieces));
-  const values = pieces.filter((piece) => piece.filled);
-  if (values.length === 0) return { text, y, height, printed: text, filled: '', own };
-  return { text, y, height, printed: clean(textOf(pieces.filter((piece) => !piece.filled))), filled: clean(values.map((v) => v.text).join('\n')), own };
-}
 
 /** A page's lines and its height, as shown. */
 interface PageLines {
@@ -71,7 +51,7 @@ function batesSeries(pages: readonly PageLines[]): Set<string> {
   const seen = new Map<string, { page: number; value: number }[]>();
   pages.forEach((page, index) => {
     for (const line of page.lines) {
-      const match = inMargin(line, page) ? BATES.exec(lineKey(line.printed)) : null;
+      const match = !line.filled && inMargin(line, page) ? BATES.exec(lineKey(line.text)) : null;
       if (!match) continue;
       const series = `${match[1] as string}#${(match[2] as string).length}`;
       seen.set(series, [...(seen.get(series) ?? []), { page: index, value: Number(match[2]) }]);
@@ -109,7 +89,7 @@ function runningLines(pages: readonly PageLines[], bates: ReadonlySet<string>): 
   if (pages.length < 3) return new Set();
   const counts = new Map<string, number>();
   for (const page of pages) {
-    const keys = new Set(page.lines.filter((l) => l.printed !== '' && inMargin(l, page)).map((l) => runningKey(l.printed, bates)));
+    const keys = new Set(page.lines.filter((l) => !l.filled && inMargin(l, page)).map((l) => runningKey(l.text, bates)));
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const threshold = Math.max(3, Math.ceil(pages.length * 0.6));
@@ -184,20 +164,18 @@ const CONJUNCTION = /^(?:y|e|o|u|ni|and|or|nor)$/u;
 const WORDS = /\p{L}[\p{L}\p{M}]*(?:[-‐]\p{L}[\p{L}\p{M}]*)*/gu;
 
 /**
- * Joins the lines of a paragraph with a space (those of a form, one under the other), or without one after a word cut by a hyphen (KNW-D2).
+ * Joins the lines of a paragraph with a space, or without one after a word cut by a hyphen (KNW-D2).
  * The hyphen goes only when the document writes the whole word elsewhere without it and never with
  * it: «investi-gación» becomes «investigación» there, and «risk-based» stays.
  */
-function joinLines(lines: readonly Line[], words: () => ReadonlySet<string>): string {
+function joinLines(lines: readonly string[], words: () => ReadonlySet<string>): string {
   const joined: string[] = [];
-  for (const [i, { text: line, filled }] of lines.entries()) {
+  for (const line of lines) {
     const before = joined.at(-1);
     // The end of the line is enough: no word is longer.
     const cut = before === undefined ? undefined : CUT_WORD.exec(before.slice(-100))?.[1]?.toLowerCase().replaceAll('‐', '-');
     const rest = REST.exec(line)?.[0].toLowerCase().replaceAll('‐', '-');
     if (before === undefined) joined.push(line);
-    // A value and the text of another line are not one sentence, nor one figure.
-    else if (filled !== '' || lines[i - 1]?.filled !== '') joined.push('\n', line);
     else if (cut === undefined || rest === undefined) joined.push(' ', line);
     else if (words().has(cut + rest) && !words().has(`${cut}-${rest}`)) joined.splice(-1, 1, before.slice(0, -1), line);
     else if (CONJUNCTION.test(rest)) joined.push(' ', line);
@@ -234,50 +212,47 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     const titles = await bookmarks(doc);
 
     const layers = await doc.getOptionalContentConfig();
-    const read: { drafts: Draft[]; annotations: Annotation[]; viewport: Viewport }[] = [];
+    const read: { lines: Line[]; annotations: Annotation[]; viewport: Viewport }[] = [];
     let characters = 0;
     for (let number = 1; number <= doc.numPages; number++) {
       const page = await doc.getPage(number);
       const annotations = await inertAnnotations(page);
       const viewport = page.getViewport({ scale: 1 });
-      const drafts = linesOf((await page.getTextContent()).items, viewport);
+      const lines = linesOf((await page.getTextContent()).items, viewport);
       page.cleanup();
-      characters += drafts.reduce((n, { pieces }) => n + pieces.reduce((m, piece) => m + piece.text.length, 0), 0);
+      characters += lines.reduce((n, l) => n + l.text.length, 0);
       // The canonical text's cap, checked as pages arrive so a huge document stops early.
       if (characters > MAX_CHARS) throw new ExtractionError('extraction_limits');
-      read.push({ drafts, annotations, viewport });
+      read.push({ lines, annotations, viewport });
     }
     // pdf.js took the bytes for itself: it gives them back.
     const file = read.some(({ annotations }) => annotations.some((a) => a.subtype === 'Widget')) ? Buffer.from(await doc.getData()) : Buffer.alloc(0);
     const fields = fieldsOf(read, file, (layer) => layers.isVisible(layer) as boolean);
-    const pageLines: PageLines[] = read.map(({ drafts, viewport }, index) => {
-      const own = placeFields(drafts, fields[index] ?? []);
-      return { lines: drafts.map((draft) => lineOf(draft, own.has(draft))).filter((line) => line.text !== ''), height: viewport.height };
-    });
+    const pageLines: PageLines[] = read.map(({ lines, viewport }, index) => ({ lines: withFields(lines, fields[index] ?? []), height: viewport.height }));
 
     // Bookmarks that name no line of the text (a file's name, titles without their number) tell no heading.
-    const bookmarked = pageLines.some((page) => page.lines.some((line) => titles.has(lineKey(line.text))));
-    // A line somebody filled in is a form's label and its value, never a heading.
-    const headingOf = (line: Line) => (line.filled !== '' ? undefined : bookmarked ? titles.get(lineKey(line.text))?.depth : headingLevel(line.text, profile));
+    const bookmarked = pageLines.some((page) => page.lines.some((line) => !line.filled && titles.has(lineKey(line.text))));
+    // What somebody filled in is never a heading, nor part of one.
+    const headingOf = (line: Line) => (line.filled ? undefined : bookmarked ? titles.get(lineKey(line.text))?.depth : headingLevel(line.text, profile));
     const bates = batesSeries(pageLines);
     const running = runningLines(pageLines, bates);
     // On how many pages a margin has each bookmarked title.
     const repeated = new Map<string, number>();
     for (const page of pageLines) {
-      const keys = new Set(page.lines.filter((line) => inMargin(line, page)).map((line) => lineKey(line.text)));
+      const keys = new Set(page.lines.filter((line) => !line.filled && inMargin(line, page)).map((line) => lineKey(line.text)));
       for (const key of keys) if (titles.has(key)) repeated.set(key, (repeated.get(key) ?? 0) + 1);
     }
-    /** Whether what is printed of a line is a running header or footer of its page. */
+    /** Whether a line is a running header or footer of its page. */
     const isHeader = (line: Line, page: PageLines, number: number) => {
-      if (line.printed === '' || !inMargin(line, page)) return false;
-      if (headingOf(line) === undefined) return running.has(runningKey(line.printed, bates));
+      if (line.filled || !inMargin(line, page)) return false;
+      if (headingOf(line) === undefined) return running.has(runningKey(line.text, bates));
       // A bookmarked title is one on the pages after its own, when the margins repeat it.
       const key = lineKey(line.text);
       const target = bookmarked ? titles.get(key)?.page : undefined;
       return target !== undefined && number > target && (repeated.get(key) ?? 0) > 1;
     };
     let vocabulary: Set<string> | undefined;
-    const words = () => (vocabulary ??= new Set(pageLines.flatMap((page) => page.lines.flatMap((line) => line.printed.toLowerCase().replaceAll('‐', '-').match(WORDS) ?? []))));
+    const words = () => (vocabulary ??= new Set(pageLines.flatMap((page) => page.lines.flatMap((line) => line.text.toLowerCase().replaceAll('‐', '-').match(WORDS) ?? []))));
     // Counted on what is left: a page with only its header and footer (a scan between them) has no
     // text, nor has one with only filled fields over a scan.
     const withoutText: number[] = [];
@@ -285,11 +260,10 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     const pages: Page[] = [];
     pageLines.forEach((page, index) => {
       const number = index + 1;
-      // A header goes, but what somebody filled in it stays.
-      const lines = page.lines.flatMap((line) => (!isHeader(line, page, number) ? [line] : line.filled === '' ? [] : [{ ...line, text: line.filled, printed: '', own: true }]));
-      if (!lines.some((line) => line.printed !== '')) withoutText.push(number);
+      const lines = page.lines.filter((line) => !isHeader(line, page, number));
+      if (lines.every((line) => line.filled)) withoutText.push(number);
       const start = builder.text === '' ? 0 : builder.text.length + 2;
-      let paragraph: Line[] = [];
+      let paragraph: string[] = [];
       let previous: Line | undefined;
       const flush = () => {
         if (paragraph.length > 0) builder.add(joinLines(paragraph, words), { kind: 'paragraph', page: number });
@@ -303,9 +277,9 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
           previous = undefined;
           continue;
         }
-        // A gap of more than one and a half lines starts another paragraph, and so does a value on its own.
-        if (line.own || previous?.own || (previous && line.y - previous.y > 1.5 * Math.max(previous.height, line.height, 1))) flush();
-        paragraph.push(line);
+        // A gap of more than one and a half lines starts another paragraph; what was filled in is one.
+        if (line.filled || previous?.filled || (previous && line.y - previous.y > 1.5 * Math.max(previous.height, line.height, 1))) flush();
+        paragraph.push(line.text);
         previous = line;
       }
       flush();
