@@ -38,17 +38,22 @@ export interface PdfPage {
   footer?: string;
   /** Draws a one-pixel image in the body, as a scanned page has. */
   image?: boolean;
+  /** Content operators drawn after the lines (font /F1), for text of other sizes and places. */
+  content?: string;
+  /** Keys added to this page, as its /Annots. */
+  extra?: string;
 }
 
 /**
  * A PDF with one page per entry, each body line written in Helvetica (one of the standard fonts
  * pdf.js reads from its own files) 16 points below the last from y = 740; an empty line leaves a
  * paragraph gap. `catalogExtra` and `pageExtra` add keys to the catalog and to every page;
- * `outline` adds bookmarks with those titles, all pointing at the first page.
+ * `extra` adds objects after the pages' (6 on, with one page and no outline).
+ * `outline` adds bookmarks with those titles, pointing at the first page or at the one given.
  */
 export function textPdf(
   pages: (string[] | PdfPage)[],
-  { catalogExtra = '', pageExtra = '', outline = [] }: { catalogExtra?: string; pageExtra?: string; outline?: string[] } = {},
+  { catalogExtra = '', pageExtra = '', outline = [], extra = [] }: { catalogExtra?: string; pageExtra?: string; outline?: (string | [title: string, page: number])[]; extra?: PdfObject[] } = {},
 ): Buffer {
   const outlinesAt = 4 + 2 * pages.length;
   const objects: PdfObject[] = [
@@ -67,19 +72,22 @@ export function textPdf(
     });
     if (page.header) ops.unshift(text(page.header, 800));
     if (page.footer) ops.push(text(page.footer, 40));
+    if (page.content) ops.push(page.content);
     if (page.image) ops.push('q 200 0 0 200 72 300 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n');
     const content = Buffer.from(ops.join(''), 'latin1');
-    objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R ${pageExtra}>>` });
+    objects.push({ body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R ${pageExtra}${page.extra ?? ''}>>` });
     objects.push({ body: `<< /Length ${content.length} >>`, stream: content });
   });
   if (outline.length > 0) {
     const first = outlinesAt + 1;
     objects.push({ body: `<< /Type /Outlines /First ${first} 0 R /Last ${first + outline.length - 1} 0 R /Count ${outline.length} >>` });
-    outline.forEach((title, i) => {
+    outline.forEach((entry, i) => {
+      const [title, page] = typeof entry === 'string' ? [entry, 1] : entry;
       const links = `${i > 0 ? `/Prev ${first + i - 1} 0 R ` : ''}${i < outline.length - 1 ? `/Next ${first + i + 1} 0 R ` : ''}`;
-      objects.push({ body: `<< /Title (${escape(title)}) /Parent ${outlinesAt} 0 R ${links}/Dest [4 0 R /XYZ 0 842 0] >>` });
+      objects.push({ body: `<< /Title (${escape(title)}) /Parent ${outlinesAt} 0 R ${links}/Dest [${2 + 2 * page} 0 R /XYZ 0 842 0] >>` });
     });
   }
+  objects.push(...extra);
   return pdfOf(objects);
 }
 

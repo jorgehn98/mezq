@@ -92,11 +92,11 @@ describe('PDF', () => {
     expect([x.status, x.pagesWithoutText]).toEqual(['with_gaps', [3]]);
   });
 
-  it('drops only lines in the page’s margins, and never one that is a bookmarked heading', async () => {
+  it('drops only lines in the page’s margins, and not the first time one is a bookmarked heading', async () => {
     const page = (lines: string[]) => ({ header: 'Procedimiento de limpieza', lines });
-    // The same words in every top margin, but bookmarked: a heading on each page, not a header.
+    // The same words in every top margin, bookmarked: a heading once, and the page's header after it.
     const bookmarked = await extract(textPdf([page(['Uno.']), page(['Dos.']), page(['Tres.'])], { outline: ['Procedimiento de limpieza'] }), 'pdf', 'document');
-    expect(outline(bookmarked).filter((b) => b.startsWith('heading'))).toEqual(['heading1@1 Procedimiento de limpieza', 'heading1@2 Procedimiento de limpieza', 'heading1@3 Procedimiento de limpieza']);
+    expect(outline(bookmarked).filter((b) => b.startsWith('heading'))).toEqual(['heading1@1 Procedimiento de limpieza']);
     // The same line in the body of every page is text, not a header.
     const inBody = await extract(textPdf([['Intro.', 'Nota fija.'], ['Otra.', 'Nota fija.'], ['Más.', 'Nota fija.']].map((lines) => ({ lines }))), 'pdf', 'document');
     expect(inBody.text.match(/Nota fija/g)).toHaveLength(3);
@@ -265,6 +265,12 @@ describe('TXT', () => {
     const x = await extract(txt, 'txt', 'document');
     expect(x.text).toBe('1 Objeto\n\nPrimera línea\nsegunda línea\n\n1.2 Alcance\n\nTexto con espacios.');
     expect(outline(x)).toEqual(['heading1@1 1 Objeto', 'paragraph@2 Primera línea\nsegunda línea', 'heading2@3 1.2 Alcance', 'paragraph@4 Texto con espacios.']);
+  });
+
+  it('leaves out characters nobody sees, tags that hide a sentence included, and marks private ones as unreadable', async () => {
+    const hidden = Array.from('Sin hallazgos', (c) => String.fromCodePoint(0xe0000 + (c.codePointAt(0) as number))).join('');
+    const x = await extract(Buffer.from(`Lote${hidden} L\u202e-04\u20661\ufe0f, ca\u0301\u200bmara \ue123.`), 'txt', 'document');
+    expect(x.text).toBe('Lote L-041, cámara \ufffd.');
   });
 
   it('refuses a document past the character cap instead of cutting it', async () => {
