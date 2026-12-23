@@ -3,6 +3,7 @@ import type { TestProject } from 'vitest/node';
 import { TENANT_PREDICATE } from '../tenant.ts';
 import { startClamd } from './clamd.ts';
 import { urls } from './db.ts';
+import { ASSERT_MEZQ_DATABASE } from './local-db.ts';
 
 // `probe` is a minimal tenant table with the standard policy. It exists only while the database
 // tests run, so it never enters the migrations or the generated types.
@@ -34,6 +35,7 @@ async function run(sql: string): Promise<void> {
 }
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  await run(ASSERT_MEZQ_DATABASE);
   const clamd = await startClamd();
   try {
     await run(PROBE);

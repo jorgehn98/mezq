@@ -29,6 +29,19 @@ export function assertLocalDatabaseUrl(url: string): string {
   return url;
 }
 
+/**
+ * Fails unless the database it runs on is Mezq's. The local ports are the same for every Supabase
+ * project, so another one's stack may be answering there; only Mezq's has the kernel's job queue.
+ * Run it before anything writes.
+ */
+export const ASSERT_MEZQ_DATABASE = `
+  do $$ begin
+    if to_regclass('kernel.jobs') is null then
+      raise exception 'the database on the local port is not Mezq''s, or has no migrations: run pnpm db:start';
+    end if;
+  end $$;
+`;
+
 type Env = Record<string, string | undefined>;
 
 /** Local-only role passwords. Defaults are the documented development values in .env.example. */
