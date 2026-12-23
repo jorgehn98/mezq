@@ -92,6 +92,17 @@ function expectInspection() {
   console.log(`ok structural check in its child process, ${docker(['exec', container, 'node', '--input-type=module', '--eval', script])}`);
 }
 
+/** Decides the context of a synthetic case inside the container: its child process also reads the contracts, which the image copies apart. */
+function expectContext() {
+  const script = `
+    const { planContextIsolated } = await import('/app/apps/server/src/cores/evaluations/context-isolated.ts');
+    const { SYNTHETIC_CASES } = await import('/app/apps/server/src/cores/cases/rules/fixtures.ts');
+    const plan = await planContextIsolated({ content: SYNTHETIC_CASES[0].input.content, submittedOn: null, ruleResults: [], documents: [], terms: ['Acme'] });
+    if (!plan.ok) throw new Error(plan.code);`;
+  docker(['exec', container, 'node', '--input-type=module', '--eval', script]);
+  console.log('ok evaluation context in its child process');
+}
+
 const pool = createPool(urls.admin);
 let databaseCreated = false;
 let containerCreated = false;
@@ -130,6 +141,7 @@ try {
   await expectStatus('/app', 200);
   await expectStatus('/api/auth/session', 401);
   expectInspection();
+  expectContext();
   docker(['stop', '--time', '30', container]);
   const code = docker(['inspect', '--format', '{{.State.ExitCode}}', container]);
   if (code !== '0') throw new Error(`the container stopped with exit code ${code}`);

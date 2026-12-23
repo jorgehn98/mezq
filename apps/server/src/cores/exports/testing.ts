@@ -105,7 +105,7 @@ export const manifest: EvaluationManifest = {
     corpusRelease: { id: RELEASE, number: 2, manifestSha256: h('d'), embeddingProfile: 'embed-1' },
     embeddingCallIds: [],
     pseudonymization: { enabled: true, termCount: 3, termsSha256: h('e'), schemeVersion: 'pseudonym-1' },
-    inputSha256: h('f'),
+    inputSha256: h('7'),
   },
   runs: [
     {
@@ -115,6 +115,7 @@ export const manifest: EvaluationManifest = {
       profile: { id: 'generation-1', hash: h('1') },
       prompt: { version: 'evaluation-1.0.0', sha256: h('2') },
       outputSchema: { version: 'mezq.evaluation.v1', sha256: h('3') },
+      inputSha256: h('f'),
       aiRequestId: u(12),
       outputSha256: h('4'),
       calls: [

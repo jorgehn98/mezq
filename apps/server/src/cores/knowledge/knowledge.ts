@@ -28,6 +28,8 @@ export const RRF_K = 60;
 /** Most hits one search returns, and candidates each ranking contributes to the fusion. */
 export const MAX_SEARCH_LIMIT = 50;
 const CANDIDATES = 100;
+/** Most words of a query that full text looks for, the first ones: more than 1 000 characters of prose hold without stop words. */
+const MAX_QUERY_WORDS = 100;
 const INSERT_BATCH = 500;
 
 type Db = Kysely<KnowledgeDB>;
@@ -53,6 +55,13 @@ function tablesOf(scope: Scope): Tables {
   if (!UUID.test(scope.organizationId)) throw new TypeError('an organization id');
   return TABLES.organization;
 }
+
+/**
+ * The lexemes of `p.token` in a language as tsquery text, all of them required (a compound gives
+ * several); null for a stop word. Quoted for a cast to tsquery, which reads no operator inside quotes.
+ */
+const lexemesOf = (config: 'spanish' | 'english') =>
+  sql`(select string_agg('''' || replace(replace(lexeme, '\\', '\\\\'), '''', '''''') || '''', ' & ' order by lexeme) from unnest(tsvector_to_array(to_tsvector(${sql.lit(config)}::regconfig, p.token))) as l (lexeme))`;
 
 function vectorLiteral(values: readonly number[]): string {
   if (values.length !== DIMENSIONS || !values.every((x) => typeof x === 'number' && Number.isFinite(x))) throw new TypeError(`a vector has ${DIMENSIONS} finite numbers`);
@@ -256,6 +265,10 @@ export interface SearchHit {
 export interface SearchRequest {
   /** One organization's sources (exact vector search), or the platform's corpus (HNSW). */
   scope: Scope;
+  /**
+   * The words full text looks for, any of them (KNW-D5): plain text, never a search syntax. Blank only
+   * with a vector: then nothing matches by words.
+   */
   query: string;
   /** The query's vector under `profile`, from ai.embed with purpose `query`; without it, full text only. */
   vector?: { profile: string; values: readonly number[] };
@@ -266,8 +279,11 @@ export interface SearchRequest {
 
 /**
  * Hybrid search (KNW-D5): full text over Spanish and English together and vector distance (cosine),
- * each ranked on its own and fused with reciprocal rank fusion (k = 60) in one query; ties by chunk
- * id, so the order is deterministic (an organization's candidates are cut after that tie-break too).
+ * each ranked on its own and fused with reciprocal rank fusion (k = 60) in one query. Full text takes
+ * the chunks with any word of the query that is no stop word in either language; each word a chunk
+ * has adds its rarity among the chunks searched (BM25's inverse document frequency), so an exact
+ * code outweighs words every procedure repeats. Ties go by how often the words appear (ts_rank; not
+ * ts_rank_cd, whose search for the shortest spans takes seconds when any word matches), then by chunk id, so the order is deterministic (an organization's candidates are cut after that tie-break too).
  * An organization's scope searches only its own rows (and row level security would hide any other);
  * its vectors are compared exactly, all of them, and full text reaches its chunks through the
  * organization index and matches them there: under its row level security `@@`, which is not
@@ -280,7 +296,7 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
   const limit = request.limit ?? 10;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) throw new TypeError(`a limit from 1 to ${MAX_SEARCH_LIMIT}`);
   const query = request.query.trim();
-  if (query === '' || query.length > 1000) throw new TypeError('a query of 1 to 1000 characters');
+  if (query.length > 1000 || (query === '' && !request.vector)) throw new TypeError('a query of 1 to 1000 characters, or none with a vector');
   const corpus = request.scope === 'corpus';
   const t = tablesOf(request.scope);
   // The corpus is searched only within the versions a release names (searchActiveRelease, the regression).
@@ -332,13 +348,40 @@ export async function search<DB>(trx: Transaction<DB>, request: SearchRequest): 
     text_rank: string | null;
     vector_rank: string | null;
   }>`
-    with q as (select websearch_to_tsquery('spanish'::regconfig, ${query}) || websearch_to_tsquery('english'::regconfig, ${query}) as tsq),
+    with words as materialized (
+      select row_number() over (order by min(at)) as word, tsq::tsquery as tsq
+      from (
+        select p.at, ${lexemesOf('spanish')} || ' | ' || ${lexemesOf('english')} as tsq
+        from ts_parse('default', ${query}) with ordinality as p (kind, token, at)
+      ) parsed
+      where tsq is not null
+      group by tsq
+      order by min(at)
+      limit ${MAX_QUERY_WORDS}
+    ),
+    q as materialized (select string_agg(tsq::text, ' | ')::tsquery as tsq from words),
+    found as materialized (
+      select c.id, has.words, ts_rank(c.search, q.tsq) as density
+      from ${chunks} c
+      cross join q
+      -- Read once per chunk, without positions: most of these vectors are stored out of line.
+      cross join lateral (select strip(c.search) as lexemes offset 0) s
+      cross join lateral (select array_agg(w.word) as words from words w where s.lexemes @@ w.tsq) has
+      where c.search @@ q.tsq and ${scopeOf('c')} ${sourcesOf('c')}
+    ),
+    searched as (select count(*) as n from ${chunks} c where ${scopeOf('c')} ${sourcesOf('c')}),
+    -- Rounded, so that adding them up gives the same in any order.
+    rarity as (
+      select word, round(ln(1 + ((select n from searched) - count(*) + 0.5) / (count(*) + 0.5)), 6) as idf
+      from found cross join unnest(found.words) as word
+      group by word
+    ),
     text_ranked as (
-      select id, row_number() over (order by relevance desc, id) as rank from (
-        select c.id, ts_rank_cd(c.search, q.tsq) as relevance
-        from ${chunks} c, q
-        where c.search @@ q.tsq and ${scopeOf('c')} ${sourcesOf('c')}
-        order by relevance desc, c.id
+      select id, row_number() over (order by relevance desc, density desc, id) as rank from (
+        select f.id, f.density, sum(r.idf) as relevance
+        from found f cross join unnest(f.words) as has (word) join rarity r on r.word = has.word
+        group by f.id, f.density
+        order by relevance desc, f.density desc, f.id
         limit ${CANDIDATES}
       ) matches
     ),
@@ -429,6 +472,18 @@ export async function remove<DB>(trx: Transaction<DB>, scope: Scope, source: Sou
   if (scope === 'corpus') throw new TypeError('the corpus is never removed');
   const deleted = await view(trx).deleteFrom(tablesOf(scope).texts).where('source_kind', '=', source.kind).where('source_id', '=', source.id).executeTakeFirst();
   return Number(deleted.numDeletedRows) > 0;
+}
+
+/** Which text is stored for each of several sources of one kind, by source id; one with nothing stored is left out. */
+export async function textsOf<DB>(trx: Transaction<DB>, scope: Scope, kind: string, sourceIds: readonly string[]): Promise<Map<string, { contentSha256: string; pipelineVersion: number; pagesWithoutText: number[] }>> {
+  if (sourceIds.length === 0) return new Map();
+  const rows = await view(trx)
+    .selectFrom(tablesOf(scope).texts)
+    .select(['source_id', 'content_sha256', 'pipeline_version', 'pages_without_text'])
+    .where('source_kind', '=', kind)
+    .where('source_id', 'in', [...sourceIds])
+    .execute();
+  return new Map(rows.map((r) => [r.source_id, { contentSha256: r.content_sha256, pipelineVersion: r.pipeline_version, pagesWithoutText: r.pages_without_text }]));
 }
 
 /** What is stored for a source: its status, the PDF pages without text and how many chunks; undefined if nothing. */

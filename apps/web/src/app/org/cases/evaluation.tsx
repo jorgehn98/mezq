@@ -22,7 +22,7 @@ import { readReviewTab } from './review-data.ts';
 const NOTICE_ID = 'evaluation-launch-notice';
 
 /** Failures a rerun cannot fix (the same snapshot or submission would fail again): their text says what to do instead. */
-const NO_RERUN: readonly (string | null)[] = ['pseudonym_terms_changed', 'case_too_large', 'context_too_large', 'submission_changed'];
+const NO_RERUN: readonly (string | null)[] = ['pseudonym_terms_changed', 'pseudonym_terms_invalid', 'case_too_large', 'context_too_large', 'submission_changed'];
 
 /**
  * `/app/o/:slug/cases/:caseId/evaluation`: the AI evaluations of the case's current revision (stage

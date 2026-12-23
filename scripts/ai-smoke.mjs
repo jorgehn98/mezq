@@ -1,18 +1,20 @@
-// Live check of the AI gateway against OpenRouter's EU API (stage E2, risk 1): that the routing
-// fields are accepted, that `dimensions` reaches the embeddings provider (1024-long vectors) and
-// that every answer's route (provider, model, region) can be verified through /generation.
+// Live check of the AI gateway against OpenRouter's EU API (stage E2, risk 1): first, that the
+// generation's endpoint accepts the strict JSON schema evaluations send (AI-D2: its metadata does not
+// list structured_outputs); then that `dimensions` reaches the embeddings provider (1024-long vectors).
+// Of both, that the routing fields are accepted and that the answer's route (provider, model, region) can be verified through /generation.
 //
 //   OPENROUTER_API_KEY=… pnpm ai:smoke [--record]
 //
-// Manual, never in CI, and only with the owner's authorization: it spends real credit (well under
-// one cent) and sends nothing but the synthetic texts below. It runs on the local stack
+// Manual, never in CI, and only with the owner's authorization: it spends real credit (some
+// 0.19 USD at most: the generation's 16 384 output tokens alone are 0.18; a short answer, far less) and sends nothing but the synthetic texts below. It runs on the local stack
 // (pnpm db:start) as mezq_app, in the platform scope, after setting the local platform budget to
-// 0.10 USD. With --record, and only when every profile passes, it rewrites the fake's fixture with
+// 0.30 USD, which covers the reservation of both calls. With --record, and only when every profile passes, it rewrites the fake's fixture with
 // each profile's live answer and generation record, reduced to the fields of fixture.ts (vectors emptied).
 // Prints identifiers, routes and costs only. Exit codes: 0 every profile passed, 1 one failed, 2 usage.
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { AiError, createAi, PROFILES, setMonthlyBudget } from '../apps/server/src/cores/ai/index.ts';
+import { OUTPUT_FORMAT, parseEvaluationOutput } from '../apps/server/src/cores/evaluations/output.ts';
 import { createPool, schemaDb } from '../apps/server/src/kernel/db.ts';
 import { fixtureEntry } from '../apps/server/src/cores/ai/testing/fixture.ts';
 import { localUrls } from '../apps/server/src/kernel/testing/local-db.ts';
@@ -78,12 +80,13 @@ try {
   await db.transaction().execute((trx) =>
     setMonthlyBudget(trx, {
       organizationId: null,
-      monthlyLimitMicroUsd: 100_000,
+      monthlyLimitMicroUsd: 300_000,
       actor: { userId: null, name: 'ai:smoke', email: null, role: 'system' },
       reason: 'pnpm ai:smoke on the local stack',
     }),
   );
-  for (const profile of Object.values(PROFILES)) {
+  // The generation first: without its schema accepted no evaluation works.
+  for (const profile of Object.values(PROFILES).sort((a, b) => Number(a.kind === 'embedding') - Number(b.kind === 'embedding'))) {
     if (profile.kind === 'embedding') {
       await check(profile.id, async () => {
         const result = await ai.embed({ organizationId: null, profile: profile.id, purpose: 'document', texts: [TEXT, TEXT.toUpperCase()], consumer: 'ops.smoke' });
@@ -98,15 +101,15 @@ try {
           promptVersion: 'smoke-1',
           messages: [
             { role: 'system', content: 'Answer only with the JSON object requested.' },
-            { role: 'user', content: `Is this a temperature excursion? ${TEXT}` },
+            {
+              role: 'user',
+              content: `${TEXT}\nAnswer in English (language "en") that there is nothing to assess: every status insufficient_evidence, every other value null, every list of claims empty, and one question asking whether this is a temperature excursion.`,
+            },
           ],
-          output: { name: 'smoke', schema: { type: 'object', properties: { excursion: { type: 'boolean' } }, required: ['excursion'], additionalProperties: false } },
-          parse: (value) => {
-            if (typeof value?.excursion !== 'boolean') throw new Error('excursion must be a boolean');
-            return value;
-          },
+          output: OUTPUT_FORMAT,
+          parse: (value) => parseEvaluationOutput(value, 'en'),
         });
-        return { callId: result.callId, detail: `excursion=${result.value.excursion}` };
+        return { callId: result.callId, detail: `schema=${OUTPUT_FORMAT.name} questions=${result.value.questions.length}` };
       });
     }
   }

@@ -17,7 +17,7 @@ export const RECONCILE_JOB = 'evaluations.reconcile';
 export const RUN_ATTEMPTS = 3;
 
 /** The generation profile of every run (AI-D1); T25 chooses the model. */
-export const COMPLETION_PROFILE: CompletionProfileId = 'completion-sonnet-5-5';
+export const COMPLETION_PROFILE: CompletionProfileId = 'completion-sonnet-5-5-medium';
 
 const G = GATEWAY_DEFAULTS;
 /**
@@ -78,6 +78,7 @@ const KNOWN_CODES: readonly EvaluationErrorCode[] = [
   'lease_expired',
   'language_mismatch',
   'pseudonym_terms_changed',
+  'pseudonym_terms_invalid',
   'submission_changed',
   'refused',
   'unavailable',

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { runRules, type LinkedVersion } from '../../cases/rules/rules.ts';
 import { CONTEXT_TOKEN_BUDGET } from '../context.ts';
 import { queriesFor } from '../queries.ts';
-import { normalize, RULE_SECTION } from '../verify.ts';
-import { COVERAGE, contentSha256, documentText, type Anchor, type CaseSpec, type DocumentSpec } from './dataset.ts';
+import { RULE_SECTION, verifyCitation } from '../verify.ts';
+import { COVERAGE, contentSha256, documentText, submissionDay, type Anchor, type CaseSpec, type DocumentSpec } from './dataset.ts';
 import { GOLDEN_V1, GOLDEN_V1_FAKE } from './golden-v1/index.ts';
 import { syntheticCorpus } from './run.ts';
 
@@ -49,7 +49,8 @@ function anchorText(c: CaseSpec, anchor: Anchor): string | undefined {
   if ('corpus' in anchor) return GOLDEN_V1.corpus.passages.find((p) => p.code === anchor.corpus && p.number === anchor.number && p.state === 'current')?.text;
   return undefined;
 }
-const contains = (text: string, quote: string) => normalize(text).toLowerCase().includes(normalize(quote).toLowerCase());
+/** As the core verifies it: a scripted quote cut inside a word would be downgraded without meaning to. */
+const contains = (text: string, quote: string) => verifyCitation([{ handle: 'P001', content: text, sent: text }], 'P001', quote).verified;
 
 /** The rules of a case as its submission runs them, on a given day. */
 function rulesOn(c: CaseSpec, submittedAt: string) {
@@ -102,6 +103,12 @@ describe('golden-v1', () => {
     }
   });
 
+  it.each(cases.filter((c) => c.labels.rules === 'ready').map((c) => [c.id, c] as const))('%s: is submitted on a day after everything it says was done, with nothing overdue', (_id, c) => {
+    const day = submissionDay(c.content);
+    expect(rulesOn(c, `${day}T12:00:00Z`).results).toEqual(rulesOn(c, '2029-06-01T12:00:00Z').results);
+    expect(c.content.capa.actions.filter((a) => a.status !== 'completed' && a.dueOn !== null && a.dueOn < day).map((a) => a.dueOn)).toEqual([]);
+  });
+
   it('covers what stage E4 asks for, each backed by its labels and documents', () => {
     const covering = (tag: (typeof COVERAGE)[number]) => cases.filter((c) => c.labels.covers.includes(tag));
     const evaluated = cases.filter((c) => c.labels.rules === 'ready');
@@ -144,7 +151,7 @@ describe('golden-v1', () => {
 
   it('keeps the over-budget case findable only by its note: no digit in its queries, a logger of digits only', () => {
     for (const c of cases.filter((c) => c.labels.covers.includes('over_budget'))) {
-      expect(queriesFor(c.content).filter((q) => /\d/.test(q.text)).map((q) => q.id)).toEqual([]);
+      expect(queriesFor(c.content).filter((q) => /\d/.test(q.text) || /\d/.test(q.words)).map((q) => q.id)).toEqual([]);
     }
   });
 
@@ -174,7 +181,7 @@ describe('golden-v1', () => {
       if (wanted.length === 0) continue;
       const found = new Set<string>();
       for (const query of queriesFor(c.content)) {
-        const result = await reader.searchActiveRelease(undefined as never, { query: query.text, limit: 10, states: ['current'] });
+        const result = await reader.searchActiveRelease(undefined as never, { query: query.words, limit: 10, states: ['current'] });
         for (const hit of result?.hits ?? []) {
           expect(hit.state).toBe('current');
           found.add(`${hit.sourceCode}:${hit.ordinal}`);

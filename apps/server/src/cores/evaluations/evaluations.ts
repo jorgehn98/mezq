@@ -1,21 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { reasonText } from '@mezq/contracts/auth';
 import type { EvaluationDetail, EvaluationEstimate, EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
+import type { CaseContentV1 } from '@mezq/contracts/cases';
 import type pg from 'pg';
 import type { DB as EvaluationsDB } from '../../kernel/db/types/evaluations.ts';
 import { now } from '../../kernel/clock.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { enqueue } from '../../kernel/jobs/queue.ts';
 import { withTenant } from '../../kernel/tenant.ts';
-import { monthlyBudget, PROFILES, profileHash, type Ai } from '../ai/index.ts';
+import { monthlyBudget, type Ai } from '../ai/index.ts';
 import { record } from '../audit/index.ts';
 import { beginEvaluation } from '../cases/index.ts';
 import type { RequestContext } from '../identity/index.ts';
-import { actions, COMPLETION_PROFILE, RUN_ATTEMPTS, RUN_JOB, UUID, type Actor, type Trx } from './actions.ts';
+import { actions, RUN_ATTEMPTS, RUN_JOB, UUID, type Actor, type Trx } from './actions.ts';
 import { estimate, evaluationDetail, listEvaluations, MAX_RESERVATION_MICRO_USD } from './channels.ts';
-import { evaluationJobs } from './jobs.ts';
-import { OUTPUT_SCHEMA_SHA256, OUTPUT_SCHEMA_VERSION } from './output.ts';
-import { PROMPT_SHA256, PROMPT_VERSION } from './prompt.ts';
+import { evaluationJobs, runVersions } from './jobs.ts';
 import { CORPUS, type CorpusReader } from './snapshot.ts';
 
 export interface EvaluationsOptions {
@@ -34,6 +33,11 @@ export interface EvaluationsOptions {
    * so that no ordinary worker ever takes them, and claims them by id itself.
    */
   jobsRunAfter?: Date;
+  /**
+   * For tests: the day a case counts as submitted on in what the model reads, instead of the real one.
+   * The evals harness fixes it, so a replay sends the same input on any day (EVL-D10).
+   */
+  submittedOn?: (content: CaseContentV1) => string;
 }
 
 /** What request and rerun answer when they create or find a run. */
@@ -56,16 +60,6 @@ class Refused extends Error {
 }
 
 const KEY = /^[\x21-\x7e]{1,200}$/;
-
-/** The fields every new run records: its profile, prompt and output schema with their hashes. */
-const runVersions = () => ({
-  profile_id: COMPLETION_PROFILE,
-  profile_hash: profileHash(PROFILES[COMPLETION_PROFILE]),
-  prompt_version: PROMPT_VERSION,
-  prompt_sha256: PROMPT_SHA256,
-  output_schema_version: OUTPUT_SCHEMA_VERSION,
-  output_schema_sha256: OUTPUT_SCHEMA_SHA256,
-});
 
 /**
  * The evaluations core (decision 0016, docs/decisions/evaluations.md): requests and reruns, the reads
@@ -290,7 +284,7 @@ export function createEvaluations(options: EvaluationsOptions) {
     /** The kinds of the evaluations' own worker lane (main.ts); never the server's general worker. */
     jobKinds() {
       if (!options.ai) throw new Error('the evaluations worker needs the AI gateway');
-      return evaluationJobs({ db, ai: options.ai, corpus, ...(options.jobsRunAfter ? { jobsRunAfter: options.jobsRunAfter } : {}) });
+      return evaluationJobs({ db, ai: options.ai, corpus, ...(options.jobsRunAfter ? { jobsRunAfter: options.jobsRunAfter } : {}), ...(options.submittedOn ? { submittedOn: options.submittedOn } : {}) });
     },
   };
 }

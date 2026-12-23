@@ -6,7 +6,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { TENANT_PREDICATE, withTenant } from '../../kernel/tenant.ts';
 import { defineAction, record, type AuditActor } from '../audit/index.ts';
 import { AiError } from './errors.ts';
-import { createPseudonymizer, firstTermIn, validatePseudonymTerms } from './pseudonymize.ts';
+import { firstTermIn, pseudonymTermsSha256, validatePseudonymTerms, type PseudonymTermIssue } from './pseudonymize.ts';
 
 /**
  * An organization's list of terms to pseudonymize (AI-D8, EVL-D7): the names an evaluation replaces
@@ -38,9 +38,18 @@ export async function pseudonymTerms<DB>(trx: Transaction<DB>, organizationId: s
   return rows.map((r) => r.term).sort(compare);
 }
 
+/** A list refused, with what is wrong with each term by its position. Positions and codes only: the terms themselves never go into an error. */
+export class InvalidPseudonymTerms extends AiError {
+  readonly issues: PseudonymTermIssue[];
+  constructor(issues: PseudonymTermIssue[]) {
+    super('invalid_request', `invalid pseudonym terms: ${issues.map((i) => `${i.index}:${i.code}`).join(',')}`);
+    this.issues = issues;
+  }
+}
+
 export interface PseudonymTermsChange {
   organizationId: string;
-  /** The whole new list; validatePseudonymTerms must find nothing wrong with it. */
+  /** The whole new list; validatePseudonymTerms must find nothing wrong with it, unless it only takes terms out. */
   terms: readonly string[];
   actor: AuditActor & { userId: string };
   reason: string;
@@ -52,10 +61,6 @@ export interface PseudonymTermsChange {
   requestId?: string | null;
   ip?: string | null;
 }
-
-/** A list's fingerprint: the SHA-256 a snapshot and the audit event record (canonical form, in marker order). Never the terms. */
-export const pseudonymTermsSha256 = (terms: readonly string[]) => createPseudonymizer(terms).termsSha256;
-
 
 /**
  * Replaces the organization's list with `change.terms`, judged and stored in NFC, with a reason, and
@@ -71,15 +76,17 @@ export async function setPseudonymTerms<DB>(trx: Transaction<DB>, change: Pseudo
   const reason = reasonText.safeParse(change.reason);
   if (!reason.success) throw new AiError('invalid_request', 'a reason is required');
   const normalized = change.terms.map((t) => (t.isWellFormed() ? t.normalize('NFC') : t));
-  const issues = validatePseudonymTerms(normalized);
-  // Positions and codes only: the terms themselves never go into an error.
-  if (issues.length > 0) throw new AiError('invalid_request', `invalid pseudonym terms: ${issues.map((i) => `${i.index}:${i.code}`).join(',')}`);
   const next = [...normalized].sort(compare);
 
   await assertInScope(trx, change.organizationId);
   await sql`select pg_advisory_xact_lock(hashtextextended(${`ai.pseudonym_terms:${change.organizationId}`}, 0))`.execute(trx);
   const current = await pseudonymTerms(trx, change.organizationId);
   if (change.expectedSha256 !== undefined && pseudonymTermsSha256(current) !== change.expectedSha256) return 'conflict';
+  // A change that only removes terms is always taken: of a list with several that today's rules
+  // refuse, stored under earlier ones, they are taken out one at a time. Until then nothing is evaluated.
+  const removes = new Set(normalized).size === normalized.length && normalized.every((t) => current.includes(t));
+  const issues = removes ? [] : validatePseudonymTerms(normalized);
+  if (issues.length > 0) throw new InvalidPseudonymTerms(issues);
   // Which term, by its 1-based position in the new list as given or in the previous one as
   // pseudonymTerms orders it, so the administration can find it; never the reason or the term.
   const inNew = firstTermIn(normalized, reason.data);

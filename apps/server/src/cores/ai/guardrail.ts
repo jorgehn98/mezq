@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 
 /** The Guardrail the deployment's key must be governed by: guardrail.json, versioned with the profiles. */
 export interface GuardrailSpec {
+  /** The canonical slug, which the API answers with, of each model the profiles send. */
+  canonical_slugs: Record<string, string>;
   fields: Record<string, unknown>;
 }
 

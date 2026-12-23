@@ -50,6 +50,13 @@ isolatedTask(async ({ task, text }: Input): Promise<unknown> => {
       } catch (error) {
         return (error as { code?: string }).code;
       }
+    case 'contracts':
+      // The workspace's packages: only for a task whose limits ask for them.
+      try {
+        return readFileSync(new URL('../../../../../packages/contracts/package.json', import.meta.url)).length > 0 ? 'readable' : 'empty';
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
     case 'write':
       // The sandbox of runInProcess: no writes, no processes, no code built from strings.
       try {

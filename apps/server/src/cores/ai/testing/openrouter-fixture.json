@@ -12,7 +12,7 @@
       },
       "generation": null
     },
-    "completion-sonnet-5-5": {
+    "completion-sonnet-5-5-medium": {
       "answer": {
         "id": "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG",
         "object": "chat.completion",

@@ -9,7 +9,7 @@ describe('the Guardrail spec (AI-D7)', () => {
   it('allows every profile, so a new profile cannot ship without the Guardrail that admits it', () => {
     const fields = spec.fields as { allowed_models: string[]; allowed_providers: string[] };
     for (const profile of Object.values(PROFILES)) {
-      expect(fields.allowed_models).toContain(profile.model);
+      expect(fields.allowed_models).toContain(spec.canonical_slugs[profile.model]);
       expect(fields.allowed_providers).toContain(profile.endpoint.split('/')[0]);
     }
   });
@@ -33,6 +33,30 @@ describe('guardrailDrift', () => {
     const matching = live();
     matching.allowed_providers = [...(matching.allowed_providers as string[])].reverse();
     expect(guardrailDrift(spec, matching)).toEqual([]);
+  });
+
+  it('accepts the Guardrail as the API answers it: allowed_models by canonical slug (AI-D7)', () => {
+    // Written out from the API reference (GET /guardrails/{id}), not from the spec.
+    const answered = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'mezq',
+      allowed_data_regions: ['europe'],
+      allowed_providers: ['amazon-bedrock', 'azure', 'mistral'],
+      allowed_models: ['anthropic/claude-sonnet-5.5-20260928', 'amazon/titan-embed-text-v2-20261026'],
+      enforce_zdr_anthropic: true,
+      enforce_zdr_google: true,
+      enforce_zdr_openai: true,
+      enforce_zdr_other: true,
+      enforce_zdr_xai: true,
+      allow_safety_retention_google: false,
+      allow_safety_retention_openai: false,
+      allow_safety_retention_other: false,
+      allow_provisional_providers: false,
+      reset_interval: 'monthly',
+      limit_usd: 100,
+    };
+    expect(guardrailDrift(spec, answered)).toEqual([]);
+    expect(guardrailDrift(spec, { ...answered, allowed_models: [...answered.allowed_models, 'openai/gpt-6.2-sol-20260901'] })).toEqual(['allowed_models']);
   });
 
   it('names every field that differs and a missing monthly limit, never their values', () => {
