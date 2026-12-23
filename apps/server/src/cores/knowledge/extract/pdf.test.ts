@@ -13,6 +13,9 @@ describe('exponents', () => {
   /** A line at y = 700 in runs of [text, size, rise], drawn one after the other. */
   const runs = (...parts: [string, number?, number?][]) => ({ lines: [], content: `BT 72 700 Td ${parts.map(([t, size = 11, rise = 0]) => `/F1 ${size} Tf ${rise} Ts (${t.replace(/[()]/g, '\\$&')}) Tj`).join(' ')} ET\n` });
 
+  /** A page for each size and rise of a figure in a line of 11 points; at its size, less than a quarter of it up, pdf.js gives one piece of text. */
+  const raises = (page: (size: number, rise: number) => PdfPage) => Array.from({ length: 16 * 29 }, (_, i) => page(3 + (i % 16) / 2, 1.2 + 0.35 * Math.floor(i / 16)));
+
   it.each([
     ['LibreOffice', 6.4, 4.55],
     ['Word', 7, 3.67],
@@ -33,8 +36,25 @@ describe('exponents', () => {
   });
 
   it('never leaves a raised figure against its base as an ordinary one, whatever its size and rise', async () => {
-    // At the size of the text and less than a quarter of it up, pdf.js gives one piece of text.
-    for (let size = 3; size < 11; size += 0.5) for (let rise = 1.2; rise <= 11; rise += 0.35) expect([size, rise, await text([runs(['Limite 10'], ['6', size, rise], [' UFC'])])]).not.toEqual([size, rise, 'Limite 106 UFC']);
+    expect(await text(raises((size, rise) => runs(['Limite 10'], ['6', size, rise], [' UFC'])))).not.toContain('106');
+  });
+
+  it('never reads a raised figure and the one after it as one figure', async () => {
+    expect(await text([runs(['1', 7, 3.67], ['25 mg'])])).toBe('¹25 mg');
+    expect(await text([runs(['1', 7, 2], ['25 mg'])])).toBe('\ufffd25 mg');
+    expect(await text([runs(['Limite '], ['1', 10, 4], ['25 mg'])])).toBe('Limite \ufffd25 mg');
+    // A lowered one, or one level with the next, is not raised.
+    expect(await text([runs(['CO'], ['2', 7, -2], ['25 mg'])])).toBe('CO225 mg');
+    expect(await text([runs(['1', 9], ['25 mg'])])).toBe('125 mg');
+    for (const before of ['', 'Limite ', 'Lotes 3,']) expect(await text(raises((size, rise) => runs([before], ['1', size, rise], ['25 mg'])))).not.toContain('125 mg');
+  });
+
+  it.each([-2, -1, -0.6, -0.3, 0, 0.3, 1, 2])('reads the exponent of a scanned line slanted %s degrees', async (degrees) => {
+    const [cos, sin] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    // The width of the text in Helvetica at 11 points.
+    const [words, width] = ['El recuento de aerobios totales del lote 1234 fue de 10', 266.62];
+    const at = (t: string, size: number, x: number, rise: number) => `${cos} ${sin} ${-sin} ${cos} ${72 + x * cos - rise * sin} ${700 + x * sin + rise * cos} Tm /F1 ${size} Tf (${t}) Tj `;
+    expect((await text([{ lines: [], content: `BT ${at(words, 11, 0, 0)}${at('6', 7, width, 3.67)}${at('UFC', 11, width + 7, 0)}ET\n` }])).replace(/ (?=⁶)/, '')).toBe(`${words}⁶ UFC`);
   });
 
   it('keeps apart the text of two columns drawn from right to left', async () => {
@@ -136,16 +156,57 @@ describe('form fields and notes', () => {
     expect(await paragraphs([page([], fields, right + left)], form)).toEqual([...second, ...first]);
   });
 
+  describe.each([
+    ['numbered headings', () => ({})],
+    ['bookmarks', (outline: string[]) => ({ outline })],
+  ])('gives the value beside a heading to that section, with %s', (_, titles) => {
+    const beside = [typed('320 736 520 751', 'Rechazado'), typed('320 711 520 726', 'Temperatura de 9 C')];
+    const body = at('3 Decision', 72, 740) + at('4 Motivo', 72, 715);
+    const code = at('PNT-QA-014', 440, 800, 9);
+    const sections = async (pages: PdfPage[], outline = ['3 Decision', '4 Motivo']) => {
+      const x = await read(pages, { ...form, ...titles(outline) });
+      return chunk(x).map((c) => [c.sectionPath.at(-1), x.text.slice(c.start, c.end).split('\n\n').slice(1).join('|')]).filter(([section]) => section !== undefined);
+    };
+    const expected = [['3 Decision', 'Rechazado'], ['4 Motivo', 'Temperatura de 9 C']];
+
+    it.each([
+      ['a header at the right', code],
+      ['headers on two baselines', at('Laboratorio', 72, 806, 12) + code],
+      ['a centred title', at('INFORME DE DESVIACION', 220, 790, 14)],
+      ['a table’s header in two lines', at('Resultado', 320, 775) + at('obtenido', 320, 763) + at('Ensayo', 72, 769)],
+    ])('under %s, written before the text or after it', async (_name, header) => {
+      expect(await sections([page([], beside, header + body)])).toEqual(expected);
+      expect(await sections([page([], beside, body + header)])).toMatchObject([expected[0], ['4 Motivo', expect.stringContaining('Temperatura de 9 C')]]);
+    });
+
+    it('under a header repeated on three pages, and for a box as for a value', async () => {
+      const before = page([], [], code + at('2 Lote', 72, 740) + at('Lote ya liberado.', 72, 724));
+      const last = page([], [], code + at('5 Firma', 72, 740) + at('La firma QA.', 72, 724));
+      const all = ['2 Lote', '3 Decision', '4 Motivo', '5 Firma'];
+      expect(await sections([before, page([], beside, code + body), last], all)).toEqual([['2 Lote', 'Lote ya liberado.'], ...expected, ['5 Firma', 'La firma QA.']]);
+      const box = (y: number, state: string) => widget(`450 ${y} 460 ${y + 10}`, `/FT /Btn /T (c${y}) /V /${state} /AS /${state} /AP << /N << /On << >> /Off << >> >> >>`);
+      expect(await sections([page([], [box(738, 'Off'), box(713, 'On')], code + body)])).toEqual([['3 Decision', '☐'], ['4 Motivo', '☒']]);
+    });
+
+    it('with nothing printed on its row, never to a section before the last heading above it', async () => {
+      expect(await sections([page([], [typed('320 690 520 704', 'Sin rotulo')], code + body)])).toEqual([['4 Motivo', '4 Motivo|Sin rotulo']]);
+    });
+
+    it('in a second column, to the heading or the caption right above it', async () => {
+      const left = at('1 Lote', 72, 740) + at('Texto uno.', 72, 724) + at('2 Equipo', 72, 700);
+      const captioned = at('3 Causa', 320, 760) + at('Descripcion:', 320, 742);
+      expect((await sections([page([], [typed('320 680 500 730', 'Sonda')], left + captioned)], ['1 Lote', '2 Equipo', '3 Causa'])).at(-1)).toEqual(['3 Causa', '3 Causa|Descripcion:|Sonda']);
+    });
+  });
+
   /** A box at x, drawn by object 6 in each of its states. */
   const button = (x: number, on: string, rest: string) => widget(`${x} 738 ${x + 10} 748`, `/FT /Btn /AP << /N << /${on} 6 0 R /Off 6 0 R >> >> ${rest}`);
   const boxes = (annotations: string[], options = plain) => paragraphs([page([], annotations)], { ...options, extra: [drawing('0 0 9 9 re S')] });
 
-  it('marks a checkbox with the name the file gives it, its state’s when that is a word', async () => {
+  it('marks a checkbox with the name the file declares for it, and alone without one, whatever its state is called', async () => {
     const box = (x: number, on: string, state: string, rest = '') => button(x, on, `/T (c${x}) /V /${state} /AS /${state} ${rest}`);
     const named = [box(76, 'Conforme', 'Conforme'), box(166, 'No#20conforme', 'Off'), box(256, 'On', 'On', '/TU (Pendiente de revisar)')];
-    expect(await boxes(named)).toEqual(['☒ Conforme', '☐ No conforme', '☒ Pendiente de revisar']);
-    // Names nobody reads.
-    expect(await boxes(['On', 'Yes', '1', 'Choice1', 'X', 'Opci#C3#B3n'].map((on, i) => box(76 + 20 * i, on, on)))).toEqual(['☒', '☒', '☒', '☒', '☒', '☒']);
+    expect(await boxes(named)).toEqual(['☒', '☐', '☒ Pendiente de revisar']);
   });
 
   it('marks a radio group only when its value, its buttons and what is drawn agree', async () => {
@@ -153,9 +214,10 @@ describe('form fields and notes', () => {
       const radio = (x: number, on: string, rest: string) => button(x, on, `/Ff 32768 ${rest} /Parent << /T (g) ${shared} >>`);
       return boxes([radio(76, 'Apto', first), radio(176, 'Dudoso', second)]);
     };
-    expect(await group('/AS /Apto', '/AS /Off')).toEqual(['☒ Apto', '☐ Dudoso']);
-    expect(await group('/AS /Off', '/AS /Off', '/V /Off')).toEqual(['☐ Apto', '☐ Dudoso']);
-    const undecided = ['\ufffd Apto', '\ufffd Dudoso'];
+    expect(await group('/AS /Apto', '/AS /Off')).toEqual(['☒', '☐']);
+    expect(await group('/AS /Apto /TU (Apto para uso)', '/AS /Off /TU (Dudoso)')).toEqual(['☒ Apto para uso', '☐ Dudoso']);
+    expect(await group('/AS /Off', '/AS /Off', '/V /Off')).toEqual(['☐', '☐']);
+    const undecided = ['\ufffd', '\ufffd'];
     // No value but a state, a value of neither, only a default, a value nothing draws.
     expect(await group('/AS /Apto', '/AS /Off', '')).toEqual(undecided);
     expect(await group('', '', '/V /Otro')).toEqual(undecided);
@@ -167,9 +229,9 @@ describe('form fields and notes', () => {
       const parent = { body: `<< /FT /Btn /Ff 32768 /T (g) /V /${value} /Kids [7 0 R 8 0 R] /Opt [${options}] >>` };
       return paragraphs([page([], ['7 0 R', '8 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), kid(76, '0'), kid(176, '1'), parent] });
     };
-    expect(await translated('(Apto) (Dudoso)', '1')).toEqual(['☐ Apto', '☒ Dudoso']);
-    expect(await translated('(Igual) (Igual)', '1')).toEqual(['\ufffd Igual', '\ufffd Igual']);
-    expect(await translated('(On) (Off)', 'Off')).toEqual(['\ufffd', '\ufffd']);
+    expect(await translated('(Apto) (Dudoso)', '1')).toEqual(['☐', '☒']);
+    expect(await translated('(Igual) (Igual)', '1')).toEqual(undecided);
+    expect(await translated('(On) (Off)', 'Off')).toEqual(undecided);
   });
 
   it('marks as undecided a group whose value and drawn state contradict each other', async () => {
@@ -177,11 +239,11 @@ describe('form fields and notes', () => {
       const kid = (x: number, on: string, state: string) => ({ body: `<< /Type /Annot ${button(x, on, `/Ff 32768 /AS /${state} /Parent << /T (g) /V /${value} >>`)} >>` });
       return paragraphs([page([], ['7 0 R', '8 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), kid(76, 'Apto', first), kid(176, 'Dudoso', second)] });
     };
-    expect(await group('Apto', 'Apto', 'Off')).toEqual(['☒ Apto', '☐ Dudoso']);
-    for (const [value, first, second] of [['Apto', 'Off', 'Off'], ['Apto', 'Off', 'Dudoso'], ['Apto', 'Apto', 'Dudoso'], ['Off', 'Off', 'Dudoso']] as const) expect(await group(value, first, second)).toEqual(['\ufffd Apto', '\ufffd Dudoso']);
+    expect(await group('Apto', 'Apto', 'Off')).toEqual(['☒', '☐']);
+    for (const [value, first, second] of [['Apto', 'Off', 'Off'], ['Apto', 'Off', 'Dudoso'], ['Apto', 'Apto', 'Dudoso'], ['Off', 'Off', 'Dudoso']] as const) expect(await group(value, first, second)).toEqual(['\ufffd', '\ufffd']);
     const box = async (rest: string) => paragraphs([page([], ['7 0 R'])], { ...plain, extra: [drawing('0 0 9 9 re S'), { body: `<< /Type /Annot ${button(76, 'Apto', `/T (c) ${rest}`)} >>` }] });
-    expect(await box('/V /Off /AS /Apto')).toEqual(['\ufffd Apto']);
-    expect(await box('/V /Apto /AS /Off')).toEqual(['\ufffd Apto']);
+    expect(await box('/V /Off /AS /Apto')).toEqual(['\ufffd']);
+    expect(await box('/V /Apto /AS /Off')).toEqual(['\ufffd']);
   });
 
   it('reads what a field shows, not another value it stores', async () => {

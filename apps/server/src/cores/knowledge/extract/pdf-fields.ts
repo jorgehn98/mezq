@@ -153,20 +153,13 @@ function valueOf(annotation: Annotation, bytes: Buffer): string {
   return bare(value) === bare(drawn) ? value : drawn;
 }
 
-/** Names of a ticked state that producers write and nobody reads; Ã and  are letters read in another encoding. */
-const TECHNICAL = /^(?:on|off|yes|no|true|false|check(?:ed|box)?|choice|option|button|radio|value)$/i;
-const nameOfState = (value: unknown) => {
-  const name = stringOf(value).trim();
-  return /^\p{L}[\p{L} ]*$/u.test(name) && name.length > 2 && !TECHNICAL.test(name) && !/[ÃÂ]/.test(name) ? name : '';
-};
-
 /** What a field or a note says as a paragraph, '' for nothing: an empty field, a password, a button, a signature, a comment. */
 function paragraphOf(annotation: Annotation, marks: ReadonlyMap<Annotation, string>, bytes: Buffer): string {
   if (annotation.subtype === 'FreeText') return clean(annotation.textContent?.join('\n').trim() || stringOf(annotation.contentsObj?.str));
   if (annotation.subtype !== 'Widget' || annotation.password) return '';
   const name = clean(annotation.alternativeText ?? '').replace(/\s+/g, ' ').replace(/\s*:$/, '');
   const mark = marks.get(annotation) ?? (annotation.checkBox ? checkboxMark(annotation, bytes) : undefined);
-  if (mark !== undefined) return clean(`${mark} ${name || nameOfState(annotation.checkBox ? annotation.exportValue : annotation.buttonValue)}`);
+  if (mark !== undefined) return clean(`${mark} ${name}`);
   if (annotation.fieldType !== 'Tx' && annotation.fieldType !== 'Ch') return '';
   const value = clean(valueOf(annotation, bytes).replace(/\r\n?/g, '\n'));
   return value === '' || name === '' ? value : `${name}: ${value}`;
@@ -193,26 +186,31 @@ export function fieldsOf(pages: readonly { annotations: readonly Annotation[]; v
 
 /**
  * The lines of a page with its fields in reading order, which says nothing of what they answer: each
- * after the nearest line that starts at its left on its row, or else after the nearest one above it;
- * a line above that starts past the end of the one on the row is of another column, the field's.
+ * after the printed line of its row, or without one after the nearest line above it that it is under.
+ * What decides is the section it falls in: a heading right above the field, in another column than the
+ * text of its row, is its own; and where the page leaves doubt (that text above is no heading, or is
+ * far, as a page's header), the last heading printed above the field, never an earlier one.
  */
-export function withFields(lines: readonly Line[], fields: readonly Line[]): Line[] {
-  const after = new Map<Line | undefined, Line[]>();
+export function withFields(lines: readonly Line[], fields: readonly Line[], isHeading: (line: Line) => boolean): Line[] {
+  const after = new Map<number, Line[]>();
   for (const field of fields) {
     const top = field.y - field.height;
-    let row: Line | undefined;
-    let above: Line | undefined;
-    let any: Line | undefined;
-    for (const line of lines) {
+    let [row, above, any, heading] = [-1, -1, -1, -1];
+    const at = (i: number) => lines[i] as Line;
+    lines.forEach((line, i) => {
       // The middle of the small letters.
       const level = line.y - 0.3 * line.height;
-      if (level > field.y) continue;
-      if (level >= top && line.left <= field.left && (!row || line.left > row.left || (line.left === row.left && line.y >= row.y))) row = line;
-      if (level < top && line.left < field.right && line.right > field.left && (!above || line.y >= above.y)) above = line;
-      if (!any || line.y >= any.y) any = line;
-    }
-    const place = row && above && above.left < row.right ? row : (above ?? row ?? any);
+      if (level > field.y) return;
+      if (level >= top && line.left <= field.left && (row < 0 || line.left > at(row).left || (line.left === at(row).left && line.y >= at(row).y))) row = i;
+      if (level < top && line.left < field.right && line.right > field.left && (above < 0 || line.y >= at(above).y)) above = i;
+      if (any < 0 || line.y >= at(any).y) any = i;
+      if (line.left < field.right && isHeading(line)) heading = i;
+    });
+    const close = above >= 0 && top - at(above).y <= 1.5 * at(above).height;
+    let place = row;
+    if (close && (row < 0 || (at(above).left >= at(row).right && (isHeading(at(above)) || (above >= heading && heading > row))))) place = above;
+    else if (row < 0) place = Math.max(above < 0 ? any : above, heading);
     after.set(place, [...(after.get(place) ?? []), field]);
   }
-  return [...(after.get(undefined) ?? []), ...lines.flatMap((line) => [line, ...(after.get(line) ?? [])])];
+  return [...(after.get(-1) ?? []), ...lines.flatMap((line, i) => [line, ...(after.get(i) ?? [])])];
 }

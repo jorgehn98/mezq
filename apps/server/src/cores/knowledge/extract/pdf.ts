@@ -228,12 +228,14 @@ export async function extractPdf(bytes: Uint8Array, profile: AnchorProfile): Pro
     // pdf.js took the bytes for itself: it gives them back.
     const file = read.some(({ annotations }) => annotations.some((a) => a.subtype === 'Widget')) ? Buffer.from(await doc.getData()) : Buffer.alloc(0);
     const fields = fieldsOf(read, file, (layer) => layers.isVisible(layer) as boolean);
-    const pageLines: PageLines[] = read.map(({ lines, viewport }, index) => ({ lines: withFields(lines, fields[index] ?? []), height: viewport.height }));
-
     // Bookmarks that name no line of the text (a file's name, titles without their number) tell no heading.
-    const bookmarked = pageLines.some((page) => page.lines.some((line) => !line.filled && titles.has(lineKey(line.text))));
+    const bookmarked = read.some((page) => page.lines.some((line) => titles.has(lineKey(line.text))));
     // What somebody filled in is never a heading, nor part of one.
     const headingOf = (line: Line) => (line.filled ? undefined : bookmarked ? titles.get(lineKey(line.text))?.depth : headingLevel(line.text, profile));
+    const pageLines: PageLines[] = read.map(({ lines, viewport }, index) => ({
+      lines: withFields(lines, fields[index] ?? [], (line) => headingOf(line) !== undefined),
+      height: viewport.height,
+    }));
     const bates = batesSeries(pageLines);
     const running = runningLines(pageLines, bates);
     // On how many pages a margin has each bookmarked title.
