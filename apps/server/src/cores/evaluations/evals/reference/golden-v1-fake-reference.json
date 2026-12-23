@@ -7,7 +7,7 @@
     "dataset": {
       "id": "golden-v1",
       "version": "1.1.0",
-      "sha256": "2075c650b56ceaaea71ab1faad8db88afec5d1cf4899fbbcb8e9fc466f258c3b",
+      "sha256": "e25a376283f7920be33e2b7aeab1f59fd1c792ebae8639a43fcaf113b6b75df5",
       "cases": 30,
       "labelStatus": "provisional_pending_qa"
     },
@@ -44,14 +44,14 @@
       "termsSha256": "d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2",
       "schemeVersion": "pseudonym-2"
     },
-    "createdAt": "2026-12-23T05:05:19.401Z",
-    "commit": "c191eb9c93a0b9e9c313d1034f227df8fa6e291c",
+    "createdAt": "2026-12-23T07:33:01.327Z",
+    "commit": "81f512f7f0adbd9b47a4de8f8e82b3a23a8d7292",
     "fakeAnswersSha256": "97af6203977a92af8c0dd171f0542817346a54e712044f7416ab6a96bfda8ca4",
     "adjudication": null,
     "repetitions": 1,
     "recording": {
       "file": "golden-v1-fake-reference.recording.json",
-      "sha256": "2b6a32a7f3057672691693adb2a885fe2bd3b7f603cb3a168ff3e8b40f59b858"
+      "sha256": "3e3dccc279685fa7ec609f82d5bcec35ac02b90f29db9a843ed1718181a712e5"
     },
     "replayOf": null
   },
@@ -171,11 +171,11 @@
     },
     "costUnknownRuns": 1,
     "latencyP50Ms": {
-      "value": 4,
+      "value": 8,
       "samples": 29
     },
     "latencyP95Ms": {
-      "value": 13,
+      "value": 15,
       "samples": 29
     },
     "termsSent": 0,
@@ -387,7 +387,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 13,
+      "latencyMs": 15,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -489,7 +489,7 @@
       },
       "costMicroUsd": 180123,
       "completionTokens": 2800,
-      "latencyMs": 5,
+      "latencyMs": 7,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -582,7 +582,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 5,
+      "latencyMs": 9,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -675,7 +675,7 @@
       },
       "costMicroUsd": 175123,
       "completionTokens": 2700,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -768,7 +768,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2400,
-      "latencyMs": 4,
+      "latencyMs": 9,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -947,7 +947,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1040,7 +1040,7 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2600,
-      "latencyMs": 4,
+      "latencyMs": 9,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1137,7 +1137,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1148,7 +1148,7 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "44bcf1f04ed7da1be5d1fd6216ca9d5eeb7445dbb0bcddbd6db3e2acfaaad8b1",
+      "inputSha256": "9d217fc3aea79c6704ed4ade15d4b1ca45effcd8a480a962bd5ccaba281c7cc8",
       "outputSha256": "0053150758d410fb47499d58fe7082d5cd1a8c3659ee96e9ae7f4bc4f1379c17",
       "contextTruncated": false,
       "sections": [
@@ -1247,7 +1247,7 @@
       },
       "costMicroUsd": 210123,
       "completionTokens": 3100,
-      "latencyMs": 5,
+      "latencyMs": 7,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1258,7 +1258,7 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "c287da729ba87a17d64f88e0dfe2faafb5882bc07c2ad513d497751989cf6334",
+      "inputSha256": "f8f1e21f837dd3b35ede68a14ba0be1c3e6c86ded26d1e5813ec255543a57fde",
       "outputSha256": "2238164d6e2596297b9e316a2fe92220b9cbef84b9378edb08e87bf17ba769d3",
       "contextTruncated": false,
       "sections": [
@@ -1347,7 +1347,7 @@
       },
       "costMicroUsd": 145123,
       "completionTokens": 1800,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1454,7 +1454,7 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 1400,
-      "latencyMs": 3,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1557,7 +1557,7 @@
       },
       "costMicroUsd": 130123,
       "completionTokens": 2300,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1650,7 +1650,7 @@
       },
       "costMicroUsd": 185123,
       "completionTokens": 2900,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1746,7 +1746,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2200,
-      "latencyMs": 5,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1943,7 +1943,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 4,
+      "latencyMs": 5,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -1954,7 +1954,7 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "c795fcf3c12480b5d668f0f37a48506135c32977215f3c6310be990273efdd0b",
+      "inputSha256": "03db4a3676cb1d363cc193c156070f3d2ff94062bd80952b77630097c1373cf9",
       "outputSha256": "a76870ff42223271ee319a20b296fec493f855daa1cd6b8e9c7413c966d69df1",
       "contextTruncated": false,
       "sections": [
@@ -2047,7 +2047,7 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2400,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2133,7 +2133,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 5,
+      "latencyMs": 10,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2219,7 +2219,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 7,
+      "latencyMs": 6,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2303,7 +2303,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2500,
-      "latencyMs": 5,
+      "latencyMs": 6,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2314,7 +2314,7 @@
       "outcome": "outcome_unknown",
       "errorCode": "outcome_unknown",
       "callErrorCode": "timeout",
-      "inputSha256": "e7bb1782a04f665549de67f9ff484238bd6b954fc0d2dccbdf58071dd44ffaf4",
+      "inputSha256": "3edf494f4f5e3bd4df753da387ca519ab209c6b2b19f2015897175bf509297ff",
       "outputSha256": null,
       "contextTruncated": false,
       "sections": [],
@@ -2335,7 +2335,7 @@
       },
       "costMicroUsd": null,
       "completionTokens": null,
-      "latencyMs": 3002,
+      "latencyMs": 3001,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2377,7 +2377,7 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 2300,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2520,7 +2520,7 @@
       },
       "costMicroUsd": 140123,
       "completionTokens": 2700,
-      "latencyMs": 4,
+      "latencyMs": 7,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2612,7 +2612,7 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2200,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2704,7 +2704,7 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2300,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2791,7 +2791,7 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 4,
+      "latencyMs": 8,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0
@@ -2882,7 +2882,7 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2000,
-      "latencyMs": 3,
+      "latencyMs": 7,
       "termsSent": 0,
       "termsSentLiteral": 0,
       "unknownMarkers": 0

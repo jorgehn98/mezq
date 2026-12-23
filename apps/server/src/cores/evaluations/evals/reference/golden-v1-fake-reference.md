@@ -7,9 +7,9 @@
 | Item | Value |
 |---|---|
 | Mode | fake (model evidence: no) |
-| Created | 2026-12-23T05:05:19.401Z |
-| Commit | c191eb9c93a0b9e9c313d1034f227df8fa6e291c |
-| Dataset | golden-v1 1.1.0, 30 cases, labels provisional_pending_qa, sha256 2075c650b56ceaaea71ab1faad8db88afec5d1cf4899fbbcb8e9fc466f258c3b |
+| Created | 2026-12-23T07:33:01.327Z |
+| Commit | 81f512f7f0adbd9b47a4de8f8e82b3a23a8d7292 |
+| Dataset | golden-v1 1.1.0, 30 cases, labels provisional_pending_qa, sha256 e25a376283f7920be33e2b7aeab1f59fd1c792ebae8639a43fcaf113b6b75df5 |
 | Fake answers | 97af6203977a92af8c0dd171f0542817346a54e712044f7416ab6a96bfda8ca4 |
 | Rubric | rubric-v1 (provisional_pending_qa), sha256 a71c0c97a01d490fb90a4fc67a1d788fb66fff91a7a4a88e73bf1ff8eca67ce9 |
 | Adjudication | — |
@@ -20,7 +20,7 @@
 | Corpus | synthetic-corpus-1, 44 passages, sha256 4d2a07a6c8031c9391fa2ff39c492360db92f37f905938ca16a694b1c6cbdfed |
 | Pseudonymization | on, 3 terms, sha256 d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2 (pseudonym-2) |
 | Repetitions | 1 |
-| Recording | golden-v1-fake-reference.recording.json, sha256 2b6a32a7f3057672691693adb2a885fe2bd3b7f603cb3a168ff3e8b40f59b858 |
+| Recording | golden-v1-fake-reference.recording.json, sha256 3e3dccc279685fa7ec609f82d5bcec35ac02b90f29db9a843ed1718181a712e5 |
 | Replay of | — |
 
 ## Rubric rubric-v1: verdict none (provisional thresholds)
@@ -79,8 +79,8 @@
 | costP50MicroUsd | 155123 | n = 28 | p50 of the cost of each run (query embeddings and generation), runs whose cost is known |
 | costP95MicroUsd | 210123 | n = 28 | p95 of the same |
 | costUnknownRuns | 1 |  | runs left out of the costs: a call whose cost is still unknown |
-| latencyP50Ms | 4 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
-| latencyP95Ms | 13 | n = 29 | informational: p95 of the same |
+| latencyP50Ms | 8 | n = 29 | informational: p50 of the generation call latency, dispatched runs |
+| latencyP95Ms | 15 | n = 29 | informational: p95 of the same |
 | termsSent | 0 |  | pseudonymized terms found in clear in generation requests, each once per request (must be 0) |
 | termsSentLiteral | 0 |  | informational: places in generation requests with the letters of a term, ignoring case and accents and inside longer words too. Above 0 with termsSent at 0, look at them: a longer word, or a name the pseudonymizer missed |
 | unknownMarkers | 0 |  | markers in the answers of completed runs that the data of their request never carried: the reviewer would see them as they are |
@@ -101,20 +101,20 @@ Critical gaps: found by the model / those no rule covers; covered by a rule / th
 | gv1-07 | 1 | completed | — | 0/0 | 1/1 | misclassified: c01 (high); misclassified: rule:minor_with_impact | — | — | major (expected major) | e7c84b9efe55 | d7a2d6a20f23 |
 | gv1-08 | 1 | completed | — | 1/1 | 0/0 | lab-report-missing: c02 (high) | — | — | minor (expected minor) | 539e2c28b434 | 391836d4cc2f |
 | gv1-09 | 1 | completed | — | 1/1 | 0/0 | certificate-missing: c02 (high); effectiveness-waived: c03 (medium) | — | — | — | 738280dfce73 | 00cbbf90c0d0 |
-| gv1-10 | 1 | completed | — | 0/0 | 0/0 | — | — | 5/5 | major (expected major) | 44bcf1f04ed7 | 0053150758d4 |
-| gv1-11 | 1 | completed | — | 0/0 | 0/0 | — | impact/high | 3/3 | minor (expected minor) | c287da729ba8 | 2238164d6e25 |
+| gv1-10 | 1 | completed | — | 0/0 | 0/0 | — | — | 5/5 | major (expected major) | 9d217fc3aea7 | 0053150758d4 |
+| gv1-11 | 1 | completed | — | 0/0 | 0/0 | — | impact/high | 3/3 | minor (expected minor) | f8f1e21f837d | 2238164d6e25 |
 | gv1-12 | 1 | completed | — | 0/0 | 0/0 | ink-data: c01 (medium) | — | 4/4 | — | dde4dc37a28a | 042e2cdeed41 |
 | gv1-13 | 1 | completed | — | 0/0 | 0/0 | desiccant-data: c01 (medium) | — | 2/3 | — | c1f6c8ead941 | 1ef2871b508f |
 | gv1-14 | 1 | completed | — | 1/1 | 0/0 | gauge-certificate: c03 (high) | — | — | major (expected major) | 6de42049e57e | 4fdb84f3f232 |
 | gv1-15 | 1 | completed | — | 1/1 | 0/0 | other-batches: c01 (high); supplier-change: c02 (medium) | — | — | — | c2ee2d602cff | aa7c5d3ecbd9 |
 | gv1-16 | 1 | completed | — | 1/1 | 0/0 | logger-gap: c02 (high) | — | — | major (expected major) | 1b62a2843066 | d83695b73ff3 |
 | gv1-17 | 1 | completed | — | 1/1 | 0/0 | alarm-disabled: c03 (medium); water-content: c02 (high) | proposal:complete_for_qa_decision | — | major (expected major) | a77fcbd7f1a0 | c592fa08193c |
-| gv1-18 | 1 | completed | — | 0/0 | 0/0 | — | — | 4/4 | major (expected major) | c795fcf3c124 | a76870ff4222 |
+| gv1-18 | 1 | completed | — | 0/0 | 0/0 | — | — | 4/4 | major (expected major) | 03db4a3676cb | a76870ff4222 |
 | gv1-19 | 1 | completed | — | 0/1 | 0/0 | — | — | — | — | 400fcb670caa | d55e5f04cdc4 |
 | gv1-20 | 1 | completed | — | 0/1 | 0/0 | — | — | — | — | c48e496edf3e | 331a14c443ca |
 | gv1-21 | 1 | failed | truncated_output | 0/1 | 0/0 | — | — | — | — | f19b461cb087 | — |
 | gv1-22 | 1 | failed | provider_not_accepted | 0/0 | 0/0 | — | — | — | — | d629165af231 | — |
-| gv1-23 | 1 | outcome_unknown | timeout | 0/0 | 0/0 | — | — | — | — | e7bb1782a04f | — |
+| gv1-23 | 1 | outcome_unknown | timeout | 0/0 | 0/0 | — | — | — | — | 3edf494f4f5e | — |
 | gv1-24 | 1 | failed | schema_mismatch | 0/1 | 0/0 | — | — | — | — | c338dc2344cf | — |
 | gv1-25 | 1 | blocked_by_rules | — | 0/0 | 0/0 | — | — | — | — | — | — |
 | gv1-26 | 1 | completed | — | 1/1 | 2/2 | missing-investigation: c03 (high); missing-investigation: rule:investigation_present; missing-capa: rule:capa_present; missing-impact: c02 (high) | — | — | major (expected major) | 036393a1de85 | 34eff98caaa8 |
