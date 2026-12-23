@@ -32,7 +32,7 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
 
 | Tipo | Intentos | Por qué |
 |---|---|---|
-| `identity.recovery_mail`, `identity.enroll_mail`, `identity.locked_mail`, `organizations.invitation_mail`, `organizations.lock_notice` | 13 (~1 h) | Dependen del proveedor de correo y no tienen `onFailure`: agotados, solo queda el log. Un 4xx distinto de 429 (`mail_rejected`) no se reintenta. |
+| `identity.recovery_mail`, `identity.enroll_mail`, `identity.locked_mail`, `organizations.invitation_mail`, `organizations.lock_notice` | 13 (~1 h) | Dependen del proveedor de correo. Agotados, el de invitación lo dice en la lista (su `onFailure`, ORG-D5); de los demás solo queda el log. Un 4xx distinto de 429 (`mail_rejected`) no se reintenta. |
 | `identity.pending_events`, `identity.access_event` | 13 (~1 h) | Solo dependen de la base, pero nadie vería su fallo, y un bloqueo largo de la cabeza de `platform` agotaría 5 intentos. Son idempotentes. |
 | `identity.sync_ban` | 60 (~12 h) | Sin cambios (IDN-D5). |
 | `documents.scan`, `corpus.scan` | 13 (~1 h) | clamd, Storage y el proceso hijo de la comprobación si no arranca o lo mata el sistema (`isolate_start_failed`, `isolate_failed`). Un fichero que lo agota o lo hace abortar (`isolate_crashed`) se rechaza a la primera (DOC-D8). |
@@ -43,7 +43,7 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
 | `evaluations.reconcile` | 5 (30 s) | Solo base; lo que deje sin conciliar sale en `pnpm ai:stale-calls`. |
 | `kernel.purge_jobs` | 5 (30 s) | Solo base; falle o no, queda encolada la del día siguiente. |
 
-- **Límite aceptado:** tras una caída larga del correo, varios envíos pendientes de la misma recuperación o invitación salen seguidos, y cada uno anula el enlace del anterior: solo vale el último correo recibido (IDN-D8, ORG-D5).
+- **Una caída larga del correo** ya no deja varios envíos de la misma recuperación o invitación: solo envía el job de la última petición, y los anteriores terminan sin hacer nada (IDN-D8, ORG-D5; 2026-12-23).
 - **Log.** Un error inesperado deja una línea con tipo, id del job, intento y código (`job error …`), y todo job que termina `failed` o `dead`, también por `lease_expired`, otra (`job failed|dead …`). Nunca el mensaje.
 - **Retención.** `kernel.purge_jobs` borra cada día los jobs `succeeded` de hace más de 30 días y los `failed` o `dead` de hace más de 180, en lotes de 5000; un fallo sin entregar a su core (`failure_handled_at` vacío) se conserva, tenga la edad que tenga, salvo que su tipo no tenga manejador en los carriles en marcha: un carril apagado (las evaluaciones sin clave de IA) no pierde los suyos. La primera purga se vuelve a pedir, con espera de 1 s a 1 min, hasta que la base la acepta. `mezq_app` gana `delete` sobre `kernel.jobs`. Borrar un job libera su clave de idempotencia, y ninguna se vuelve a pedir después de ese plazo:
   - con ventana de tiempo, instante o UUID propio (`identity.*`, `organizations.invitation_mail`, `kernel.purge_jobs`): la clave no se repite;
@@ -51,7 +51,7 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
   - por firma o evento copiado (`reviews.approved`, `organizations.lock_notice`): la firma y la copia son únicas en sus tablas;
   - por release y día (`corpus.date_check`): el día es siempre futuro cuando se encola;
   - por el job que falló (`corpus.upload_cleanup:<versión>:after:<job id>` y `corpus.date_check:<release>:after:<job id>`): el id es único, y un fallo solo se entrega mientras su fila existe.
-- Los ids de job que guardan los cores (`active_job_id`, `job_id`, `enroll_token_job`) no son claves foráneas y solo se comparan con el job en curso. El borrado de una organización (E7) tiene que cubrir además los jobs que queden.
+- Los ids de job que guardan los cores (`active_job_id`, `job_id`, `enroll_token_job`, `recovery_job`, `mail_job_id`) no son claves foráneas y solo se comparan con el job en curso. El borrado de una organización (E7) tiene que cubrir además los jobs que queden.
 
 ### Consequences
 * Good: sin dependencia ni esquema ajeno; idempotencia en el dominio.
