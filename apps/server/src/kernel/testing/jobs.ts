@@ -125,13 +125,14 @@ export async function removeJobsOf(ownerPool: pg.Pool, organizationIds: readonly
   if (organizationIds.length > 0) await schemaDb<KernelDB>(ownerPool, 'kernel').deleteFrom('jobs').where('organization_id', 'in', organizationIds).execute();
 }
 
-/** The jobs of `kinds` made since `since` that an ordinary worker would take, now or once a lease ends: not finished and not parked. */
-export async function takeableJobs(ownerPool: pg.Pool, kinds: readonly string[], since: Date): Promise<{ kind: string; organization_id: string | null }[]> {
+/** The jobs of `kinds` of those organizations that an ordinary worker would take, now or once a lease ends: not finished and not parked. */
+export async function takeableJobs(ownerPool: pg.Pool, kinds: readonly string[], organizationIds: readonly string[]): Promise<{ kind: string; organization_id: string | null }[]> {
+  if (organizationIds.length === 0) return [];
   return schemaDb<KernelDB>(ownerPool, 'kernel')
     .selectFrom('jobs')
     .select(['kind', 'organization_id'])
     .where('kind', 'in', kinds)
-    .where('created_at', '>=', since)
+    .where('organization_id', 'in', organizationIds)
     .where((w) => w.or([w.and([w('state', '=', 'queued'), w('run_after', '<', PARKED_UNTIL)]), w.and([w('state', '=', 'running'), w('lease_until', '<', PARKED_UNTIL)])]))
     .execute();
 }
