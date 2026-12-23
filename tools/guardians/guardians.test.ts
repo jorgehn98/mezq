@@ -275,6 +275,25 @@ const cases: Case[] = [
     from: 'apps/web/src/missing-package.ts',
     to: '@fx/server/nope',
   },
+  // The module of a child process or worker is named by a URL, not by an import.
+  {
+    rule: 'imports-sibling',
+    files: { [`${id}/task-sibling.ts`]: "export const TASK = new URL('../organizations/index.ts', import.meta.url);\n" },
+    from: `${id}/task-sibling.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
+    rule: 'imports-test-support',
+    files: { [`${id}/testing/task.ts`]: 'export const h = 1;\n', [`${id}/task-testing-url.ts`]: "export const TASK = new URL('testing/task.ts', import.meta.url);\n" },
+    from: `${id}/task-testing-url.ts`,
+    to: `${id}/testing/task.ts`,
+  },
+  {
+    rule: 'unresolved-import',
+    files: { [`${id}/task-missing.ts`]: "export const TASK = new URL('./gone.ts', import.meta.url);\n" },
+    from: `${id}/task-missing.ts`,
+    to: './gone.ts',
+  },
   {
     rule: 'imports-unowned',
     files: { [`${id}/tool.ts`]: "export { x } from '../../../../../tools/x.ts';\n", 'tools/x.ts': 'export const x = 1;\n' },
@@ -406,6 +425,24 @@ const cases: Case[] = [
     from: `${id}/alias-alias-sql.ts`,
     to: "ai",
   },
+  // SQL that reaches the driver through a constant, an object, a concatenation or a template.
+  ...Object.entries({
+    'query-const': "declare const client: any;\nconst Q = 'select 1 from organizations.members';\nexport const x = client.query(Q);\n",
+    'query-object': "declare const client: any;\nexport const x = client.query({ text: 'select 1 from organizations.members', values: [] });\n",
+    'query-concat': "declare const client: any;\nexport const x = client.query('select 1 from ' + 'organizations' + '.members');\n",
+    'query-joined': "declare const client: any;\nexport const x = client.query(['select 1', 'from organizations.members'].join(' '));\n",
+    'raw-const': "import { sql } from 'kysely';\nconst Q = 'delete from organizations.members';\nexport const x = sql.raw(Q);\n",
+    'raw-template': "import { sql } from 'kysely';\nexport const x = (n: number) => sql.raw(`select 1 from organizations.members limit ${n}`);\n",
+    'raw-concat': "import { sql } from 'kysely';\nexport const x = (n: number) => sql.raw('select 1 from ' + 'organizations.members limit ' + n);\n",
+    'update-from': "declare const db: any;\nexport const x = db.updateTable('identity.users').from('organizations.members');\n",
+    'dash-string': "declare const client: any;\nexport const x = client.query(\"select '--', id from organizations.members\");\n",
+    'block-string': "declare const client: any;\nexport const x = client.query(\"select '/*', id from organizations.members where a = '*/'\");\n",
+  }).map(([name, text]) => ({
+    rule: 'foreign-schema-sql',
+    files: { [`${id}/${name}.ts`]: text },
+    from: `${id}/${name}.ts`,
+    to: 'organizations',
+  })),
   {
     rule: 'foreign-schema-types',
     files: { [`${id}/types.ts`]: "import type { DB } from '../../kernel/db/types/organizations.ts';\nexport type M = DB['members'];\n" },
@@ -626,6 +663,29 @@ const cases: Case[] = [
     from: `${mig}/20260102000000_identity__view.sql`,
     to: 'organizations.members',
   },
+  // A comment marker inside a string is text: what follows it still counts.
+  {
+    rule: 'migration-foreign-reference',
+    files: { [`${mig}/20260102000000_identity__dashes.sql`]: "comment on schema identity is 'a -- b'; insert into organizations.members values (1);\n" },
+    from: `${mig}/20260102000000_identity__dashes.sql`,
+    to: 'organizations.members',
+  },
+  {
+    rule: 'migration-client-grant',
+    files: {
+      [`${mig}/20260102000000_identity__block.sql`]:
+        "comment on schema identity is 'a /* b';\ngrant select on identity.users to anon;\ncomment on schema identity is 'c */ d';\n",
+    },
+    from: `${mig}/20260102000000_identity__block.sql`,
+    to: 'identity.users',
+  },
+  {
+    // And a quote inside a comment opens no string.
+    rule: 'migration-client-grant',
+    files: { [`${mig}/20260102000000_identity__quote.sql`]: "-- the owner's grant\ngrant select on identity.users to anon;\n-- isn't allowed\n" },
+    from: `${mig}/20260102000000_identity__quote.sql`,
+    to: 'identity.users',
+  },
   {
     rule: 'migration-client-grant',
     files: { [`${mig}/20260102000000_identity__grant.sql`]: "grant select, insert on identity.users to authenticated;\n" },
@@ -769,6 +829,19 @@ describe('guardian rules', () => {
   it.each(cases)('$rule fires on its fixture ($from)', ({ rule, from, to, files, patch, links }) => {
     const report = runGuardians(fixture(files, patch, [], links));
     expect(report.unexpected).toContainEqual({ rule, from, to });
+  });
+
+  // What looks like a crossing and is not.
+  it.each(
+    Object.entries({
+      'an audit action': "export const ACTION = 'organizations.member.added';\nexport const FROM = 'documents from ./organizations.ts';\n",
+      'a name inside a string or a comment of the SQL':
+        "declare const client: any;\nexport const x = client.query(\"select 'organizations.members' /* organizations.members */ from identity.users -- organizations.members\");\n",
+      'a source file read as text': "import { readFileSync } from 'node:fs';\nexport const x = readFileSync(new URL('../organizations/index.ts', import.meta.url), 'utf8');\n",
+      'a URL that is not a module': "export const x = new URL('../organizations/data.json', import.meta.url);\nexport const y = new URL('https://mezq.test/a.ts', import.meta.url);\n",
+    }),
+  )('find nothing in %s', (_name, text) => {
+    expect(runGuardians(fixture({ [`${id}/fine.ts`]: text })).violations).toEqual([]);
   });
 
   it('have a fixture for every rule', () => {

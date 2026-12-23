@@ -27,7 +27,9 @@ export interface FileFacts {
   dynamicImports: number;
   /**
    * SQL and table names from literals: kysely `sql` templates (under any local name), `sql.raw/table/
-   * ref/id`, `CompiledQuery.raw`, `.query()` and the table argument of query-builder methods.
+   * ref/id`, `CompiledQuery.raw`, `.query()` and the table argument of query-builder methods. Also any
+   * string, template or concatenation that reads as SQL, wherever it is written: a constant or a query
+   * object reaches the driver too.
    */
   sqlTexts: string[];
   /** Schema names given to `schemaDb(pool, schema)` or `.withSchema(schema)`; null when not a literal. */
@@ -115,6 +117,24 @@ function templateText(node: ts.TemplateLiteral): string {
     : node.head.text + node.templateSpans.map((s) => ` ? ${s.literal.text}`).join('');
 }
 
+/** The literal text of a string, a template or a `+` concatenation, with ` ? ` for each part known only at runtime. */
+function textOf(node: ts.Expression): string {
+  if (ts.isStringLiteral(node)) return node.text;
+  if (ts.isTemplateLiteral(node)) return templateText(node);
+  if (ts.isParenthesizedExpression(node)) return textOf(node.expression);
+  return isConcatenation(node) ? textOf(node.left) + textOf(node.right) : ' ? ';
+}
+
+const isConcatenation = (node: ts.Node): node is ts.BinaryExpression =>
+  ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+
+/**
+ * Text that reads as SQL: it starts like a statement, or a clause of it names a schema-qualified
+ * table. A dotted name alone does not count: audit actions (`corpus.release.activated`) look the same.
+ */
+const SQL_TEXT =
+  /^\s*(?:select|insert|update|delete|merge|truncate|call)\b|\b(?:from|join|into|update|using|table)\s+(?:only\s+)?"?[a-z_][a-z0-9_]*"?\."?[a-z_]/i;
+
 const nameOf = (expr: ts.Expression): string | undefined =>
   ts.isIdentifier(expr) ? expr.text : ts.isPropertyAccessExpression(expr) ? expr.name.text : undefined;
 
@@ -137,7 +157,21 @@ const TABLE_METHODS = new Set([
   'leftJoinLateral',
   'crossJoinLateral',
   'using',
+  'from',
 ]);
+
+/**
+ * The module a child process or a worker runs, named as `new URL('./task.ts', import.meta.url)`: it
+ * runs like an import. A source file that is only read as text (`readFileSync(new URL(…))`) is not.
+ */
+function taskModule(node: ts.Node): string | undefined {
+  if (!ts.isNewExpression(node) || nameOf(node.expression) !== 'URL') return undefined;
+  const [path, base] = node.arguments ?? [];
+  if (!path || !ts.isStringLiteralLike(path) || !/^(?![a-z]+:|\/).*\.ts$/i.test(path.text)) return undefined;
+  if (base?.getText() !== 'import.meta.url') return undefined;
+  const read = ts.isCallExpression(node.parent) && /^readFile(?:Sync)?$/.test(nameOf(node.parent.expression) ?? '');
+  return read ? undefined : path.text;
+}
 
 type Bound = 'sql' | 'CompiledQuery' | 'schemaDb';
 
@@ -227,6 +261,21 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
       const literal = (arg: ts.Expression | undefined) => (arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
       const facts: FileFacts = { file, imports: [], dynamicImports: 0, sqlTexts: [], schemaArgs: [], tenantContext: [], unresolved: [], literals: [] };
 
+      /** A file named by its path: it must exist, and its real path decides the owner it counts as an import of. */
+      const addFile = (specifier: string, path: string) => {
+        let real: string;
+        try {
+          real = realpathSync(path);
+        } catch {
+          facts.unresolved.push(specifier);
+          return;
+        }
+        const rel = toPosix(relative(realRoot, real));
+        if (rel.startsWith('..') || isAbsolute(rel)) facts.unresolved.push(specifier);
+        else if (rel.split('/').includes('node_modules')) facts.imports.push({ external: true });
+        else facts.imports.push({ external: false, target: rel });
+      };
+
       const addImport = (usage: ts.StringLiteralLike) => {
         const specifier = usage.text;
         // A Vite asset import (`./app.css?url`) names a file, not a module, so TypeScript cannot resolve
@@ -236,17 +285,7 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
         // stays unresolved, so asset imports have to be relative.
         const asset = /^(\.{1,2}\/[^?]+)\?[\w&=]*$/.exec(specifier);
         if (asset?.[1]) {
-          let real: string;
-          try {
-            real = realpathSync(join(dirname(abs), asset[1]));
-          } catch {
-            facts.unresolved.push(specifier);
-            return;
-          }
-          const rel = toPosix(relative(realRoot, real));
-          if (rel.startsWith('..') || isAbsolute(rel)) facts.unresolved.push(specifier);
-          else if (rel.split('/').includes('node_modules')) facts.imports.push({ external: true });
-          else facts.imports.push({ external: false, target: rel });
+          addFile(specifier, join(dirname(abs), asset[1]));
           return;
         }
         const mode = ts.getModeForUsageLocation(source, usage, options);
@@ -270,6 +309,12 @@ export function scanFiles(root: string, files: string[]): FileFacts[] {
             if (pattern.test(node.text) && !facts.tenantContext.includes(form)) facts.tenantContext.push(form);
           }
         }
+        if (ts.isStringLiteral(node) || ts.isTemplateLiteral(node) || isConcatenation(node)) {
+          const text = textOf(node);
+          if (SQL_TEXT.test(text)) facts.sqlTexts.push(text);
+        }
+        const task = taskModule(node);
+        if (task !== undefined) addFile(task, join(dirname(abs), task));
         if (
           (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
           node.moduleSpecifier &&

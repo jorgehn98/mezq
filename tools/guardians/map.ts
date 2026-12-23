@@ -166,13 +166,13 @@ export function schemaOwners(map: OwnerMap): Map<string, string> {
 
 /**
  * Comments and single-quoted strings removed, lowercase, quoted identifiers unquoted: what the SQL
- * rules scan, so that a name inside a string or a comment never counts as a reference.
+ * rules scan, so that a name inside a string or a comment never counts as a reference. One pass from
+ * left to right, so a comment marker inside a string is text and a quote inside a comment opens nothing.
  */
 export function normalizeSql(text: string): string {
   return text
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:[^']|'')*'/g, "''")
-    .replace(/"([^"]+)"/g, '$1')
+    .replace(/'(?:[^']|'')*'|"[^"]+"|--[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+      token.startsWith("'") ? "''" : token.startsWith('"') ? token.slice(1, -1) : ' ',
+    )
     .toLowerCase();
 }

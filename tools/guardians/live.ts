@@ -12,6 +12,7 @@ export const LIVE_RULES = [
   'live-grantable-privilege',
   'live-default-privilege',
   'live-table-without-rls',
+  'live-view-without-rls',
   'live-undeclared-policy',
   'live-policy-mismatch',
   'live-missing-policy',
@@ -97,8 +98,22 @@ const TABLES_WITHOUT_RLS = `
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
    where c.relkind in ('r', 'p') and n.nspname = any($1) and not c.relrowsecurity
      and (has_table_privilege('mezq_app', c.oid, 'select, insert, update, delete')
+          -- Column privileges alone reach the rows too (DELETE has no column form).
+          or has_any_column_privilege('mezq_app', c.oid, 'select, insert, update')
           or exists (select from pg_attribute t
                       where t.attrelid = c.oid and t.attname = 'organization_id' and not t.attisdropped))`;
+
+// Views read their tables as their owner, the migrator, whom row level security does not stop, unless
+// they are security_invoker; a materialized view keeps the rows it read that way.
+const VIEWS_WITHOUT_RLS = `
+  select n.nspname as schema, n.nspname || '.' || c.relname as name
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = any($1)
+     and (c.relkind = 'm' or (c.relkind = 'v' and not coalesce(
+           (select o.option_value::boolean from pg_options_to_table(c.reloptions) o where o.option_name = 'security_invoker'), false)))
+     and exists (select from pg_roles r
+                  where r.rolname like 'mezq%'
+                    and (has_any_column_privilege(r.oid, c.oid, 'select, insert, update') or has_table_privilege(r.oid, c.oid, 'delete')))`;
 
 const POLICIES = `
   select n.nspname as schema, n.nspname || '.' || c.relname as table, p.polname as name,
@@ -209,7 +224,7 @@ const policyShape = (p: PolicyDeclaration) =>
 /**
  * Checks the database `db` is connected to, as the migrator, against the owner map: grants and
  * policies match the declared ones exactly, no grant can be handed on, no default privilege reaches
- * anyone, tenant tables have row level security, the migrator owns every object of the declared
+ * anyone, tenant tables have row level security and no view gets round it, the migrator owns every object of the declared
  * schemas, every schema, object and `mezq_*` role belongs to an owner, Mezq's roles hold
  * nothing on the platform schemas beyond the ratchet's exceptions (and nothing they could hand
  * on), and the extensions schema holds only the extensions owners.json lists.
@@ -241,6 +256,9 @@ export async function checkLiveDatabase(db: Queryable, map: OwnerMap): Promise<V
   }
   for (const r of (await db.query<{ schema: string; name: string }>(TABLES_WITHOUT_RLS, [declared])).rows) {
     out.push({ rule: 'live-table-without-rls', from: ownerOf(r.schema), to: r.name });
+  }
+  for (const r of (await db.query<{ schema: string; name: string }>(VIEWS_WITHOUT_RLS, [declared])).rows) {
+    out.push({ rule: 'live-view-without-rls', from: ownerOf(r.schema), to: r.name });
   }
   const policies = declaredPolicies(map);
   const present = new Set<string>();
