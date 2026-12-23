@@ -80,7 +80,8 @@ export type AcceptInvitationRequest = z.infer<typeof acceptInvitationRequest>;
 // Query strings of the lists. Cursors are opaque: pass back what the previous page returned.
 const cursor = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const limit = z.coerce.number().int().min(1).max(200);
-const search = z.string().trim().min(1).max(100);
+/** Free text of a list's search: one line in NFC, as the names it is compared with are stored. */
+export const search = line(100);
 
 export const organizationsQuery = z.strictObject({
   status: z.enum(['pending_admin', 'active', 'suspended']).optional(),
@@ -170,6 +171,8 @@ export type InvitationPreview = {
   organization: { name: string };
   email: string;
   roles: Role[];
+  /** The language the invitation was written in: its page opens in it too. */
+  locale: Locale;
   expiresAt: string;
   account: 'existing' | 'new';
 };

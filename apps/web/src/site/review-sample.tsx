@@ -1,11 +1,12 @@
 import { Badge } from '~/components/ui/badge';
 import type { Messages } from '~/i18n';
 
-// Synthetic sample: identifiers and citations are the same in every language.
+// Synthetic sample: identifiers and citations are the same in every language. The rule's finding is
+// one the rules give (date_order): it names a field, in each language, and no document.
 const FINDINGS = [
   { variant: 'warning', origin: 'assisted', source: 'INV-0142 §4.2' },
-  { variant: 'danger', origin: 'rule', source: 'DEV-2026-0142 §2 · LOG-C3 p. 7' },
-  { variant: 'info', origin: 'rule', source: 'CAPA-0311 §3' },
+  { variant: 'danger', origin: 'rule', source: undefined },
+  { variant: 'info', origin: 'assisted', source: 'CAPA-0311 §3' },
 ] as const;
 
 /** A static, illustrative review: how a record, its findings and the pending human decision read. */
@@ -38,7 +39,7 @@ export function ReviewSample({ m }: { m: Messages['site']['sample'] }) {
             const text = m.findings[i];
             if (!text) return null;
             return (
-              <li key={f.source} className="grid gap-2 px-5 py-4">
+              <li key={text.type} className="grid gap-2 px-5 py-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={f.variant}>{text.type}</Badge>
                   <span className="font-mono text-xs text-muted-foreground">
@@ -47,7 +48,7 @@ export function ReviewSample({ m }: { m: Messages['site']['sample'] }) {
                 </div>
                 <p className="text-sm">{text.text}</p>
                 <p className="font-mono text-xs text-muted-foreground">
-                  {m.source}: <span className="text-foreground">{f.source}</span>
+                  {m.source}: <span className="text-foreground">{f.source ?? ('source' in text ? text.source : '')}</span>
                 </p>
               </li>
             );

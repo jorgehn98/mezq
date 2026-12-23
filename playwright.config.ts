@@ -27,7 +27,8 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: 'list',
   outputDir: 'e2e/.results',
-  use: { baseURL: ORIGIN, browserName: 'chromium', headless: true, trace: 'retain-on-failure', extraHTTPHeaders: { 'x-real-ip': clientIp } },
+  // A Spanish browser: with no choice stored, the sign-in screens follow the browser's language.
+  use: { locale: 'es-ES', baseURL: ORIGIN, browserName: 'chromium', headless: true, trace: 'retain-on-failure', extraHTTPHeaders: { 'x-real-ip': clientIp } },
   webServer: [
     {
     // The server with the documents core: the local stack's Storage and a clamd of this run (e2e/serve.ts).
