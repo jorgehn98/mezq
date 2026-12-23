@@ -16,6 +16,7 @@ import { createCases } from '../cases/index.ts';
 import { transition } from '../cases/testing.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
 import { addVersion } from '../documents/testing.ts';
+import { evaluationForReview } from '../evaluations/index.ts';
 import { seedEvaluation, tamperEvaluation } from '../evaluations/testing.ts';
 import { addAccount } from '../identity/testing.ts';
 import { addMember, addOrganization, renameOrganization } from '../organizations/testing.ts';
@@ -278,8 +279,8 @@ describe('rendering', () => {
   it('nor with a finding that is not the one evaluated, nor with a signature its audit event does not recognize', async () => {
     const altered = await world();
     await runOnce(altered, REVIEW_APPROVED_JOB);
-    const { rows } = await owner.query<{ id: string }>("select f.id from evaluations.findings f join evaluations.runs r on r.id = f.run_id where r.evaluation_id = $1 and f.origin = 'model' order by f.ordinal limit 1", [altered.evaluationId]);
-    await tamperEvaluation('findings', rows[0]?.id as string, "statement = 'La causa raíz está plenamente apoyada', severity = 'low'");
+    const evaluation = await withTenant(db, altered.org, null, (trx) => evaluationForReview(trx, altered.org, altered.evaluationId));
+    await tamperEvaluation('findings', evaluation?.findings.find((f) => f.origin === 'model')?.id as string, "statement = 'La causa raíz está plenamente apoyada', severity = 'low'");
     for (const r of await settle(altered)) expect(r).toMatchObject({ state: 'failed', errorCode: 'integrity_failed', retries: 0 });
 
     // The rows of the signature agree with each other: only the chained event tells.

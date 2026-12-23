@@ -397,11 +397,11 @@ export const queuedByAnotherRelease = (runId: string) =>
     ['alter table evaluations.runs enable trigger runs_versions', []],
   ]);
 
-/** Changes a stored finding, citation or run behind its trigger, as a tampering or a bad restore would. */
+/** Changes a stored finding, citation or run by its id, or a snapshot by its evaluation's, behind its trigger, as a tampering or a bad restore would. */
 export const tamperEvaluation = (table: 'findings' | 'citations' | 'runs' | 'snapshots', id: string, set: string) =>
   asOwner([
     [`alter table evaluations.${table} disable trigger user`, []],
-    [`update evaluations.${table} set ${set} where id = $1`, [id]],
+    [`update evaluations.${table} set ${set} where ${table === 'snapshots' ? 'evaluation_id' : 'id'} = $1`, [id]],
     [`alter table evaluations.${table} enable trigger user`, []],
   ]);
 

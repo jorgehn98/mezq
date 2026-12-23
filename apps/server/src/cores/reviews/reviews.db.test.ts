@@ -13,7 +13,7 @@ import { caseHeader, createCases } from '../cases/index.ts';
 import { SYNTHETIC_CASES } from '../cases/rules/fixtures.ts';
 import { assignment, holdCase, transition } from '../cases/testing.ts';
 import { addVersion } from '../documents/testing.ts';
-import { evaluationForReview } from '../evaluations/index.ts';
+import { evaluationForReview, snapshotPassages } from '../evaluations/index.ts';
 import { addFailedRerun, seedEvaluation, tamperEvaluation, tamperPassageContent } from '../evaluations/testing.ts';
 import { createIdentity, type Identity } from '../identity/index.ts';
 import { accountFailures, addAccount, bumpGeneration, elapseDelay, enrolledAccount, openSessions, setAccountLocale, userStatus } from '../identity/testing.ts';
@@ -686,8 +686,7 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
     const evaluation = await reviewed(w);
     const claim = evaluation.findings.find((f) => f.origin === 'model' && !f.downgraded) as (typeof evaluation.findings)[number];
     const submitted = ok(await submit(w, w.reviewer));
-    const one = async (statement: string, values: unknown[]) => (await owner.query<Record<string, string>>(statement, values)).rows[0] as Record<string, string>;
-    const { snapshot, passage, content } = await one("select s.id as snapshot, p.id as passage, p.content from evaluations.snapshots s join evaluations.passages p on p.snapshot_id = s.id where s.evaluation_id = $1 and p.handle = 'P001'", [w.evaluationId]);
+    const passage = (await withTenant(db, w.org, null, (trx) => snapshotPassages(trx, w.org, w.evaluationId, { limit: 1 })))?.items[0];
     const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
     const read = () => w.reviews.reviewView(w.org, w.approver.userId, w.caseId);
     const changes: [() => Promise<unknown>, () => Promise<unknown>][] = [
@@ -695,8 +694,8 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
       [() => tamperEvaluation('findings', claim.id, "severity = 'medium'"), () => tamperEvaluation('findings', claim.id, `severity = '${claim.severity}'`)],
       [() => tamperEvaluation('citations', claim.citations[0]?.id as string, "quote = 'otra frase que nadie escribió nunca'"), () => tamperEvaluation('citations', claim.citations[0]?.id as string, `quote = ${quoted(claim.citations[0]?.quote as string)}`)],
       // A passage nobody cites: only the snapshot's own hash covers it.
-      [() => tamperPassageContent(passage as string, 'Otro título'), () => tamperPassageContent(passage as string, content as string)],
-      [() => tamperEvaluation('snapshots', snapshot as string, 'context_truncated = true'), () => tamperEvaluation('snapshots', snapshot as string, 'context_truncated = false')],
+      [() => tamperPassageContent(passage?.id as string, 'Otro título'), () => tamperPassageContent(passage?.id as string, passage?.content as string)],
+      [() => tamperEvaluation('snapshots', w.evaluationId, 'context_truncated = true'), () => tamperEvaluation('snapshots', w.evaluationId, 'context_truncated = false')],
     ];
     for (const [change, restore] of changes) {
       await change();
