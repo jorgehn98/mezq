@@ -623,32 +623,6 @@ describe('releases', () => {
     expect(await corpus.alerts(actor.userId)).toEqual([]);
   });
 
-  it('records the warning once per active release and drift, also when the operator had already made that draft', async () => {
-    const { versionId } = await loaded(corpus, actor, { code: unique('early'), profile: 'ich-decimal', bytes: guidelinePdf(), dates: { ...CURRENT, effectiveTo: '2027-01-10' } });
-    const build = async (asOf: string) => ((await corpus.buildRelease(actor, { versionIds: [versionId], asOf }, ctx)) as { id: string }).id;
-    const [first, second, prepared] = [await build(day), await build(day), await build('2027-01-15')];
-    /** Made active as the tables' owner, as readyDraft's tests do: what is tested is the check. */
-    const activate = async (releaseId: string) => {
-      const held = await holdingLock();
-      await held.query("update corpus.releases set status = 'retired', retired_at = clock_timestamp() where status = 'active'");
-      await held.query("update corpus.releases set status = 'active', activated_at = clock_timestamp(), activated_by = $2 where id = $1", [releaseId, actor.userId]);
-      await held.release();
-    };
-    const check = (today: string) =>
-      createCorpus({ ...services, today: () => today }).jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: first, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
-    const warnings = async (releaseId: string) => (await platformEventsAbout(releaseId)).filter((e) => e.action === 'corpus.release.outdated');
-
-    await activate(first);
-    for (const today of ['2027-01-10', '2027-01-10', '2027-01-11']) await check(today);
-    expect((await warnings(first)).map((w) => w.new_values)).toEqual([expect.objectContaining({ day: '2027-01-10', outdated: 1, conflict: null })]);
-    expect((await warnings(first))[0]?.new_values).not.toMatchObject({ draft_release_id: prepared });
-    // Another release that becomes active with the same drift has its own warning.
-    await activate(second);
-    for (const today of ['2027-01-12', '2027-01-13']) await check(today);
-    expect(await warnings(second)).toHaveLength(1);
-    expect(await warnings(first)).toHaveLength(1);
-  });
-
   it('never takes a failed date check as done: it is recorded and another one is queued', async () => {
     const releaseId = randomUUID();
     const jobId = randomUUID();
@@ -690,6 +664,32 @@ describe('releases', () => {
     expect((await found(1, ['current']))?.hits.map((h) => [h.sourceId, h.state])).toEqual([[inForce.versionId, 'current']]);
     expect((await found(50, ['current']))?.hits.every((h) => h.sourceId === inForce.versionId)).toBe(true);
     expect((await found(50, ['superseded']))?.hits).toEqual([]);
+  });
+
+  it('records the warning once per active release and drift, also when the operator had already made that draft', async () => {
+    const { versionId } = await loaded(corpus, actor, { code: unique('early'), profile: 'ich-decimal', bytes: guidelinePdf(), dates: { ...CURRENT, effectiveTo: '2027-01-10' } });
+    const build = async (asOf: string) => ((await corpus.buildRelease(actor, { versionIds: [versionId], asOf }, ctx)) as { id: string }).id;
+    const [first, second, prepared] = [await build(day), await build(day), await build('2027-01-15')];
+    /** Made active as the tables' owner, as readyDraft's tests do: what is tested is the check. */
+    const activate = async (releaseId: string) => {
+      const held = await holdingLock();
+      await held.query("update corpus.releases set status = 'retired', retired_at = clock_timestamp() where status = 'active'");
+      await held.query("update corpus.releases set status = 'active', activated_at = clock_timestamp(), activated_by = $2 where id = $1", [releaseId, actor.userId]);
+      await held.release();
+    };
+    const check = (today: string) =>
+      createCorpus({ ...services, today: () => today }).jobKinds()[DATE_CHECK_JOB]?.run({ id: randomUUID(), kind: DATE_CHECK_JOB, organizationId: null, subjectId: first, attempt: 1, maxAttempts: 5, token: '' }, new AbortController().signal);
+    const warnings = async (releaseId: string) => (await platformEventsAbout(releaseId)).filter((e) => e.action === 'corpus.release.outdated');
+
+    await activate(first);
+    for (const today of ['2027-01-10', '2027-01-10', '2027-01-11']) await check(today);
+    expect((await warnings(first)).map((w) => w.new_values)).toEqual([expect.objectContaining({ day: '2027-01-10', outdated: 1, conflict: null })]);
+    expect((await warnings(first))[0]?.new_values).not.toMatchObject({ draft_release_id: prepared });
+    // Another release that becomes active with the same drift has its own warning.
+    await activate(second);
+    for (const today of ['2027-01-12', '2027-01-13']) await check(today);
+    expect(await warnings(second)).toHaveLength(1);
+    expect(await warnings(first)).toHaveLength(1);
   });
 });
 
