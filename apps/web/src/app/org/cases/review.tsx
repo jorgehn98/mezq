@@ -24,7 +24,7 @@ import { ReadPending } from '../page-error.tsx';
 import { readRevision, useCaseContext } from './data.ts';
 import { draftStore, useUnsavedDrafts } from './drafts.ts';
 import { isTerminal, listEvaluations, POLL_MS, readEvaluation, untilCompleted } from './evaluation-data.ts';
-import { AiBand, useDocumentName } from './evaluation-result.tsx';
+import { AiBand, NotReadWhole, useDocumentName } from './evaluation-result.tsx';
 import { ManualFindingDialog, ManualFindingItem } from './manual-finding.tsx';
 import { ReportPanel } from './report-panel.tsx';
 import { cardId, DecisionCard, type DecisionContext } from './review-decision.tsx';
@@ -510,6 +510,7 @@ function Current({
   return (
     <div className="grid gap-6">
       <AiBand />
+      <NotReadWhole slug={ctxBase.slug} detail={detail} />
       {closed && (
         <div className="grid gap-3 rounded-md border border-warning-border bg-warning-surface px-4 py-3 text-sm text-warning">
           <p role="status">{closed.replaced ? t.movedOn.replaced : t.movedOn.closed}</p>
@@ -693,7 +694,7 @@ function EarlierCycle({ cycle, children }: { cycle: ReviewSummary; children: Rea
     <article aria-labelledby={id} className="grid gap-4 rounded-lg border border-dashed px-5 py-4">
       <div className="grid gap-1">
         <p id={id} className="flex flex-wrap items-center gap-2 text-sm font-medium">
-          <Badge variant="outline">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
+          <Badge variant="outline" className="h-auto whitespace-normal">{cycle.state === 'superseded' ? fill(t.supersededCycle, { date: utcInstant(cycle.openedAt) }) : fill(t.historic, { number: cycle.revisionNumber + 1 })}</Badge>
           <span>{fill(t.sign.revision, { number: cycle.revisionNumber })}</span>
         </p>
         {cycle.state === 'superseded' && <p className="text-xs text-muted-foreground">{t.supersededCycleNote}</p>}
@@ -763,6 +764,7 @@ function CycleContent({
     body = (
       <div className="grid gap-4">
         <AiBand />
+        <NotReadWhole slug={slug} detail={detail} />
         {revision.error && !revision.data && <LoadError text={t.cycleNamesFailed} onRetry={() => void revision.refetch()} />}
         {review.submissions
           .filter((s) => s.returned)

@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
+import type { EvaluationDetail } from '../packages/contracts/src/evaluations.ts';
 import type { ReportView } from '../packages/contracts/src/exports.ts';
 import type { DecisionView, ReviewTabView } from '../packages/contracts/src/reviews.ts';
 import { signatureDeclaration, signatureMeaningText } from '../packages/contracts/src/signatures.ts';
@@ -202,6 +203,30 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(page.getByText(SEEDED.downgraded)).toHaveCount(0);
     await expect(page.getByRole('note').filter({ hasText: t.app.evaluation.aiBand })).toBeVisible();
     await capture(page, 'review-deciding');
+  });
+
+  await test.step('what the model did not read and the conflict of its proposal are said where it is decided (simulated over HTTP)', async () => {
+    const { page } = reviewer;
+    const v = t.app.evaluation;
+    const notice = page.getByRole('region', { name: v.notRead.title });
+    await expect(notice).toHaveCount(0);
+    const detail = (url: URL) => /\/evaluations\/[0-9a-f-]{36}$/.test(url.pathname);
+    await page.route(detail, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as EvaluationDetail;
+      const documents = body.documents.map((d) => ({ ...d, entered: 'omitted' as const }));
+      const sections = body.sections.map((s) => (s.section === 'recommendation' ? { ...s, status: 'assessed' as const, value: 'complete_for_qa_decision' } : s));
+      await route.fulfill({ response: real, json: { ...body, documents, sections, recommendationConflict: true } });
+    });
+    await page.reload();
+    await expect(notice.getByRole('listitem').filter({ hasText: REPORT })).toContainText(v.notRead.omitted);
+    await expect(card(page, v.valueLabels.recommendation).getByText(v.recommendationConflict)).toBeVisible();
+    await expect(page.getByText(v.recommendationConflict)).toHaveCount(1);
+    await capture(page, 'review-not-read-whole');
+    await page.unroute(detail);
+    await page.reload();
+    await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
+    await expect(notice).toHaveCount(0);
   });
 
   await test.step('«Evaluate with AI» waits for a valid read of the review: none after a 503, even following a read with no decision; with one, it warns', async () => {

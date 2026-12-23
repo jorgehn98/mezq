@@ -854,6 +854,10 @@ describe('an evaluation', () => {
     expect(user).toContain('- 1: deviation_report, entero\n- 2: evidence (other), parcial (solo fragmentos)\n');
     const listed = await evaluations.listEvaluations(w.org, w.reviewer, w.caseId);
     expect(listed[0]).toMatchObject({ contextTruncated: true, partialDocumentVersionIds: [large] });
+    // And the page, which names each one.
+    const read = (await evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId))?.documents;
+    expect(read?.map((d) => [d.versionId, d.entered]).sort()).toEqual([[large, 'partial'], [w.report.versionId, 'whole']].sort());
+    expect(read?.find((d) => d.versionId === large)).toMatchObject({ name: 'registro.txt', number: 1, pagesWithoutText: [] });
   });
   it('tells the model which linked document has pages without text, from the text it froze, and a rerun tells it again', async () => {
     // Page 2 of the report was scanned: its version may be submitted (extracted_with_gaps), and the rest of its text is there.
@@ -864,6 +868,8 @@ describe('an evaluation', () => {
     expect(user(fake)).toContain(line);
     const { rows } = await owner.query<{ documents: unknown }>("select sources -> 'documents' as documents from evaluations.snapshots where evaluation_id = $1", [requested.evaluationId]);
     expect(rows[0]?.documents).toEqual([expect.objectContaining({ versionId: w.report.versionId, pagesWithoutText: [2] })]);
+    const detail = await setup().evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId);
+    expect(detail?.documents).toMatchObject([{ versionId: w.report.versionId, entered: 'whole', pagesWithoutText: [2] }]);
     // The rerun reads the snapshot, not the library.
     await indexText(w.org, w.report.versionId, `${REPORT}\n\nLa página 2, ya con texto.`);
     const again = setup();

@@ -1,4 +1,4 @@
-import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
+import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView, type ReadDocumentView } from '@mezq/contracts/evaluations';
 import type { CaseState } from '@mezq/contracts/cases';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
 import { api, query } from '../../api.ts';
@@ -28,6 +28,9 @@ export const POLL_MS = 3_000;
  * says so too. The evaluation tab may have left one from before: running, or failed and run again since.
  */
 export const untilCompleted = (held: EvaluationDetail | undefined): number | false => (held !== undefined && held.evaluation.state !== 'completed' ? POLL_MS : false);
+
+/** The linked documents an evaluation did not read whole: in part, not at all, or without some of their pages. */
+export const notReadWhole = (documents: readonly ReadDocumentView[]) => documents.filter((d) => d.entered !== 'whole' || d.pagesWithoutText.length > 0);
 
 /** Whether the month has room for another run (AI-D4); the server decides again. */
 export const budgetCovers = (estimate: EvaluationEstimateView) => estimate.remainingMicroUsd >= estimate.maxReservationMicroUsd;

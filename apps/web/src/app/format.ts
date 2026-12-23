@@ -23,6 +23,17 @@ export function formatNumber(locale: Locale, value: number): string {
   return new Intl.NumberFormat(TAGS[locale]).format(value);
 }
 
+/** Page numbers as a person lists them, a run of them as a range: «2, 5–7 y 9». */
+export function formatPages(locale: Locale, pages: readonly number[]): string {
+  const ranges: [number, number][] = [];
+  for (const page of [...new Set(pages)].sort((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last && page === last[1] + 1) last[1] = page;
+    else ranges.push([page, page]);
+  }
+  return new Intl.ListFormat(TAGS[locale]).format(ranges.map(([from, to]) => (from === to ? String(from) : `${from}–${to}`)));
+}
+
 /** Whole micro-USD as dollars with cents, in the interface language. */
 export function formatUsd(locale: Locale, microUsd: number): string {
   return new Intl.NumberFormat(TAGS[locale], { style: 'currency', currency: 'USD' }).format(microUsd / 1_000_000);

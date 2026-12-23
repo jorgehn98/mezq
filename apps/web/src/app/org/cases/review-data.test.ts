@@ -30,14 +30,23 @@ describe('the targets of a QA review', () => {
     const targets = reviewTargets({
       findings: [finding('a', 1, 'low'), finding('b', 2, 'high', true)],
       sections: [section('recommendation', 'needs_more_information'), section('impact', null), section('root_cause', null), section('classification', 'minor')],
+      recommendationConflict: false,
     });
     expect(targets.map((t) => t.key)).toEqual(['proposal:classification', 'proposal:recommendation', 'finding:a', 'finding:b']);
+  });
+
+  it('carry the conflict of the evaluation on the proposal it is about, and on no other', () => {
+    const sections = [section('recommendation', 'complete_for_qa_decision'), section('classification', 'minor')];
+    const conflicts = (recommendationConflict: boolean) => reviewTargets({ findings: [], sections, recommendationConflict }).map((t) => t.kind === 'proposal' && t.conflict);
+    expect(conflicts(true)).toEqual([false, true]);
+    expect(conflicts(false)).toEqual([false, false]);
   });
 
   it('list pending findings first and, within each group, the most severe first, then the run order; downgraded ones apart', () => {
     const targets = reviewTargets({
       findings: [finding('low', 1, 'low'), finding('high-decided', 2, 'high'), finding('medium', 3, 'medium'), finding('high', 4, 'high'), finding('down', 5, 'high', true), finding('low-2', 6, 'low')],
       sections: [],
+      recommendationConflict: false,
     });
     const { shown, downgraded } = orderFindings(targets, new Set(['finding:high-decided', 'finding:low']));
     expect(shown.map((t) => t.finding.id)).toEqual(['high', 'medium', 'low-2', 'high-decided', 'low']);

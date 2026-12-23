@@ -1,8 +1,8 @@
 import { POLL_HEADER } from '@mezq/contracts/auth';
-import { EVALUATION_STATES, type EvaluationDetail, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
+import { EVALUATION_STATES, type EvaluationDetail, type EvaluationState, type EvaluationView, type ReadDocumentView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
-import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notRerunnable, outsideEvaluations, POLL_MS, readEvaluation, statesOf, untilCompleted } from './evaluation-data.ts';
+import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notReadWhole, notRerunnable, outsideEvaluations, POLL_MS, readEvaluation, statesOf, untilCompleted } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -18,6 +18,14 @@ describe('the evaluation reads that are polled', () => {
     await listEvaluations('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
     await readEvaluation('lab', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003');
     expect(headers.map((h) => h[POLL_HEADER])).toEqual(['1', '1']);
+  });
+});
+
+describe('the linked documents of an evaluation', () => {
+  it('not read whole are those in part, left out or with pages without text', () => {
+    const doc = (versionId: string, entered: ReadDocumentView['entered'], pagesWithoutText: number[] = []) => ({ versionId, entered, pagesWithoutText }) as ReadDocumentView;
+    const all = [doc('whole', 'whole'), doc('partial', 'partial'), doc('omitted', 'omitted'), doc('scanned', 'whole', [2])];
+    expect(notReadWhole(all).map((d) => d.versionId)).toEqual(['partial', 'omitted', 'scanned']);
   });
 });
 

@@ -59,7 +59,8 @@ export const REPORT_POLL_MS = 3_000;
 /** Something the reviewer decides (REV-D2): a finding of the reviewed run, or a section proposal that kept a value. */
 export type ReviewTarget =
   | { key: string; kind: 'finding'; ref: DecisionTargetRef; finding: FindingView }
-  | { key: string; kind: 'proposal'; ref: DecisionTargetRef; section: ProposalSection; aiValue: string };
+  /** `conflict`: a finding of high severity contradicts the value proposed (EVL-D5). */
+  | { key: string; kind: 'proposal'; ref: DecisionTargetRef; section: ProposalSection; aiValue: string; conflict: boolean };
 
 export const targetKey = (t: DecisionTargetRef) => (t.kind === 'finding' ? `finding:${t.findingId}` : `proposal:${t.section}`);
 
@@ -68,11 +69,11 @@ export const targetKey = (t: DecisionTargetRef) => (t.kind === 'finding' ? `find
  * run, downgraded ones included, and the proposals of the four valued sections that kept a value
  * after verification, in PROPOSAL_SECTIONS order.
  */
-export function reviewTargets(detail: Pick<EvaluationDetail, 'findings' | 'sections'>): ReviewTarget[] {
+export function reviewTargets(detail: Pick<EvaluationDetail, 'findings' | 'sections' | 'recommendationConflict'>): ReviewTarget[] {
   return [
     ...PROPOSAL_SECTIONS.flatMap((section): ReviewTarget[] => {
       const value = detail.sections.find((s) => s.section === section)?.value ?? null;
-      return value === null ? [] : [{ key: `proposal:${section}`, kind: 'proposal', ref: { kind: 'proposal', section }, section, aiValue: value }];
+      return value === null ? [] : [{ key: `proposal:${section}`, kind: 'proposal', ref: { kind: 'proposal', section }, section, aiValue: value, conflict: section === 'recommendation' && detail.recommendationConflict }];
     }),
     ...detail.findings.map((f): ReviewTarget => ({ key: `finding:${f.id}`, kind: 'finding', ref: { kind: 'finding', findingId: f.id }, finding: f })),
   ];

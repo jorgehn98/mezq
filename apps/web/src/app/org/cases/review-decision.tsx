@@ -8,7 +8,7 @@ import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { Input, NativeSelect } from '~/components/ui/input';
 import { fill, useMessages } from '~/i18n';
-import { FindingContent } from './evaluation-result.tsx';
+import { FindingContent, RecommendationConflict } from './evaluation-result.tsx';
 import { utcInstant } from '../../format.ts';
 import { oddCharacters } from '../../forms.ts';
 import { useDraft, type DraftStore } from './drafts.ts';
@@ -99,6 +99,8 @@ export function DecisionCard({ target, current, ctx }: { target: ReviewTarget; c
             <span className="font-medium">{e.valueLabels[target.section]}</span>
           </p>
           <p>{fill(t.proposedValue, { value: (e.values as Record<string, string>)[target.aiValue] ?? target.aiValue })}</p>
+          {/* What the decision has to settle; a rejected or corrected value no longer stands. */}
+          {target.conflict && (current === undefined || current.decision === 'accepted') && <RecommendationConflict />}
           {corrected && current.correctedValue && <p className="font-medium">{fill(t.correctedTo, { value: (e.values as Record<string, string>)[current.correctedValue] ?? current.correctedValue })}</p>}
         </div>
       ) : downgraded ? (

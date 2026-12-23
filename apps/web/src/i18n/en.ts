@@ -581,7 +581,13 @@ export const en: Messages = {
       ruleset: 'Rules',
       none: '—',
       cost: 'Recorded cost',
-      truncated: 'A linked document did not fit whole: the model saw only the passages the search found in it.',
+      notRead: {
+        title: 'The model did not read every linked document in full',
+        partial: 'The model read only the passages the search found, because the whole document did not fit.',
+        omitted: 'The model read nothing of it, because it did not fit.',
+        pages: { one: 'Page {pages} has no text and was not read.', other: 'Pages {pages} have no text and were not read.' },
+        note: 'If the evaluation says nothing about those parts, that does not mean they are fine: check them in the document.',
+      },
       mostlyDowngraded: 'More than half of the model’s claims have no verified citation and are shown as insufficient evidence.',
       sections: {
         classification: 'Classification',

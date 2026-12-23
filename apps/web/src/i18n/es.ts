@@ -580,7 +580,13 @@ export const es = {
       ruleset: 'Reglas',
       none: '—',
       cost: 'Coste registrado',
-      truncated: 'Algún documento vinculado no cabía entero: el modelo solo vio los pasajes que encontró la búsqueda dentro de él.',
+      notRead: {
+        title: 'El modelo no leyó completos todos los documentos vinculados',
+        partial: 'El modelo leyó solo los pasajes que encontró la búsqueda, porque entero no cabía.',
+        omitted: 'El modelo no leyó nada de él, porque no cabía.',
+        pages: { one: 'La página {pages} no tiene texto y no se leyó.', other: 'Las páginas {pages} no tienen texto y no se leyeron.' },
+        note: 'Que la evaluación no diga nada de esas partes no significa que estén bien: compruébalas en el documento.',
+      },
       mostlyDowngraded: 'Más de la mitad de las afirmaciones del modelo no tienen ninguna cita comprobada y se muestran como evidencia insuficiente.',
       sections: {
         classification: 'Clasificación',
