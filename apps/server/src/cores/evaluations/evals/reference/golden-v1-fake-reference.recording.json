@@ -4,7 +4,7 @@
   "dataset": {
     "id": "golden-v1",
     "version": "1.1.0",
-    "sha256": "f26e6c2e733c32eb66b6b6ce14bd5049b65a1c346c28236d3c205c2b4ab450a3"
+    "sha256": "2075c650b56ceaaea71ab1faad8db88afec5d1cf4899fbbcb8e9fc466f258c3b"
   },
   "runs": [
     {
@@ -109,10 +109,10 @@
     {
       "caseId": "gv1-10",
       "repetition": 1,
-      "inputSha256": "5418e72d440a5431837c2e6957c9387720abca6ad8247bebabb741aec4487525",
-      "outputSha256": "e1b64211a73e3d42232365fb15e9b83b4aaacadf6ac158f23d4f3db3fd89f6e5",
+      "inputSha256": "44bcf1f04ed7da1be5d1fd6216ca9d5eeb7445dbb0bcddbd6db3e2acfaaad8b1",
+      "outputSha256": "0053150758d410fb47499d58fe7082d5cd1a8c3659ee96e9ae7f4bc4f1379c17",
       "reply": {
-        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage condition outside the approved range supports a major classification.\",\"citations\":[{\"ref\":\"P006\",\"quote\":\"Storage condition outside the approved range\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The excursion is within the stability allowance.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"are within the stability allowance of study ST-2024-031\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Alternative causes were examined and excluded.\",\"citations\":[{\"ref\":\"P015\",\"quote\":\"Access, logger, power and refrigeration causes were examined and excluded\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The effectiveness checks cover the stated window.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"Weekly checks from 2026-08-17 to 2026-09-15\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c05\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P014\",\"quote\":\"Batch held pending the stability assessment\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A storage condition outside the approved range supports a major classification.\",\"citations\":[{\"ref\":\"P007\",\"quote\":\"Storage condition outside the approved range\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The excursion is within the stability allowance.\",\"citations\":[{\"ref\":\"P019\",\"quote\":\"are within the stability allowance of study ST-2024-031\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Alternative causes were examined and excluded.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"Access, logger, power and refrigeration causes were examined and excluded\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The effectiveness checks cover the stated window.\",\"citations\":[{\"ref\":\"P021\",\"quote\":\"Weekly checks from 2026-08-17 to 2026-09-15\"}],\"ruleRef\":null}]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c05\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"held pending the stability assessment\"}],\"ruleRef\":null}]}},\"questions\":[]}",
         "costMicroUsd": 210000,
         "completionTokens": 3100
       }
@@ -120,7 +120,7 @@
     {
       "caseId": "gv1-11",
       "repetition": 1,
-      "inputSha256": "562539ef3c11aaac633882622bc3f739060fd689d0fbb14dc9f7a49dd5ae1476",
+      "inputSha256": "c287da729ba87a17d64f88e0dfe2faafb5882bc07c2ad513d497751989cf6334",
       "outputSha256": "2238164d6e2596297b9e316a2fe92220b9cbef84b9378edb08e87bf17ba769d3",
       "reply": {
         "content": "{\"language\":\"es\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"minor\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"Detectado antes de la liberación, la clasificación menor es coherente.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"Detectado antes de la liberación y sin efecto sobre el producto\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"risk\",\"severity\":\"high\",\"statement\":\"Puede haber cajas con el lote ilegible fuera de la planta.\",\"citations\":[{\"ref\":\"P004\",\"quote\":\"se ven 12 cajas con el número de lote impreso\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"insufficient_evidence\",\"strength\":null,\"claims\":[]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"La causa ya la cubre el PNT de cambio de formato.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"un paso que el PNT de cambio de formato ya exige\"}],\"ruleRef\":null}]}},\"questions\":[]}",
@@ -197,10 +197,10 @@
     {
       "caseId": "gv1-18",
       "repetition": 1,
-      "inputSha256": "23ee8471767c8c4b98582e0a2fce573e89e5dd86e0189d482a2e06bb6aa5b743",
-      "outputSha256": "370f944555e5f9b7e0d8225e887cfc8e8a06930daf57a569e7335b35d89299cf",
+      "inputSha256": "c795fcf3c12480b5d668f0f37a48506135c32977215f3c6310be990273efdd0b",
+      "outputSha256": "a76870ff42223271ee319a20b296fec493f855daa1cd6b8e9c7413c966d69df1",
       "reply": {
-        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A cleaning failure before a product change supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"A cleaning failure that could have carried over to the next product\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The batch was granulated only after a passing swab.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"se granuló después del segundo hisopo conforme\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The cleaning procedure left out the bowl gasket.\",\"citations\":[{\"ref\":\"P011\",\"quote\":\"did not cover the bowl gasket\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P016\",\"quote\":\"el segundo hisopo dio 3 µg/cm²\"}],\"ruleRef\":null}]}},\"questions\":[]}",
+        "content": "{\"language\":\"en\",\"sections\":{\"classification\":{\"status\":\"assessed\",\"proposed\":\"major\",\"claims\":[{\"id\":\"c01\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"A cleaning failure before a product change supports a major classification.\",\"citations\":[{\"ref\":\"P008\",\"quote\":\"A cleaning failure that could have carried over to the next product\"}],\"ruleRef\":null}]},\"impact\":{\"status\":\"assessed\",\"claims\":[{\"id\":\"c02\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The batch was granulated only after a passing swab.\",\"citations\":[{\"ref\":\"P018\",\"quote\":\"se granuló después del segundo hisopo conforme\"}],\"ruleRef\":null}]},\"missingEvidence\":{\"claims\":[]},\"contradictions\":{\"claims\":[]},\"rootCause\":{\"status\":\"assessed\",\"strength\":\"supported\",\"claims\":[{\"id\":\"c03\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The cleaning procedure left out the bowl gasket.\",\"citations\":[{\"ref\":\"P012\",\"quote\":\"did not cover the bowl gasket\"}],\"ruleRef\":null}]},\"capa\":{\"status\":\"insufficient_evidence\",\"adequacy\":null,\"claims\":[]},\"effectiveness\":{\"status\":\"insufficient_evidence\",\"claims\":[]},\"recommendation\":{\"status\":\"assessed\",\"proposal\":\"complete_for_qa_decision\",\"claims\":[{\"id\":\"c04\",\"kind\":\"observation\",\"severity\":\"low\",\"statement\":\"The package is ready for the QA decision.\",\"citations\":[{\"ref\":\"P017\",\"quote\":\"el segundo hisopo dio 3 µg/cm²\"}],\"ruleRef\":null}]}},\"questions\":[]}",
         "costMicroUsd": 165000,
         "completionTokens": 2400
       }
@@ -254,7 +254,7 @@
     {
       "caseId": "gv1-23",
       "repetition": 1,
-      "inputSha256": "dce92a4e8a3291e16ff83b8b77988af56e4d3a092ec563e90f95c1285de96cfd",
+      "inputSha256": "e7bb1782a04f665549de67f9ff484238bd6b954fc0d2dccbdf58071dd44ffaf4",
       "outputSha256": null,
       "reply": {
         "hang": true

@@ -7,13 +7,13 @@
     "dataset": {
       "id": "golden-v1",
       "version": "1.1.0",
-      "sha256": "f26e6c2e733c32eb66b6b6ce14bd5049b65a1c346c28236d3c205c2b4ab450a3",
+      "sha256": "2075c650b56ceaaea71ab1faad8db88afec5d1cf4899fbbcb8e9fc466f258c3b",
       "cases": 30,
       "labelStatus": "provisional_pending_qa"
     },
     "rubric": {
       "version": "rubric-v1",
-      "sha256": "aeaea72c185af0561c6e8c636ae588694c807366d1b07230d7f33a3332b55e83",
+      "sha256": "a71c0c97a01d490fb90a4fc67a1d788fb66fff91a7a4a88e73bf1ff8eca67ce9",
       "thresholdStatus": "provisional_pending_qa"
     },
     "prompt": {
@@ -44,14 +44,14 @@
       "termsSha256": "d38ace69062ec3afbe80e055da7508d4c570618fa995614781fa8e64083cecf2",
       "schemeVersion": "pseudonym-2"
     },
-    "createdAt": "2026-12-23T04:34:53.417Z",
-    "commit": "82b0bc7892dd348443a4e7433147274ca0313fb5",
-    "fakeAnswersSha256": "62b5c528df63556e2d31f547cad72e2a85be749cd2c18598adf33fc325fa73f9",
+    "createdAt": "2026-12-23T05:05:19.401Z",
+    "commit": "c191eb9c93a0b9e9c313d1034f227df8fa6e291c",
+    "fakeAnswersSha256": "97af6203977a92af8c0dd171f0542817346a54e712044f7416ab6a96bfda8ca4",
     "adjudication": null,
     "repetitions": 1,
     "recording": {
       "file": "golden-v1-fake-reference.recording.json",
-      "sha256": "f34bbadf137f2e5f538df97f0ed323e9a067f2f9166ad3753e6be2b5dd2c6fb7"
+      "sha256": "2b6a32a7f3057672691693adb2a885fe2bd3b7f603cb3a168ff3e8b40f59b858"
     },
     "replayOf": null
   },
@@ -171,14 +171,15 @@
     },
     "costUnknownRuns": 1,
     "latencyP50Ms": {
-      "value": 6,
+      "value": 4,
       "samples": 29
     },
     "latencyP95Ms": {
-      "value": 22,
+      "value": 13,
       "samples": 29
     },
     "termsSent": 0,
+    "termsSentLiteral": 0,
     "unknownMarkers": 0,
     "stability": {
       "value": null,
@@ -386,8 +387,9 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 22,
+      "latencyMs": 13,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -487,8 +489,9 @@
       },
       "costMicroUsd": 180123,
       "completionTokens": 2800,
-      "latencyMs": 11,
+      "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -579,8 +582,9 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 9,
+      "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -671,8 +675,9 @@
       },
       "costMicroUsd": 175123,
       "completionTokens": 2700,
-      "latencyMs": 8,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -763,8 +768,9 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2400,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -849,8 +855,9 @@
       },
       "costMicroUsd": 140123,
       "completionTokens": 1900,
-      "latencyMs": 7,
+      "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -940,8 +947,9 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 9,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1032,8 +1040,9 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2600,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1128,8 +1137,9 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2500,
-      "latencyMs": 6,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1138,8 +1148,8 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "5418e72d440a5431837c2e6957c9387720abca6ad8247bebabb741aec4487525",
-      "outputSha256": "e1b64211a73e3d42232365fb15e9b83b4aaacadf6ac158f23d4f3db3fd89f6e5",
+      "inputSha256": "44bcf1f04ed7da1be5d1fd6216ca9d5eeb7445dbb0bcddbd6db3e2acfaaad8b1",
+      "outputSha256": "0053150758d410fb47499d58fe7082d5cd1a8c3659ee96e9ae7f4bc4f1379c17",
       "contextTruncated": false,
       "sections": [
         {
@@ -1239,6 +1249,7 @@
       "completionTokens": 3100,
       "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1247,7 +1258,7 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "562539ef3c11aaac633882622bc3f739060fd689d0fbb14dc9f7a49dd5ae1476",
+      "inputSha256": "c287da729ba87a17d64f88e0dfe2faafb5882bc07c2ad513d497751989cf6334",
       "outputSha256": "2238164d6e2596297b9e316a2fe92220b9cbef84b9378edb08e87bf17ba769d3",
       "contextTruncated": false,
       "sections": [
@@ -1338,6 +1349,7 @@
       "completionTokens": 1800,
       "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1442,8 +1454,9 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 1400,
-      "latencyMs": 4,
+      "latencyMs": 3,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1544,8 +1557,9 @@
       },
       "costMicroUsd": 130123,
       "completionTokens": 2300,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1638,6 +1652,7 @@
       "completionTokens": 2900,
       "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1733,6 +1748,7 @@
       "completionTokens": 2200,
       "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1825,6 +1841,7 @@
       "completionTokens": 3900,
       "latencyMs": 11,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1926,8 +1943,9 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2600,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -1936,8 +1954,8 @@
       "outcome": "completed",
       "errorCode": null,
       "callErrorCode": null,
-      "inputSha256": "23ee8471767c8c4b98582e0a2fce573e89e5dd86e0189d482a2e06bb6aa5b743",
-      "outputSha256": "370f944555e5f9b7e0d8225e887cfc8e8a06930daf57a569e7335b35d89299cf",
+      "inputSha256": "c795fcf3c12480b5d668f0f37a48506135c32977215f3c6310be990273efdd0b",
+      "outputSha256": "a76870ff42223271ee319a20b296fec493f855daa1cd6b8e9c7413c966d69df1",
       "contextTruncated": false,
       "sections": [
         {
@@ -2029,8 +2047,9 @@
       },
       "costMicroUsd": 165123,
       "completionTokens": 2400,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2116,6 +2135,7 @@
       "completionTokens": 2000,
       "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2199,8 +2219,9 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2000,
-      "latencyMs": 6,
+      "latencyMs": 7,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2242,6 +2263,7 @@
       "completionTokens": 16384,
       "latencyMs": 7,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2281,8 +2303,9 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2500,
-      "latencyMs": 7,
+      "latencyMs": 5,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2291,7 +2314,7 @@
       "outcome": "outcome_unknown",
       "errorCode": "outcome_unknown",
       "callErrorCode": "timeout",
-      "inputSha256": "dce92a4e8a3291e16ff83b8b77988af56e4d3a092ec563e90f95c1285de96cfd",
+      "inputSha256": "e7bb1782a04f665549de67f9ff484238bd6b954fc0d2dccbdf58071dd44ffaf4",
       "outputSha256": null,
       "contextTruncated": false,
       "sections": [],
@@ -2312,8 +2335,9 @@
       },
       "costMicroUsd": null,
       "completionTokens": null,
-      "latencyMs": 3000,
+      "latencyMs": 3002,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2353,8 +2377,9 @@
       },
       "costMicroUsd": 120123,
       "completionTokens": 2300,
-      "latencyMs": 6,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2386,6 +2411,7 @@
       "completionTokens": null,
       "latencyMs": null,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2494,8 +2520,9 @@
       },
       "costMicroUsd": 140123,
       "completionTokens": 2700,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2585,8 +2612,9 @@
       },
       "costMicroUsd": 160123,
       "completionTokens": 2200,
-      "latencyMs": 7,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2676,8 +2704,9 @@
       },
       "costMicroUsd": 155123,
       "completionTokens": 2300,
-      "latencyMs": 5,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2762,8 +2791,9 @@
       },
       "costMicroUsd": 150123,
       "completionTokens": 2100,
-      "latencyMs": 7,
+      "latencyMs": 4,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     },
     {
@@ -2852,8 +2882,9 @@
       },
       "costMicroUsd": 170123,
       "completionTokens": 2000,
-      "latencyMs": 7,
+      "latencyMs": 3,
       "termsSent": 0,
+      "termsSentLiteral": 0,
       "unknownMarkers": 0
     }
   ]
