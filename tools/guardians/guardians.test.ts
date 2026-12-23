@@ -299,6 +299,16 @@ const cases: Case[] = [
     to: 'apps/server/src/cores/organizations/index.ts',
   },
   {
+    // Constants that name each other from nested scopes: followed once each.
+    rule: 'imports-sibling',
+    files: {
+      [`${id}/task-mutual.ts`]:
+        "const a = new URL('../organizations/index.ts', import.meta.url);\nexport function g() {\n  const b = a;\n  {\n    const a = b;\n    return a;\n  }\n}\n",
+    },
+    from: `${id}/task-mutual.ts`,
+    to: 'apps/server/src/cores/organizations/index.ts',
+  },
+  {
     rule: 'imports-sibling',
     files: { [`${id}/task-dirname.ts`]: "import { join } from 'node:path';\nexport const TASK = join(import.meta.dirname, '../organizations', 'index.ts');\n" },
     from: `${id}/task-dirname.ts`,
@@ -476,6 +486,9 @@ const cases: Case[] = [
     'update-const': "export const Q = 'update organizations.members set id = id';\n",
     'delete-const': "export const Q = 'delete from only organizations.members';\n",
     'insert-const': "export const Q = 'insert into \"organizations\".\"members\" values ($1)';\n",
+    'lock-const': "export const Q = 'lock table organizations.members in share mode';\n",
+    'second-const': "export const Q = 'set role mezq_app; delete from organizations.members';\n",
+    'nested-const': "export const Q = 'explain (analyze) select id from (select id from organizations.members) m';\n",
     'call-const': "export const Q = 'call organizations.sync($1)';\n",
     'function-const': "export const Q = 'select organizations.f($1)';\n",
     'update-chain-from': "declare const db: any;\nconst q = db.updateTable('identity.users').set({});\nexport const x = q.from('organizations.members');\n",
@@ -892,6 +905,7 @@ describe('guardian rules', () => {
       "export const en = {\n  a: 'Select the documents. The others stay as they are.',\n  b: 'Delete unused exports. They can be created again.',\n  c: 'Update the corpus. Then run the regression.',\n  d: 'Select one from the documents. Others stay.',\n};\n",
       'apps/web/src/i18n/en.ts',
     ],
+    ['a sentence that uses the words of SQL', "export const x = ['does not select anything from corpus.active when there is none', 'The grant is recorded on organizations.membership.created', 'cannot select the version from documents.versions'];\n"],
     ['the title of a test', "declare function it(name: string, fn: () => void): void;\nit('takes the names from organizations.members', () => undefined);\n", `${id}/names.test.ts`],
     [
       'the bytes or items of a text',

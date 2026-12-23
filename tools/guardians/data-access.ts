@@ -6,23 +6,26 @@ const QUALIFIED = /\b([a-z_][a-z0-9_]*)\s*\.\s*[a-z_]/g;
 
 /**
  * What makes a text found anywhere (a constant, a query object) a statement, once normalized. Schema
- * names are ordinary words (`documents`, `cases`), so a word such as `select` or `update` alone is
- * prose, and in these texts a qualified name has no space after its dot: «Select the documents. The
- * others stay.» names no table.
+ * names are ordinary words (`documents`, `cases`), so words such as `select` or `grant` in the middle
+ * of a sentence are prose: a statement begins the text, or follows what can come before one in SQL
+ * (`;`, a parenthesis, `as`, `begin`…). And in these texts a qualified name has no space after its dot:
+ * «Select one from the documents. The others stay.» names no table.
  */
 const NAME = '[a-z_?][a-z0-9_.]*';
 const STATEMENT = new RegExp(
-  [
-    '\\bselect\\b[\\s\\S]*?\\bfrom\\b',
-    `\\b(?:select|call|perform)\\s+${NAME}\\s*\\(`,
-    `\\bupdate\\s+(?:only\\s+)?${NAME}\\s+(?:(?:as\\s+)?[a-z_][a-z0-9_]*\\s+)?set\\b`,
-    '\\b(?:delete\\s+from|insert\\s+into|merge\\s+into)\\b',
-    `\\btruncate\\s+(?:table\\s+)?(?:only\\s+)?${NAME}`,
-    '\\b(?:grant|revoke)\\b[\\s\\S]*?\\bon\\b',
-    `\\bwith\\s+(?:recursive\\s+)?${NAME}\\s*(?:\\([^)]*\\)\\s*)?as\\s+(?:(?:not\\s+)?materialized\\s+)?\\(`,
-  ].join('|'),
-);
-const TIGHT = /\b([a-z_][a-z0-9_]*)\.[a-z_]/g;
+  '(?:^|[;()?]|\\$\\$|\\b(?:as|begin|then|else|loop|union|all|except|intersect|explain|analyze|verbose|query))\\s*\\b(?:' +
+    [
+      'select\\b[\\s\\S]*?\\bfrom\\b',
+      `(?:select|call|perform)\\s+${NAME}\\s*\\(`,
+      `update\\s+(?:only\\s+)?${NAME}\\s+(?:(?:as\\s+)?[a-z_][a-z0-9_]*\\s+)?set\\b`,
+      '(?:delete\\s+from|insert\\s+into|merge\\s+into)\\b',
+      `(?:truncate|lock)\\s+(?:table\\s+)?(?:only\\s+)?${NAME}`,
+      '(?:alter|drop)\\s+table\\b',
+      '(?:grant|revoke)\\b[\\s\\S]*?\\bon\\b',
+      `with\\s+(?:recursive\\s+)?${NAME}\\s*(?:\\([^)]*\\)\\s*)?as\\s+(?:(?:not\\s+)?materialized\\s+)?\\(`,
+    ].join('|') +
+    ')',
+);const TIGHT = /\b([a-z_][a-z0-9_]*)\.[a-z_]/g;
 
 /**
  * Data access in application code: an owner uses only its own schemas, whether through SQL text
