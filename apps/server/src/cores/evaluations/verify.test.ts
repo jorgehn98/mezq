@@ -25,7 +25,8 @@ describe('verifyCitation', () => {
     ['an exact quote', 'P001', 'No se evaluó el impacto en otros lotes.', { start: 57, end: 96 }],
     ['other spaces and line breaks', 'P001', 'cámara   2.  No se evaluó el\nimpacto', { start: 47, end: 80 }],
     ['ASCII quotes and dashes for typographic ones', 'P002', 'El operario "olvidó" registrar la limpieza - según', { start: 0, end: 50 }],
-    ['other case', 'P003', 'THE CAPA PLAN LISTS A SINGLE corrective action', { start: 0, end: 46 }],
+    ['a first letter in the other case', 'P003', 'the CAPA plan lists a single corrective action', { start: 0, end: 46 }],
+    ['a first letter in the other case mid sentence', 'P002', 'Registrar la limpieza — según el informe', { start: 21, end: 61 }],
     ['composed letters, runs of spaces and guillemets in the passage', 'P004', 'Café con "leche" templada', { start: 0, end: 29 }],
   ])('verifies %s, with offsets in the raw content', (_name, ref, quote, match) => {
     expect(verifyCitation(PASSAGES, ref, quote)).toEqual({ verified: true, match, reason: null });
@@ -42,6 +43,8 @@ describe('verifyCitation', () => {
     ['four words under 20 characters', 'P001', 'en la cámara 2.', 'too_short'],
     ['two words padded with a dash and dots', 'P005', 'Investigación pendiente — ...', 'too_short'],
     ['a quote that only exists in another passage', 'P001', 'The CAPA plan lists a single corrective action', 'not_found'],
+    ['another case', 'P003', 'THE CAPA PLAN LISTS A SINGLE corrective action', 'not_found'],
+    ['a missing accent', 'P001', 'No se evaluo el impacto en otros lotes.', 'not_found'],
     ['a paraphrase', 'P001', 'No se evaluó el impacto sobre los demás lotes.', 'not_found'],
   ])('refuses %s', (_name, ref, quote, reason) => {
     expect(verifyCitation(PASSAGES, ref, quote)).toEqual({ verified: false, match: null, reason });
@@ -65,7 +68,10 @@ describe('verifyCitation', () => {
   });
 
   it.each([
-    ['punctuation and an underscore', 'Nota (QA_revisado por el turno de noche): correcto.', 'revisado por el turno de noche'],
+    ['brackets', 'Nota (revisado por el turno de noche): correcto.', 'revisado por el turno de noche'],
+    ['quotation marks', 'Anotó «revisado por el turno de noche», sin firma.', 'revisado por el turno de noche'],
+    ['single quotation marks', "Anotó 'revisado por el turno de noche', sin firma.", 'revisado por el turno de noche'],
+    ['the end of a sentence before a closing mark', 'Anotó «no se revisó el turno de noche.»', 'no se revisó el turno de noche'],
     ['a sentence that ends in a figure', 'Se retuvieron las cajas del lote 7. Nada más.', 'Se retuvieron las cajas del lote 7'],
     ['the start and the end of the passage', 'la limpieza no se registró', 'la limpieza no se registró'],
   ])('takes for a boundary %s', (_name, content, quote) => {
@@ -108,7 +114,6 @@ describe('verifyCitation', () => {
     ['with an em dash and mixed case', '[[Term—001]]'],
   ])('never takes a literal marker %s for the term, and downgrades the claim', (_name, literal) => {
     const p = createPseudonymizer(['Acme Pharma']);
-    // Compared ignoring case and dashes, each of these would equal the term's marker if left as it is.
     const passages = citable([`El proveedor ${literal} retuvo el lote 117 en cuarentena.`], p);
     expect(asModel(p, passages, 'P001', 'El proveedor [[TERM-001]] retuvo el lote 117')).toMatchObject({ verified: false, reason: 'not_found' });
     const claim = { id: 'c01', kind: 'gap' as const, severity: 'high' as const, statement: 'El proveedor retuvo el lote.', citations: [{ ref: 'P001', quote: 'El proveedor [[TERM-001]] retuvo el lote 117' }], ruleRef: null };
@@ -179,50 +184,130 @@ describe('verifyCitation', () => {
     expect(verifyCitation(citable([content]), 'P001', quote).verified).toBe(true);
   });
 
-  it('compares without case, accents, ligatures, width, invisible characters or the kind of quote, dash and space', () => {
-    expect(normalize('  Café\u00a0«A» ‘b’ – c—d\u2011e \n')).toBe('cafe "a" \'b\' - c-d-e');
-    expect(normalize('Pﬁzer ＡＣＭＥ １２ Gar\u00adcía 5\u00a0℃ µg №')).toBe('pfizer acme 12 garcia 5 °c μg no');
-    const passages = citable(['La inspección de la línea 2 veriﬁcó el año de fabricación.']);
-    expect(verifyCitation(passages, 'P001', 'inspeccion de la linea 2 verificó el año')).toEqual({ verified: true, match: { start: 3, end: 42 }, reason: null });
-    expect(verifyCitation(passages, 'P001', 'de la línea 2 verificó el ano de fabricación')).toMatchObject({ verified: false });
+  it('is literal but for NFC, white space and the typographic forms of dashes, quotes and ligatures', () => {
+    expect(normalize('  Cafe\u0301\u00a0«A» ‘b’ – c—d\u2011e \n')).toBe('Café "A" \'b\' - c-d-e');
+    expect(normalize('Se veriﬁcó el eﬂuente a −5 °C')).toBe('Se verificó el efluente a -5 °C');
+    // The Å of the SI and the letter are one character in NFC.
+    expect(normalize('5 \u212b')).toBe('5 Å');
   });
 
-  it('never folds a character into another figure: over all of Unicode, only plain digits become digits', () => {
+  it('compares a long passage of short lines in linear time', () => {
+    const content = 'Lote 7\n'.repeat(100_000);
+    const started = performance.now();
+    expect(verifyCitation(citable([content]), 'P001', 'una frase que no está aquí')).toMatchObject({ reason: 'not_found' });
+    expect(performance.now() - started).toBeLessThan(4_000);
+  });
+
+  it('changes no other character of Unicode', () => {
     const changed: string[] = [];
     for (let code = 0; code <= 0x10ffff; code++) {
       const c = String.fromCodePoint(code);
-      if (/[\p{Cn}\p{Co}\p{Cs}]/u.test(c)) continue;
-      const form = normalize(`x${c}x`).slice(1, -1);
-      // A digit of another width or typeface is that digit; anything else that decomposes to one stays as it is.
-      if (/\p{Nd}/u.test(form) && !(/\p{Nd}/u.test(c) && [...form].length === 1 && form === c.normalize('NFKC'))) changed.push(code.toString(16));
-      // Beside a figure nothing visible disappears.
-      if (!/[\p{Cf}\p{Default_Ignorable_Code_Point}\s]/u.test(c) && normalize(`5${c}7`).length < 3) changed.push(`gone ${code.toString(16)}`);
+      if (/[\s\p{Cs}\p{M}‐‑‒–—―−“”„‟«»‘’‚‛‹›ʼﬀ-ﬆ]/u.test(c)) continue;
+      if (normalize(`x${c}x`) !== `x${c.normalize('NFC')}x`) changed.push(code.toString(16));
     }
     expect(changed).toEqual([]);
   }, 30_000);
 
+  /** Enough words around the figure or the cut for the quote to be judged by it, not by its length. */
+  const frame = (x: string) => `El resultado anotado fue ${x} según el registro.`;
   it.each([
+    ['5 MPa', '5 mPa'],
+    ['5 MΩ', '5 mΩ'],
+    ['NaOH 5 M', 'NaOH 5 m'],
+    ['5 Å', '5 A'],
+    ['5 MBq', '5 mBq'],
+    ['№ 5', 'no 5'],
+    ['12\n\n500 mg', '12 500 mg'],
+    ['12\n500 mg', '12 500 mg'],
     ['10⁶ UFC', '106 UFC'],
     ['10⁻⁶ UFC', '10-6 UFC'],
     ['10₂ UFC', '102 UFC'],
     ['5½ mg', '51/2 mg'],
     ['3 m² de', '3 m2 de'],
     ['3 ㎡ de', '3 m2 de'],
-    ['10ⁿ UFC', '10n UFC'],
     ['pH ≠ 7', 'pH = 7'],
     ['pH ≰ 7', 'pH ≤ 7'],
     ['tras 5′ de', 'tras 5″ de'],
-    ['2\u20623 mg', '23 mg'],
-    ['5\u0336 mg', '5 mg'],
-    ['5 ㎍ de', '5 mg de'],
-    ['12_3 mg', '12 3 mg'],
+    ["tras 5' de", 'tras 5′ de'],
+    ['5 ㎍ de', '5 μg de'],
+    ['１２ mg', '12 mg'],
     ['10 -5 °C', '10-5 °C'],
-    ['1️⃣ paso', '1 paso'],
+    ['12_3 mg', '12 3 mg'],
+    ['Peña', 'Pena'],
+    ['Lote ab7', 'Lote AB7'],
   ])('does not take %j for %j', (written, other) => {
-    const frame = (x: string) => `El resultado anotado fue ${x} según el registro.`;
     expect(verifyCitation(citable([frame(written)]), 'P001', frame(written)).verified).toBe(true);
     expect(verifyCitation(citable([frame(written)]), 'P001', frame(other))).toMatchObject({ verified: false, reason: 'not_found' });
     expect(verifyCitation(citable([frame(other)]), 'P001', frame(written))).toMatchObject({ verified: false, reason: 'not_found' });
+  });
+
+  it.each([
+    // The end of the quote leaves out part of the quantity or of the word.
+    ['5 × 10⁶ UFC', 'end', '5'],
+    ['5 x 10^6 UFC', 'end', '5'],
+    ['5·10⁶ UFC', 'end', '5'],
+    ['5% de impureza', 'end', '5'],
+    ['5 % de impureza', 'end', '5'],
+    ['5 ‰ de sales', 'end', '5'],
+    ['5 °C de más', 'end', '5'],
+    ['5⁄8 de pulgada', 'end', '5'],
+    ['5 / 8 muestras', 'end', '5'],
+    ['5(10⁶) UFC', 'end', '5'],
+    ['5 ± 2 mg', 'end', '5'],
+    ['2 - 8 °C', 'end', '2'],
+    ['2–8 °C', 'end', '2'],
+    ['25 mg/mL', 'end', '25 mg'],
+    ['25 mg / mL', 'end', '25 mg'],
+    ['3 m² de suelo', 'end', '3 m'],
+    ['8,5 mg', 'end', '8'],
+    ['12.500 mg', 'end', '12'],
+    ['S.A. sin sello', 'end', 'S'],
+    // The start does.
+    ['− 20 °C', 'start', '20 °C'],
+    ['-20 °C', 'start', '20 °C'],
+    ['≤ 0,5 % de agua', 'start', '0,5 % de agua'],
+    ['<0,5 % de agua', 'start', '0,5 % de agua'],
+    ['± 5 mg', 'start', '5 mg'],
+    ['2 - 8 °C', 'start', '8 °C'],
+    ['.5 mg', 'start', '5 mg'],
+    ['0, 5 mg', 'start', '5 mg'],
+    ['3 × 10⁶ UFC', 'start', '10⁶ UFC'],
+    ['3 x 10 cajas', 'start', '10 cajas'],
+    ['5 / 10 muestras', 'start', '10 muestras'],
+    ['non-sterile', 'start', 'sterile'],
+    ['no-conforme', 'start', 'conforme'],
+    ['non-compliant', 'start', 'compliant'],
+    ['QA_revisado', 'start', 'revisado'],
+    ['l’azienda', 'start', 'azienda'],
+    // A unit is not a word that starts a sentence.
+    ['5 M de NaOH', 'start', 'm de NaOH'],
+    ['5 MPa de presión', 'start', 'mPa de presión'],
+  ])('refuses a quote of %j cut at its %s', (written, side, kept) => {
+    const quote = side === 'end' ? `El resultado anotado fue ${kept}` : `${kept} según el registro.`;
+    expect(verifyCitation(citable([`${frame(written)} Se repitió otra vez.`]), 'P001', side === 'end' ? quote : `${quote} Se repitió otra vez.`)).toEqual({ verified: false, match: null, reason: 'not_found' });
+  });
+
+  it('refuses the affirmative cut out of a negated verb', () => {
+    expect(verifyCitation(citable(["The records show that the batch can't be released."]), 'P001', 'show that the batch can')).toMatchObject({ verified: false, reason: 'not_found' });
+    expect(verifyCitation(citable(['The records show that the batch can’t be released.']), 'P001', 'show that the batch can')).toMatchObject({ verified: false, reason: 'not_found' });
+  });
+
+  it.each([
+    ['another capital at its start', 'Según el turno, la cámara no se revisó en agosto.', 'La cámara no se revisó en agosto'],
+    ['a line break in it', 'No se revisó la cámara\nde estabilidad en agosto.', 'No se revisó la cámara de estabilidad'],
+    ['a block break in it', 'No se revisó la cámara\n\nde estabilidad en agosto.', 'No se revisó la cámara de estabilidad'],
+    ['a line break before a figure', 'Se retuvieron las cajas del lote\n7 en cuarentena.', 'las cajas del lote 7 en cuarentena'],
+    ['typographic quotes', 'El operario “olvidó” registrar la limpieza de hoy.', "El operario «olvidó» registrar la limpieza"],
+    ['a full stop after it', 'Nadie registró la limpieza de la línea 2. Fin.', 'Nadie registró la limpieza de la línea 2'],
+    ['a bracket before it', 'Limpieza (no se registró en el turno de noche) pendiente.', 'no se registró en el turno de noche'],
+    ['a figure mid sentence', 'Las cajas del lote 7 quedaron retenidas en agosto.', 'cajas del lote 7 quedaron retenidas'],
+    ['a figure and a comma after it', 'Se retuvo el producto del lote 7, sin etiqueta.', 'Se retuvo el producto del lote 7'],
+    ['its unit left out', 'La cantidad de impureza hallada fue de 5 mg en total.', 'La cantidad de impureza hallada fue de 5'],
+    ['a sign of its own', 'El congelador estuvo a −20 °C durante la noche.', '-20 °C durante la noche'],
+    ['a dash of a clause beside it', 'La limpieza no se registró — según el informe — en agosto.', 'La limpieza no se registró'],
+    ['a letter and its mark apart', 'La cámara no se revisó en todo agosto.', 'La ca\u0301mara no se reviso\u0301 en todo agosto'],
+  ])('verifies a quote with %s', (_name, content, quote) => {
+    expect(verifyCitation(citable([content]), 'P001', quote).verified).toBe(true);
   });
 });
 

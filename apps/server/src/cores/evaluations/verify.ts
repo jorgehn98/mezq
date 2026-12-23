@@ -14,7 +14,6 @@ import {
   type SectionView,
   type Support,
 } from '@mezq/contracts/evaluations';
-import { foldedString, foldText } from '../ai/index.ts';
 import { checkOutput } from './output.ts';
 
 /**
@@ -57,82 +56,151 @@ export type Verification = {
 export const QUOTE_MIN_CHARS = 20;
 export const QUOTE_MIN_WORDS = 4;
 
+/** A character with the combining marks that follow it: the unit NFC composes, so each maps back to its span. */
+const CLUSTER = /\P{M}\p{M}*|\p{M}+/gsu;
+/** The typographic forms that say the same as the plain one, and nothing else: a prime is a unit, not a quote. */
+const EQUIVALENTS: readonly (readonly [RegExp, string])[] = [
+  [/[‐‑‒–—―−]/g, '-'],
+  [/[“”„‟«»]/g, '"'],
+  [/[‘’‚‛‹›ʼ]/g, "'"],
+];
+const LIGATURE = /[ﬀ-ﬆ]/g;
+const LINE_BREAK = /[\n\v\f\r\u2028\u2029]/;
+
 /**
- * The form quotes and passages are compared in: the folding protected names are looked for with, but
- * for what would make another figure or another meaning of a quote (fold.ts, `quote`).
+ * The form quotes and passages are compared in, with where each of its UTF-16 units comes from in
+ * `text` (`from` and `to`, end excluded). A quote is literal (EVL-D5): letters keep their case and
+ * their marks, and every other character is what it is. Only NFC, white space (any run is one space,
+ * none at the ends) and the typographic forms of dashes, quotes and ligatures are made equal. A line
+ * break between two figures is kept as one: «12» and «500 mg» on two lines are not 12 500 mg.
  */
-export const normalize = (text: string): string => foldedString(foldText(text, 'quote'));
+function literal(text: string): { text: string; from: number[]; to: number[] } {
+  let out = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  // Whether what was written last ends in a figure; never read back from `out`, which would copy it each time.
+  let figure = false;
+  const put = (written: string, start: number, end: number) => {
+    out += written;
+    figure = /\p{N}$/u.test(written);
+    for (let i = 0; i < written.length; i++) {
+      from.push(start);
+      to.push(end);
+    }
+  };
+  let space = null as { start: number; end: number; broken: boolean } | null;
+  for (const m of text.matchAll(CLUSTER)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (/^\s+$/.test(m[0])) {
+      space = { start: space?.start ?? start, end, broken: LINE_BREAK.test(m[0]) || space?.broken === true };
+      continue;
+    }
+    if (space && out !== '') put(space.broken && figure && /^\p{N}/u.test(m[0]) ? '\n' : ' ', space.start, space.end);
+    space = null;
+    put(EQUIVALENTS.reduce((written, [forms, plain]) => written.replace(forms, plain), m[0].normalize('NFC')).replace(LIGATURE, (l) => l.normalize('NFKC')), start, end);
+  }
+  return { text: out, from, to };
+}
+
+export const normalize = (text: string): string => literal(text).text;
 
 /** Words of a normalized text: the pieces between spaces with a letter or a digit, so «—» or «...» is none and a marker is one. */
-const wordsOf = (text: string) => text.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+const wordsOf = (text: string) => text.split(/\s/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
-const WORD = /[\p{L}\p{N}\p{M}]/u;
-/** A marker of a protected term, normalized: one word, whatever it is made of. */
-const MARKER = /\[\[term-\d{3}\]\]/g;
+/** A marker of a protected term: one word, whatever it is made of. */
+const MARKER = /\[\[TERM-\d{3}\]\]/g;
 /**
- * What ends right before a place inside a figure, and what starts right after it. Between two digits, a
- * decimal point or comma, a colon, or the hyphen, slash or apostrophe of a range, a code, a date or
- * thousands; before a digit, its sign; around an exponent as extraction writes it («10⁻⁶», «10^2n»,
- * KNW-D2); and the space of a figure in groups of three («1 250»).
+ * What may be right before a quote and right after it, in normalized text: nothing, white space, a
+ * bracket, a quotation mark (not an apostrophe, which has a letter on its other side) or the
+ * punctuation of a sentence (not that of a figure or an acronym, which goes on). Anything else joined
+ * to it is part of what it says: «non-», «can't», «mg/mL», «5%», «≤0,5».
  */
-const FIGURE_CUTS: readonly (readonly [RegExp, RegExp])[] = [
-  [/\p{N}[.,:/'-]$/u, /^\p{N}/u],
-  [/\p{N}$/u, /^[.,:/'-]\p{N}/u],
-  [/[-+±]$/u, /^\p{N}/u],
-  [/[\p{L}\p{N})]$/u, /^[⁰¹²³⁴-⁹⁺⁻^]/u],
-  [/[⁺⁻^]$/u, /^[\p{L}\p{N}]/u],
+const BEFORE = /(?:^|[\s()[\]{}"¿¡…]|(?:^|[\s([{"])')$/u;
+const AFTER = /^(?:$|[\s()[\]{}"]|'(?![\p{L}\p{N}])|[.,;:!?…](?![\p{L}\p{Nd}]))/u;
+/** A division, joined or not: 25 mg / mL is no 25 mg. */
+const DIVIDED = [/[/⁄∕] ?$/u, /^ ?[/⁄∕]/u] as const;
+/**
+ * What a figure at the start of a quote may not come after, joined or not: a sign, a comparison or a
+ * range, another figure's decimals, a factor or a power, and its own thousands («1 250»).
+ */
+const FIGURE_AFTER: readonly RegExp[] = [/[-+±∓≤≥<>≲≳≮≯≈~] ?$/u, /\p{N}[.,] ?$/u, /(?:[×·⋅*^]|(?:^|[\s\p{N}])[xX]) ?$/u];
+/** What may not come after a figure at the end of a quote, joined or not: a factor or a power, a tolerance or a range, a percentage or a degree. */
+const FIGURE_BEFORE: readonly RegExp[] = [/^ ?(?:[×·⋅*^xX]|[-+±]) ?\p{N}/u, /^ ?[%‰°º℃℉]/u, /^\(\p{N}/u];
+const THOUSANDS: readonly (readonly [RegExp, RegExp])[] = [
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})* $/u, /^\p{N}{3}(?!\p{N})/u],
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})*$/u, /^ \p{N}{3}(?!\p{N})/u],
 ];
-/** Whether `at` splits a word, a marker or a figure of `text` (normalized). */
-function splits(text: string, at: number): boolean {
+
+/** Whether a quote that starts (or ends) at `at` cuts a word, a marker or a quantity of `text` (normalized). */
+function cuts(text: string, at: number, starts: boolean): boolean {
   const left = text.slice(Math.max(at - 24, 0), at);
   const right = text.slice(at, at + 24);
-  if (WORD.test([...left].at(-1) ?? '') && WORD.test([...right][0] ?? '')) return true;
+  if (!(starts ? BEFORE.test(left) : AFTER.test(right))) return true;
+  if (DIVIDED[0].test(left) || DIVIDED[1].test(right)) return true;
   for (const m of (left + right).matchAll(MARKER)) if (m.index < left.length && m.index + m[0].length > left.length) return true;
-  return FIGURE_CUTS.some(([before, after]) => before.test(left) && after.test(right));
+  if (THOUSANDS.some(([before, after]) => before.test(left) && after.test(right))) return true;
+  return starts ? /^\p{N}/u.test(right) && FIGURE_AFTER.some((r) => r.test(left)) : /\p{N}$/u.test(left) && FIGURE_BEFORE.some((r) => r.test(right));
 }
 
 /**
- * Where a quote is in a text, both normalized: the first occurrence that starts and ends
- * at word boundaries, or -1. «adequate» is not in «inadequate», nor «25 mg» in «125 mg» or «1,25 mg», nor
- * «20 °C» in «-20 °C»: a cut word or figure can say the opposite of what the passage says.
+ * The quote with its first letter in the other case, as a quote that starts mid sentence may write it.
+ * Null when that letter is a symbol's: another capital follows in its word (`mPa`, `MPa`).
  */
-function wholeWordsAt(text: string, quote: string): number {
-  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
-    if (!splits(text, at) && !splits(text, at + quote.length)) return at;
-  }
-  return -1;
+function otherCase(quote: string): string | null {
+  const m = /^([^\p{L}\p{N}]*)(\p{L})(?!\p{L}*\p{Lu})/u.exec(quote);
+  if (!m) return null;
+  const [lead, letter] = [m[1] as string, m[2] as string];
+  const other = letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase();
+  return other === letter || other.length !== letter.length ? null : lead + other + quote.slice(lead.length + letter.length);
 }
 
 /**
- * Where a restored quote is in a passage's content as stored, compared as verification compares
- * (normalized): the first occurrence, as offsets in the raw content. Null when it is not
- * there in clear, as when it crosses a term masked at the chunk boundary.
+ * Where a quote is in a text, both normalized: the first occurrence that cuts nothing at its ends, or
+ * -1. Its first letter may be in the other case, but not after a figure, where it is a unit (5 M, 5 m).
+ */
+function placeOf(text: string, quote: string): number {
+  const first = (written: string, unit: boolean): number => {
+    for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
+      if (!cuts(text, at, true) && !cuts(text, at + written.length, false) && !(unit && /\p{N}\s?$/u.test(text.slice(Math.max(at - 3, 0), at)))) return at;
+    }
+    return -1;
+  };
+  const at = first(quote, false);
+  const other = at === 0 ? null : otherCase(quote);
+  const otherAt = other === null ? -1 : first(other, true);
+  return at < 0 || (otherAt >= 0 && otherAt < at) ? otherAt : at;
+}
+
+/**
+ * Where a restored quote is in a passage's content as stored, compared as verification compares: the
+ * first occurrence, as offsets in the raw content. Null when it is not there in clear, as when it
+ * crosses a term masked at the chunk boundary, or one the passage writes in another form than the list.
  */
 function locate(content: string, quote: string): QuoteMatch | null {
   const needle = normalize(quote);
   if (needle === '') return null;
-  const folded = foldText(content, 'quote');
-  const start = wholeWordsAt(foldedString(folded), needle);
+  const map = literal(content);
+  const start = placeOf(map.text, needle);
   if (start < 0) return null;
-  return { start: folded.from[start] as number, end: folded.to[start + needle.length - 1] as number };
+  return { start: map.from[start] as number, end: map.to[start + needle.length - 1] as number };
 }
 
 /**
  * Whether a citation holds (stage E4, «Salida estructurada y citas»): its handle is a passage of the
  * snapshot, the quote has at least 20 characters (code points) and 4 words, and it is literally in
- * that passage, no word or figure cut at its ends. The comparison happens where the model read: the
- * quote as it wrote it, markers included, against the text the passage was sent as, both normalized. Never the restored quote: a name the model typed itself, or added beside a
- * marker, would pass for the term. `restored`, the quote with its terms back, is only looked for in
- * the passage's clear content, for a verified quote's `match` (`locate`).
+ * that passage, no word or quantity cut at its ends. The comparison happens where the model read: the
+ * quote as it wrote it, markers included, against the text the passage was sent as. Never the
+ * restored quote: a name the model typed itself, or added beside a marker, would pass for the term.
+ * `restored`, the quote with its terms back, is only looked for in the passage's clear content, for a
+ * verified quote's `match` (`locate`).
  */
 export function verifyCitation(passages: readonly CitablePassage[], ref: string, written: string, restored: string = written): CitationCheck {
   const passage = passages.find((p) => p.handle === ref);
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
   const needle = normalize(written);
   if ([...needle].length < QUOTE_MIN_CHARS || wordsOf(needle) < QUOTE_MIN_WORDS) return { verified: false, match: null, reason: 'too_short' };
-  if (wholeWordsAt(normalize(passage.sent), needle) < 0) return { verified: false, match: null, reason: 'not_found' };
+  if (placeOf(normalize(passage.sent), needle) < 0) return { verified: false, match: null, reason: 'not_found' };
   return { verified: true, match: locate(passage.content, restored), reason: null };
 }
 

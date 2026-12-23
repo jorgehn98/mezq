@@ -26,13 +26,13 @@ import type {
 } from '@mezq/contracts/evaluations';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { DB as EvaluationsDB, Evaluations, Passages, Runs, Snapshots } from '../../kernel/db/types/evaluations.ts';
-import { maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
+import { foldedString, foldText, maxReservationMicroUsd, monthlyBudget, requestCalls } from '../ai/index.ts';
 import { versionsForCase } from '../documents/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
-import { normalize, recommendationConflict, verifyCitation, type CitationCheck } from './verify.ts';
+import { recommendationConflict, verifyCitation, type CitationCheck } from './verify.ts';
 
 // The evaluations core's reads, inside the caller's transaction under the organization's tenant
 // scope: for the web (T23) and, as channels, for E5. Every query also names the organization.
@@ -368,9 +368,10 @@ export async function snapshotPassages<DB>(
   }
   if (options.cursor !== undefined) query = query.where('passages.handle', '>', options.cursor);
   // A snapshot holds at most a thousand passages (P000 to P999) within the context's budget: the
-  // text filter runs here, with the same normalization as the citation rule.
-  const needle = normalize(options.query ?? '');
-  const rows = (await query.orderBy('passages.handle').execute()).filter((p) => needle === '' || normalize(p.content).includes(needle));
+  // text filter runs here, on the folding protected names are looked for with: case, accents and typography aside.
+  const folded = (text: string) => foldedString(foldText(text));
+  const needle = folded(options.query ?? '');
+  const rows = (await query.orderBy('passages.handle').execute()).filter((p) => needle === '' || folded(p.content).includes(needle));
   const shown = rows.slice(0, limit);
   return { items: await snapshotPassageViews(trx, organizationId, shown), nextCursor: rows.length > limit ? (shown.at(-1)?.handle ?? null) : null };
 }

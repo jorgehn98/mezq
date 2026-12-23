@@ -724,7 +724,7 @@ export const en: Messages = {
         reasons: {
           unknown_ref: 'That passage is not part of the snapshot that was evaluated.',
           too_short: 'The quote is too short: copy at least 20 characters and 4 words.',
-          not_found: 'The quote is not in the passage: copy it exactly.',
+          not_found: 'The quote is not in the passage as written, or it cuts a word or a quantity. Copy it exactly, each figure with its sign and its unit.',
         },
         submit: 'Add finding',
         loadFailed: 'The passages could not be read.',
@@ -848,7 +848,7 @@ export const en: Messages = {
       description: 'Names Mezq replaces with markers before a record is sent to the AI model.',
       note: 'They are replaced only in the text sent to the model that generates the evaluation. To find evidence, the text goes without pseudonymisation to the pinned provider in the EU, without data retention. Each term is replaced as written (ignoring case, accents, forms of dash or quote, and invisible characters): add every variant in use, such as abbreviations or other spellings. Changing the list makes the evaluations not yet sent, and the reruns of earlier ones, fail. The terms never reach the audit trail: only their count and fingerprint do.',
       term: 'Term',
-      termHint: 'A company, a site, a product or a person. Between 3 and 200 characters.',
+      termHint: 'A company, a site, a product or a person. Between 3 and 200 characters. A term that is also an everyday word is replaced wherever it is used.',
       add: 'Add',
       addTitle: 'Add “{term}”',
       addText: 'New evaluations will send it as a marker. The reason goes to the audit trail: do not name any term in it.',
