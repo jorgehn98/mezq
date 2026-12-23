@@ -20,7 +20,6 @@ import type {
   RunCounts,
   RunState,
   RunView,
-  SectionView,
   SnapshotPassagePage,
   SnapshotPassageView,
   Support,
@@ -33,6 +32,7 @@ import { userProfiles } from '../identity/index.ts';
 import { COMPLETION_PROFILE, UUID } from './actions.ts';
 import { MAX_REQUEST_BYTES } from './context.ts';
 import { RETRIEVAL_VERSION } from './queries.ts';
+import { checkFinding, linkedDocumentsOf, storedResultOf } from './stored.ts';
 import { recommendationConflict, verifyCitation, type CitationCheck } from './verify.ts';
 
 // The evaluations core's reads, inside the caller's transaction under the organization's tenant
@@ -168,7 +168,8 @@ async function citedPassageViews<DB>(trx: Transaction<DB>, organizationId: strin
 /**
  * An evaluation as E5 reviews it: its view, the current run's sections after verification, its
  * findings with their citations (rule findings first, then the model's, in output order), the
- * passages those citations name and the questions for the reviewer. Undefined when it is not there.
+ * passages those citations name and the questions for the reviewer. Undefined when it is not there;
+ * EvaluationIntegrityError when what is stored does not have its shape.
  */
 export async function evaluationForReview<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<EvaluationReview | undefined> {
   const row = await evaluationRow(trx, organizationId, evaluationId);
@@ -180,6 +181,7 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
   const citations = findings.length === 0 ? [] : await db.selectFrom('citations').selectAll().where('organization_id', '=', organizationId).where('finding_id', 'in', findings.map((f) => f.id)).orderBy('ordinal').execute();
   const cited = [...new Set(citations.flatMap((c) => (c.passage_id ? [c.passage_id] : [])))];
   const passages = cited.length === 0 ? [] : await db.selectFrom('passages').selectAll().where('organization_id', '=', organizationId).where('id', 'in', cited).orderBy('handle').execute();
+  for (const f of findings) checkFinding(evaluationId, f);
   const findingViews: FindingView[] = findings.map((f) => ({
     id: f.id,
     ordinal: f.ordinal,
@@ -207,15 +209,14 @@ export async function evaluationForReview<DB>(trx: Transaction<DB>, organization
       ),
   }));
   const passageViews = await citedPassageViews(trx, organizationId, passages);
-  const output = run.output as { questions?: string[] } | null;
-  const sections = (run.sections as SectionView[] | null) ?? [];
+  const { sections, questions } = storedResultOf(evaluationId, run);
   return {
     evaluation: evaluation as EvaluationView,
     sections,
     recommendationConflict: recommendationConflict(sections, findingViews),
     findings: findingViews,
     passages: passageViews,
-    questions: output?.questions ?? [],
+    questions,
   };
 }
 
@@ -249,9 +250,9 @@ async function snapshotOf<DB>(trx: Transaction<DB>, organizationId: string, eval
 async function readDocuments<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string): Promise<ReadDocumentView[]> {
   const snapshot = await snapshotOf(trx, organizationId, evaluationId);
   if (!snapshot) return [];
-  const { documents } = snapshot.sources as unknown as { documents: { documentId: string; versionId: string; pagesWithoutText?: number[] }[] };
+  const documents = linkedDocumentsOf(evaluationId, snapshot);
   const library = await versionsForCase(trx, organizationId, documents.map((d) => d.versionId));
-  return documents.map(({ documentId, versionId, pagesWithoutText = [] }) => ({
+  return documents.map(({ documentId, versionId, pagesWithoutText = null }) => ({
     documentId,
     versionId,
     name: library.get(versionId)?.name ?? null,
@@ -339,7 +340,7 @@ export async function evaluationManifest<DB>(trx: Transaction<DB>, organizationI
           libraryEmbeddingProfile: snapshot.library_embedding_profile,
           corpusRelease: { id: snapshot.corpus_release_id, number: snapshot.corpus_release_number, manifestSha256: snapshot.corpus_manifest_sha256, embeddingProfile: snapshot.corpus_embedding_profile },
           embeddingCallIds: snapshot.embedding_call_ids,
-          linkedDocuments: (snapshot.sources as unknown as { documents: { versionId: string; pagesWithoutText?: number[] }[] }).documents.map((d) => ({ versionId: d.versionId, pagesWithoutText: d.pagesWithoutText ?? null })),
+          linkedDocuments: linkedDocumentsOf(evaluationId, snapshot).map((d) => ({ versionId: d.versionId, pagesWithoutText: d.pagesWithoutText ?? null })),
           pseudonymization: snapshot.pseudonymization as NonNullable<EvaluationManifest['snapshot']>['pseudonymization'],
           inputSha256: snapshot.input_sha256,
         }

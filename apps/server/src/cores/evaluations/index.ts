@@ -17,6 +17,7 @@ export {
   verifyQuote,
 } from './channels.ts';
 export { evaluationProblem } from './integrity.ts';
+export { EvaluationIntegrityError } from './stored.ts';
 export { createEvaluations, type EvaluationRefusal, type Evaluations, type EvaluationsOptions, type Requested } from './evaluations.ts';
 export type { CorpusReader } from './snapshot.ts';
 export type { CitationCheck } from './verify.ts';

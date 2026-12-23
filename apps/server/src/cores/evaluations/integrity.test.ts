@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { runProblem } from './integrity.ts';
 import { resultRows, resultSha256, type StoredResult } from './result.ts';
+import { EvaluationIntegrityError, storedResultOf } from './stored.ts';
 import { applyVerification } from './verify.ts';
 
 // What people read of an evaluation against its hashes (EVL-D12): the rows the run itself writes, and
@@ -41,10 +42,9 @@ function stored(output: EvaluationOutputV1 = OUTPUT, passages: typeof PASSAGES =
 }
 const problem = (s: Stored) => runProblem(s.run, s.findings, s.citations);
 type Row = Record<string, unknown>;
-const changed = (table: 'findings' | 'citations', index: number, change: Row): Stored => {
-  const s = stored();
-  return { ...s, [table]: (s[table] as readonly Row[]).map((r, i) => (i === index ? { ...r, ...change } : r)) };
-};
+/** A change of one row, or of the run, of the very rows it is given: made on another `stored()`, their new ids alone would tell. */
+const row = (table: 'findings' | 'citations', index: number, change: Row) => (s: Stored): Stored => ({ ...s, [table]: (s[table] as readonly Row[]).map((r, i) => (i === index ? { ...r, ...change } : r)) });
+const run = (change: Row) => (s: Stored): Stored => ({ ...s, run: { ...s.run, ...change } });
 
 describe('a completed run against its hashes', () => {
   it('stands as the run wrote it, whatever the order its rows are read in', () => {
@@ -63,24 +63,38 @@ describe('a completed run against its hashes', () => {
     expect(problem(s)).toBeNull();
   });
 
-  it.each<[string, () => Stored]>([
-    ['another statement', () => changed('findings', 1, { statement: 'El defecto se vio después de liberar.' })],
-    ['a lower severity', () => changed('findings', 1, { severity: 'low' })],
-    ['a claim passed for a rule', () => changed('findings', 1, { origin: 'rule', ai_generated: false })],
-    ['another id, which the decisions name', () => changed('findings', 1, { id: 'another' })],
-    ['a downgraded claim passed for a supported one', () => changed('findings', 2, { downgraded: false, support: 'supported' })],
-    ['a finding left out', () => ({ ...stored(), findings: stored().findings.slice(0, 2) })],
-    ['another quote', () => changed('citations', 0, { quote: 'se detectan 12 cajas con el lote correcto' })],
-    ['a quote moved to another passage', () => changed('citations', 0, { passage_id: 'p1' })],
+  it.each<[string, (s: Stored) => Stored]>([
+    ['another statement', row('findings', 1, { statement: 'El defecto se vio después de liberar.' })],
+    ['a lower severity', row('findings', 1, { severity: 'low' })],
+    ['a claim passed for a rule', row('findings', 1, { origin: 'rule', ai_generated: false })],
+    ['another id, which the decisions name', row('findings', 1, { id: 'another' })],
+    ['a downgraded claim passed for a supported one', row('findings', 2, { downgraded: false, support: 'supported' })],
+    ['a finding left out', (s) => ({ ...s, findings: s.findings.slice(0, 2) })],
+    ['another quote', row('citations', 0, { quote: 'se detectan 12 cajas con el lote correcto' })],
+    ['a quote moved to another passage', row('citations', 0, { passage_id: 'p1' })],
     // The claim stands on its other quote, so nothing else would tell.
-    ['a refused quote of a supported claim passed for verified', () => changed('citations', 1, { verified: true, passage_id: 'p2', match_start: 0, match_end: 40 })],
-    ['a verified quote passed for refused', () => changed('citations', 0, { verified: false, match_start: null, match_end: null })],
-    ['a match on another stretch', () => changed('citations', 0, { match_start: 0, match_end: 41 })],
-    ['a citation left out', () => ({ ...stored(), citations: stored().citations.slice(1) })],
-    ['a section that no longer abstains', () => ({ ...stored(), run: { ...stored().run, sections: (stored().run.sections as unknown as Row[]).map((s) => (s.section === 'impact' ? { ...s, status: 'assessed' } : s)) as never } })],
-    ['another output', () => ({ ...stored(), run: { ...stored().run, output: { ...OUTPUT, questions: [] } } })],
-    ['a result completed before it had a hash', () => ({ ...stored(), run: { ...stored().run, result_sha256: null } })],
-  ])('does not with %s', (_, build) => {
-    expect(problem(build())).not.toBeNull();
+    ['a refused quote of a supported claim passed for verified', row('citations', 1, { verified: true, passage_id: 'p2', match_start: 0, match_end: 40 })],
+    ['a verified quote passed for refused', row('citations', 0, { verified: false, match_start: null, match_end: null })],
+    ['a match on another stretch', row('citations', 0, { match_start: 0, match_end: 41 })],
+    ['a citation left out', (s) => ({ ...s, citations: s.citations.slice(1) })],
+    ['a section that no longer abstains', (s) => run({ sections: (s.run.sections as unknown as Row[]).map((x) => (x.section === 'impact' ? { ...x, status: 'assessed' } : x)) })(s)],
+    ['another output', run({ output: { ...OUTPUT, questions: [] } })],
+    ['a result completed before it had a hash', run({ result_sha256: null })],
+  ])('does not with %s', (_, change) => {
+    const s = stored();
+    expect(problem(s)).toBeNull();
+    expect(problem(change(s))).not.toBeNull();
+  });
+
+  it.each<[string, unknown, unknown]>([
+    ['a null section', [null], OUTPUT],
+    ['a section of none', [{ section: 'everything', status: null, value: null }], OUTPUT],
+    ['a section without its value', [{ section: 'capa', status: 'assessed' }], OUTPUT],
+    ['no sections', null, OUTPUT],
+    ['an empty output', [], {}],
+    ['a question that is no text', [], { questions: [null] }],
+  ])('cannot be read with %s', (_, sections, output) => {
+    expect(() => storedResultOf('e1', { state: 'completed', sections, output } as never)).toThrow(EvaluationIntegrityError);
+    expect(storedResultOf('e1', { state: 'failed', sections: null, output: null })).toEqual({ sections: [], questions: [] });
   });
 });

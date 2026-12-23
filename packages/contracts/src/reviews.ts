@@ -544,11 +544,14 @@ export type ReviewSummary = {
  * QA review of; null when the case has none), the QA review the tab shows (`reviewView`: the current
  * one, else the last opened, superseded or approved; null when none was), and what the reading user
  * may do on the current evaluation's review now, opened or not, with the progress of its targets.
+ * `verifiable`: false when the current evaluation does not match its hashes, or has none: nothing of it
+ * is shown or decided, and `not_verifiable` says so to whoever could act.
  * `evaluationInProgress`: another evaluation of the case is running, which nothing else here implies.
  */
 export type ReviewTabView = {
   evaluationId: string | null;
   evaluationInProgress: boolean;
+  verifiable: boolean;
   review: ReviewView | null;
   permissions: ReviewPermissions;
   refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;

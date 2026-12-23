@@ -116,6 +116,8 @@ supabase db push
 
 Una migración debe ser compatible con la versión de la app que sigue en marcha mientras se despliega la nueva, porque durante el solapamiento atienden las dos.
 
+Excepción: `20270104100000_reviews__signed_evidence` y `20270104100200_evaluations__result_hash` exigen datos que la versión anterior no escribe (el correo de quien firma y el hash del resultado), así que con ella en marcha fallarían las firmas y las evaluaciones en curso. No hay nada en producción; en un entorno en uso, para la app antes de aplicarlas y arranca la versión nueva después.
+
 ## Health checks
 
 - `GET /api/health`: liveness. Responde 200 `{"status":"ok"}` mientras el proceso atiende peticiones; no consulta la base.

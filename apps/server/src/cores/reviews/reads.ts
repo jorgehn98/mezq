@@ -19,7 +19,6 @@ import {
 import type { Selectable, Transaction } from 'kysely';
 import type { Decisions } from '../../kernel/db/types/reviews.ts';
 import { caseHeader, CaseIntegrityError, reviewAccess, type CaseHeader, type ReviewAccess } from '../cases/index.ts';
-import { evaluationForReview } from '../evaluations/index.ts';
 import { userProfiles } from '../identity/index.ts';
 import { ReviewIntegrityError, reviewsView, UUID } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, isSuperseded, submitStateRefusal } from './checks.ts';
@@ -279,15 +278,16 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
     if (!isIntegrityError(error) || shown?.evaluation_id === evaluationId) throw error;
   }
   if (review && evaluationId !== null && review.evaluationId === evaluationId) {
-    return { evaluationId, evaluationInProgress, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
+    return { evaluationId, evaluationInProgress, verifiable: true, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
   }
   // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
   const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
-  const evaluation = evaluationId === null ? undefined : await evaluationForReview(trx, organizationId, evaluationId);
-  const completed = isCompleted(evaluation);
-  const total = completed ? targetsOf(evaluation).length : 0;
-  const broken = completed && typeof (await verifiedEvaluation(trx, organizationId, evaluation.evaluation.id)) === 'string' ? ('not_verifiable' as const) : null;
-  const decide = editing ?? (completed ? broken : 'not_reviewable');
+  // Nothing of a result is read before it is verified: one that is not is `not_verifiable`, never a failure of the tab.
+  const checked = evaluationId !== null && (await isCompleted(trx, organizationId, caseId, evaluationId)) ? await verifiedEvaluation(trx, organizationId, evaluationId) : undefined;
+  const evaluation = typeof checked === 'string' ? undefined : checked?.evaluation;
+  const broken = typeof checked === 'string' ? ('not_verifiable' as const) : null;
+  const total = evaluation ? targetsOf(evaluation).length : 0;
+  const decide = editing ?? (checked === undefined ? 'not_reviewable' : broken);
   const submit = evaluationId === null ? decide : (submitStateRefusal(access, undefined, evaluationId) ?? broken ?? (total > 0 ? 'undecided' : 'not_reviewable'));
   const approval = approvalStateRefusal(access, undefined);
   const answers: Record<keyof ReviewPermissions, ReviewErrorCode | null> = { decide, addManualFinding: decide, retractManualFinding: decide, submit, return: approval, approve: approval };
@@ -295,11 +295,12 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   return {
     evaluationId,
     evaluationInProgress,
+    verifiable: broken === null,
     review,
     permissions: Object.fromEntries(keys.map((k) => [k, answers[k] === null])) as ReviewPermissions,
     refusals: Object.fromEntries(keys.flatMap((k) => (answers[k] === null ? [] : [[k, answers[k]]]))),
     progress: { decided: 0, total },
-    insufficientSections: completed ? insufficientSections(evaluation) : [],
+    insufficientSections: evaluation ? insufficientSections(evaluation) : [],
   };
 }
 

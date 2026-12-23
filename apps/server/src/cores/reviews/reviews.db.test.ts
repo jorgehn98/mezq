@@ -691,6 +691,33 @@ describe('returning and evaluating again', () => {
     expect((await withTenant(db, w.org, null, (trx) => reviewForReport(trx, w.org, approved.reviewId)))?.earlierReviews).toEqual([]);
   });
 
+  it.each<[string, 'runs' | 'findings' | 'snapshots', string]>([
+    ['sections', 'runs', "sections = '[null]'"],
+    ['another shape of sections', 'runs', "sections = '[{\"section\": \"capa\"}]'"],
+    ['output', 'runs', "output = '{}'"],
+    ['a finding’s parameters', 'findings', `params = '{"n": null}'`],
+    ['a finding’s rule', 'findings', "rule_id = 'no_such_rule'"],
+    ['the snapshot’s sources', 'snapshots', "sources = '{}'"],
+    ['the snapshot’s failed rules', 'snapshots', "failed_rules = '[null]'"],
+  ])('damaged rows are a cycle that does not verify, never a failure of the tab or the list: %s', async (_, table, damage) => {
+    const w = await world();
+    const rule = (await reviewed(w)).findings[0]?.id as string;
+    ok(await w.reviews.decide({ ...w.as(w.reviewer), request: { target: finding(rule), expectedDecisionId: null, decision: 'accepted' } }));
+    const runId = (await view(w, w.reviewer)).runId;
+    await tamperEvaluation(table, { runs: runId, findings: rule, snapshots: w.evaluationId }[table], damage);
+    await expect(w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).rejects.toBeInstanceOf(ReviewIntegrityError);
+    expect(await w.reviews.open(w.as(w.reviewer))).toEqual({ error: 'not_verifiable' });
+    expect((await w.reviews.listReviews(w.org, w.reviewer.userId, w.caseId))?.map((r) => r.verifiable)).toEqual([false]);
+    const { evaluationId } = await seedEvaluation(urls.app, { organizationId: w.org, caseId: w.caseId, revisionId: w.revisionId, userId: w.reviewer.userId, state: 'completed' });
+    expect(await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).toMatchObject({ evaluationId, review: null, permissions: { decide: true } });
+    // The same damage before anyone reviewed: the tab answers, and says why nothing can be decided.
+    const next = await withTenant(db, w.org, null, (trx) => evaluationForReview(trx, w.org, evaluationId));
+    await tamperEvaluation(table, { runs: next?.evaluation.currentRun.id as string, findings: next?.findings[0]?.id as string, snapshots: evaluationId }[table], damage);
+    expect(await w.reviews.reviewTab(w.org, w.reviewer.userId, w.caseId)).toMatchObject({ review: null, verifiable: false, permissions: { decide: false }, refusals: { decide: 'not_verifiable' } });
+    // Whoever only reads is told too: their refusal is another.
+    expect(await w.reviews.reviewTab(w.org, w.approver.userId, w.caseId)).toMatchObject({ verifiable: false, refusals: { decide: 'forbidden' } });
+  });
+
   it('an evaluation completed before results had a hash is not reviewed: not_verifiable, until the case is evaluated again', async () => {
     const w = await world();
     const target = finding((await reviewed(w)).findings[0]?.id as string);
@@ -802,7 +829,7 @@ describe('what is signed never changes (REV-D1, REV-D3)', () => {
   it('the database refuses one person signing both, an approval before its review, and undoing what was signed without a reason (REV-D5, REV-D2)', async () => {
     const w = await world();
     await decideAll(w, w.reviewer);
-    const manual = ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { section: 'capa', kind: 'gap', severity: 'high', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
+    const manual = ok(await w.reviews.addManualFinding({ ...w.as(w.reviewer), request: { idempotencyKey: randomUUID(), section: 'capa', kind: 'gap', severity: 'high', statement: TEXT.manualStatement, citations: [{ evaluationId: w.evaluationId, ref: 'P003', quote: TEXT.manualQuote }] } }));
     const submitted = ok(await submit(w, w.reviewer));
     const approval = (signer: string) =>
       owner.query(

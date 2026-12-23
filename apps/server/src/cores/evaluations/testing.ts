@@ -346,6 +346,8 @@ export const tamperEvaluation = (table: 'findings' | 'citations' | 'runs' | 'sna
 /** Leaves a completed evaluation as one completed before results had a hash (EVL-D12). */
 export const completedBeforeItsHash = (evaluationId: string) =>
   asOwner([
+    // The strongest lock first: taken after a weaker one, a worker of another test holding a run would wait for this one and this one for it.
+    ['lock table evaluations.runs in access exclusive mode', []],
     ['alter table evaluations.runs disable trigger user', []],
     ['alter table evaluations.runs drop constraint runs_result_sha256', []],
     ['update evaluations.runs set result_sha256 = null where evaluation_id = $1', [evaluationId]],

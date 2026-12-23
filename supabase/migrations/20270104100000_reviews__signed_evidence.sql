@@ -3,7 +3,9 @@
 
 -- The signer's account email, copied when signing as the name is, and covered by the manifest
 -- (mezq.signature-manifest.v2): two people may share a name. A signature of before has none, and
--- its manifest is v1; from now on every one has it (not valid: earlier rows are not checked).
+-- its manifest is v1; from now on every one has it (not valid: earlier rows are not checked). Not
+-- compatible with the release before it, which cannot sign any more: anywhere in use, stop the app
+-- before applying it (docs/guides/deploy.md).
 alter table reviews.signatures add column signer_email text check (char_length(signer_email) between 3 and 254);
 alter table reviews.signatures add constraint signatures_signer_email check (signer_email is not null) not valid;
 

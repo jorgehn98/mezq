@@ -13,7 +13,7 @@ import { enqueue } from '../../kernel/jobs/queue.ts';
 import { withTenant } from '../../kernel/tenant.ts';
 import { record, type AuditAction, type AuditEvent } from '../audit/index.ts';
 import { beginApproval, endApproval, type ReviewAccess } from '../cases/index.ts';
-import { evaluationForReview, listEvaluations, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
+import { listEvaluations, snapshotPassages, verifyQuote } from '../evaluations/index.ts';
 import { IdentityError, signerStillValid, userProfiles, type Identity, type RequestContext } from '../identity/index.ts';
 import { actions, refuse, REVIEW_APPROVED_JOB, UUID, type Actor, type ReviewRefusal, type Trx } from './actions.ts';
 import { approvalStateRefusal, approverRefusal, editRefusal, excludedApprovers, locate, submitStateRefusal, type Located } from './checks.ts';
@@ -132,8 +132,7 @@ export function createReviews(options: ReviewsOptions) {
    * (`not_verifiable`; also one completed before its result had a hash).
    */
   async function reviewable(trx: Trx, t: Target): Promise<VerifiedEvaluation | ReviewRefusal> {
-    const evaluation = await evaluationForReview(trx, t.organizationId, t.evaluationId);
-    if (!isCompleted(evaluation)) return refuse('not_reviewable');
+    if (!(await isCompleted(trx, t.organizationId, t.caseId, t.evaluationId))) return refuse('not_reviewable');
     const checked = await verifiedEvaluation(trx, t.organizationId, t.evaluationId);
     return typeof checked === 'string' ? refuse('not_verifiable') : checked;
   }

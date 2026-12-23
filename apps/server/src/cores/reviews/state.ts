@@ -18,7 +18,7 @@ import { sql, type Selectable, type Transaction } from 'kysely';
 import type { Decisions, ManualCitations, ManualFindingRetractions, ManualFindings, Returns, Reviews, Signatures, Submissions } from '../../kernel/db/types/reviews.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
 import { CaseIntegrityError, revisionSnapshot, ruleRun, ruleRunStands, type RevisionSnapshot, type StoredRuleRun } from '../cases/index.ts';
-import { evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
+import { EvaluationIntegrityError, evaluationForReview, evaluationManifest, evaluationProblem, evaluationRequesters, listEvaluations, passagesByIds } from '../evaluations/index.ts';
 import { ReviewIntegrityError, reviewsView } from './actions.ts';
 import { buildReviewRecord, proposalsOf, ReviewRecordError, reviewRecordSha256, type RecordDecision, type RecordManualFinding } from './record.ts';
 
@@ -99,15 +99,18 @@ export type VerifiedEvaluation = Pick<Evaluated, 'evaluation' | 'manifest' | 're
  * shows nothing of the evaluation.
  */
 export async function verifiedEvaluation<DB>(trx: Transaction<DB>, organizationId: string, evaluationId: string, options: { snapshot: boolean } = { snapshot: true }): Promise<VerifiedEvaluation | string> {
-  const [evaluation, manifest] = await Promise.all([evaluationForReview(trx, organizationId, evaluationId), evaluationManifest(trx, organizationId, evaluationId)]);
-  if (!evaluation || !manifest) return `evaluation ${evaluationId} is missing`;
+  let evaluation: EvaluationReview | undefined;
+  let manifest: EvaluationManifest | undefined;
   let revision: RevisionSnapshot | undefined;
   try {
-    revision = await revisionSnapshot(trx, organizationId, manifest.revisionId);
+    evaluation = await evaluationForReview(trx, organizationId, evaluationId);
+    manifest = await evaluationManifest(trx, organizationId, evaluationId);
+    revision = manifest && (await revisionSnapshot(trx, organizationId, manifest.revisionId));
   } catch (error) {
-    if (!(error instanceof CaseIntegrityError)) throw error;
+    if (!(error instanceof EvaluationIntegrityError || error instanceof CaseIntegrityError)) throw error;
     return error.message;
   }
+  if (!evaluation || !manifest) return `evaluation ${evaluationId} is missing`;
   const run = manifest.ruleset.runId === null ? undefined : await ruleRun(trx, organizationId, manifest.ruleset.runId);
   if (!revision || !run) return `the revision or the rule run of evaluation ${evaluationId} is missing`;
   if (!ruleRunStands(run, revision)) return `rule run ${run.id} is not what the rules gave`;
@@ -146,8 +149,11 @@ export async function verifiedManualPassages<DB>(trx: Transaction<DB>, organizat
   return byId;
 }
 
-/** Whether an evaluation ended with a result to review. */
-export const isCompleted = (evaluation: EvaluationReview | undefined): evaluation is EvaluationReview => evaluation?.evaluation.state === 'completed' && evaluation.evaluation.currentRun.state === 'completed';
+/** Whether an evaluation of the case ended with a result to review, by its state alone: nothing of the result is read. */
+export async function isCompleted<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, evaluationId: string): Promise<boolean> {
+  const evaluation = (await listEvaluations(trx, organizationId, caseId)).find((e) => e.id === evaluationId);
+  return evaluation?.state === 'completed' && evaluation.currentRun.state === 'completed';
+}
 
 /** What a reviewer decides: every finding of the reviewed run and every proposal that kept a value (REV-D2). */
 export function targetsOf(evaluation: EvaluationReview): { key: string; target: DecisionTargetRef; downgraded: boolean; aiValue: string | null }[] {

@@ -346,8 +346,8 @@ export type SectionView = {
 /**
  * A linked document of the evaluated revision and how much of it the model received, as its snapshot
  * was frozen: whole, only the passages a search found, or nothing because it did not fit. Its pages
- * without text (scanned, for example) reached nobody, whatever the rest did; none are listed for a
- * snapshot frozen before they were kept with it. The name is the library's now; null once the
+ * without text (scanned, for example) reached nobody, whatever the rest did; null when the
+ * snapshot was frozen before they were kept with it: unknown, not none. The name is the library's now; null once the
  * organization no longer holds the version.
  */
 export type ReadDocumentView = {
@@ -356,7 +356,7 @@ export type ReadDocumentView = {
   name: string | null;
   number: number | null;
   entered: 'whole' | 'partial' | 'omitted';
-  pagesWithoutText: number[];
+  pagesWithoutText: number[] | null;
 };
 
 export type EvaluationReview = {
@@ -502,6 +502,8 @@ export type EvaluationApiError =
   | 'in_progress'
   | 'budget_exhausted'
   | 'not_rerunnable'
+  /** What is stored of the evaluation does not have its shape: it cannot be shown. */
+  | 'not_verifiable'
   | 'reason_required'
   | 'key_reused'
   | 'ai_unavailable';

@@ -247,6 +247,9 @@ export async function ruleRun<DB>(trx: Transaction<DB>, organizationId: string, 
  */
 export function ruleRunStands(run: StoredRuleRun, revision: Pick<RevisionSnapshot, 'revisionId' | 'content'>): boolean {
   if (run.revisionId !== revision.revisionId) return false;
+  // Stored as JSON: a row that lost its shape is not what the rules gave either.
+  const whole = (list: readonly unknown[]) => Array.isArray(list) && list.every((item) => typeof item === 'object' && item !== null);
+  if (!whole(run.documents) || !whole(run.results)) return false;
   const again = runRules({ content: revision.content, documents: run.documents, submittedAt: run.submittedAt });
   if (again.inputSha256 !== run.inputSha256) return false;
   return run.rulesetVersion !== RULESET_VERSION || (run.passed === again.passed && canonicalJson(run.results) === canonicalJson(again.results));
