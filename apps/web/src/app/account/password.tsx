@@ -11,12 +11,13 @@ import { api, isApiError } from '../api.ts';
 import { TotpField } from '../auth/totp-field.tsx';
 import { errorText } from '../errors.ts';
 import { passwordFits, validate } from '../forms.ts';
-import { announceSessionChange, SESSION_KEY } from '../session.ts';
+import { announceSessionChange, readSession } from '../session.ts';
 
 /**
  * `/app/account/password` (IDN-D8): the current password and a TOTP code re-authenticate the
  * change. Every session ends, this one included, before Auth sets the new password; if Auth then
- * refuses it (or the change is fenced), the sessions stay ended and the old password stays.
+ * refuses it (or the change is fenced), the sessions stay ended and the old password stays; if Auth
+ * does not answer, nobody knows which password holds, and the login says what to try.
  */
 export default function ChangePassword() {
   const m = useMessages();
@@ -26,7 +27,7 @@ export default function ChangePassword() {
   const [values, setValues] = useState({ currentPassword: '', newPassword: '', repeat: '', code: '' });
   const [invalid, setInvalid] = useState(new Set<string>());
 
-  const leave = async (notice: 'passwordChanged' | 'passwordUnchanged') => {
+  const leave = async (notice: 'passwordChanged' | 'passwordUnchanged' | 'passwordUnknown') => {
     await navigate('/app/login', { replace: true, state: { notice } });
     queryClient.clear();
     announceSessionChange();
@@ -36,11 +37,15 @@ export default function ChangePassword() {
     onSuccess: () => leave('passwordChanged'),
     onError: async (error) => {
       setValues((v) => ({ ...v, code: '' }));
-      // Refused after the sessions were ended (a policy refusal, a fenced change): this one is gone too.
-      if (isApiError(error, 422) || isApiError(error, 409)) {
-        const session = await queryClient.fetchQuery({ queryKey: SESSION_KEY, staleTime: 0 });
-        if (!session) await leave('passwordUnchanged');
-      }
+      // Refused secrets (401) and a wait (429) end nothing. Anything else may have come after the
+      // sessions were ended: if this one is gone, so did the others. Asked apart from the shell's own
+      // read, which would send the user to the login saying only that the session ended.
+      if (isApiError(error, 401) || isApiError(error, 429)) return;
+      const gone = await readSession(true).then(
+        () => false,
+        (refusal: unknown) => isApiError(refusal, 401),
+      );
+      if (gone) await leave(isApiError(error, 422) || isApiError(error, 409) ? 'passwordUnchanged' : 'passwordUnknown');
     },
   });
 

@@ -10,7 +10,7 @@ export interface AuthFlow {
   notice?: Notice;
 }
 
-const NOTICES = ['ended', 'signedOut', 'invite', 'passwordChanged', 'passwordUnchanged'] as const;
+const NOTICES = ['ended', 'signedOut', 'invite', 'passwordChanged', 'passwordUnchanged', 'passwordUnknown'] as const;
 type Notice = (typeof NOTICES)[number];
 
 export function readFlow(state: unknown): AuthFlow {

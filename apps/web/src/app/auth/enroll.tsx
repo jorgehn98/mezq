@@ -1,4 +1,4 @@
-import { mailboxProofRequest, mfaVerifyRequest, type AuthStepResponse, type MfaEnrollResponse, type MfaVerifyRequest, type SessionResponse } from '@mezq/contracts/auth';
+import { mailboxProofRequest, mfaVerifyRequest, type AuthStepResponse, type MfaEnrollResponse, type MfaVerifyRequest } from '@mezq/contracts/auth';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
@@ -10,7 +10,7 @@ import { fill, useMessages } from '~/i18n';
 import { api, ApiError, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { validate } from '../forms.ts';
-import { announceSessionChange, SESSION_KEY, SIGNAL_KEY, useSession, useSessionChanges } from '../session.ts';
+import { announceSessionChange, SESSION_KEY, SIGNAL_KEY, useSession, useSessionChanges, type Session } from '../session.ts';
 import { AuthPage } from './auth-page.tsx';
 import { afterStep, readFlow } from './flow.ts';
 import { takeEnrollLock } from './enroll-lock.ts';
@@ -77,7 +77,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
         await api('/api/auth/mfa/proof', { method: 'POST', body: proof.data });
         proofToken.current = undefined;
         // The session is proven now: the page must not go back to asking for the link.
-        queryClient.setQueryData<SessionResponse | null>(SESSION_KEY, (s) => (s?.state === 'mfa_enroll' ? { ...s, mailboxProven: true } : s));
+        queryClient.setQueryData<Session | null>(SESSION_KEY, (s) => (s?.state === 'mfa_enroll' ? { ...s, mailboxProven: true } : s));
         releaseLink('/app/enroll');
         onProved();
         // Another tab may have taken the lock, or the page left, while the proof was on its way.
@@ -92,6 +92,12 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
       releaseLock.current = undefined;
     },
   });
+  // A proof whose answer was lost may have reached the server: the session says so, and its token is not sent again.
+  const retry = async () => {
+    const fresh = (await session.refetch()).data;
+    if (fresh?.state === 'mfa_enroll' && fresh.mailboxProven) proofToken.current = undefined;
+    latest.current.start(true);
+  };
   const { reset, mutate } = prepare;
   // The code shown here no longer works (another tab took the lock for a new one, or the session
   // changed): drop it, and generate a new one only on request. reset() detaches this page from an
@@ -155,6 +161,18 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
   });
 
   if (session.isPending) return <PageSkeleton />;
+  if (session.data === undefined && !verify.isSuccess) {
+    return (
+      <AuthPage title={t.title}>
+        <div className="grid gap-5">
+          <FormMessage tone="error">{errorText(m, session.error)}</FormMessage>
+          <Button variant="outline" className="justify-self-start" disabled={session.isFetching} onClick={() => void session.refetch()}>
+            {m.app.retry}
+          </Button>
+        </div>
+      </AuthPage>
+    );
+  }
   if (session.data === null && !verify.isSuccess) {
     // Opened without a session (a link from the mail): sign in first; the token waits in memory.
     if (token) holdLink('/app/enroll', new URLSearchParams({ token }));
@@ -168,7 +186,7 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
       <AuthPage title={t.title}>
         <div className="grid gap-5">
           <FormMessage tone="error">{t.expired}</FormMessage>
-          <Link to="/app/login" className="justify-self-start text-sm text-link underline underline-offset-4 hover:decoration-2">
+          <Link to="/app/login" state={{ next: flow.next }} className="justify-self-start text-sm text-link underline underline-offset-4 hover:decoration-2">
             {m.auth.verify.restart}
           </Link>
         </div>
@@ -242,14 +260,16 @@ function EnrollFlow({ token, onProved }: { token: string | undefined; onProved: 
               {replaced || coordinated ? t.newCode : t.generate}
             </Button>
           </div>
+        ) : prepare.error ? (
+          <Button type="button" variant="outline" className="justify-self-start" onClick={() => void retry()}>
+            {m.app.retry}
+          </Button>
         ) : (
-          !prepare.error && (
-            <div role="status" className="grid gap-3">
-              <span className="sr-only">{t.preparing}</span>
-              <Skeleton aria-hidden className="size-44" />
-              <Skeleton aria-hidden className="h-4 w-64" />
-            </div>
-          )
+          <div role="status" className="grid gap-3">
+            <span className="sr-only">{t.preparing}</span>
+            <Skeleton aria-hidden className="size-44" />
+            <Skeleton aria-hidden className="h-4 w-64" />
+          </div>
         )}
       </form>
     </AuthPage>

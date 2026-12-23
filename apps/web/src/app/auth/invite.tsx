@@ -1,13 +1,13 @@
 import { acceptInvitationRequest, invitationTokenRequest, ROLES, type AcceptInvitationRequest, type AcceptInvitationResponse, type InvitationPreview } from '@mezq/contracts/orgs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button, buttonVariants } from '~/components/ui/button';
 import { Input } from '~/components/ui/input';
 import { Skeleton } from '~/components/ui/skeleton';
-import { fill, useLocale, useMessages } from '~/i18n';
+import { fill, suggestLocale, useLocale, useMessages } from '~/i18n';
 import { api, isApiError } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { passwordFits, validate } from '../forms.ts';
@@ -39,6 +39,11 @@ function InviteFlow({ token }: { token: string }) {
     queryFn: () => api<InvitationPreview>('/api/invitations/inspect', { method: 'POST', body: { token } }),
     enabled: valid,
   });
+  // The invitation's own language, for who has not chosen one here.
+  const invitedIn = preview.data?.locale;
+  useEffect(() => {
+    if (invitedIn) suggestLocale(invitedIn);
+  }, [invitedIn]);
   const session = useSession();
   const signedIn = session.data?.state === 'active';
   // Another account is signed in here: sign it out and come back with the invitation still in memory.
@@ -93,13 +98,14 @@ function InviteFlow({ token }: { token: string }) {
 
   const invitation = preview.data;
   const code = isApiError(accept.error) ? accept.error.code : undefined;
+  // The address may have got its account since the invitation was read (created, and then the acceptance failed).
+  const hasAccount = invitation.account === 'existing' || code === 'account_exists' || code === 'unauthenticated';
   const outcome =
     code === 'invalid_invitation' ? t.invalid
     : code === 'wrong_account' ? t.wrongAccount
     : code === 'already_member' ? t.alreadyMember
     : code === 'operator_account' ? t.operatorAccount
-    : code === 'account_exists' || code === 'unauthenticated' ? t.existing
-    : accept.error ? errorText(m, accept.error)
+    : accept.error && !hasAccount ? errorText(m, accept.error)
     : undefined;
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -162,7 +168,7 @@ function InviteFlow({ token }: { token: string }) {
               </Button>
             )}
           </div>
-        ) : invitation.account === 'existing' ? (
+        ) : hasAccount ? (
           <div className="grid gap-4">
             <p className="text-sm">{t.existing}</p>
             <Link

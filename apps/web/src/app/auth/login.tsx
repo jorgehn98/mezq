@@ -51,7 +51,7 @@ export default function Login() {
 
   const notice =
     flow.notice &&
-    { ended: t.ended, signedOut: t.signedOut, invite: t.inviteHint, passwordChanged: t.passwordChanged, passwordUnchanged: t.passwordUnchanged }[flow.notice];
+    { ended: t.ended, signedOut: t.signedOut, invite: t.inviteHint, passwordChanged: t.passwordChanged, passwordUnchanged: t.passwordUnchanged, passwordUnknown: t.passwordUnknown }[flow.notice];
   const failure = login.error && (isApiError(login.error, 401) ? t.invalid : errorText(m, login.error));
 
   return (
