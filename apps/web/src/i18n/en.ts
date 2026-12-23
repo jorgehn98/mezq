@@ -846,7 +846,7 @@ export const en: Messages = {
     pseudonymTerms: {
       title: 'Terms to pseudonymise',
       description: 'Names Mezq replaces with markers before a record is sent to the AI model.',
-      note: 'They are replaced only in the text sent to the model that generates the evaluation. To find evidence, the text goes without pseudonymisation to the pinned provider in the EU, without data retention. Each term is replaced as written (ignoring case, forms of dash or quote, and invisible characters): add every variant in use, such as abbreviations or other spellings. Changing the list makes the evaluations not yet sent, and the reruns of earlier ones, fail. The terms never reach the audit trail: only their count and fingerprint do.',
+      note: 'They are replaced only in the text sent to the model that generates the evaluation. To find evidence, the text goes without pseudonymisation to the pinned provider in the EU, without data retention. Each term is replaced as written (ignoring case, accents, forms of dash or quote, and invisible characters): add every variant in use, such as abbreviations or other spellings. Changing the list makes the evaluations not yet sent, and the reruns of earlier ones, fail. The terms never reach the audit trail: only their count and fingerprint do.',
       term: 'Term',
       termHint: 'A company, a site, a product or a person. Between 3 and 200 characters.',
       add: 'Add',

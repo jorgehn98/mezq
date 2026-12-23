@@ -369,8 +369,8 @@ export async function snapshotPassages<DB>(
   if (options.cursor !== undefined) query = query.where('passages.handle', '>', options.cursor);
   // A snapshot holds at most a thousand passages (P000 to P999) within the context's budget: the
   // text filter runs here, with the same normalization as the citation rule.
-  const needle = normalize(options.query ?? '').toLowerCase();
-  const rows = (await query.orderBy('passages.handle').execute()).filter((p) => needle === '' || normalize(p.content).toLowerCase().includes(needle));
+  const needle = normalize(options.query ?? '');
+  const rows = (await query.orderBy('passages.handle').execute()).filter((p) => needle === '' || normalize(p.content).includes(needle));
   const shown = rows.slice(0, limit);
   return { items: await snapshotPassageViews(trx, organizationId, shown), nextCursor: rows.length > limit ? (shown.at(-1)?.handle ?? null) : null };
 }

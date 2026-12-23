@@ -161,8 +161,8 @@ function scriptedReply(spec: CaseSpec, script: FakeScript, passages: readonly (P
     const first = candidates[0];
     if (!first) throw new DatasetError(`${spec.id}: the snapshot has no passage for ${JSON.stringify(target)}`);
     if (c.ref) return first.handle;
-    const quote = normalize(c.quote).toLowerCase();
-    return (candidates.find((p) => normalize(p.content).toLowerCase().includes(quote)) ?? first).handle;
+    const quote = normalize(c.quote);
+    return (candidates.find((p) => normalize(p.content).includes(quote)) ?? first).handle;
   };
   const empty = { status: 'insufficient_evidence', claims: [] };
   const insufficient = {

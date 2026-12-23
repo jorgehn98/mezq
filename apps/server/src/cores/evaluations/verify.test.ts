@@ -179,8 +179,50 @@ describe('verifyCitation', () => {
     expect(verifyCitation(citable([content]), 'P001', quote).verified).toBe(true);
   });
 
-  it('normalizes NFC, white space, quotes and dashes, and keeps case', () => {
-    expect(normalize('  Café «A» ‘b’ – c—d‑e \n')).toBe('Café "A" \'b\' - c-d-e');
+  it('compares without case, accents, ligatures, width, invisible characters or the kind of quote, dash and space', () => {
+    expect(normalize('  Café\u00a0«A» ‘b’ – c—d\u2011e \n')).toBe('cafe "a" \'b\' - c-d-e');
+    expect(normalize('Pﬁzer ＡＣＭＥ １２ Gar\u00adcía 5\u00a0℃ µg №')).toBe('pfizer acme 12 garcia 5 °c μg no');
+    const passages = citable(['La inspección de la línea 2 veriﬁcó el año de fabricación.']);
+    expect(verifyCitation(passages, 'P001', 'inspeccion de la linea 2 verificó el año')).toEqual({ verified: true, match: { start: 3, end: 42 }, reason: null });
+    expect(verifyCitation(passages, 'P001', 'de la línea 2 verificó el ano de fabricación')).toMatchObject({ verified: false });
+  });
+
+  it('never folds a character into another figure: over all of Unicode, only plain digits become digits', () => {
+    const changed: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const c = String.fromCodePoint(code);
+      if (/[\p{Cn}\p{Co}\p{Cs}]/u.test(c)) continue;
+      const form = normalize(`x${c}x`).slice(1, -1);
+      // A digit of another width or typeface is that digit; anything else that decomposes to one stays as it is.
+      if (/\p{Nd}/u.test(form) && !(/\p{Nd}/u.test(c) && [...form].length === 1 && form === c.normalize('NFKC'))) changed.push(code.toString(16));
+      // Beside a figure nothing visible disappears.
+      if (!/[\p{Cf}\p{Default_Ignorable_Code_Point}\s]/u.test(c) && normalize(`5${c}7`).length < 3) changed.push(`gone ${code.toString(16)}`);
+    }
+    expect(changed).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    ['10⁶ UFC', '106 UFC'],
+    ['10⁻⁶ UFC', '10-6 UFC'],
+    ['10₂ UFC', '102 UFC'],
+    ['5½ mg', '51/2 mg'],
+    ['3 m² de', '3 m2 de'],
+    ['3 ㎡ de', '3 m2 de'],
+    ['10ⁿ UFC', '10n UFC'],
+    ['pH ≠ 7', 'pH = 7'],
+    ['pH ≰ 7', 'pH ≤ 7'],
+    ['tras 5′ de', 'tras 5″ de'],
+    ['2\u20623 mg', '23 mg'],
+    ['5\u0336 mg', '5 mg'],
+    ['5 ㎍ de', '5 mg de'],
+    ['12_3 mg', '12 3 mg'],
+    ['10 -5 °C', '10-5 °C'],
+    ['1️⃣ paso', '1 paso'],
+  ])('does not take %j for %j', (written, other) => {
+    const frame = (x: string) => `El resultado anotado fue ${x} según el registro.`;
+    expect(verifyCitation(citable([frame(written)]), 'P001', frame(written)).verified).toBe(true);
+    expect(verifyCitation(citable([frame(written)]), 'P001', frame(other))).toMatchObject({ verified: false, reason: 'not_found' });
+    expect(verifyCitation(citable([frame(other)]), 'P001', frame(written))).toMatchObject({ verified: false, reason: 'not_found' });
   });
 });
 

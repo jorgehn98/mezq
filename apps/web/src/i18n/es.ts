@@ -845,7 +845,7 @@ export const es = {
     pseudonymTerms: {
       title: 'Términos a seudonimizar',
       description: 'Nombres que Mezq sustituye por marcadores antes de enviar un expediente al modelo de IA.',
-      note: 'Solo se sustituyen en el texto que se envía al modelo que genera la evaluación. Para buscar evidencias, el texto va sin seudonimizar al proveedor fijado en la UE, sin retención de datos. Se sustituye cada término tal como está escrito (sin distinguir mayúsculas, formas de guion o comillas ni caracteres invisibles): añade cada variante que se use, como abreviaturas u otras grafías. Cambiar la lista hace fallar las evaluaciones que aún no se han enviado y las reejecuciones de las anteriores. Los términos nunca llegan al registro de auditoría: solo su número y su huella.',
+      note: 'Solo se sustituyen en el texto que se envía al modelo que genera la evaluación. Para buscar evidencias, el texto va sin seudonimizar al proveedor fijado en la UE, sin retención de datos. Se sustituye cada término tal como está escrito (sin distinguir mayúsculas, acentos, formas de guion o comillas ni caracteres invisibles): añade cada variante que se use, como abreviaturas u otras grafías. Cambiar la lista hace fallar las evaluaciones que aún no se han enviado y las reejecuciones de las anteriores. Los términos nunca llegan al registro de auditoría: solo su número y su huella.',
       term: 'Término',
       termHint: 'Una empresa, una planta, un producto o una persona. Entre 3 y 200 caracteres.',
       add: 'Añadir',

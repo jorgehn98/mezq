@@ -14,7 +14,7 @@ import {
   type SectionView,
   type Support,
 } from '@mezq/contracts/evaluations';
-import { TYPOGRAPHIC_EQUIVALENTS } from '../ai/index.ts';
+import { foldedString, foldText } from '../ai/index.ts';
 import { checkOutput } from './output.ts';
 
 /**
@@ -57,59 +57,17 @@ export type Verification = {
 export const QUOTE_MIN_CHARS = 20;
 export const QUOTE_MIN_WORDS = 4;
 
-/** A character with the combining marks that follow it: the unit NFC composes, so each maps back to its span. */
-const CLUSTER = /\P{M}\p{M}*|\p{M}+/gsu;
-const TYPOGRAPHIC = new RegExp(`[${Object.keys(TYPOGRAPHIC_EQUIVALENTS).join('')}]`, 'gu');
-
 /**
- * The form quotes and passages are compared in, with where each of its UTF-16 units comes from in
- * `text` (`from` and `to`, end excluded): NFC (cluster by cluster), typographic quotes and
- * dashes as their ASCII forms (TYPOGRAPHIC_EQUIVALENTS, the table term matching uses too), every
- * run of white space as one space and none at the ends. Case is not touched here: it is ignored only
- * while comparing.
+ * The form quotes and passages are compared in: the folding protected names are looked for with, but
+ * for what would make another figure or another meaning of a quote (fold.ts, `quote`).
  */
-function normalized(text: string): { text: string; from: number[]; to: number[] } {
-  let out = '';
-  const from: number[] = [];
-  const to: number[] = [];
-  let space: [number, number] | null = null;
-  for (const m of text.matchAll(CLUSTER)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    const cluster = m[0].normalize('NFC').replace(TYPOGRAPHIC, (c) => TYPOGRAPHIC_EQUIVALENTS[c] ?? c);
-    if (/^\s+$/.test(cluster)) {
-      space = space ? [space[0], end] : [start, end];
-      continue;
-    }
-    if (space && out.length > 0) {
-      out += ' ';
-      from.push(space[0]);
-      to.push(space[1]);
-    }
-    space = null;
-    for (let i = 0; i < cluster.length; i++) {
-      from.push(start);
-      to.push(end);
-    }
-    out += cluster;
-  }
-  return { text: out, from, to };
-}
-
-export const normalize = (text: string): string => normalized(text).text;
-
-/** Lowercase that keeps every character's length, so an offset in the folded text is one in the original. */
-const fold = (text: string) =>
-  Array.from(text, (c) => {
-    const lower = c.toLowerCase();
-    return lower.length === c.length ? lower : c;
-  }).join('');
+export const normalize = (text: string): string => foldedString(foldText(text, 'quote'));
 
 /** Words of a normalized text: the pieces between spaces with a letter or a digit, so «—» or «...» is none and a marker is one. */
 const wordsOf = (text: string) => text.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 
 const WORD = /[\p{L}\p{N}\p{M}]/u;
-/** A marker of a protected term, in folded text: one word, whatever it is made of. */
+/** A marker of a protected term, normalized: one word, whatever it is made of. */
 const MARKER = /\[\[term-\d{3}\]\]/g;
 /**
  * What ends right before a place inside a figure, and what starts right after it. Between two digits, a
@@ -126,7 +84,7 @@ const FIGURE_CUTS: readonly (readonly [RegExp, RegExp])[] = [
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})* $/u, /^\p{N}{3}(?!\p{N})/u],
   [/(?<![\p{N}.,])\p{N}{1,3}(?: \p{N}{3})*$/u, /^ \p{N}{3}(?!\p{N})/u],
 ];
-/** Whether `at` splits a word, a marker or a figure of `text` (folded and normalized). */
+/** Whether `at` splits a word, a marker or a figure of `text` (normalized). */
 function splits(text: string, at: number): boolean {
   const left = text.slice(Math.max(at - 24, 0), at);
   const right = text.slice(at, at + 24);
@@ -136,7 +94,7 @@ function splits(text: string, at: number): boolean {
 }
 
 /**
- * Where a quote is in a text, both folded and normalized: the first occurrence that starts and ends
+ * Where a quote is in a text, both normalized: the first occurrence that starts and ends
  * at word boundaries, or -1. «adequate» is not in «inadequate», nor «25 mg» in «125 mg» or «1,25 mg», nor
  * «20 °C» in «-20 °C»: a cut word or figure can say the opposite of what the passage says.
  */
@@ -149,24 +107,23 @@ function wholeWordsAt(text: string, quote: string): number {
 
 /**
  * Where a restored quote is in a passage's content as stored, compared as verification compares
- * (normalized, case ignored): the first occurrence, as offsets in the raw content. Null when it is not
+ * (normalized): the first occurrence, as offsets in the raw content. Null when it is not
  * there in clear, as when it crosses a term masked at the chunk boundary.
  */
 function locate(content: string, quote: string): QuoteMatch | null {
   const needle = normalize(quote);
   if (needle === '') return null;
-  const map = normalized(content);
-  const start = wholeWordsAt(fold(map.text), fold(needle));
+  const folded = foldText(content, 'quote');
+  const start = wholeWordsAt(foldedString(folded), needle);
   if (start < 0) return null;
-  return { start: map.from[start] as number, end: map.to[start + needle.length - 1] as number };
+  return { start: folded.from[start] as number, end: folded.to[start + needle.length - 1] as number };
 }
 
 /**
  * Whether a citation holds (stage E4, «Salida estructurada y citas»): its handle is a passage of the
  * snapshot, the quote has at least 20 characters (code points) and 4 words, and it is literally in
  * that passage, no word or figure cut at its ends. The comparison happens where the model read: the
- * quote as it wrote it, markers included, against the text the passage was sent as, both normalized
- * and ignoring case. Never the restored quote: a name the model typed itself, or added beside a
+ * quote as it wrote it, markers included, against the text the passage was sent as, both normalized. Never the restored quote: a name the model typed itself, or added beside a
  * marker, would pass for the term. `restored`, the quote with its terms back, is only looked for in
  * the passage's clear content, for a verified quote's `match` (`locate`).
  */
@@ -175,7 +132,7 @@ export function verifyCitation(passages: readonly CitablePassage[], ref: string,
   if (!passage) return { verified: false, match: null, reason: 'unknown_ref' };
   const needle = normalize(written);
   if ([...needle].length < QUOTE_MIN_CHARS || wordsOf(needle) < QUOTE_MIN_WORDS) return { verified: false, match: null, reason: 'too_short' };
-  if (wholeWordsAt(fold(normalize(passage.sent)), fold(needle)) < 0) return { verified: false, match: null, reason: 'not_found' };
+  if (wholeWordsAt(normalize(passage.sent), needle) < 0) return { verified: false, match: null, reason: 'not_found' };
   return { verified: true, match: locate(passage.content, restored), reason: null };
 }
 
