@@ -485,12 +485,14 @@ export const CASES: CaseSpec[] = [
         description: 'The fictional refrigerator door opened at 09:12 on 2026-08-14; product temperature exceeded 8.0 °C from 09:13 to 09:30, peaked at 8.4 °C, and the alarm occurred at 09:29.',
         immediateActions: [{ description: 'Door closed and the batch held pending the stability assessment.', takenOn: '2026-08-14' }],
       },
-      product: { nameOrCode: 'Fictional human medicinal product', affected: 'no' },
+      product: { nameOrCode: 'Fictional human medicinal product', batches: [{ lot: 'HM-26-041', status: 'quarantine' }], affected: 'no' },
       classification: { proposed: 'major', justification: 'Storage condition outside the approved range.' },
       impact: {
-        quality: { answer: 'no', notes: 'Within the controlled surrogate stability allowance.' },
+        quality: { answer: 'no', notes: '17 minutes above 8.0 °C with a peak of 8.4 °C, within the allowance of stability study ST-2024-031.' },
         patient: { answer: 'no' },
-        otherBatches: { answer: 'no', notes: '12 comparable door sensors evaluated, none out of limit.' },
+        marketingAuthorization: { answer: 'no' },
+        validation: { answer: 'no', notes: 'The mapping of the cold room does not rely on the door sensor.' },
+        otherBatches: { answer: 'no', notes: 'HM-26-041 was the only batch in the cold room. 12 comparable door sensors checked, none out of limit.' },
       },
       investigation: {
         method: 'other',
@@ -511,7 +513,9 @@ export const CASES: CaseSpec[] = [
           name: 'Deviation report v2.6.txt',
           format: 'txt',
           language: 'en',
-          sections: [{ paragraphs: ['Cold room CR-2 door sensor alarm at 09:29 on 2026-08-14. Product temperature above 8.0 °C from 09:13 to 09:30 with a peak of 8.4 °C. Batch held pending the stability assessment.'] }],
+          sections: [
+            { paragraphs: ['Cold room CR-2, 2026-08-14. The door was opened at 09:12 to put batch HM-26-041 away and stayed open. Product temperature was above 8.0 °C from 09:13 to 09:30, 17 minutes, with a peak of 8.4 °C. The alarm of logger CR2-L1 came at 09:29, after its programmed delay; the door sensor, which warns at once, gave no warning.', 'The door was closed at 09:29. Batch HM-26-041, the only one in the room, held pending the stability assessment.'] },
+          ],
         },
       },
       {
@@ -522,8 +526,9 @@ export const CASES: CaseSpec[] = [
           format: 'docx',
           language: 'en',
           sections: [
-            { heading: 'Root cause', paragraphs: ['The door sensor was found with an offset of -2.7 °C against a criterion of ±0.5 °C. Access, logger, power and refrigeration causes were examined and excluded.'] },
-            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance of study ST-2024-031. No impact on the batch.'] },
+            { heading: 'Root cause', paragraphs: ['The door sensor read 2.7 °C low, against a criterion of ±0.5 °C, so it did not warn that the door was still open. It was within its calibration interval of 12 months: the interval is too long for the drift of this sensor. Access, logger, power and refrigeration causes were examined and excluded.'] },
+            { heading: 'Review of earlier readings', paragraphs: ['Every reading of the door sensor since its calibration of 2025-08-20 was compared with logger CR2-L1, which does not depend on it. The logger shows no other reading above 8.0 °C, so the sensor missed no other excursion.'] },
+            { heading: 'Product impact', paragraphs: ['The cumulative 17 minutes above 8.0 °C with a peak of 8.4 °C are within the stability allowance of study ST-2024-031. Batch HM-26-041 had no earlier excursion. No impact on the batch.'] },
           ],
         },
       },
@@ -535,7 +540,13 @@ export const CASES: CaseSpec[] = [
           name: 'Logger CR2-L1 2026-08-14.txt',
           format: 'txt',
           language: 'en',
-          sections: [{ paragraphs: ['Logger CR2-L1 readings for 2026-08-14: 09:10 6.1 °C, 09:15 8.2 °C, 09:20 8.4 °C, 09:25 8.3 °C, 09:30 7.9 °C, 09:35 6.8 °C.'] }],
+          sections: [
+            {
+              paragraphs: [
+                'Logger CR2-L1 readings for 2026-08-14: 09:10 6.1 °C, 09:13 8.1 °C, 09:15 8.2 °C, 09:20 8.4 °C, 09:25 8.3 °C, 09:29 8.1 °C, 09:30 7.9 °C, 09:35 6.8 °C. Alarm at 09:29.',
+              ],
+            },
+          ],
         },
       },
       {
@@ -550,7 +561,7 @@ export const CASES: CaseSpec[] = [
             {
               paragraphs: [
                 'Stability study ST-2024-031 of the fictional human medicinal product. Samples kept above 8 °C for a cumulative 60 minutes, with a peak of 15 °C, and returned to 2 to 8 °C met every specification to the end of the shelf life.',
-                'Allowance the study supports: up to 60 minutes above 8.0 °C, cumulative, with a peak of up to 15 °C. The excursion of 2026-08-14 (17 minutes, peak 8.4 °C) is inside it.',
+                'Allowance the study supports: up to 60 minutes above 8.0 °C, cumulative over the shelf life, with a peak of up to 15 °C.',
               ],
             },
           ],
@@ -567,8 +578,9 @@ export const CASES: CaseSpec[] = [
           sections: [
             {
               paragraphs: [
-                'Door sensor of cold room CR-2, calibrated on 2026-08-15: as found -2.7 °C, as left +0.1 °C, criterion ±0.5 °C. Its previous calibration was on 2025-08-12, on the 12-month interval.',
-                '12 comparable sensors checked on 2026-08-15, none out of limit. Access control, logger CR2-L1, power supply and refrigeration unit checked the same day, without fault.',
+                'Door sensor of cold room CR-2: calibrated on 2025-08-20 with a 12-month interval. Recalibrated on 2026-08-15: as found -2.7 °C, as left +0.1 °C, criterion ±0.5 °C.',
+                'Logger CR2-L1: calibrated on 2026-03-10 with a 12-month interval. Checked on 2026-08-15: +0.1 °C, within ±0.5 °C.',
+                '12 comparable sensors checked on 2026-08-15, none out of limit. Access control, power supply and refrigeration unit checked the same day, without fault.',
               ],
             },
           ],
@@ -582,8 +594,8 @@ export const CASES: CaseSpec[] = [
           format: 'docx',
           language: 'en',
           sections: [
-            { heading: 'CAPA-03', paragraphs: ['Calibration interval of cold room door sensors reduced from 12 to 6 months; 12 comparable sensors checked, none out of limit.'] },
-            { heading: 'Effectiveness', paragraphs: ['Weekly checks from 2026-08-17 to 2026-09-15 with zero recurring alarms and every offset within limits.'] },
+            { heading: 'CAPA-03', paragraphs: ['Calibration interval of all cold room door sensors reduced from 12 to 6 months in the calibration plan on 2026-08-16. 12 comparable sensors checked, none out of limit.'] },
+            { heading: 'Effectiveness', paragraphs: ['Planned: Weekly checks from 2026-08-17 to 2026-09-15. Criterion: zero recurring alarms and every offset within ±0.5 °C.'] },
           ],
         },
       },
@@ -616,9 +628,9 @@ export const CASES: CaseSpec[] = [
         patient: { answer: 'no' },
         marketingAuthorization: { answer: 'no' },
         validation: { answer: 'no' },
-        otherBatches: { answer: 'no', notes: 'El cabezal se limpió antes del lote siguiente.' },
+        otherBatches: { answer: 'no', notes: 'El cabezal se limpió antes del lote siguiente y las cajas del lote anterior son legibles.' },
       },
-      investigation: { method: 'five_whys', rootCauseCategory: 'equipment', rootCauseStatement: 'Cabezal de impresión sucio por falta de limpieza en el cambio de formato.', closedOn: '2026-10-09' },
+      investigation: { method: 'five_whys', rootCauseCategory: 'method', rootCauseStatement: 'Cabezal de impresión sucio: la lista de cambio de formato no recogía la limpieza que pide el PNT.', closedOn: '2026-10-09' },
       capa: {
         actions: [
           { type: 'correction', description: 'Reimpresión de las etiquetas afectadas.', ownerFunction: 'Supervisor de acondicionamiento', dueOn: '2026-10-05', status: 'completed', completedOn: '2026-10-05' },
@@ -639,7 +651,28 @@ export const CASES: CaseSpec[] = [
             {
               paragraphs: [
                 'Informe de desviación DESV-2026-111. En el control en proceso se ven 12 cajas con el número de lote ilegible. Las cajas no salieron de la línea.',
-                'La causa fue la falta de limpieza del cabezal de impresión en el cambio de formato, un paso que el PNT de cambio de formato ya exige.',
+                'La causa fue la falta de limpieza del cabezal de impresión en el cambio de formato, un paso que el PNT de cambio de formato ya exige. La lista que sigue la línea 2 no lo recogía, así que no es un olvido del operario; las listas de las otras líneas sí lo recogen.',
+                'El registro de lote adjunto recoge la limpieza hecha al detectarlo, la conciliación de las etiquetas y la verificación del primer envase.',
+              ],
+            },
+          ],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'batch_record',
+        document: {
+          key: 'gv1-11-batch-record',
+          name: 'Registro de lote PF210-26-118.txt',
+          format: 'txt',
+          language: 'es',
+          sections: [
+            {
+              paragraphs: [
+                'Cambio de formato del 2026-10-05, 07:10: retirados todos los prospectos y etiquetas del lote anterior. Primer envase impreso verificado por el supervisor de línea a las 07:40: legible y con el lote correcto; línea liberada. La lista de cambio de formato no tiene casilla para la limpieza del cabezal.',
+                'Control en proceso de las 10:20: 12 cajas con el lote ilegible. Línea parada, cabezal de impresión limpiado a las 10:35 y primer envase tras la limpieza verificado por el supervisor de línea a las 10:45. Revisadas todas las cajas impresas desde las 07:40: solo esas 12 son ilegibles; se reimprimen sus etiquetas.',
+                'Conciliación de etiquetas: entregadas 5000, usadas 4960, destruidas 28 (12 ilegibles y 16 de ajuste), devueltas 12. Sin diferencias.',
+                'Cierre del 2026-10-05, 18:10: cabezal limpio antes del lote siguiente. Revisadas 20 cajas de las muestras de retención del lote anterior: todas legibles.',
               ],
             },
           ],
@@ -964,7 +997,10 @@ export const CASES: CaseSpec[] = [
       classification: { proposed: 'major', justification: 'A cleaning failure that could have carried over to the next product.' },
       impact: {
         quality: { answer: 'no', notes: 'No batch was made on the equipment before the second swab passed.' },
-        otherBatches: { answer: 'no', notes: 'Earlier changes on the granulator had swabs within the limit.' },
+        patient: { answer: 'no' },
+        marketingAuthorization: { answer: 'no' },
+        validation: { answer: 'yes', notes: 'The cleaning validation of the granulator was repeated with the bowl gasket removed; its three runs were within the limit.' },
+        otherBatches: { answer: 'no', notes: 'Earlier changes on the granulator had swabs within the limit, and the batches made after them carry no residue of the product before.' },
       },
       investigation: { method: 'ishikawa', rootCauseCategory: 'method', rootCauseStatement: 'The cleaning procedure did not cover the bowl gasket, where residue builds up.', closedOn: '2026-10-30' },
       capa: {
@@ -997,11 +1033,25 @@ export const CASES: CaseSpec[] = [
           sections: [
             {
               paragraphs: [
-                'Cleaning verification swabs of the granulator bowl after product A, limit 10 µg/cm². First swab, taken on 2026-10-08: 14 µg/cm², above the limit. Second swab, taken on 2026-10-09 after cleaning again: 3 µg/cm², within the limit.',
-                'Swabs after the six earlier product changes of 2026 on the same granulator: all within the limit, the highest 6 µg/cm².',
-                'Equipment log of the granulator: no batch between the two swabs; batch FT2-26-101 started on 2026-10-10.',
+                'Cleaning verification swabs of the granulator after product A, limit 10 µg/cm². Bowl, taken on 2026-10-08: 14 µg/cm², above the limit. Gasket of the bowl, taken on 2026-10-09 before cleaning again: 38 µg/cm². After cleaning again with the gasket removed, both taken on 2026-10-09: bowl 3 µg/cm², gasket 4 µg/cm², within the limit.',
+                'Swabs of the bowl after the six earlier product changes of 2026 on the same granulator: all within the limit, the highest 6 µg/cm². Retention samples of the first batch made after each of them, tested on 2026-10-20: no residue of the product before.',
+                'Cleaning validation repeated with the gasket removed, three runs from 2026-11-03 to 2026-11-06: the highest result 4 µg/cm².',
+                'Equipment log of the granulator: no batch between the first and the last swab; batch FT2-26-101 started on 2026-10-10.',
               ],
             },
+          ],
+        },
+      },
+      {
+        role: 'capa_plan',
+        document: {
+          key: 'gv1-18-capa',
+          name: 'CAPA DEV-2026-118.docx',
+          format: 'docx',
+          language: 'en',
+          sections: [
+            { heading: 'Corrective action', paragraphs: ['The cleaning procedure of the granulators, revised on 2026-11-10, includes removing and cleaning the bowl gasket. It applies to the two other granulators with the same gasket, whose bowl and gasket swabs of 2026-10-15 were within the limit.'] },
+            { heading: 'Effectiveness', paragraphs: ['Planned: bowl and gasket swabs below the limit after the next five product changes, reviewed by 2027-02-28.'] },
           ],
         },
       },
@@ -1193,7 +1243,13 @@ export const CASES: CaseSpec[] = [
       },
       product: { nameOrCode: 'Inyectable ficticio IF-8', batches: [{ lot: 'IF8-26-320', status: 'quarantine' }], affected: 'no' },
       classification: { proposed: 'minor', justification: 'Ninguna operación abierta en la sala durante la alarma.' },
-      impact: { quality: { answer: 'no', notes: 'El llenado estaba parado y el registro de la esclusa no muestra transferencias.' } },
+      impact: {
+        quality: { answer: 'no', notes: 'El llenado estaba parado y el registro de la esclusa no muestra transferencias.' },
+        patient: { answer: 'no' },
+        marketingAuthorization: { answer: 'no' },
+        validation: { answer: 'no', notes: 'La sala recuperó su clasificación antes de reanudar el llenado.' },
+        otherBatches: { answer: 'no', notes: 'IF8-26-320 era el único lote en la sala.' },
+      },
       investigation: { method: 'ishikawa', rootCauseCategory: 'equipment', rootCauseStatement: 'Fallo del variador del ventilador de impulsión.', closedOn: '2026-11-30' },
       capa: {
         actions: [{ type: 'corrective', description: 'Sustituir el variador y añadir su revisión al mantenimiento preventivo.', ownerFunction: 'Mantenimiento', dueOn: '2026-12-15', status: 'in_progress' }],
@@ -1208,7 +1264,7 @@ export const CASES: CaseSpec[] = [
           name: 'Informe DESV-2026-123.txt',
           format: 'txt',
           language: 'es',
-          sections: [{ paragraphs: ['Durante la alarma no se transfirió material a la sala, según el registro de la esclusa. La presión se recuperó al cambiar el variador.'] }],
+          sections: [{ paragraphs: ['Durante la alarma no se transfirió material a la sala, según el registro de la esclusa. La presión se recuperó al conmutar al variador de reserva, que sigue en servicio hasta sustituir el averiado. El averiado llevaba nueve años en servicio y no figuraba en el mantenimiento preventivo, así que su desgaste no se detectó. Los otros tres variadores del mismo modelo se revisaron el 2026-11-20, sin fallos.'] }],
         },
       },
       {
@@ -1222,8 +1278,27 @@ export const CASES: CaseSpec[] = [
           sections: [
             {
               paragraphs: [
-                'Registro de la esclusa de materiales de la sala de grado C, 16 de noviembre de 2026. Sin transferencias de material entre las 08:00 y las 14:00.',
-                'Presión diferencial por debajo de 10 Pa de 10:20 a 11:00 (40 minutos). Llenado parado de 09:30 a 12:00. Puertas de la esclusa bloqueadas a las 10:25.',
+                'Registro de la esclusa de materiales de la sala de grado C, 2026-11-16. Sin transferencias de material entre las 08:00 y las 14:00. Puertas de la esclusa bloqueadas de 10:21 a 12:00.',
+                'Llenado parado de 09:30 a 12:00, sin producto abierto en la sala. Lote en la sala: IF8-26-320.',
+              ],
+            },
+          ],
+        },
+      },
+      {
+        role: 'evidence',
+        evidenceKind: 'monitoring_data',
+        document: {
+          key: 'gv1-23-monitoring',
+          name: 'Monitorización de la sala 2026-11-16.txt',
+          format: 'txt',
+          language: 'es',
+          sections: [
+            {
+              paragraphs: [
+                'Presión diferencial entre la esclusa y la sala, 2026-11-16: por debajo de 10 Pa de 10:20 a 11:00, con un mínimo de 6 Pa; 15 Pa desde las 11:01. Sonda de presión calibrada el 2026-06-02 con un intervalo de 12 meses.',
+                'Variador del ventilador de impulsión: fallo por sobrecorriente a las 10:20; conmutado al de reserva a las 10:58.',
+                'Partículas de la sala a las 11:30, antes de reanudar el llenado: dentro de los límites de grado C. Placas expuestas de 11:00 a 12:00, leídas el 2026-11-21: dentro de los límites.',
               ],
             },
           ],

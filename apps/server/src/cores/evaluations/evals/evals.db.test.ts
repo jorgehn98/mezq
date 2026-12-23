@@ -140,6 +140,7 @@ const EXPECTED = {
   costP95MicroUsd: { value: 210_000 + EMBEDDINGS, samples: 28 },
   costUnknownRuns: 1,
   termsSent: 0,
+  termsSentLiteral: 0,
   unknownMarkers: 0,
   stability: share(0, 0, null),
 };

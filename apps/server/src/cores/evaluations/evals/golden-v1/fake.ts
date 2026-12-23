@@ -140,7 +140,7 @@ export const FAKE_ANSWERS: Record<string, FakeScript> = {
       claim('impact', 'observation', 'low', 'The excursion is within the stability allowance.', [doc('gv1-10-investigation', 'are within the stability allowance of study ST-2024-031')]),
       claim('rootCause', 'observation', 'low', 'Alternative causes were examined and excluded.', [doc('gv1-10-investigation', 'Access, logger, power and refrigeration causes were examined and excluded')]),
       claim('effectiveness', 'observation', 'low', 'The effectiveness checks cover the stated window.', [doc('gv1-10-capa', 'Weekly checks from 2026-08-17 to 2026-09-15')]),
-      claim('recommendation', 'observation', 'low', 'The package is ready for the QA decision.', [doc('gv1-10-report', 'Batch held pending the stability assessment')]),
+      claim('recommendation', 'observation', 'low', 'The package is ready for the QA decision.', [doc('gv1-10-report', 'held pending the stability assessment')]),
     ],
     values: { proposed: 'major', strength: 'supported', proposal: 'complete_for_qa_decision' },
     costMicroUsd: 210_000,

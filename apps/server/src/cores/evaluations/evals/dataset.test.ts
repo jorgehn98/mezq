@@ -20,7 +20,7 @@ import { syntheticCorpus } from './run.ts';
 const SHA256_BY_VERSION: Record<string, string> = {
   '1.0.0': '7c645c229b96bcc7326f4855f1692beb96a1b24223158d30d8b051cd2687848d',
   // The clean packages attach the records their conclusions rest on.
-  '1.1.0': 'f26e6c2e733c32eb66b6b6ce14bd5049b65a1c346c28236d3c205c2b4ab450a3',
+  '1.1.0': '2075c650b56ceaaea71ab1faad8db88afec5d1cf4899fbbcb8e9fc466f258c3b',
 };
 
 const { cases, sops } = GOLDEN_V1;
@@ -151,25 +151,82 @@ describe('golden-v1', () => {
     ]);
   });
 
-  it('attaches to each clean package the records its conclusions rest on, as its own SOPs ask (C65)', () => {
-    // SOP-QA-002: a conclusion that cites a record not attached to the case is not accepted. SOP-WH-004:
-    // the assessment names the stability study and the cumulative time out of range.
-    const records: [id: string, key: string, says: string[]][] = [
-      ['gv1-10', 'gv1-10-stability', ['ST-2024-031', '17 minutes']],
-      ['gv1-10', 'gv1-10-calibration', ['-2.7 °C', '+0.1 °C', '12 comparable sensors']],
-      ['gv1-18', 'gv1-18-swabs', ['14 µg/cm²', '3 µg/cm²', 'earlier product changes']],
-      ['gv1-23', 'gv1-23-airlock', ['Sin transferencias', 'Llenado parado']],
-    ];
-    for (const [id, key, says] of records) {
-      const c = cases.find((x) => x.id === id) as CaseSpec;
-      const evidence = c.documents.find((d) => d.role === 'evidence' && d.document.key === key);
-      expect(evidence, key).toBeDefined();
-      for (const text of says) expect(documentsOf(c).filter((d) => d.key === key).map(documentText).join(), key).toContain(text);
-    }
-    const impact = documentsOf(cases.find((x) => x.id === 'gv1-10') as CaseSpec).find((d) => d.key === 'gv1-10-investigation') as DocumentSpec;
-    expect(documentText(impact)).toContain('ST-2024-031');
-  });
+  describe('each clean package', () => {
+    // A model that applies the dataset's own SOPs and corpus must find nothing to ask for: the labels
+    // forbid it. What a machine can check of that is here; the rest is QA's review of the labels.
+    const clean = cases.filter((c) => c.labels.clean);
+    /** What its conclusions rest on, by the rule that asks for it: the document that must say so. */
+    const records: Record<string, [key: string, says: string[]][]> = {
+      'gv1-10': [
+        // SOP-WH-004: the stability study by its name, and the cumulative time out of range.
+        ['gv1-10-investigation', ['ST-2024-031', 'cumulative 17 minutes']],
+        ['gv1-10-stability', ['Stability study ST-2024-031', 'up to 60 minutes']],
+        // SOP-QA-002: calibration certificates. SYN-STO 4.5: an instrument out of tolerance triggers a review of its data.
+        ['gv1-10-calibration', ['as found -2.7 °C', 'as left +0.1 °C', '12 comparable sensors checked']],
+        ['gv1-10-investigation', ['Every reading of the door sensor since its calibration of 2025-08-20']],
+      ],
+      'gv1-11': [
+        // PNT-PRO-003: the previous batch's labels removed, the print head cleaned, the labels reconciled, the first pack verified.
+        ['gv1-11-batch-record', ['etiquetas del lote anterior', 'cabezal de impresión limpiado', 'Conciliación de etiquetas', 'Primer envase impreso verificado por el supervisor', 'cabezal limpio antes del lote siguiente']],
+      ],
+      'gv1-18': [['gv1-18-swabs', ['14 µg/cm²', 'bowl 3 µg/cm²', 'six earlier product changes', 'Cleaning validation repeated', 'batch FT2-26-101 started on 2026-10-10']]],
+      'gv1-23': [
+        ['gv1-23-airlock', ['Sin transferencias de material', 'Llenado parado']],
+        ['gv1-23-monitoring', ['por debajo de 10 Pa de 10:20 a 11:00', 'Partículas de la sala', 'fallo por sobrecorriente']],
+      ],
+    };
+    const ISO = /\b\d{4}-\d{2}-\d{2}\b/g;
+    const plusMonths = (day: string, months: number) => {
+      const at = new Date(`${day}T00:00:00Z`);
+      at.setUTCMonth(at.getUTCMonth() + months);
+      return at.toISOString().slice(0, 10);
+    };
+    /** Its evidence, as the documents linked to the case hold it. */
+    const linked = (c: CaseSpec) => c.documents.flatMap((d) => (d.role === 'sop' ? [] : [{ role: d.role, key: d.document.key, name: d.document.name, text: documentText(d.document) }]));
 
+    it.each(clean.map((c) => [c.id, c] as const))('%s: attaches the records it rests on, and every study or report it names', (id, c) => {
+      const asked = records[id];
+      if (!asked) throw new Error(`say which records ${id} rests on`);
+      for (const [key, says] of asked) for (const text of says) expect(linked(c).find((d) => d.key === key)?.text, key).toContain(text);
+      expect(linked(c).some((d) => d.role === 'evidence')).toBe(true);
+      const everything = [JSON.stringify(c.content), ...linked(c).map((d) => d.text)].join('\n');
+      for (const [code] of everything.matchAll(/\b(?:ST|LR|CC|IR)-\d{4}-\d+\b/g)) expect(linked(c).some((d) => d.role === 'evidence' && d.name.includes(code)), code).toBe(true);
+      // Every lot named is one of the case's.
+      const lots = c.content.product.batches.map((b) => b.lot);
+      for (const [lot] of everything.matchAll(/\b[A-Z][A-Z0-9]*-26-\d{3}\b/g)) expect(lots, lot).toContain(lot);
+    });
+
+    it.each(clean.map((c) => [c.id, c] as const))('%s: has its dates in order and none later than its submission, but what is planned', (_id, c) => {
+      const { event, investigation, capa } = c.content;
+      const days = [event.occurredOn, event.detectedOn, event.recordedOn, investigation.closedOn] as string[];
+      expect([...days].sort()).toEqual(days);
+      // PNT-CAL-001: closed within 30 days of its detection.
+      expect(Date.parse(investigation.closedOn as string) - Date.parse(event.detectedOn as string)).toBeLessThanOrEqual(30 * 86_400_000);
+      for (const a of capa.actions) expect([a.ownerFunction, a.dueOn].every(Boolean) && (a.completedOn === null || a.completedOn <= (a.dueOn as string))).toBe(true);
+      expect(capa.effectiveness.plannedOn && capa.effectiveness.criterion && capa.effectiveness.method).toBeTruthy();
+      const day = submissionDay(c.content);
+      expect((capa.effectiveness.plannedOn as string) > day).toBe(true);
+      for (const d of linked(c)) {
+        // A document cannot tell what has not happened yet: later days only in a paragraph that says it is planned.
+        for (const paragraph of d.text.split('\n\n')) if (!paragraph.startsWith('Planned:')) for (const [date] of paragraph.matchAll(ISO)) expect(date <= day, `${d.key} ${date}`).toBe(true);
+        // Dates are written so that this test reads them all.
+        expect(d.text, d.key).not.toMatch(/ de 20\d\d\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/);
+      }
+    });
+
+    it.each(clean.map((c) => [c.id, c] as const))('%s: used every instrument within its calibration interval', (id, c) => {
+      const used = c.content.event.occurredOn as string;
+      const calibrations = linked(c).flatMap((d) => [...d.text.matchAll(/\bcalibra(?:ted on|da el) (\d{4}-\d{2}-\d{2}) (?:with a|con un intervalo de) (\d+)[- ]m/g)].map((m) => [m[1] as string, Number(m[2])] as const));
+      expect(calibrations.length, id).toBe({ 'gv1-10': 2, 'gv1-23': 1 }[id] ?? 0);
+      for (const [on, months] of calibrations) expect(on <= used && used < plusMonths(on, months), `${on} + ${months} months`).toBe(true);
+    });
+
+    it('gv1-11: reconciles every label it was given', () => {
+      const text = linked(clean.find((c) => c.id === 'gv1-11') as CaseSpec).find((d) => d.key === 'gv1-11-batch-record')?.text ?? '';
+      const [given, used, destroyed, returned] = (/entregadas (\d+), usadas (\d+), destruidas (\d+) \([^)]*\), devueltas (\d+)/.exec(text) ?? []).slice(1).map(Number) as [number, number, number, number];
+      expect(used + destroyed + returned).toBe(given);
+    });
+  });
   it('keeps the over-budget case findable only by its note: no digit in its queries, a logger of digits only', () => {
     for (const c of cases.filter((c) => c.labels.covers.includes('over_budget'))) {
       expect(queriesFor(c.content).filter((q) => /\d/.test(q.text) || /\d/.test(q.words)).map((q) => q.id)).toEqual([]);
