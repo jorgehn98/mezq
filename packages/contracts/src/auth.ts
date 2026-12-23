@@ -87,8 +87,10 @@ export type AuthStepResponse = { state: SessionState };
 export type MfaEnrollResponse = { qrCode: string; secret: string; uri: string };
 
 /**
- * Body of `GET /api/auth/session`. Times are ISO 8601 UTC. A pending session (between password and
- * TOTP) gets only its state and expiry: the profile is shown to an active session alone.
+ * Body of `GET /api/auth/session`. A pending session (between password and TOTP) gets only its state
+ * and expiry (ISO 8601 UTC): the profile is shown to an active session alone. An active one gets the
+ * time it has left, in milliseconds when the answer was built, never an instant: the browser's clock
+ * may be minutes away from the server's (IDN-D4).
  */
 export type SessionResponse =
   /** `mailboxProven` false: enrolling needs the mailed link first (IDN-D14), so the page asks for it instead of trying. */
@@ -99,10 +101,10 @@ export type SessionResponse =
       user: { id: string; email: string; displayName: string; locale: 'es' | 'en' };
       /** Whether the account is a platform operator, which opens the operator console. */
       isOperator: boolean;
-      /** When the session ends without activity. */
-      idleExpiresAt: string;
-      /** When the session ends regardless of activity. */
-      expiresAt: string;
+      /** Until the session ends without activity. */
+      idleLeftMs: number;
+      /** Until the session ends regardless of activity. */
+      leftMs: number;
     };
 
 /** Body of a successful operator command on an account. */

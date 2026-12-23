@@ -1,6 +1,8 @@
 import { writeFile } from 'node:fs/promises';
 import type { CaseAssignee } from '../packages/contracts/src/cases.ts';
+import type { EvaluationDetail } from '../packages/contracts/src/evaluations.ts';
 import type { ReportView } from '../packages/contracts/src/exports.ts';
+import type { DecisionView, ReviewTabView } from '../packages/contracts/src/reviews.ts';
 import { signatureDeclaration, signatureMeaningText } from '../packages/contracts/src/signatures.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WITHOUT_EFFECTIVENESS } from '../apps/server/src/cores/cases/rules/fixtures.ts';
@@ -12,7 +14,8 @@ import { capture, code, enrollTotp, grantOperator, mailedLink, newPage, PASSWORD
 
 // Stage E5 end to end (T30): the «Revisión» tab of an evaluated case. A decision on the first
 // evaluation makes «Evaluate with AI» warn (conservatively when the review cannot be read), and a new
-// evaluation supersedes that QA review, which stays visible. The reviewer decides every finding and
+// evaluation supersedes that QA review, which stays visible; what was being written on it, a manual
+// finding included, stays on screen until the reviewer moves on. The reviewer decides every finding and
 // proposal (accept, reject with a comment, correct, a downgraded claim and a proposal), a second
 // session deciding a card meanwhile makes the first one's draft a conflict instead of overwriting it,
 // writes a manual finding with a verified quote (an invented one is refused), and signs the
@@ -202,6 +205,30 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await capture(page, 'review-deciding');
   });
 
+  await test.step('what the model did not read and the conflict of its proposal are said where it is decided (simulated over HTTP)', async () => {
+    const { page } = reviewer;
+    const v = t.app.evaluation;
+    const notice = page.getByRole('region', { name: v.notRead.title });
+    await expect(notice).toHaveCount(0);
+    const detail = (url: URL) => /\/evaluations\/[0-9a-f-]{36}$/.test(url.pathname);
+    await page.route(detail, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as EvaluationDetail;
+      const documents = body.documents.map((d) => ({ ...d, entered: 'omitted' as const }));
+      const sections = body.sections.map((s) => (s.section === 'recommendation' ? { ...s, status: 'assessed' as const, value: 'complete_for_qa_decision' } : s));
+      await route.fulfill({ response: real, json: { ...body, documents, sections, recommendationConflict: true } });
+    });
+    await page.reload();
+    await expect(notice.getByRole('listitem').filter({ hasText: REPORT })).toContainText(v.notRead.omitted);
+    await expect(card(page, v.valueLabels.recommendation).getByText(v.recommendationConflict)).toBeVisible();
+    await expect(page.getByText(v.recommendationConflict)).toHaveCount(1);
+    await capture(page, 'review-not-read-whole');
+    await page.unroute(detail);
+    await page.reload();
+    await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+
   await test.step('«Evaluate with AI» waits for a valid read of the review: none after a 503, even following a read with no decision; with one, it warns', async () => {
     const { page } = reviewer;
     const v = t.app.evaluation;
@@ -258,7 +285,7 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.unroute(estimate);
   });
 
-  await test.step('a draft does not outlive a new evaluation asked for in another session; the superseded QA review stays inspectable, read only', async () => {
+  await test.step('a new evaluation asked for in another session takes no draft away: it stays, closed, until the reviewer moves on; the superseded QA review stays inspectable, read only', async () => {
     const { page } = reviewer;
     const v = t.app.evaluation;
     await page.getByRole('link', { name: t.app.cases.tabs.review, exact: true }).click();
@@ -271,6 +298,13 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const rule = card(page, t.app.cases.rules.capa_effectiveness.failed);
     await rule.getByLabel(r.options.accepted, { exact: true }).check();
     await rule.getByRole('button', { name: r.save }).click();
+    await expect(page.getByText(r.movedOn.replaced)).toBeVisible();
+    const left = page.locator('li', { hasText: v.valueLabels.capa }).filter({ has: page.getByRole('button', { name: r.discardDraft }) }).getByLabel(r.comment, { exact: true });
+    await expect(left).toHaveValue('Borrador de la evaluación anterior');
+    await expect(left).not.toBeEditable();
+    await expect(page.getByRole('button', { name: r.save })).toHaveCount(0);
+    await capture(page, 'review-moved-on');
+    await page.getByRole('button', { name: r.movedOn.next }).click();
     await expect(page.getByText(r.supersededNotice)).toBeVisible();
     await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
     const newCapa = card(page, v.valueLabels.capa);
@@ -288,6 +322,41 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(superseded.getByRole('button', { name: r.change })).toHaveCount(0);
     await capture(page, 'review-superseded');
     await superseded.getByRole('button', { name: r.hideCycle }).click();
+
+    // The same with a manual finding being written, when the page reads the review again by itself.
+    await page.getByRole('button', { name: r.addManual }).click();
+    const dialog = page.getByRole('dialog', { name: r.manual.title });
+    const statement = dialog.getByLabel(r.manual.statement, { exact: true });
+    await statement.fill('Hallazgo a medio escribir');
+    await dialog.getByLabel(r.manual.search, { exact: true }).fill('cajas con el lote');
+    await dialog.getByRole('listitem').filter({ hasText: SEEDED.documentQuote }).getByRole('button', { name: r.manual.use }).click();
+    const quote = dialog.getByLabel(r.manual.quote, { exact: true });
+    await quote.fill(SEEDED.documentQuote);
+    await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'completed' });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await expect(dialog.getByText(r.manual.closed)).toBeVisible();
+    await expect(statement).toHaveValue('Hallazgo a medio escribir');
+    await expect(dialog.getByRole('button', { name: r.manual.submit })).toHaveCount(0);
+    // Read only, the passage too, and still there to be copied.
+    await expect(quote).toHaveValue(SEEDED.documentQuote);
+    for (const field of [statement, quote]) await expect(field).not.toBeEditable();
+    await expect(dialog.getByRole('button', { name: r.manual.change })).toHaveCount(0);
+    await expect(dialog.getByText(r.manual.checking)).toHaveCount(0);
+    await expect(dialog.getByLabel(r.manual.severity, { exact: true })).toBeDisabled();
+    await quote.press('ControlOrMeta+a');
+    expect(await quote.evaluate((el) => (el as HTMLTextAreaElement).value.slice((el as HTMLTextAreaElement).selectionStart, (el as HTMLTextAreaElement).selectionEnd))).toBe(SEEDED.documentQuote);
+    await capture(page, 'review-manual-closed', { window: true });
+    // Closing it asks before what is written is lost; then the page is on the new evaluation.
+    const ask = page.getByRole('dialog', { name: t.app.unsaved.title });
+    await page.keyboard.press('Escape');
+    await expect(ask.getByText(r.manual.discardText)).toBeVisible();
+    await ask.getByRole('button', { name: t.app.unsaved.stay }).click();
+    await expect(statement).toHaveValue('Hallazgo a medio escribir');
+    await page.keyboard.press('Escape');
+    await ask.getByRole('button', { name: r.manual.discard }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText(fill(r.progress, { decided: 0, total: 7 }))).toBeVisible();
+    await expect(page.getByRole('button', { name: r.addManual })).toBeVisible();
   });
 
   await test.step('deciding: accept, reject with a comment, correct, a downgraded claim and the proposals', async () => {
@@ -315,11 +384,18 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await missing.getByLabel(r.options.rejected, { exact: true }).check();
     await missing.getByLabel(r.comment, { exact: true }).fill('Borrador que no se guarda');
     const other = await newPage(browser);
-    await signIn(other.page, people.reviewer.email);
-    await expect(other.page).toHaveURL(new RegExp(`/app/o/${slug}$`));
-    await other.page.goto(tab);
+    await signIn(other.page, people.reviewer.email, PASSWORD, false, tab);
     await expect(other.page.getByRole('heading', { name: r.title })).toBeVisible();
-    await decideOn(card(other.page, SEEDED.missing), r.options.accepted, r.decisions.accepted);
+    // Back goes to the sign-in, which takes the page away as any other: it asks first too.
+    const theirs = card(other.page, SEEDED.missing);
+    await theirs.getByLabel(r.options.accepted, { exact: true }).check();
+    await other.page.evaluate(() => history.back());
+    const leave = other.page.getByRole('dialog');
+    await expect(leave.getByText(t.app.unsaved.leaveText)).toBeVisible();
+    await leave.getByRole('button', { name: t.app.unsaved.stay }).click();
+    await expect(other.page).toHaveURL(new RegExp(`${tab}$`));
+    await expect(theirs.getByLabel(r.options.accepted, { exact: true })).toBeChecked();
+    await decideOn(theirs, r.options.accepted, r.decisions.accepted);
     await other.page.close();
     expect(other.errors).toEqual([]);
     // Read again (another card saved here): the draft is not sent over the new decision, and says why.
@@ -340,12 +416,62 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(weak.getByLabel(r.options.corrected, { exact: true })).toHaveCount(0);
     await weak.getByRole('button', { name: r.showStatement }).click();
     await expect(weak.getByText(SEEDED.downgraded)).toBeVisible();
-    await decideOn(weak, r.downgradedOptions.rejected, r.downgradedDecisions.rejected, { comment: 'Sin evidencia en el expediente' });
+    // Folded and unfolded while it is saved, slowly on purpose: it stays locked, as it was sent.
+    const order = `**/api/orgs/${slug}/cases/${caseId}/review/decisions?*`;
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    await page.route(order, async (route) => {
+      await slow;
+      await route.continue();
+    });
+    await weak.getByLabel(r.downgradedOptions.rejected, { exact: true }).check();
+    await weak.getByLabel(r.comment, { exact: true }).fill('Sin evidencia en el expediente');
+    await weak.getByRole('button', { name: r.save }).click();
+    const fold = page.getByRole('button', { name: fill(r.downgraded, { count: 1 }) });
+    await fold.click();
+    await expect(weak).toHaveCount(0);
+    await fold.click();
+    await expect(weak.getByLabel(r.comment, { exact: true })).toBeDisabled();
+    await expect(weak.getByLabel(r.comment, { exact: true })).toHaveValue('Sin evidencia en el expediente');
+    answer();
+    await expect(weak.getByText(fill(r.decision, { decision: r.downgradedDecisions.rejected }))).toBeVisible();
+    await page.unroute(order);
     // Exact: the live region repeats the count after «decision saved».
     await expect(page.getByText(fill(r.progress, { decided: 7, total: 7 }), { exact: true })).toBeVisible();
   });
 
-  await test.step('a manual finding with a verified quote; an invented one is refused', async () => {
+  await test.step('a decision being changed and not saved blocks the signature and asks before leaving; put back as it was, there is nothing to save', async () => {
+    const { page } = reviewer;
+    const u = t.app.unsaved;
+    const item = card(page, SEEDED.supported);
+    const submit = page.getByRole('button', { name: r.submit });
+    await expect(submit).toBeEnabled();
+    await item.getByRole('button', { name: r.change }).click();
+    await item.getByLabel(r.options.rejected, { exact: true }).check();
+    await item.getByLabel(r.comment, { exact: true }).fill('Borrador sin guardar');
+    await expect(submit).toBeDisabled();
+    await expect(submit).toHaveAccessibleDescription(fill(r.unsaved.one, { count: 1 }));
+    await capture(page, 'review-unsaved');
+    await page.getByRole('link', { name: t.app.cases.tabs.content, exact: true }).click();
+    const leave = page.getByRole('dialog');
+    await expect(leave.getByText(u.leaveText)).toBeVisible();
+    await leave.getByRole('button', { name: u.stay }).click();
+    await expect(page).toHaveURL(new RegExp(`${tab}$`));
+    await expect(item.getByLabel(r.comment, { exact: true })).toHaveValue('Borrador sin guardar');
+    await page.getByRole('button', { name: t.app.user.menu }).first().click();
+    await page.getByRole('menuitem', { name: t.app.user.signOut }).click();
+    await expect(page.getByRole('dialog').getByText(u.signOutText)).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: u.stay }).click();
+    // As the saved decision says: nothing left to lose, a correction started and left behind included.
+    await item.getByLabel(r.comment, { exact: true }).fill('');
+    await item.getByLabel(r.options.corrected, { exact: true }).check();
+    await item.getByLabel(r.correctedStatement, { exact: true }).fill('Una corrección que se abandona');
+    await item.getByLabel(r.options.accepted, { exact: true }).check();
+    await expect(submit).toBeEnabled();
+    await item.getByRole('button', { name: r.cancel, exact: true }).click();
+  });
+
+  await test.step('a manual finding with a verified quote, added once although its first answer is lost; an invented one is refused', async () => {
     const { page } = reviewer;
     const m = r.manual;
     await page.getByRole('button', { name: r.addManual }).click();
@@ -360,13 +486,27 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await expect(dialog.getByRole('button', { name: m.submit })).toBeEnabled();
     await expect(dialog.getByText(m.reasons.not_found)).toHaveCount(1);
     await expect(dialog.getByRole('alert')).toHaveCount(0);
+    // It was locked while it was sent; refused, the focus is where it was.
+    await expect(dialog.getByRole('button', { name: m.submit })).toBeFocused();
     await capture(page, 'review-manual-refused', { window: true });
     await dialog.getByLabel(m.quote, { exact: true }).fill(SEEDED.documentQuote);
     await expect(dialog.getByText(m.verified)).toBeVisible();
     await capture(page, 'review-manual-dialog', { window: true });
+    // The server adds it and its answer never arrives; an attempt with nothing in the statement comes in between.
+    await page.route(`**/api/orgs/${slug}/cases/${caseId}/review/manual-findings?*`, async (route) => {
+      await route.fetch();
+      await route.abort();
+    }, { times: 1 });
+    await dialog.getByRole('button', { name: m.submit }).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await dialog.getByLabel(m.statement, { exact: true }).fill('');
+    await dialog.getByRole('button', { name: m.submit }).click();
+    await expect(dialog.getByText(m.statementRequired)).toBeVisible();
+    await dialog.getByLabel(m.statement, { exact: true }).fill(MANUAL);
     await dialog.getByRole('button', { name: m.submit }).click();
     await expect(dialog).toHaveCount(0);
     const manual = page.locator('li', { hasText: MANUAL });
+    await expect(manual).toHaveCount(1);
     await expect(manual.getByText(r.manualBadge, { exact: true })).toBeVisible();
     await expect(manual.getByText(fill(t.app.evaluation.quoted, { text: SEEDED.documentQuote }))).toBeVisible();
     await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
@@ -399,6 +539,32 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     await page.unroute(theCase);
     await page.unroute(theReview);
     await page.reload();
+    await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
+  });
+
+  await test.step('a signature over a record someone changed is refused, reads the review again and is given only in a dialog opened again', async () => {
+    const { page } = reviewer;
+    const dialog = page.getByRole('dialog');
+    await page.getByRole('button', { name: r.submit }).click();
+    await expect(dialog.getByLabel(r.sign.password, { exact: true })).toBeVisible();
+    // Another session of the reviewer changes the comment of a decision.
+    const review = `/api/orgs/${slug}/cases/${caseId}/review`;
+    const read = async () => (await (await page.request.get(review)).json()) as ReviewTabView;
+    const before = await read();
+    const decision = before.review?.decisions.find((d) => d.decision === 'accepted') as DecisionView;
+    const comment = 'Comentario añadido desde otra sesión';
+    const changed = await page.request.put(`${review}/decisions?evaluationId=${before.evaluationId}`, { data: { target: decision.target, expectedDecisionId: decision.id, decision: 'accepted', comment }, headers: { origin: ORIGIN } });
+    expect(changed.status()).toBe(200);
+    await dialog.getByLabel(r.sign.password, { exact: true }).fill(PASSWORD);
+    await dialog.getByLabel(r.sign.code, { exact: true }).fill('000000');
+    await dialog.getByRole('button', { name: r.sign.submitReview }).click();
+    await expect(dialog.getByText(r.sign.stale)).toBeVisible();
+    // The old record is not signed again from here; what changed is already on the page behind.
+    await expect(dialog.getByRole('button', { name: r.sign.submitReview })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: t.app.close })).toBeFocused();
+    await capture(page, 'review-sign-stale', { window: true });
+    await dialog.getByRole('button', { name: t.app.close }).click();
+    await expect(page.getByText(fill(r.commentLine, { comment }))).toBeVisible();
     await expect(page.getByRole('button', { name: r.submit })).toBeEnabled();
   });
 
@@ -474,6 +640,17 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const returnedOnes = page.getByRole('region', { name: r.returnedSubmissions });
     await expect(returnedOnes.getByRole('region', { name: `Revisado por ${people.reviewer.name}` })).toBeVisible();
     await expect(returnedOnes.getByText(signatureMeaningText('qa_review_reviewed', 1, 'es', { ref: 'DEV-0001', n: 1 }))).toBeVisible();
+    // And what it signed: the decision that has changed since, which its card keeps among the earlier ones too.
+    const accepted = fill(r.decision, { decision: r.decisions.accepted });
+    await returnedOnes.getByText(fill(r.signedContent, { number: 1 })).click();
+    await expect(returnedOnes.getByRole('listitem').filter({ hasText: SEEDED.supported }).last().getByText(accepted)).toBeVisible();
+    // A claim without evidence can be told apart there too, by its sentence on request.
+    await returnedOnes.getByRole('button', { name: r.showStatement }).click();
+    await expect(returnedOnes.getByText(SEEDED.downgraded)).toBeVisible();
+    const decided = page.getByRole('region', { name: r.findings }).getByRole('listitem').filter({ hasText: SEEDED.supported }).first();
+    await expect(decided.getByText(fill(r.decision, { decision: r.decisions.rejected }))).toBeVisible();
+    await decided.getByText(/^Decisiones anteriores/).click();
+    await expect(decided.getByRole('listitem').filter({ hasText: fill(r.signedIn, { numbers: 1 }) }).getByText(accepted)).toBeVisible();
     await capture(page, 'review-resubmitted');
   });
 
@@ -491,7 +668,10 @@ test('E5: deciding, signing, returning, approving, the reports and reopening an 
     const outside: string[] = [];
     for (let i = 0; i < 10; i++) {
       await page.keyboard.press('Tab');
-      const where = await page.evaluate(() => {
+      const where = await page.evaluate(async () => {
+        // The guard hands the focus back in the next frame; a key pressed before it, faster than any
+        // keyboard repeats, would go on from the guard to the page.
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         const at = document.activeElement;
         // Between a guard and the control it hands the focus to, nothing may hold it for an instant (the body).
         return !at || at === document.body || at.closest('[role="dialog"]') || at.hasAttribute('data-base-ui-focus-guard') ? null : `${at.tagName} ${at.textContent?.slice(0, 40) ?? ''}`;

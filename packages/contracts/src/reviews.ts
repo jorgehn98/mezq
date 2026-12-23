@@ -101,6 +101,7 @@ export const REVIEW_ERROR_CODES = [
   /** The signature's meaning, its version, its language or the declaration's version is not the current one for this signer: show it again. */
   'meaning_changed',
   'reason_required',
+  'key_reused',
   'invalid_credentials',
   'too_many_attempts',
   'busy',
@@ -189,8 +190,13 @@ export const decisionRequest = z
   });
 export type DecisionRequest = z.infer<typeof decisionRequest>;
 
-/** A finding the reviewer writes, with 1 or 2 quotes of passages of the reviewed evaluation's snapshot (REV-D2). */
+/**
+ * A finding the reviewer writes, with 1 or 2 quotes of passages of the reviewed evaluation's snapshot
+ * (REV-D2). `idempotencyKey` is made once per finding written and sent again with every attempt: the
+ * same finding is added once, and the key with another one is `key_reused`.
+ */
 export const manualFindingRequest = z.strictObject({
+  idempotencyKey: uuid,
   section: z.enum(FINDING_SECTIONS),
   kind: z.enum(FINDING_KINDS),
   severity: z.enum(FINDING_SEVERITIES),
@@ -538,9 +544,11 @@ export type ReviewSummary = {
  * QA review of; null when the case has none), the QA review the tab shows (`reviewView`: the current
  * one, else the last opened, superseded or approved; null when none was), and what the reading user
  * may do on the current evaluation's review now, opened or not, with the progress of its targets.
+ * `evaluationInProgress`: another evaluation of the case is running, which nothing else here implies.
  */
 export type ReviewTabView = {
   evaluationId: string | null;
+  evaluationInProgress: boolean;
   review: ReviewView | null;
   permissions: ReviewPermissions;
   refusals: Partial<Record<keyof ReviewPermissions, ReviewErrorCode>>;

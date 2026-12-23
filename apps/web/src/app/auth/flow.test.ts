@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { afterStep, fragment, readFlow } from './flow.ts';
+import { afterStep, fragment, readFlow, saidBySigningIn } from './flow.ts';
 import { isLinkFragment } from './link-fragment.ts';
+
+describe('a refused acceptance of an invitation', () => {
+  it('is left to the way on only where signing in is offered: with a session open, or for any other failure, it is said', () => {
+    expect(['account_exists', 'unauthenticated'].map((code) => saidBySigningIn(code, false))).toEqual([true, true]);
+    expect(['account_exists', 'unauthenticated', 'internal', undefined].map((code) => saidBySigningIn(code, true))).toEqual([false, false, false, false]);
+    // A lost answer has no code.
+    expect([undefined, 'internal'].map((code) => saidBySigningIn(code, false))).toEqual([false, false]);
+  });
+});
 
 describe('afterStep', () => {
   it('sends a pending session to its TOTP step', () => {

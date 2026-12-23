@@ -8,7 +8,7 @@ import { fill, useLocale, useMessages } from '~/i18n';
 import { isApiError } from '../../api.ts';
 import { CommandDialog, type Command } from '../../command-dialog.tsx';
 import { formatUsd } from '../../format.ts';
-import { budgetCovers, requestEvaluation, rerunEvaluation } from './evaluation-data.ts';
+import { budgetCovers, requestEvaluation, type decisionsState, rerunEvaluation } from './evaluation-data.ts';
 import { evaluationErrorText } from './evaluation-text.ts';
 
 /** Whether a new run can be asked for now: AI on the server and room in the month for its largest reservation. */
@@ -38,6 +38,27 @@ interface RunButtonProps {
   estimate: EvaluationEstimateView | undefined;
   /** The id of the notice that says why the button is off, when the page shows one. */
   noticeId: string | undefined;
+  /**
+   * Whether the QA review of the current evaluation has work that stays there when the next completed
+   * evaluation supersedes it (stage E5, decisionsState): only a valid read lets one be asked for;
+   * `loading` and `unknown` keep the button off, and the dialog's confirmation too if it is open.
+   */
+  decisions: ReturnType<typeof decisionsState>;
+}
+
+/** Whether what a new run would leave behind is known, so it can be confirmed. */
+const known = (decisions: RunButtonProps['decisions']) => decisions === 'yes' || decisions === 'no';
+
+/** In the dialogs that ask for a run: what happens to the QA review in progress. */
+function DecisionsNotice({ decisions }: Pick<RunButtonProps, 'decisions'>) {
+  const t = useMessages().app.evaluation;
+  if (decisions === 'no') return null;
+  if (decisions === 'loading') return <p className="text-sm text-muted-foreground">{t.decisionsChecking}</p>;
+  return (
+    <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
+      {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
+    </FormMessage>
+  );
 }
 
 /**
@@ -53,17 +74,11 @@ export function LaunchEvaluation({
   noticeId,
   caseDetail,
   evaluatedBefore,
-  decisions = 'no',
+  decisions,
   onLaunched,
 }: RunButtonProps & {
   caseDetail: CaseDetail;
   evaluatedBefore: boolean;
-  /**
-   * Whether the QA review of the current evaluation has decisions, which stay there when a new
-   * evaluation supersedes it (stage E5, decisionsState): only a valid read lets one be asked for;
-   * `loading` and `unknown` keep the button off, and the dialog's confirmation too if it is open.
-   */
-  decisions?: 'loading' | 'yes' | 'no' | 'unknown';
   onLaunched: (evaluationId: string) => void;
 }) {
   const m = useMessages();
@@ -84,16 +99,11 @@ export function LaunchEvaluation({
             <>
               <Reservation estimate={estimate} />
               {needsReason && <p className="text-sm text-muted-foreground">{t.reasonNeeded}</p>}
-              {decisions === 'loading' && <p className="text-sm text-muted-foreground">{t.decisionsChecking}</p>}
-              {(decisions === 'yes' || decisions === 'unknown') && (
-                <FormMessage tone={decisions === 'yes' ? 'info' : 'error'} live={false}>
-                  {decisions === 'yes' ? t.decisionsWarning : t.decisionsUnknown}
-                </FormMessage>
-              )}
+              <DecisionsNotice decisions={decisions} />
             </>
           ),
           // Confirmed only on a valid read of the review (decisionsState).
-          valid: () => decisions === 'yes' || decisions === 'no',
+          valid: () => known(decisions),
           run: async (reason) => {
             try {
               return await requestEvaluation(slug, caseDetail.id, { revisionId: caseDetail.head.id, idempotencyKey: key, ...(reason ? { reason } : {}) });
@@ -108,7 +118,7 @@ export function LaunchEvaluation({
       : undefined;
   return (
     <>
-      <Button type="button" disabled={!ready || decisions === 'loading' || decisions === 'unknown'} aria-describedby={ready && decisions !== 'unknown' ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" disabled={!ready || !known(decisions)} aria-describedby={ready && decisions !== 'unknown' ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         {t.launch}
       </Button>
       <CommandDialog command={command} onClose={() => setKey(undefined)} />
@@ -116,8 +126,8 @@ export function LaunchEvaluation({
   );
 }
 
-/** «Run again» for a failed or unknown evaluation, always with a reason; one key per opened dialog. Off, like «Evaluate with AI», without AI or budget. */
-export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId, frozen, onDone }: RunButtonProps & { caseId: string; evaluationId: string; frozen: boolean; onDone: () => void }) {
+/** «Run again» for a failed or unknown evaluation, always with a reason; one key per opened dialog. Off, like «Evaluate with AI», without AI or budget, and with the same warning of what it leaves behind. */
+export function RerunEvaluation({ slug, estimate, noticeId, decisions, caseId, evaluationId, frozen, onDone }: RunButtonProps & { caseId: string; evaluationId: string; frozen: boolean; onDone: () => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const [key, setKey] = useState<string>();
@@ -130,7 +140,13 @@ export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId
           text: frozen ? t.rerunText : t.rerunTextUnfrozen,
           submit: t.rerun,
           reason: true,
-          extra: <Reservation estimate={estimate} />,
+          extra: (
+            <>
+              <Reservation estimate={estimate} />
+              <DecisionsNotice decisions={decisions} />
+            </>
+          ),
+          valid: () => known(decisions),
           run: (reason) => rerunEvaluation(slug, caseId, evaluationId, { idempotencyKey: key, reason }),
           onDone,
           errorText: (error) => evaluationErrorText(m, error),
@@ -138,7 +154,7 @@ export function RerunEvaluation({ slug, estimate, noticeId, caseId, evaluationId
       : undefined;
   return (
     <div>
-      <Button type="button" variant="outline" disabled={!ready} aria-describedby={ready ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
+      <Button type="button" variant="outline" disabled={!ready || !known(decisions)} aria-describedby={ready && decisions !== 'unknown' ? undefined : noticeId} onClick={() => setKey(crypto.randomUUID())}>
         <RotateCcw aria-hidden data-icon="inline-start" />
         {t.rerun}
       </Button>

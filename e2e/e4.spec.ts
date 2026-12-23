@@ -283,6 +283,37 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await capture(page, 'evaluation-citation-corpus');
   });
 
+  await test.step('each linked document the model did not read whole is named, with what it missed; none when it read them all', async () => {
+    const { page } = reviewer;
+    const notice = page.getByRole('region', { name: v.notRead.title });
+    await expect(notice).toHaveCount(0);
+    const detail = (url: URL) => /\/evaluations\/[0-9a-f-]{36}$/.test(url.pathname);
+    await page.route(detail, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as EvaluationDetail;
+      const [report] = body.documents as [EvaluationDetail['documents'][number]];
+      const documents: EvaluationDetail['documents'] = [
+        { ...report, entered: 'partial', pagesWithoutText: [2, 3, 4, 9] },
+        { ...report, versionId: '00000000-0000-4000-8000-000000000001', name: 'Registro de lote.pdf', number: 2, entered: 'omitted', pagesWithoutText: [] },
+        { ...report, versionId: '00000000-0000-4000-8000-000000000002', name: 'Informe leído.pdf', entered: 'whole', pagesWithoutText: [] },
+      ];
+      await route.fulfill({ response: real, json: { ...body, documents } });
+    });
+    await page.reload();
+    const items = notice.getByRole('listitem');
+    await expect(items).toHaveCount(2);
+    await expect(items.first()).toContainText(REPORT);
+    await expect(items.first()).toContainText(v.notRead.partial);
+    await expect(items.first()).toContainText(fill(v.notRead.pages.other, { pages: '2–4 y 9' }));
+    await expect(items.last()).toContainText('Registro de lote.pdf');
+    await expect(items.last()).toContainText(v.notRead.omitted);
+    await capture(page, 'evaluation-not-read-whole');
+    await page.unroute(detail);
+    await page.reload();
+    await expect(page.getByRole('note').filter({ hasText: v.aiBand })).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+
   await test.step('a proposal that conflicts with a finding of high severity keeps its value and says so', async () => {
     const { page } = reviewer;
     await expect(page.getByText(v.recommendationConflict)).toHaveCount(0);
@@ -310,6 +341,10 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'outcome_unknown' });
     const { page } = reviewer;
     await page.goto(tab);
+    // The case stands on the completed one: it is shown, marked, with a way to the later one that did not complete.
+    await expect(section(page, v.history).locator('[aria-current="true"]').getByText(v.current, { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: v.showFailed }).click();
+    await expect(page.getByText(v.notCurrent)).toBeVisible();
     await expect(page.getByText(v.outcomeUnknown)).toBeVisible();
     // No reservation is pending for this one: no line for it.
     await expect(page.getByText(v.reserved.split('{amount}')[0] as string)).toHaveCount(0);
@@ -324,6 +359,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
 
     const off = await withAi(page);
     await page.reload();
+    await page.getByRole('button', { name: v.showFailed }).click();
     await page.getByRole('button', { name: v.rerun }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText(v.reservation)).toBeVisible();
@@ -435,7 +471,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
       return route.fulfill({ response: real, json: { ...((await real.json()) as CaseDetail), evaluationInProgress: true } });
     });
     await page.goto(tab);
-    const failed = page.getByRole('alert').filter({ hasText: t.app.cases.refreshFailed });
+    const failed = page.getByRole('alert').filter({ hasText: t.app.pageError.refreshFailed });
     await expect(failed).toBeVisible();
     await page.waitForTimeout(5_000);
     expect(caseReads).toBe(2);
@@ -515,6 +551,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'failed' });
     const { page } = reviewer;
     await page.goto(tab);
+    await page.getByRole('button', { name: v.showFailed }).click();
     await expect(page.getByText(v.failed)).toBeVisible();
     await expect(page.getByText(v.errors.unavailable)).toBeVisible();
     await expect(page.getByRole('button', { name: v.rerun })).toBeDisabled();
@@ -529,6 +566,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await expect(page.getByRole('heading', { name: v.title })).toBeVisible();
     await speak(page, 'en');
     await expect(page.getByRole('heading', { name: w.title })).toBeVisible();
+    await page.getByRole('button', { name: w.showFailed }).click();
     await expect(page.getByText(w.errors.unavailable)).toBeVisible();
     await expect(page.getByRole('button', { name: w.rerun })).toBeDisabled();
     await expect(page.getByText(w.aiUnavailable)).toBeVisible();
@@ -552,6 +590,7 @@ test('E4: the evaluation tab (launch, result, unknown outcome, rerun, history) a
     await seedEvaluation(urls.app, { organizationId: orgId, caseId, revisionId, userId: reviewerId, state: 'failed', errorCode: 'submission_changed' });
     const { page } = reviewer;
     await page.goto(tab);
+    await page.getByRole('button', { name: v.showFailed }).click();
     await expect(page.getByText(v.errors.submission_changed)).toBeVisible();
     await expect(page.getByRole('button', { name: v.rerun })).toHaveCount(0);
   });

@@ -4,7 +4,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
+import { Form } from '~/components/form';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -15,8 +15,9 @@ import { api, query } from '../api.ts';
 import { errorText } from '../errors.ts';
 import { formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
-import { PageError } from '../org/page-error.tsx';
+import { ReadPending } from '../org/page-error.tsx';
 import { organizationBadge } from './status.ts';
 
 const STATUSES: OrganizationStatus[] = ['pending_admin', 'active', 'suspended'];
@@ -77,7 +78,7 @@ export default function OperatorOrganizations() {
         <h2 id="new-org" className="text-base font-semibold">
           {t.newTitle}
         </h2>
-        <form noValidate onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
+        <Form pending={create.isPending} onSubmit={submit} className="mt-4 grid max-w-xl gap-5">
           {create.error && <FormMessage tone="error">{errorText(m, create.error)}</FormMessage>}
           <Field label={t.name} error={invalid.has('name') ? m.auth.fields.name : undefined}>
             {(c) => <Input {...c} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />}
@@ -96,10 +97,10 @@ export default function OperatorOrganizations() {
               </NativeSelect>
             )}
           </Field>
-          <Button type="submit" className="justify-self-start" disabled={create.isPending}>
+          <Button type="submit" className="justify-self-start">
             {t.create}
           </Button>
-        </form>
+        </Form>
       </section>
 
       <section aria-label={t.title} className="mt-10 grid gap-4">
@@ -123,10 +124,9 @@ export default function OperatorOrganizations() {
           </Button>
         </form>
 
-        {list.isPending ? (
-          <ContentSkeleton />
-        ) : list.error ? (
-          <PageError error={list.error} onRetry={() => void list.refetch()} />
+        <RefreshFailed query={list} />
+        {!list.data ? (
+          <ReadPending section query={list} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (

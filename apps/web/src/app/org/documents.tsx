@@ -6,7 +6,6 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { EmptyState } from '~/components/empty-state';
 import { Field, focusFirstInvalid } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
@@ -14,13 +13,14 @@ import { Input } from '~/components/ui/input';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../account.ts';
 import { ApiError } from '../api.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { formatBytes, formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
 import { listDocuments, nextPoll, type PollMemory } from './library.ts';
-import { PageError } from './page-error.tsx';
-import { UploadButton, UploadList, useUploads } from './uploads.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
+import { UploadButton, UploadList, UploadNote, useUploads } from './uploads.tsx';
 import { versionReason } from './version-reason.ts';
 import { VersionBadge } from './version-status.tsx';
 
@@ -46,7 +46,7 @@ export default function Documents() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: canRead,
-    refetchInterval: (current) => nextPoll(poll.current, current.state.data?.pages.flatMap((p) => p.items.map((d) => d.latest)) ?? []),
+    refetchInterval: (current) => nextPoll(poll.current, current.state, current.state.data?.pages.flatMap((p) => p.items.map((d) => d.latest)) ?? []),
   });
 
   if (!canRead) return <PageError error={new ApiError(403, 'forbidden')} />;
@@ -62,11 +62,10 @@ export default function Documents() {
 
   const items = documents.data?.pages.flatMap((p) => p.items) ?? [];
   const versions = new Map<string, VersionView>(items.map((d) => [d.latest.id, d.latest]));
-  const start = (files: File[]) => files.forEach((file) => void uploads.start(file));
   return (
     <>
-      <PageHeader title={t.title} description={t.description} actions={canUpload && <UploadButton label={t.upload} onFiles={start} />} />
-      {canUpload && <p className="mt-3 text-xs text-muted-foreground">{t.formats}</p>}
+      <PageHeader title={t.title} description={t.description} actions={canUpload && <UploadButton label={t.upload} onFiles={(files) => files.forEach((file) => void uploads.start(file))} />} />
+      {canUpload && <UploadNote />}
 
       <div className="mt-6 grid gap-4">
         <UploadList items={uploads.items} versions={versions} onDismiss={uploads.dismiss} />
@@ -79,10 +78,9 @@ export default function Documents() {
           </Button>
         </form>
 
-        {documents.isPending ? (
-          <ContentSkeleton />
-        ) : documents.error ? (
-          <PageError error={documents.error} onRetry={() => void documents.refetch()} />
+        <RefreshFailed query={documents} />
+        {!documents.data ? (
+          <ReadPending section query={documents} />
         ) : items.length === 0 ? (
           q ? (
             <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.noMatch}</p>

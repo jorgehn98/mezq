@@ -11,7 +11,6 @@ import { StatusPage } from '~/components/status-page';
 import { SkipLink } from '~/components/skip-link';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { Button, buttonVariants } from '~/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '~/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,10 +27,12 @@ import { LOCALE_NAMES, setPreferredLocale, useLocale, useMessages, type Locale }
 import { cn } from '~/lib/utils';
 import { afterStep } from './auth/flow.ts';
 import { AccountContext } from './account.ts';
-import { InactivityWarning } from './inactivity.tsx';
+import { InactivityWarning, SessionEndNotice } from './inactivity.tsx';
+import { FailedUploads, UploadsProvider } from './org/uploads.tsx';
 import { useIsOperator, useMyOrganizations } from './queries.ts';
 import { useSaveLocale, useSession, useSessionChanges, useSignOut } from './session.ts';
-import { signOutOrAsk, unsavedChanges, UnsavedChangesContext } from './unsaved.ts';
+import { AskToLose, LeaveGuard, leaveQuestion } from './leave-guard.tsx';
+import { signOutOrAsk, unsavedChanges, UnsavedChangesContext, type Losses } from './unsaved.ts';
 
 // The authenticated app shell (SPA): only an active session gets past it.
 export default function AppLayout() {
@@ -40,13 +41,13 @@ export default function AppLayout() {
   const queryClient = useQueryClient();
   const session = useSession(true);
   useSessionChanges();
-  const signOut = useSignOut();
+  // What leaving or signing out would lose; with any of it, they ask first (unsaved.ts).
+  const [unsaved] = useState(unsavedChanges);
+  const [asking, setAsking] = useState<Losses>();
+  const signOut = useSignOut(undefined, unsaved.end);
   const saveLocale = useSaveLocale();
   // Remembers that this shell had an active session, to tell the login why it is back there.
   const [wasActive, setWasActive] = useState(false);
-  // What the page on screen has not saved; signing out with it asks first (unsaved.ts).
-  const [unsaved] = useState(unsavedChanges);
-  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const user = session.data?.state === 'active' ? session.data.user : undefined;
   if (user && !wasActive) setWasActive(true);
 
@@ -77,9 +78,8 @@ export default function AppLayout() {
     setPreferredLocale(locale);
     saveLocale.mutate(locale, { onError: () => setPreferredLocale(saved) });
   }
-  // Every sign-out the user asks for, asked before the session is revoked when something is unsaved:
-  // once it is, the forced redirect to the login holds nothing back.
-  const requestSignOut = () => signOutOrAsk(unsaved, () => setConfirmSignOut(true), () => signOut.mutate());
+  // Every sign-out the user asks for, asked before the session is revoked when something would be lost.
+  const requestSignOut = () => signOutOrAsk(unsaved, setAsking, () => signOut.mutate());
   const menu = { name: user.displayName, email: user.email, onLocale: chooseLocale, onSignOut: requestSignOut };
 
   return (
@@ -88,6 +88,7 @@ export default function AppLayout() {
     // form for the next.
     <AccountContext key={user.id} value={user}>
       <UnsavedChangesContext value={unsaved}>
+      <UploadsProvider>
       <SkipLink />
       <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card lg:flex">
@@ -127,6 +128,8 @@ export default function AppLayout() {
           </nav>
           <main id="main" tabIndex={-1} className="flex-1 px-4 py-8 outline-none sm:px-6 lg:px-8 lg:py-10">
             <div className="mx-auto w-full max-w-[72rem]">
+              <SessionEndNotice session={session.data} />
+              <FailedUploads />
               {(signOut.isError || saveLocale.isError) && (
                 <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">
                   <span>{signOut.isError ? m.app.user.signOutFailed : m.app.user.localeFailed}</span>
@@ -143,26 +146,16 @@ export default function AppLayout() {
         </div>
       </div>
       <InactivityWarning session={session} signOut={signOut} onSignOut={requestSignOut} />
-      <Dialog open={confirmSignOut} onOpenChange={setConfirmSignOut}>
-        <DialogContent>
-          <DialogTitle>{m.app.user.unsavedTitle}</DialogTitle>
-          <DialogDescription>{m.app.user.unsavedText}</DialogDescription>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmSignOut(false)}>
-              {m.app.user.keepEditing}
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                setConfirmSignOut(false);
-                signOut.mutate();
-              }}
-            >
-              {m.app.user.signOutAnyway}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <LeaveGuard />
+      <AskToLose
+        question={asking && leaveQuestion(m, asking, 'signOut')}
+        onStay={() => setAsking(undefined)}
+        onLeave={() => {
+          setAsking(undefined);
+          signOut.mutate();
+        }}
+      />
+      </UploadsProvider>
       </UnsavedChangesContext>
     </AccountContext>
   );
@@ -205,7 +198,7 @@ function NavItems({ horizontal = false }: { horizontal?: boolean }) {
                 // Active is marked by weight, background and a leading bar, not by colour alone.
                 'relative flex h-9 items-center gap-2.5 rounded-md px-3 text-sm whitespace-nowrap transition-colors hover:bg-accent hover:text-accent-foreground',
                 isActive
-                  ? 'bg-accent font-medium text-accent-foreground before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-foreground'
+                  ? 'bg-accent font-medium text-accent-foreground before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-foreground forced-colors:before:bg-[Highlight]'
                   : 'text-muted-foreground',
               )
             }

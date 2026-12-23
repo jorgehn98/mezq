@@ -34,6 +34,7 @@ const STATUS: Record<Exclude<ReviewRefusal['error'], 'invalid' | 'too_many_attem
   invalid_approver: 422,
   same_person: 422,
   reason_required: 422,
+  key_reused: 422,
   // Generic, as at login (auth.ts): never which of the password and the code was wrong.
   invalid_credentials: 401,
 };

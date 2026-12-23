@@ -3,7 +3,6 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { Download, MoreHorizontal } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Field, focusFirstInvalid, FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { PageHeader } from '~/components/page-header';
 import { Badge } from '~/components/ui/badge';
 import { Button, buttonVariants } from '~/components/ui/button';
@@ -16,9 +15,10 @@ import { errorText } from '../errors.ts';
 import { CommandDialog, type Command } from '../command-dialog.tsx';
 import { formatDateTime } from '../format.ts';
 import { validate } from '../forms.ts';
+import { RefreshFailed } from '../load-error.tsx';
 import { LoadMore } from '../load-more.tsx';
 import { useOrganization } from './context.ts';
-import { PageError } from './page-error.tsx';
+import { PageError, ReadPending } from './page-error.tsx';
 import { RoleBadges, RoleChoice } from './roles.tsx';
 
 type Filters = { q?: string; status?: string; role?: string };
@@ -61,6 +61,8 @@ export default function Members() {
     const done = (result: unknown) => {
       setNotice((result as CommandResponse).status === 'unchanged' ? 'unchanged' : 'done');
       void queryClient.invalidateQueries({ queryKey: [...accountKey, 'org', org.slug] });
+      // The change may be the administrator's own: the navigation and the switcher follow the new roles.
+      void queryClient.invalidateQueries({ queryKey: [...accountKey, 'orgs'] });
     };
     const post = (path: string, body: unknown) => api<CommandResponse>(`${base}/members/${a.member.userId}/${path}`, { method: 'POST', body });
     if (a.kind === 'roles') {
@@ -150,10 +152,9 @@ export default function Members() {
 
       <div className="mt-6 grid gap-4">
         {notice && <FormMessage tone="success">{t[notice]}</FormMessage>}
-        {members.isPending ? (
-          <ContentSkeleton />
-        ) : members.error ? (
-          <PageError error={members.error} onRetry={() => void members.refetch()} />
+        <RefreshFailed query={members} />
+        {!members.data ? (
+          <ReadPending section query={members} />
         ) : items.length === 0 ? (
           <p className="rounded-lg border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">{t.empty}</p>
         ) : (

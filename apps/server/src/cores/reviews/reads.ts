@@ -268,7 +268,7 @@ async function viewOf<DB>(trx: Transaction<DB>, organizationId: string, access: 
 export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string, caseId: string, userId: string): Promise<ReviewTabView | undefined> {
   const access = await reviewAccess(trx, organizationId, caseId, userId, { lock: false });
   if (!access) return undefined;
-  const evaluationId = access.case.evaluationId;
+  const { evaluationId, evaluationInProgress } = access.case;
   const shown = await shownReview(trx, organizationId, access.case);
   let review: ReviewView | null = null;
   try {
@@ -279,7 +279,7 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
     if (!isIntegrityError(error) || shown?.evaluation_id === evaluationId) throw error;
   }
   if (review && evaluationId !== null && review.evaluationId === evaluationId) {
-    return { evaluationId, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
+    return { evaluationId, evaluationInProgress, review, permissions: review.permissions, refusals: review.refusals, progress: review.progress, insufficientSections: review.insufficientSections };
   }
   // No QA review on the current evaluation yet (or no evaluation): the commands' own answers.
   const editing = evaluationId === null ? (access.editsAs === null ? 'forbidden' : 'not_reviewable') : editRefusal(access, undefined, evaluationId);
@@ -294,6 +294,7 @@ export async function reviewTab<DB>(trx: Transaction<DB>, organizationId: string
   const keys = Object.keys(answers) as (keyof ReviewPermissions)[];
   return {
     evaluationId,
+    evaluationInProgress,
     review,
     permissions: Object.fromEntries(keys.map((k) => [k, answers[k] === null])) as ReviewPermissions,
     refusals: Object.fromEntries(keys.flatMap((k) => (answers[k] === null ? [] : [[k, answers[k]]]))),

@@ -858,7 +858,31 @@ describe('an evaluation', () => {
     expect(user).toContain('- 1: deviation_report, entero\n- 2: evidence (other), parcial (solo fragmentos)\n');
     const listed = await evaluations.listEvaluations(w.org, w.reviewer, w.caseId);
     expect(listed[0]).toMatchObject({ contextTruncated: true, partialDocumentVersionIds: [large] });
+    // And the page, which names each one.
+    const read = (await evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId))?.documents;
+    expect(read?.map((d) => [d.versionId, d.entered]).sort()).toEqual([[large, 'partial'], [w.report.versionId, 'whole']].sort());
+    expect(read?.find((d) => d.versionId === large)).toMatchObject({ name: 'registro.txt', number: 1, pagesWithoutText: [] });
   });
+  it('names a linked document the model received nothing of: it did not fit and another took every place of the search', async () => {
+    // Neither fits whole; of the two, the searches find only the one whose vectors are nearest to every query.
+    const paragraph = 'Humidity logger reading within limits, warehouse aisle walked by the night guard, nothing unusual written down. ';
+    const ids: string[] = [];
+    const w = await world({
+      prepare: async (org) => {
+        for (const [name, vector] of [['hallado.txt', QUERY_DIRECTION], ['omitido.txt', AXIS]] as const) {
+          const version = await addVersion(org, { state: 'indexed', name });
+          await indexText(org, version.versionId, Array.from({ length: 1400 }, () => paragraph.repeat(4)).join('\n\n'), vector);
+          ids.push(version.versionId);
+        }
+        return ids.map((versionId) => ({ role: 'evidence' as const, evidenceKind: 'other' as const, versionId }));
+      },
+    });
+    const { evaluations, requested } = await unknownEvaluation(w);
+    const read = (await evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId))?.documents;
+    expect(new Map(read?.map((d) => [d.name, d.entered]))).toEqual(new Map([['informe.txt', 'whole'], ['hallado.txt', 'partial'], ['omitido.txt', 'omitted']]));
+    expect(read?.find((d) => d.entered === 'omitted')).toMatchObject({ versionId: ids[1], number: 1, pagesWithoutText: [] });
+  });
+
   it('tells the model which linked document has pages without text, from the text it froze, and a rerun tells it again', async () => {
     // Page 2 of the report was scanned: its version may be submitted (extracted_with_gaps), and the rest of its text is there.
     const w = await world({ report: { text: REPORT, vector: AXIS, pagesWithoutText: [2] } });
@@ -868,6 +892,8 @@ describe('an evaluation', () => {
     expect(user(fake)).toContain(line);
     const { rows } = await owner.query<{ documents: unknown }>("select sources -> 'documents' as documents from evaluations.snapshots where evaluation_id = $1", [requested.evaluationId]);
     expect(rows[0]?.documents).toEqual([expect.objectContaining({ versionId: w.report.versionId, pagesWithoutText: [2] })]);
+    const detail = await setup().evaluations.evaluationDetail(w.org, w.reviewer, requested.evaluationId);
+    expect(detail?.documents).toMatchObject([{ versionId: w.report.versionId, entered: 'whole', pagesWithoutText: [2] }]);
     // The rerun reads the snapshot, not the library.
     await indexText(w.org, w.report.versionId, `${REPORT}\n\nLa página 2, ya con texto.`);
     const again = setup();
@@ -1139,6 +1165,24 @@ describe('a rerun', () => {
     const fresh = await evaluations.request(w.request());
     expect(typeof fresh === 'object' && fresh.created).toBe(true);
     if (typeof fresh === 'object') await settle(evaluations, w.org, fresh.evaluationId);
+  });
+
+  it('is refused once a later evaluation of the same submission completed: the case does not go back to the older one', async () => {
+    const w = await world();
+    const failing = setup({ reader: corpusReader(null).reader }).evaluations;
+    const older = await failing.request(w.request());
+    if (typeof older === 'string') throw new Error(older);
+    expect(await settle(failing, w.org, older.evaluationId)).toMatchObject({ state: 'failed' });
+    const rerun = () => failing.rerun({ organizationId: w.org, evaluationId: older.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    const { evaluations, fake } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const newer = await evaluations.request(w.request());
+    if (typeof newer === 'string') throw new Error(newer);
+    expect(await settle(evaluations, w.org, newer.evaluationId)).toMatchObject({ state: 'completed' });
+    expect(await rerun()).toBe('not_rerunnable');
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
+    expect(await evaluationRow(older.evaluationId)).toMatchObject({ state: 'failed' });
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [older.evaluationId])).rows[0]).toEqual({ n: 1 });
   });
 
   it('fails pseudonym_terms_changed without calling the model when the terms changed since the snapshot froze', async () => {

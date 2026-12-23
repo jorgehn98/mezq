@@ -112,13 +112,10 @@ export function authRoutes(identity: Identity): Hono<SessionEnv> {
     // Between password and TOTP nothing of the profile is shown (IDN-D4).
     if (s.state === 'mfa_enroll') return c.json<SessionResponse>({ state: s.state, expiresAt: s.expiresAt.toISOString(), mailboxProven: s.mailboxProven });
     if (s.state !== 'active') return c.json<SessionResponse>({ state: s.state, expiresAt: s.expiresAt.toISOString() });
-    return c.json<SessionResponse>({
-      state: s.state,
-      user: s.user,
-      isOperator: await identity.isOperator(s.user.id),
-      expiresAt: s.expiresAt.toISOString(),
-      idleExpiresAt: s.idleExpiresAt.toISOString(),
-    });
+    const isOperator = await identity.isOperator(s.user.id);
+    // What is left, so the page never compares its clock with the server's.
+    const left = (end: Date) => Math.max(0, end.getTime() - Date.now());
+    return c.json<SessionResponse>({ state: s.state, user: s.user, isOperator, idleLeftMs: left(s.idleExpiresAt), leftMs: left(s.expiresAt) });
   });
 
   // Always 202, whether or not the account exists.
