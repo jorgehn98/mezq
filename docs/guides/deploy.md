@@ -70,13 +70,13 @@ Antes del primer despliegue con documentos:
 
 Una versión limpia sigue sola por la extracción y la indexación ([DOC-D9](../decisions/documents.md)). La extracción corre en un proceso hijo con un techo de memoria de 1,5 GiB (`prlimit`, de util-linux, que trae la imagen base; [KNW-D3](../decisions/knowledge.md)), y la comprobación estructural de cada subida ([DOC-D8](../decisions/documents.md)) en otro con el mismo techo. La migración `knowledge__core` usa pgvector (`vector` en `extensions`) con un índice HNSW: confirmar su versión antes de desplegar, como dice la decisión 0014.
 
-**Memoria del servicio `app`: 3 GB.** La extracción y la comprobación nunca coinciden en una instancia, porque el worker de documentos ejecuta un job cada vez, pero cualquiera de las dos puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en otro worker. Suma del peor caso:
+**Memoria del servicio `app`: 3 GB.** La extracción, la comprobación y el render de un informe ([EXP-D1](../decisions/exports.md)) nunca coinciden en una instancia, porque comparten un worker que ejecuta un job cada vez, pero cualquiera de los tres puede coincidir con el proceso hijo de una evaluación ([EVL-D2](../decisions/evaluations.md)), que va en otro worker. Suma del peor caso:
 
 | Proceso | MiB |
 |---|---|
 | Servidor (máximo medido en el E2E) | 358 |
 | Servidor, de más al recuperar para una evaluación (medido) | 30 |
-| Hijo de la extracción o de la comprobación (su techo, no una medida) | 1 536 |
+| Hijo de la extracción o de la comprobación (su techo, no una medida); el del render de un informe pide menos (305 medidos, techo de 1 024) | 1 536 |
 | Hijo del contexto de una evaluación (máximo medido) | 236 |
 | **Total** | **2 160** |
 

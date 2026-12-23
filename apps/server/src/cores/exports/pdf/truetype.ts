@@ -2,6 +2,7 @@
 // glyph outlines' places and the components of composite glyphs. It reads Mezq's own font files
 // (IBM Plex, pdf/fonts/SOURCE.txt), never a customer's, and throws on anything it does not expect.
 
+export type OutlinePoint = { x: number; y: number; on: boolean };
 export type TableEntry = { tag: string; offset: number; length: number };
 
 export type TrueTypeFont = {
@@ -24,6 +25,8 @@ export type TrueTypeFont = {
   advance: (gid: number) => number;
   /** Where a glyph's outline lies in the font's bytes: empty when start = end. */
   glyphRange: (gid: number) => [start: number, end: number];
+  /** A glyph's outline: each closed contour's points in font units, on the curve or controlling a quadratic one; none for an empty glyph. */
+  contours: (gid: number) => OutlinePoint[][];
   /** The glyphs a composite glyph is built from (none for a simple or empty glyph). */
   components: (gid: number) => number[];
 };
@@ -85,6 +88,54 @@ export function readTrueType(bytes: Uint8Array): TrueTypeFont {
     }
   };
 
+  const contours = (gid: number): OutlinePoint[][] => {
+    const [start, end] = glyphRange(gid);
+    if (end === start) return [];
+    const count = i16(start);
+    if (count < 0) {
+      // A composite: its components moved by an offset. IBM Plex uses no other placement for the glyphs read here.
+      const out: OutlinePoint[][] = [];
+      for (let at = start + 10; ; ) {
+        const flags = u16(at);
+        if ((flags & 0x0002) === 0 || (flags & 0x00c8) !== 0) fail(`glyph ${gid} places a component otherwise than by an offset`);
+        const words = (flags & 0x0001) !== 0;
+        const [dx, dy] = words ? [i16(at + 4), i16(at + 6)] : [view.getInt8(at + 4), view.getInt8(at + 5)];
+        out.push(...contours(u16(at + 2)).map((c) => c.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }))));
+        at += words ? 8 : 6;
+        if ((flags & 0x0020) === 0) return out;
+      }
+    }
+    const ends = Array.from({ length: count }, (_, i) => u16(start + 10 + 2 * i));
+    const total = (ends.at(-1) ?? -1) + 1;
+    let at = start + 10 + 2 * count;
+    at += 2 + u16(at);
+    const flags: number[] = [];
+    while (flags.length < total) {
+      const flag = bytes[at++] as number;
+      const times = (flag & 0x08) !== 0 ? (bytes[at++] as number) + 1 : 1;
+      for (let i = 0; i < times; i++) flags.push(flag);
+    }
+    /** One axis: a byte with its sign in the flag, two bytes, or the same as before. */
+    const axis = (short: number, same: number) => {
+      let value = 0;
+      return flags.map((flag) => {
+        if ((flag & short) !== 0) value += (flag & same) !== 0 ? (bytes[at++] as number) : -(bytes[at++] as number);
+        else if ((flag & same) === 0) {
+          value += i16(at);
+          at += 2;
+        }
+        return value;
+      });
+    };
+    const xs = axis(0x02, 0x10);
+    const ys = axis(0x04, 0x20);
+    if (at > end) fail(`glyph ${gid} has a truncated outline`);
+    return ends.map((last, i) => {
+      const first = i === 0 ? 0 : (ends[i - 1] as number) + 1;
+      return Array.from({ length: last - first + 1 }, (_, j) => ({ x: xs[first + j] as number, y: ys[first + j] as number, on: ((flags[first + j] as number) & 0x01) !== 0 }));
+    });
+  };
+
   return {
     bytes,
     tables,
@@ -100,6 +151,7 @@ export function readTrueType(bytes: Uint8Array): TrueTypeFont {
     glyphOf: readCmap(view, table('cmap').offset),
     advance,
     glyphRange,
+    contours,
     components,
   };
 }

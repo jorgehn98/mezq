@@ -170,6 +170,11 @@ export function createExports(options: ExportsOptions) {
       return withTenant(db, organizationId, userId, (trx) => listReports(trx, organizationId, caseId));
     },
 
+    /** The ids of a case's reports, for its audit trail. */
+    idsOfCase(organizationId: string, userId: string, caseId: string): Promise<string[]> {
+      return withTenant(db, organizationId, userId, async (trx) => (await trx.selectFrom('reports').select('id').where('organization_id', '=', organizationId).where('case_id', '=', caseId).execute()).map((r) => r.id));
+    },
+
     /** The job kinds of this core, each with its failure handler, so no report is left pending (EXP-D5). */
     jobKinds(): Record<string, JobKind> {
       return kinds;

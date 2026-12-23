@@ -1,5 +1,5 @@
 import { caseContentV1, RULE_META, ruleResult, type RuleId, type RuleResult } from '@mezq/contracts/cases';
-import type { CitedPassageView, EvaluationManifest, EvaluationView, FindingView } from '@mezq/contracts/evaluations';
+import type { CitedPassageView, EvaluationManifest, EvaluationView, FindingView, RunView, SectionView } from '@mezq/contracts/evaluations';
 import type { ReviewRecordV1, SignatureView } from '@mezq/contracts/reviews';
 import { signatureMeaningText } from '@mezq/contracts/signatures';
 import type { ReportInput } from './model.ts';
@@ -15,6 +15,8 @@ export const h = (c: string) => c.repeat(64);
 export const [ORG, CASE, REVISION, RULE_RUN, EVALUATION, FAILED_EVALUATION, RUN, REVIEW, REVIEWER, APPROVER, RELEASE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(u) as [string, string, string, string, string, string, string, string, string, string, string];
 export const [RULE_FINDING, MODEL_FINDING, DOWNGRADED, MANUAL] = [u(21), u(22), u(23), u(41)];
 export const [REPORT_DOC, REPORT_VERSION, EVIDENCE_DOC, EVIDENCE_VERSION] = [u(71), u(72), u(73), u(74)];
+/** Who ran an evaluation again, and the evaluation and QA review of an earlier cycle of the revision (richInput). */
+export const [RERUNNER, EARLIER_EVALUATION, EARLIER_REVIEW] = [u(14), u(15), u(16)];
 export const RECORD_SHA256 = h('r');
 /** The attribution every ICH source carries (CRP-D2): the PDF prints it whole, with «extracto adaptado». */
 export const ICH_ATTRIBUTION = '© ICH. Text extracted and adapted by Mezq (modified) from the EU Step 5 edition published by the European Medicines Agency (© EMA)';
@@ -22,10 +24,12 @@ export const ICH_ATTRIBUTION = '© ICH. Text extracted and adapted by Mezq (modi
 /** A content with every field blank: the fixture holds no customer text, so any catalog text in the model came from the builder. */
 export const content = caseContentV1.parse({ header: { language: 'es' } });
 
-export const run = (n: number, state: EvaluationView['state'], errorCode: EvaluationView['currentRun']['errorCode']): EvaluationView['currentRun'] => ({
+export const run = (n: number, state: EvaluationView['state'], errorCode: EvaluationView['currentRun']['errorCode'], extra: Partial<RunView> = {}): EvaluationView['currentRun'] => ({
   id: n === 1 ? RUN : u(80 + n),
   number: n,
   state,
+  requestedBy: { userId: REVIEWER, displayName: 'Person 1' },
+  requestedAt: '2026-12-18T09:30:00.000Z',
   reason: null,
   profileId: 'generation-1',
   promptVersion: 'evaluation-1.0.0',
@@ -34,6 +38,7 @@ export const run = (n: number, state: EvaluationView['state'], errorCode: Evalua
   finishedAt: null,
   errorCode,
   counts: null,
+  ...extra,
 });
 export const evaluationView = (id: string, state: EvaluationView['state'], requestedAt: string, current: EvaluationView['currentRun']): EvaluationView => ({
   id,
@@ -104,6 +109,10 @@ export const manifest: EvaluationManifest = {
     libraryEmbeddingProfile: 'embed-1',
     corpusRelease: { id: RELEASE, number: 2, manifestSha256: h('d'), embeddingProfile: 'embed-1' },
     embeddingCallIds: [],
+    linkedDocuments: [
+      { versionId: REPORT_VERSION, pagesWithoutText: [] },
+      { versionId: EVIDENCE_VERSION, pagesWithoutText: [] },
+    ],
     pseudonymization: { enabled: true, termCount: 3, termsSha256: h('e'), schemeVersion: 'pseudonym-1' },
     inputSha256: h('7'),
   },
@@ -192,6 +201,7 @@ export const signature = (kind: SignatureView['kind'], extra: Partial<SignatureV
   id: kind === 'review' ? u(101) : u(102),
   kind,
   signerName: kind === 'review' ? 'Person 1' : 'Person 2',
+  signerEmail: kind === 'review' ? 'person-1@example.test' : 'person-2@example.test',
   signerRole: kind === 'review' ? 'qa_reviewer' : 'qa_approver',
   meaningCode: kind === 'review' ? 'qa_review_reviewed' : 'qa_review_approved',
   meaningVersion: 1,
@@ -205,6 +215,14 @@ export const signature = (kind: SignatureView['kind'], extra: Partial<SignatureV
   manifestSha256: kind === 'review' ? h('m') : h('n'),
   ...extra,
 });
+
+/** The sections as abstention leaves them, the given ones with insufficient evidence. */
+export const sections = (...insufficient: SectionView['section'][]): SectionView[] =>
+  (['classification', 'impact', 'missing_evidence', 'contradictions', 'root_cause', 'capa', 'effectiveness', 'recommendation'] as const).map((section) => ({
+    section,
+    status: section === 'missing_evidence' || section === 'contradictions' ? null : insufficient.includes(section) ? 'insufficient_evidence' : 'assessed',
+    value: section === 'capa' ? 'inadequate' : null,
+  }));
 
 export const fixture = (): ReportInput => ({
   organization: { id: ORG, name: 'organization-1' },
@@ -234,6 +252,7 @@ export const fixture = (): ReportInput => ({
   },
   evaluation: {
     evaluation: reviewed,
+    sections: sections('impact'),
     findings: [
       finding(RULE_FINDING, 1, { origin: 'rule', statement: null, messageKey: 'cases.rules.capa_effectiveness.failed', params: {}, ruleRef: { ruleId: 'capa_effectiveness', target: 'capa.effectiveness' }, aiGenerated: false }),
       finding(MODEL_FINDING, 2, {
@@ -253,16 +272,27 @@ export const fixture = (): ReportInput => ({
   },
   manifest,
   evaluations: [evaluationView(FAILED_EVALUATION, 'failed', '2026-12-18T09:00:00.000Z', run(2, 'failed', 'unavailable')), reviewed],
+  runs: new Map([
+    [
+      FAILED_EVALUATION,
+      [
+        run(1, 'outcome_unknown', 'outcome_unknown', { requestedAt: '2026-12-18T09:00:00.000Z' }),
+        run(2, 'failed', 'unavailable', { requestedBy: { userId: RERUNNER, displayName: 'Person 3' }, requestedAt: '2026-12-18T09:10:00.000Z', reason: 'reason-of-rerun' }),
+      ],
+    ],
+    [EVALUATION, [run(1, 'completed', null)]],
+  ]),
   record,
   recordSha256: RECORD_SHA256,
   submissions: [
-    { number: 1, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T11:30:00.000Z', recordSha256: h('p'), previousRecordSha256: null, returned: { by: APPROVER, role: 'qa_approver', reason: 'reason-of-return', at: '2026-12-18T11:45:00.000Z' } },
-    { number: 2, submittedBy: REVIEWER, submittedRole: 'qa_reviewer', submittedAt: '2026-12-18T12:00:00.000Z', recordSha256: RECORD_SHA256, previousRecordSha256: h('p'), returned: null },
+    { number: 1, signedBy: { userId: REVIEWER, name: 'Person 1', email: 'person-1@example.test' }, role: 'qa_reviewer', submittedAt: '2026-12-18T11:30:00.000Z', recordSha256: h('p'), previousRecordSha256: null, returned: { by: APPROVER, role: 'qa_approver', reason: 'reason-of-return', at: '2026-12-18T11:45:00.000Z' } },
+    { number: 2, signedBy: { userId: REVIEWER, name: 'Person 1', email: 'person-1@example.test' }, role: 'qa_reviewer', submittedAt: '2026-12-18T12:00:00.000Z', recordSha256: RECORD_SHA256, previousRecordSha256: h('p'), returned: null },
   ],
+  earlierReviews: [],
   signatures: { review: signature('review', {}), approval: signature('approval', { previousSignatureSha256: h('m') }) },
   manualPassages: [{ ...passage('P003', { kind: 'case_field', path: 'event.description' }), id: u(61), contentSha256: h('6') }],
   auditHead: { eventId: u(131), seq: 42, hash: h('9') },
-  names: { [REVIEWER]: 'Person 1', [APPROVER]: 'Person 2' },
+  names: { [REVIEWER]: 'Person 1', [APPROVER]: 'Person 2', [RERUNNER]: 'Person 3' },
 });
 
 
@@ -271,8 +301,10 @@ export const failedRule = (ruleId: RuleId, target: string | null, params: Record
   ruleResult.parse({ ruleId, outcome: 'failed', ...RULE_META[ruleId], target, messageKey: `cases.rules.${ruleId}.failed`, params });
 
 /**
- * The fixture with customer, model and people's text in it (Unicode, PDF syntax and two characters
- * IBM Plex has no glyph for), rule results as the rules give them and a proposed status.
+ * The fixture with customer, model and people's text in it (Unicode, PDF syntax, symbols IBM Plex
+ * lacks and Mezq draws, and two characters nobody draws), rule results as the rules give them, a
+ * proposed status, an evidence with pages that could not be read, and an earlier evaluation of the
+ * revision whose signed review was returned.
  */
 export function richInput(): ReportInput {
   const input = fixture();
@@ -283,7 +315,7 @@ export function richInput(): ReportInput {
       occurredOn: '2026-12-01',
       detectionMethod: 'equipment_alarm',
       areaOrProcess: 'Almacén frigorífico',
-      description: 'La sonda registró 9,2 °C (límite ≤ 8 °C ± 0,5 °C) durante 47 min; el filtro «A-3» de 0,2 µm → retirado. Texto con ) \\ % BT ET.',
+      description: 'La sonda registró 9,2 °C (límite ≤ 8 °C ± 0,5 °C) durante 47 min; el filtro «A-3» de 0,2 µm → retirado. Texto con ) \\ % BT ET. SAL ≤ 10⁻⁶; ☒ conforme ☐ no conforme; cámara a −20 ℃ ⇒ alarma.',
       immediateActions: [{ description: 'Cuarentena del lote L-2026-0042.', takenOn: '2026-12-01' }],
     },
     product: { nameOrCode: 'Vacuna X 10 µg/0,5 ml', batches: [{ lot: 'L-2026-0042', status: 'quarantine' }], affected: 'unknown' },
@@ -309,6 +341,7 @@ export function richInput(): ReportInput {
     },
     evaluation: {
       ...input.evaluation,
+      sections: sections('impact', 'root_cause'),
       findings: input.evaluation.findings.map((f) =>
         f.id === MODEL_FINDING
           ? { ...f, statement: 'El registro omite la verificación de la sonda tras la alarma (Δt ≥ 30 min); ver «sección 4».' }
@@ -318,13 +351,34 @@ export function richInput(): ReportInput {
       ),
       questions: ['¿Se revisaron los registros de la cámara 2 del mismo periodo?'],
     },
-    submissions: input.submissions.map((s) => (s.returned ? { ...s, returned: { ...s.returned, reason: 'Falta la etiqueta 漢字 del lote.' } } : s)),
+    manifest: { ...input.manifest, snapshot: input.manifest.snapshot && { ...input.manifest.snapshot, linkedDocuments: [{ versionId: REPORT_VERSION, pagesWithoutText: [] }, { versionId: EVIDENCE_VERSION, pagesWithoutText: [9, 4, 5, 6] }] } },
+    evaluations: [evaluationView(EARLIER_EVALUATION, 'completed', '2026-12-18T08:30:00.000Z', run(1, 'completed', null)), ...input.evaluations],
+    runs: new Map([...input.runs, [EARLIER_EVALUATION, [run(1, 'completed', null, { requestedAt: '2026-12-18T08:30:00.000Z' })]]]),
+    submissions: input.submissions.map((s) => ({ ...s, signedBy: { ...s.signedBy, name: 'María José Núñez', email: 'mj.nunez@example.test' }, returned: s.returned && { ...s.returned, reason: 'Falta la etiqueta 漢字 del lote.' } })),
+    earlierReviews: [
+      {
+        id: EARLIER_REVIEW,
+        evaluationId: EARLIER_EVALUATION,
+        submissions: [
+          {
+            number: 1,
+            signedBy: { userId: REVIEWER, name: 'María José Núñez', email: 'mj.nunez@example.test' },
+            role: 'qa_reviewer',
+            submittedAt: '2026-12-18T08:45:00.000Z',
+            recordSha256: h('9'),
+            previousRecordSha256: null,
+            returned: { by: APPROVER, role: 'qa_approver', reason: 'La causa raíz no se sostiene con la evidencia.', at: '2026-12-18T08:50:00.000Z' },
+          },
+        ],
+      },
+    ],
     signatures: {
-      review: signature('review', { signerName: 'María José Núñez' }),
-      approval: signature('approval', { signerName: 'Jürgen O’Brien', previousSignatureSha256: input.signatures.review.manifestSha256 }),
+      review: signature('review', { signerName: 'María José Núñez', signerEmail: 'mj.nunez@example.test' }),
+      approval: signature('approval', { signerName: 'Jürgen O’Brien', signerEmail: 'j.obrien@example.test', previousSignatureSha256: input.signatures.review.manifestSha256 }),
     },
     record: {
       ...input.record,
+      evaluationsOfRevision: [{ id: EARLIER_EVALUATION, requestedBy: REVIEWER, requestedAt: '2026-12-18T08:30:00.000Z' }, ...input.record.evaluationsOfRevision],
       proposals: [
         ...input.record.proposals,
         {
@@ -334,7 +388,34 @@ export function richInput(): ReportInput {
         },
       ],
     },
-    names: { [REVIEWER]: 'María José Núñez', [APPROVER]: 'Jürgen O’Brien' },
+    names: { [REVIEWER]: 'María José Núñez', [APPROVER]: 'Jürgen O’Brien', [RERUNNER]: 'Lucía Ferrer' },
+  };
+}
+
+/**
+ * The least an approved review holds: a case with only its deviation report, an evaluation that
+ * abstained in every section, nothing to decide, one submission, and a snapshot of before the pages
+ * without text were recorded.
+ */
+export function minimalInput(): ReportInput {
+  const input = fixture();
+  return {
+    ...input,
+    revision: { ...input.revision, documents: input.revision.documents.slice(0, 1) },
+    ruleRun: { ...input.ruleRun, results: [] },
+    evaluation: {
+      evaluation: { ...reviewed, reason: null, contextTruncated: false, partialDocumentVersionIds: [] },
+      sections: sections('classification', 'impact', 'root_cause', 'capa', 'effectiveness', 'recommendation').map((s) => ({ ...s, value: null })),
+      findings: [],
+      passages: [],
+      questions: [],
+    },
+    manifest: { ...input.manifest, snapshot: input.manifest.snapshot && { ...input.manifest.snapshot, linkedDocuments: [{ versionId: REPORT_VERSION, pagesWithoutText: null }] } },
+    evaluations: [{ ...reviewed, reason: null }],
+    runs: new Map([[EVALUATION, [run(1, 'completed', null)]]]),
+    record: { ...input.record, evaluationsOfRevision: input.record.evaluationsOfRevision.slice(1), submissionNumber: 1, previousRecordSha256: null, findings: [], proposals: [], manualFindings: [] },
+    submissions: input.submissions.slice(1).map((s) => ({ ...s, number: 1, previousRecordSha256: null })),
+    manualPassages: [],
   };
 }
 

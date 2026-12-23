@@ -59,9 +59,11 @@ export class Page {
   /** `text` in one style with its baseline at `baseline`, inside an ActualText span when it needs one (text.ts). */
   text(x: number, baseline: number, text: string, style: Style, part: Part = 'body'): void {
     const [r, g, b] = style.color;
-    const { hex, actualText } = style.font.encode(text);
-    const shown = actualText === null ? `<${hex}> Tj` : `/Span << /ActualText ${textString(actualText)} >> BDC <${hex}> Tj EMC`;
-    this.#parts[part].push(`BT /${style.font.resource} ${num(style.size)} Tf ${num(r)} ${num(g)} ${num(b)} rg 1 0 0 1 ${num(x)} ${num(this.height - baseline)} Tm ${shown} ET`);
+    const { stretches, actualText } = style.font.encode(text);
+    const [first, ...rest] = stretches;
+    const strings = [`<${first?.hex ?? ''}> Tj`, ...rest.map((s) => `/${s.resource} ${num(style.size)} Tf <${s.hex}> Tj`)].join(' ');
+    const shown = actualText === null ? strings : `/Span << /ActualText ${textString(actualText)} >> BDC ${strings} EMC`;
+    this.#parts[part].push(`BT /${first?.resource ?? style.font.resource} ${num(style.size)} Tf ${num(r)} ${num(g)} ${num(b)} rg 1 0 0 1 ${num(x)} ${num(this.height - baseline)} Tm ${shown} ET`);
   }
 
   line(x1: number, y1: number, x2: number, y2: number, width: number, color: Rgb, part: Part = 'body'): void {

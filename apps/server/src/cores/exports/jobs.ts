@@ -4,7 +4,6 @@ import { REPORT_ERROR_CODES, type ReportErrorCode, type ReportModelV1 } from '@m
 import { sql, type Selectable } from 'kysely';
 import type { Models, Reports } from '../../kernel/db/types/exports.ts';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
-import { IsolateError, runIsolated } from '../../kernel/isolate.ts';
 import { enqueue, holdsClaim, type ClaimedJob, type FailedJob } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import type { ObjectStore } from '../../kernel/storage.ts';
@@ -16,6 +15,7 @@ import { approvalOf, REVIEW_APPROVED_JOB, ReviewIntegrityError, reviewForReport,
 import { actions, EXPORTS_BUCKET, RENDER_JOB, SYSTEM, type ExportsDb, type Trx } from './actions.ts';
 import { readReportInput } from './input.ts';
 import { buildReportModel, ReportModelError } from './model.ts';
+import { MAX_REPORT_BYTES, renderIsolated } from './render-isolated.ts';
 import { REPORT_TEMPLATE_VERSION } from './report/render.ts';
 
 // The jobs of the exports core (EXP-D5): its handler of the approval notice of reviews, which creates
@@ -25,11 +25,6 @@ import { REPORT_TEMPLATE_VERSION } from './report/render.ts';
 
 type ReportRow = Selectable<Reports>;
 
-const TASK = new URL('./render-task.ts', import.meta.url);
-/** The bucket's limit: a larger PDF would be refused by Storage on every attempt. */
-const MAX_REPORT_BYTES = 25 * 1024 * 1024;
-/** EXP-D1: 512 MB of heap and 60 s for one render. The worst case measured takes about 0.15 s and 1.4 MB. */
-const RENDER_LIMITS = { memoryMb: 512, timeoutMs: 60_000, maxInputBytes: 32 * 1024 * 1024, maxOutputBytes: MAX_REPORT_BYTES + 1024 * 1024 };
 /** What a row may show of a failure: its own codes, `unexpected` for any other (EXP-D5). */
 const ROW_CODES = new Set<string>(REPORT_ERROR_CODES.filter((c) => c !== 'integrity_mismatch'));
 
@@ -152,16 +147,9 @@ export function reportJobKinds({ db, store, attempts }: { db: ExportsDb; store: 
     return { model: storedModel(stored, read.review), contentSha256: stored.content_sha256 };
   }
 
-  /** The PDF in an isolate (EXP-D1): the same model and language give the same bytes, so a failure here fails again. */
+  /** The PDF, drawn in a child process (EXP-D1) and checked: of the model it was given, and of a size Storage takes. */
   async function render(model: ReportModelV1, locale: Locale, contentSha256: string, signal: AbortSignal): Promise<{ bytes: Buffer; missingGlyphs: number }> {
-    let rendered: { bytes: Uint8Array; contentSha256: string; missingGlyphs: number };
-    try {
-      rendered = await runIsolated(TASK, { model, locale }, RENDER_LIMITS, signal);
-    } catch (error) {
-      if (signal.aborted) throw error;
-      if (error instanceof IsolateError && error.code === 'isolate_out_of_memory') throw new JobError('isolate_out_of_memory', false);
-      throw new JobError('render_failed', false);
-    }
+    const rendered = await renderIsolated(model, locale, signal);
     const bytes = Buffer.from(rendered.bytes.buffer, rendered.bytes.byteOffset, rendered.bytes.byteLength);
     if (rendered.contentSha256 !== contentSha256 || bytes.length === 0 || bytes.length > MAX_REPORT_BYTES) throw new JobError('render_failed', false);
     return { bytes, missingGlyphs: rendered.missingGlyphs };
@@ -181,7 +169,7 @@ export function reportJobKinds({ db, store, attempts }: { db: ExportsDb; store: 
     }
   }
 
-  /** The render job (EXP-D5): claim, model, isolate, Storage, read back, and the report ready with its event. */
+  /** The render job (EXP-D5): claim, model, child process, Storage, read back, and the report ready with its event. */
   async function runRender(job: ClaimedJob, signal: AbortSignal): Promise<void> {
     const { organizationId, subjectId: reportId } = job;
     if (!organizationId || !reportId) return;

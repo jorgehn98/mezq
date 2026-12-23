@@ -1,6 +1,6 @@
 import { CASE_DOCUMENT_ROLES, RULE_IDS, type RuleResult } from '@mezq/contracts/cases';
-import type { CitedPassageView, EvaluationManifest, EvaluationReview, EvaluationView } from '@mezq/contracts/evaluations';
-import { REPORT_MODEL_SCHEMA, type ReportAnchor, type ReportDocument, type ReportFinding, type ReportModelV1, type ReportPerson } from '@mezq/contracts/exports';
+import type { CitedPassageView, EvaluationManifest, EvaluationReview, EvaluationView, RunView } from '@mezq/contracts/evaluations';
+import { REPORT_MODEL_SCHEMA, type ReportAnchor, type ReportDocument, type ReportFinding, type ReportModelV1, type ReportPerson, type ReportSubmission } from '@mezq/contracts/exports';
 import type { Role } from '@mezq/contracts/orgs';
 import { instantText, MEANING_OF_SIGNATURE, type ReviewRecordV1, type SignatureView } from '@mezq/contracts/reviews';
 import { canonicalJson, sha256Hex } from '../../kernel/hash.ts';
@@ -17,6 +17,17 @@ import type { RevisionSnapshot, StoredRuleRun } from '../cases/index.ts';
 
 type Instant = Date | string;
 
+/** A signed submission as `reviews` verified it, with the previous record its own record chains. */
+export type SubmissionInput = {
+  number: number;
+  signedBy: { userId: string; name: string; email: string | null };
+  role: Role;
+  submittedAt: Instant;
+  recordSha256: string;
+  previousRecordSha256: string | null;
+  returned: { by: string; role: Role; reason: string; at: Instant } | null;
+};
+
 export type ReportInput = {
   organization: { id: string; name: string };
   caseReference: string;
@@ -25,23 +36,19 @@ export type ReportInput = {
   library: { versionId: string; name: string; number: number }[];
   ruleRun: Pick<StoredRuleRun, 'id' | 'rulesetVersion' | 'rulesetSha256' | 'inputSha256' | 'submittedAt' | 'results'>;
   /** The reviewed evaluation (`evaluationForReview`) and its manifest. */
-  evaluation: Pick<EvaluationReview, 'evaluation' | 'findings' | 'passages' | 'questions'>;
+  evaluation: Pick<EvaluationReview, 'evaluation' | 'sections' | 'findings' | 'passages' | 'questions'>;
   manifest: EvaluationManifest;
   /** Every evaluation of the revision (`listEvaluations`), the same the record lists, with their states as read now. */
-  evaluations: Pick<EvaluationView, 'id' | 'revisionId' | 'requestedBy' | 'requestedAt' | 'reason' | 'state' | 'currentRun'>[];
+  evaluations: Pick<EvaluationView, 'id' | 'revisionId' | 'requestedBy' | 'requestedAt' | 'reason' | 'state'>[];
+  /** Every run of each of them, by its evaluation (`runsOfRevision`). */
+  runs: ReadonlyMap<string, Pick<RunView, 'number' | 'requestedBy' | 'requestedAt' | 'reason' | 'state' | 'errorCode'>[]>;
   /** The approved submission's record and hash, verified by `reviews` against its rows. */
   record: ReviewRecordV1;
   recordSha256: string;
-  /** Every submission of the QA review, with the previous record its own record chains. */
-  submissions: {
-    number: number;
-    submittedBy: string;
-    submittedRole: Role;
-    submittedAt: Instant;
-    recordSha256: string;
-    previousRecordSha256: string | null;
-    returned: { by: string; role: Role; reason: string; at: Instant } | null;
-  }[];
+  /** Every submission of the QA review. */
+  submissions: SubmissionInput[];
+  /** The earlier signed QA reviews of the same revision, all of whose submissions were returned. */
+  earlierReviews: { id: string; evaluationId: string; submissions: SubmissionInput[] }[];
   signatures: { review: SignatureView; approval: SignatureView };
   /** The passages the manual citations name (`evaluations.passagesByIds`). */
   manualPassages: (CitedPassageView & { id: string; contentSha256: string })[];
@@ -96,6 +103,7 @@ const signatureOf = (s: SignatureView, kind: SignatureView['kind']): SignatureVi
     id: s.id,
     kind: s.kind,
     signerName: s.signerName,
+    signerEmail: s.signerEmail,
     signerRole: s.signerRole,
     meaningCode: s.meaningCode,
     meaningVersion: s.meaningVersion,
@@ -115,13 +123,15 @@ const ruleOrder = (r: Pick<RuleResult, 'ruleId' | 'target' | 'params'>) => [RULE
 /**
  * The model of the report of an approved QA review. Lists come out in a fixed order whatever the
  * input's: documents by role, document and version; failed rules by rule, target and parameters;
- * evaluations by `requestedAt` and id; calls by attempt; submissions by number; the run's findings by
+ * evaluations by `requestedAt` and id, and their runs by number; calls by attempt; submissions by
+ * number, and the earlier reviews by their first one; the run's findings by
  * ordinal, then the manual ones as the record orders them. A finding's citations keep the order the
  * evaluation stored them in (`evaluationForReview` reads them by ordinal), and only verified ones
  * are printed: the PDF says each is a checked literal quote. Throws ReportModelError when the
  * record, the signatures, the submissions, the evaluations or the findings do not belong together:
  * the review signature chains nothing and the approval chains it, both sign the last submission's
- * record; every earlier submission was returned and each record chains the one before; the
+ * record; every earlier submission was returned, those of an earlier review of the revision too, and
+ * each record chains the one before; the
  * evaluations are exactly the record's; each finding is the record's, with its origin and whether
  * it was downgraded.
  */
@@ -138,25 +148,37 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
   const approval = signatureOf(input.signatures.approval, 'approval');
   if (review.previousSignatureSha256 !== null || review.recordSha256 !== recordSha256 || approval.recordSha256 !== recordSha256 || approval.previousSignatureSha256 !== review.manifestSha256) fail(`signatures ${review.id} and ${approval.id} do not sign record ${recordSha256}`);
 
-  const ordered = [...input.submissions].sort((a, b) => a.number - b.number);
-  ordered.forEach((s, i) => {
-    const last = i === ordered.length - 1;
-    const previous = i === 0 ? null : (ordered[i - 1] as (typeof ordered)[number]).recordSha256;
-    if (s.number !== i + 1 || s.previousRecordSha256 !== previous || (s.returned === null) !== last) fail(`submission ${s.number} breaks the chain of submissions`);
-  });
-  const submissions = ordered.map((s) => ({
-      number: s.number,
-      submittedBy: person(s.submittedBy),
-      submittedRole: s.submittedRole,
-      submittedAt: iso(s.submittedAt, `submission ${s.number}`),
-      recordSha256: s.recordSha256,
+  /** The submissions of one QA review, in order and chained: all of them returned but, in the approved review, the last. */
+  const chained = (given: readonly SubmissionInput[], reviewId: string, approvedLast: boolean) => {
+    const ordered = [...given].sort((a, b) => a.number - b.number);
+    ordered.forEach((s, i) => {
+      const pending = approvedLast && i === ordered.length - 1;
+      const previous = i === 0 ? null : (ordered[i - 1] as SubmissionInput).recordSha256;
+      if (s.number !== i + 1 || s.previousRecordSha256 !== previous || (s.returned === null) !== pending) fail(`submission ${s.number} of review ${reviewId} breaks the chain of submissions`);
+    });
+    return ordered;
+  };
+  const submissionOf = (s: SubmissionInput): ReportSubmission => ({
+    number: s.number,
+    signedBy: { userId: s.signedBy.userId, name: s.signedBy.name, email: s.signedBy.email },
+    role: s.role,
+    signedAt: iso(s.submittedAt, `submission ${s.number}`),
+    recordSha256: s.recordSha256,
     returned: s.returned && { by: person(s.returned.by), role: s.returned.role, reason: s.returned.reason, at: iso(s.returned.at, `return of submission ${s.number}`) },
-  }));
+  });
+  const ordered = chained(input.submissions, record.reviewId, true);
+  const earlierReviews = input.earlierReviews
+    .map((r) => {
+      if (r.id === record.reviewId || r.submissions.length === 0 || !input.evaluations.some((e) => e.id === r.evaluationId)) fail(`review ${r.id} is not an earlier one of revision ${revision.revisionId}`);
+      return { id: r.id, evaluationId: r.evaluationId, submissions: chained(r.submissions, r.id, false).map(submissionOf) };
+    })
+    .sort((a, b) => byText(a.submissions[0]?.signedAt ?? '', b.submissions[0]?.signedAt ?? '') || byText(a.id, b.id));
   const approved = ordered.at(-1);
   if (!approved || approved.number !== record.submissionNumber || approved.recordSha256 !== recordSha256 || approved.previousRecordSha256 !== record.previousRecordSha256) fail(`the last submission is not the approved one (${record.submissionNumber})`);
 
   const partial = new Set(evaluation.partialDocumentVersionIds);
   const omitted = new Set(evaluation.omittedDocumentVersionIds);
+  const pagesWithoutText = new Map(manifest.snapshot?.linkedDocuments.map((d) => [d.versionId, d.pagesWithoutText]));
   const documents: ReportDocument[] = revision.documents
     .map((link) => {
       const version = input.library.find((v) => v.versionId === link.versionId) ?? fail(`linked version ${link.versionId} has no library entry`);
@@ -169,6 +191,8 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
         versionNumber: version.number,
         sha256: link.sha256,
         context: omitted.has(link.versionId) ? ('omitted' as const) : partial.has(link.versionId) ? ('partial' as const) : ('whole' as const),
+        // Not recorded is not «none»: the report says it is unknown.
+        pagesWithoutText: pagesWithoutText.get(link.versionId)?.toSorted((a, b) => a - b) ?? null,
       };
     })
     .sort((a, b) => CASE_DOCUMENT_ROLES.indexOf(a.role) - CASE_DOCUMENT_ROLES.indexOf(b.role) || byText(a.documentId, b.documentId) || byText(a.versionId, b.versionId));
@@ -188,7 +212,16 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
   const evaluations = input.evaluations
     .map((e) => {
       if (e.revisionId !== revision.revisionId) fail(`evaluation ${e.id} is of another revision`);
-      return { id: e.id, requestedBy: person(e.requestedBy.userId), requestedAt: iso(e.requestedAt, `evaluation ${e.id}`), reason: e.reason, state: e.state, runs: e.currentRun.number, errorCode: e.currentRun.errorCode };
+      const runs = [...(input.runs.get(e.id) ?? [])].sort((a, b) => a.number - b.number);
+      if (runs.length === 0 || runs.some((r, i) => r.number !== i + 1) || runs.at(-1)?.state !== e.state) fail(`the runs of evaluation ${e.id} are not all its own`);
+      return {
+        id: e.id,
+        requestedBy: person(e.requestedBy.userId),
+        requestedAt: iso(e.requestedAt, `evaluation ${e.id}`),
+        reason: e.reason,
+        state: e.state,
+        runs: runs.map((r) => ({ number: r.number, requestedBy: person(r.requestedBy.userId), requestedAt: iso(r.requestedAt, `run ${r.number} of evaluation ${e.id}`), reason: r.reason, state: r.state, errorCode: r.errorCode })),
+      };
     })
     .sort((a, b) => byText(a.requestedAt, b.requestedAt) || byText(a.id, b.id));
 
@@ -263,7 +296,8 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
     review: { id: record.reviewId, submissionNumber: record.submissionNumber, recordSha256 },
     auditHead: { eventId: input.auditHead.eventId, seq: input.auditHead.seq, hash: input.auditHead.hash },
     signatures: { review, approval },
-    submissions,
+    submissions: ordered.map(submissionOf),
+    earlierReviews,
     ruleRun: { id: input.ruleRun.id, rulesetVersion: input.ruleRun.rulesetVersion, rulesetSha256: input.ruleRun.rulesetSha256, inputSha256: input.ruleRun.inputSha256, submittedAt: iso(input.ruleRun.submittedAt, `rule run ${input.ruleRun.id}`), failed },
     evaluations,
     evaluation: {
@@ -284,6 +318,7 @@ export function buildReportModel(input: ReportInput): ReportModelV1 {
       pseudonymization: { enabled: snapshot.pseudonymization.enabled, termCount: snapshot.pseudonymization.termCount, schemeVersion: snapshot.pseudonymization.schemeVersion },
       contextTruncated: evaluation.contextTruncated,
     },
+    sections: input.evaluation.sections.flatMap((s) => (s.status === null ? [] : [{ section: s.section, status: s.status }])),
     proposals: record.proposals.map((p) => ({
       section: p.section,
       aiValue: p.aiValue,

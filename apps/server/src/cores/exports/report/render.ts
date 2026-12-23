@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Locale } from '@mezq/contracts';
 import { IMPACT_AREAS, type RuleMessageKey } from '@mezq/contracts/cases';
-import type { ReportAnchor, ReportCitation, ReportFinding, ReportModelV1, ReportPerson } from '@mezq/contracts/exports';
+import type { ReportAnchor, ReportCitation, ReportDocument, ReportFinding, ReportModelV1, ReportPerson, ReportSubmission } from '@mezq/contracts/exports';
 import type { Role } from '@mezq/contracts/orgs';
 import type { SignatureView } from '@mezq/contracts/reviews';
 import { signatureDeclaration, signatureMeaning, signatureMeaningText } from '@mezq/contracts/signatures';
@@ -153,6 +153,17 @@ export function renderReport(model: ReportModelV1, locale: Locale): RenderedRepo
 
 const plural = (forms: { one: string; other: string }, count: number) => fill(count === 1 ? forms.one : forms.other, { count });
 
+/** Page numbers in order, runs of them as a range: 4–7, 9. */
+function pageRanges(pages: readonly number[]): string {
+  const runs: [number, number][] = [];
+  for (const page of pages) {
+    const last = runs.at(-1);
+    if (last && page === last[1] + 1) last[1] = page;
+    else runs.push([page, page]);
+  }
+  return runs.map(([from, to]) => (from === to ? String(from) : `${from}–${to}`)).join(', ');
+}
+
 /**
  * What the header warns about, in plain words, or null when there is nothing to say: characters
  * without a glyph, and what copied text keeps. The exceptions (format characters, right-to-left
@@ -207,6 +218,16 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   const name = (person: ReportPerson) => person.name ?? fill(t.unnamed, { id: person.userId });
   const personRole = (person: ReportPerson, role: Role) => fill(t.person, { name: name(person), role: t.roles[role] });
   const hashed = (template: string, version: string | number | null, hash: string | null) => (version === null || hash === null ? none : fill(template, { version, hash }));
+  const signer = (s: { name: string; email: string | null }) => fill(t.signatures.signer, { name: s.name, email: s.email ?? t.signatures.unknownEmail });
+  /** How a linked document entered the evaluation: whole only when no page of it lacked its text, and said to be unknown when that was not recorded. */
+  const contextOf = (d: ReportDocument): string => {
+    const context = t.documents.contexts[d.context];
+    const { gaps } = t.documents;
+    if (d.pagesWithoutText === null) return fill(gaps.unknown, { context });
+    if (d.pagesWithoutText.length === 0) return context;
+    const forms = d.context === 'whole' ? gaps.whole : gaps.also;
+    return fill(d.pagesWithoutText.length === 1 ? forms.one : forms.other, { context, pages: pageRanges(d.pagesWithoutText) });
+  };
   const proposalValue = (v: string) => (t.proposals.values as Record<string, string>)[v] ?? v;
 
   const fieldLabel = (path: string): string => {
@@ -277,6 +298,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   kv(dd.findings, fill(dd.findingsValue, { total: model.findings.length, model: count(model.findings, (f) => f.origin === 'model'), rule: count(model.findings, (f) => f.origin === 'rule'), manual: count(model.findings, (f) => f.origin === 'manual') }));
   kv(dd.decisions, fill(dd.decisionsValue, { accepted: count(decided, (d) => d === 'accepted'), rejected: count(decided, (d) => d === 'rejected'), corrected: count(decided, (d) => d === 'corrected') }));
   const recommendation = model.proposals.find((proposal) => proposal.section === 'recommendation');
+  const insufficient = model.sections.filter((s) => s.status === 'insufficient_evidence');
   kv(
     dd.recommendation,
     recommendation
@@ -288,7 +310,9 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
               : fill(dd.recommendationCorrected, { value: proposalValue(recommendation.aiValue), corrected: proposalValue(recommendation.decision.correctedValue) }),
           ),
         ]
-      : none,
+      : insufficient.some((s) => s.section === 'recommendation')
+        ? t.findings.insufficient
+        : none,
   );
   h2(run(t.summary.identification, S.h2));
   const header = model.revision.content.header;
@@ -316,7 +340,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   const signature = (s: SignatureView) => {
     const meaning = signatureMeaning(s.meaningCode, s.meaningVersion);
     h2(run(meaning[locale].label, S.h2));
-    kv(t.signatures.name, s.signerName);
+    kv(t.signatures.name, signer({ name: s.signerName, email: s.signerEmail }));
     kv(t.signatures.role, t.roles[s.signerRole]);
     kv(t.signatures.signedAt, instant(s.signedAt));
     kv(t.signatures.method, t.signatures.methods[s.method]);
@@ -339,14 +363,23 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   };
   signature(model.signatures.review);
   signature(model.signatures.approval);
-  h2(run(t.signatures.submissions, S.h2));
-  for (const s of model.submissions) {
-    kv(fill(t.signatures.submission, { number: s.number }), `${personRole(s.submittedBy, s.submittedRole)} · ${instant(s.submittedAt)}`);
+  const submission = (s: ReportSubmission) => {
+    kv(fill(t.signatures.submission, { number: s.number }), fill(t.signatures.submissionValue, { signer: signer(s.signedBy), role: t.roles[s.role], at: instant(s.signedAt) }));
     kvMono(t.summary.recordSha256, s.recordSha256);
     if (s.returned) {
       kv(t.signatures.returnedBy, `${personRole(s.returned.by, s.returned.role)} · ${instant(s.returned.at)}`);
       kv(t.signatures.returnReason, s.returned.reason);
     }
+  };
+  h2(run(t.signatures.submissions, S.h2));
+  note(fill(t.signatures.submissionsScope, { number: model.revision.number }), true);
+  model.submissions.forEach(submission);
+  for (const earlier of model.earlierReviews) {
+    h2(run(t.signatures.earlier, S.h2));
+    note(t.signatures.earlierNote, true);
+    kvMono(t.signatures.earlierReview, earlier.id);
+    kvMono(t.signatures.earlierEvaluation, earlier.evaluationId);
+    earlier.submissions.forEach(submission);
   }
 
   // ----- 3. Snapshot: content, documents by reference, rule run -----
@@ -373,7 +406,7 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
     kv([t.documents.roles[d.role], ...(d.evidenceKind ? [t.documents.evidenceKinds[d.evidenceKind]] : [])].join(' · '), [run(d.name, S.strong)]);
     kv(t.documents.version, fill(t.documents.versionValue, { number: d.versionNumber }));
     kvMono(t.documents.sha256, d.sha256);
-    kv(t.documents.context, t.documents.contexts[d.context]);
+    kv(t.documents.context, contextOf(d));
   }
   h2(run(t.ruleRun.title, S.h2));
   kvMono(t.ruleRun.ruleset, fill(t.ruleRun.rulesetValue, { version: model.ruleRun.rulesetVersion, hash: model.ruleRun.rulesetSha256 }));
@@ -396,8 +429,15 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
     kv(e.requestedAt, instant(ev.requestedAt));
     kv(e.reason, orNone(ev.reason));
     kv(e.state, e.states[ev.state]);
-    kv(e.runs, String(ev.runs));
-    kvMono(e.errorCode, orNone(ev.errorCode));
+    for (const r of ev.runs) {
+      kv(fill(e.runNumber, { number: r.number }), e.states[r.state]);
+      // The first run is the request above; each later one was asked for again, by someone and for a reason.
+      if (r.number > 1) {
+        kv(e.rerunBy, fill(e.rerunByValue, { name: name(r.requestedBy), at: instant(r.requestedAt) }));
+        kv(e.rerunReason, orNone(r.reason));
+      }
+      if (r.errorCode !== null) kvMono(e.errorCode, r.errorCode);
+    }
   });
   const ev = model.evaluation;
   h2(run(e.reviewed, S.h2));
@@ -418,7 +458,8 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
   kvMono(e.inputSha256, ev.inputSha256);
   kvMono(e.outputSha256, ev.outputSha256);
   kv(e.pseudonymization, ev.pseudonymization.enabled ? fill(e.pseudonymizationOn, { count: ev.pseudonymization.termCount, scheme: ev.pseudonymization.schemeVersion }) : e.pseudonymizationOff);
-  kv(e.truncated, ev.contextTruncated ? t.yes : t.no);
+  const gaps = model.revision.documents.map((d) => d.pagesWithoutText);
+  kv(e.truncated, ev.contextTruncated ? t.yes : gaps.some((pages) => pages !== null && pages.length > 0) ? e.truncatedGaps : gaps.includes(null) ? e.truncatedUnknown : t.no);
   if (ev.contextTruncated) note(e.truncatedNote);
 
   // ----- 5. Section proposals -----
@@ -434,6 +475,11 @@ function compose(model: ReportModelV1, locale: Locale, contentSha256: string, no
     kv(d.comment, orNone(proposal.decision.comment));
     kv(d.decidedBy, personRole(proposal.decision.decidedBy, proposal.decision.decidedRole));
     kv(d.decidedAt, instant(proposal.decision.decidedAt));
+  }
+  if (insufficient.length) {
+    h2(run(t.proposals.insufficient, S.h2));
+    note(t.proposals.insufficientNote, true);
+    for (const s of insufficient) kv(t.findings.sections[s.section], t.findings.insufficient);
   }
 
   // ----- 6. Findings -----
