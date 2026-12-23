@@ -86,6 +86,17 @@ export interface ClaimScope {
 const clock = sql<Date>`clock_timestamp()`;
 const clockPlus = (ms: number) => sql<Date>`clock_timestamp() + ${ms}::int * interval '1 millisecond'`;
 
+/**
+ * Attempts that keep a job trying for about an hour: 12 waits of the default backoff, 2 to 512 s
+ * doubling and then 15 min each, add up to 62 minutes, besides what each attempt takes. For the jobs
+ * that depend on a service outside the database (mail, Storage, clamd), whose outages last longer than
+ * the 30 s of the column's default of 5 (decision 0004 has the table by kind).
+ */
+export const HOUR_OF_ATTEMPTS = 13;
+
+/** The default wait after `attempt`: exponential, capped at 15 minutes. */
+export const backoffMs = (attempt: number) => Math.min(1000 * 2 ** attempt, 15 * 60 * 1000);
+
 /** One line for a job that ended without succeeding: identifiers and its stored code, never a message. */
 const logEnded = (state: 'failed' | 'dead', job: { id: string; kind: string; attempt: number; maxAttempts: number }, code: string) =>
   console.error(`job ${state} kind=${job.kind} id=${job.id} attempt=${job.attempt}/${job.maxAttempts} code=${code}`);
@@ -278,14 +289,13 @@ export interface Failure {
  * this claim no longer owns the job.
  */
 export async function fail(db: KernelDb, job: ClaimedJob, failure: Failure): Promise<boolean> {
-  const backoffMs = failure.backoffMs ?? Math.min(1000 * 2 ** job.attempt, 15 * 60 * 1000);
   const res = await db
     .updateTable('jobs')
     .set((eb) => ({
       state: failure.retryable
         ? eb.case().when('attempts', '<', eb.ref('max_attempts')).then('queued').else('dead').end()
         : 'failed',
-      run_after: failure.retryable ? clockPlus(backoffMs) : eb.ref('run_after'),
+      run_after: failure.retryable ? clockPlus(failure.backoffMs ?? backoffMs(job.attempt)) : eb.ref('run_after'),
       lease_until: null,
       claim_token: null,
       last_error_code: failure.code,
@@ -362,10 +372,9 @@ export async function reconcileFailures(
         });
       } catch (error) {
         onError(error);
-        const backoffMs = Math.min(1000 * 2 ** row.failure_attempts, 15 * 60 * 1000);
         await trx
           .updateTable('jobs')
-          .set((eb) => ({ failure_attempts: eb('failure_attempts', '+', 1), failure_retry_after: clockPlus(backoffMs) }))
+          .set((eb) => ({ failure_attempts: eb('failure_attempts', '+', 1), failure_retry_after: clockPlus(backoffMs(row.failure_attempts)) }))
           .where('id', '=', row.id)
           .execute();
         return 'postponed';

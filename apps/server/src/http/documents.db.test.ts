@@ -158,6 +158,8 @@ describe('an upload', () => {
     const version = await until(reviewer, slug, up.documentId, up.versionId);
     expect(version).toMatchObject({ state: 'indexed', number: 1, fileName: file.name, format: 'txt', sizeBytes: file.bytes.length, downloadable: true, retryable: false, sha256: sha(file.bytes) });
     expect(await queuedJobs(EXTRACT_JOB, up.versionId)).toEqual([`${EXTRACT_JOB}:${up.versionId}:0`]);
+    // An hour without Storage leaves it waiting, not failed.
+    expect((await jobsOf(ownerPool, EXTRACT_JOB, up.versionId)).map((j) => j.maxAttempts)).toEqual([13]);
     expect(await real.get(QUARANTINE_BUCKET, `${orgId}/${up.versionId}`)).toBeNull();
 
     const res = await download(reviewer, slug, up.documentId, up.versionId);

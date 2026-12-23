@@ -1,5 +1,6 @@
 import type { Kysely, Transaction } from 'kysely';
 import type { DB as ExportsDB } from '../../kernel/db/types/exports.ts';
+import { HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { defineAction, type AuditActor } from '../audit/index.ts';
 
 // What the exports core shares between its jobs, its commands and its reads.
@@ -11,8 +12,8 @@ export type Trx = Transaction<ExportsDB>;
 export const EXPORTS_BUCKET = 'exports';
 /** Renders one report (one language) of an approval: `exports.render:<reportId>`, `:<retries>` after «Retry». */
 export const RENDER_JOB = 'exports.render';
-/** Attempts of a render: only `storage_unavailable` and database errors are tried again (EXP-D5). */
-export const RENDER_ATTEMPTS = 5;
+/** Attempts of a render, about an hour of them: only `storage_unavailable` and database errors are tried again (EXP-D5). */
+export const RENDER_ATTEMPTS = HOUR_OF_ATTEMPTS;
 
 export const SYSTEM: AuditActor = { userId: null, name: null, email: null, role: 'system' };
 

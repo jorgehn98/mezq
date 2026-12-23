@@ -8,7 +8,7 @@ import type { DB as IdentityDB } from '../../kernel/db/types/identity.ts';
 import { schemaDb } from '../../kernel/db.ts';
 import { errorCode } from '../../kernel/error-code.ts';
 import { sha256Hex } from '../../kernel/hash.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobHandler } from '../../kernel/jobs/worker.ts';
 import { sendFromJob, type Mailer } from '../../kernel/mail/mailer.ts';
 import { withUser } from '../../kernel/tenant.ts';
@@ -176,7 +176,7 @@ export function createIdentity(options: IdentityOptions) {
    */
   async function audit(trx: Trx, ctx: RequestContext, event: Omit<AuditEvent, 'organizationId' | 'ip' | 'requestId'>) {
     const subject = event.object.type === 'user' ? event.object.id : event.actor.userId;
-    if (subject) await enqueue(trx, { kind: ACCESS_EVENT_JOB, idempotencyKey: `${ACCESS_EVENT_JOB}:${randomUUID()}`, subjectId: subject });
+    if (subject) await enqueue(trx, { kind: ACCESS_EVENT_JOB, idempotencyKey: `${ACCESS_EVENT_JOB}:${randomUUID()}`, subjectId: subject, maxAttempts: HOUR_OF_ATTEMPTS });
     return record(trx, { organizationId: null, ip: ctx.ip, requestId: ctx.requestId, ...event });
   }
 
@@ -348,6 +348,7 @@ export function createIdentity(options: IdentityOptions) {
       kind: ENROLL_MAIL_JOB,
       idempotencyKey: `${ENROLL_MAIL_JOB}:${userId}:${generation}:${Math.floor(at.getTime() / RECOVERY_WINDOW_MS)}`,
       subjectId: userId,
+      maxAttempts: HOUR_OF_ATTEMPTS,
     });
 
   /**
@@ -380,7 +381,7 @@ export function createIdentity(options: IdentityOptions) {
           .execute();
         if (locking) {
           await revokeAll(trx, user.id, at);
-          await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id });
+          await enqueue(trx, { kind: LOCKED_MAIL_JOB, idempotencyKey: `${LOCKED_MAIL_JOB}:${user.id}:${at.getTime()}`, subjectId: user.id, maxAttempts: HOUR_OF_ATTEMPTS });
           await scheduleBanSync(trx, user.id, String(at.getTime()));
         }
         await audit(trx, ctx, { actor: actorOf(user), action: failed, object: { type: 'user', id: user.id }, newValues: { stage } });
@@ -674,7 +675,7 @@ export function createIdentity(options: IdentityOptions) {
           .set({ enroll_token_hash: null, enroll_token_until: null, enroll_token_job: null, enroll_link_requested_at: at })
           .where('id', '=', session.user_id)
           .execute();
-        await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id });
+        await enqueue(trx, { kind: ENROLL_MAIL_JOB, idempotencyKey: `${ENROLL_MAIL_JOB}:${session.user_id}:requested:${randomUUID()}`, subjectId: session.user_id, maxAttempts: HOUR_OF_ATTEMPTS });
         return { ok: true as const };
       });
     },
@@ -850,7 +851,7 @@ export function createIdentity(options: IdentityOptions) {
       if (user?.status === 'active') {
         await db.transaction().execute(async (trx) => {
           const window = Math.floor(now().getTime() / RECOVERY_WINDOW_MS);
-          const job = await enqueue(trx, { kind: RECOVERY_MAIL_JOB, idempotencyKey: `${RECOVERY_MAIL_JOB}:${user.id}:${window}`, subjectId: user.id });
+          const job = await enqueue(trx, { kind: RECOVERY_MAIL_JOB, idempotencyKey: `${RECOVERY_MAIL_JOB}:${user.id}:${window}`, subjectId: user.id, maxAttempts: HOUR_OF_ATTEMPTS });
           if (job.created) await audit(trx, ctx, { actor: actorOf(user), action: actions.recoveryRequested, object: { type: 'user', id: user.id } });
         });
       }
@@ -1090,7 +1091,7 @@ export function createIdentity(options: IdentityOptions) {
           occurred_at: at,
         })
         .execute();
-      await enqueue(view, { kind: PENDING_EVENTS_JOB, idempotencyKey: `${PENDING_EVENTS_JOB}:${pending}`, subjectId: actor.userId });
+      await enqueue(view, { kind: PENDING_EVENTS_JOB, idempotencyKey: `${PENDING_EVENTS_JOB}:${pending}`, subjectId: actor.userId, maxAttempts: HOUR_OF_ATTEMPTS });
       return 'unlocked';
     },
 

@@ -17,7 +17,7 @@ import type { DB as DocumentsDB, Versions } from '../../kernel/db/types/document
 import { schemaDb } from '../../kernel/db.ts';
 import { structuralCheck } from '../../kernel/inspect.ts';
 import { IsolateError } from '../../kernel/isolate.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
 import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
@@ -164,7 +164,7 @@ export function createDocuments(options: DocumentsOptions) {
   const ttlMs = options.uploadTtlMs ?? UPLOAD_TTL_MS;
   const receiveTimeoutMs = options.receiveTimeoutMs ?? RECEIVE_TIMEOUT_MS;
   const maxInProgress = options.maxInProgress ?? MAX_IN_PROGRESS;
-  const scanAttempts = options.scanAttempts;
+  const scanAttempts = options.scanAttempts ?? HOUR_OF_ATTEMPTS;
 
   type Values = Record<string, string | number | null>;
   const audit = (trx: Trx, organizationId: string, ctx: RequestContext | null, actor: AuditActor, action: (typeof actions)[keyof typeof actions], versionId: string, values: { old?: Values; new?: Values } = {}) =>
@@ -218,9 +218,10 @@ export function createDocuments(options: DocumentsOptions) {
     return Number(busy) < maxInProgress;
   }
 
-  /** Queues `kind` for the version and makes it the one job whose outcome counts (DOC-D3). */
+  /** Queues `kind` for the version and makes it the one job whose outcome counts (DOC-D3). The scan and the extraction outlast an hour without clamd or Storage. */
   async function startJob(trx: Trx, organizationId: string, versionId: string, kind: string, retries: number): Promise<void> {
-    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, organizationId, subjectId: versionId, maxAttempts: kind === SCAN_JOB ? scanAttempts : undefined });
+    const maxAttempts = kind === SCAN_JOB ? scanAttempts : kind === EXTRACT_JOB ? HOUR_OF_ATTEMPTS : undefined;
+    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, organizationId, subjectId: versionId, maxAttempts });
     await trx.updateTable('versions').set({ active_job_id: job.id }).where('id', '=', versionId).execute();
   }
 

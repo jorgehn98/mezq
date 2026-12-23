@@ -28,7 +28,7 @@ import { schemaDb } from '../../kernel/db.ts';
 import { SNIFF_BYTES, sniff } from '../../kernel/files.ts';
 import { structuralCheck } from '../../kernel/inspect.ts';
 import { IsolateError } from '../../kernel/isolate.ts';
-import { enqueue } from '../../kernel/jobs/queue.ts';
+import { enqueue, HOUR_OF_ATTEMPTS } from '../../kernel/jobs/queue.ts';
 import { JobError, type JobKind } from '../../kernel/jobs/worker.ts';
 import { scan, ScanError, type ClamdConfig } from '../../kernel/scan.ts';
 import { StorageError, type ObjectStore } from '../../kernel/storage.ts';
@@ -405,7 +405,8 @@ export function createCorpus(options: CorpusOptions) {
 
   /** Queues `kind` for the version and makes it the one job whose outcome counts (as DOC-D3). */
   async function startJob(trx: Trx, versionId: string, kind: string, retries: number): Promise<void> {
-    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, subjectId: versionId, maxAttempts: kind === SCAN_JOB ? options.scanAttempts : undefined });
+    const maxAttempts = kind === SCAN_JOB ? (options.scanAttempts ?? HOUR_OF_ATTEMPTS) : kind === EXTRACT_JOB ? HOUR_OF_ATTEMPTS : undefined;
+    const job = await enqueue(trx, { kind, idempotencyKey: `${kind}:${versionId}:${retries}`, subjectId: versionId, maxAttempts });
     await trx.updateTable('source_versions').set({ active_job_id: job.id }).where('id', '=', versionId).execute();
   }
 

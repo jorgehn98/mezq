@@ -25,6 +25,26 @@ Elegida: "tabla propia", porque el estado de negocio vive en las tablas de cada 
 - El worker corre en el mismo servicio Node; el trabajo pesado de CPU va en `worker_threads`.
 - Llamada LLM: registrar `dispatched` y reservar presupuesto antes de enviar; liquidar con el coste real. Si la lease caduca con la llamada `dispatched`, quien encuentra después la ejecución así (el claim vigente del job, o `onFailure` cuando el job terminó) la pasa a `outcome_unknown`, sin llamar de nuevo ni reintentar; la UI ofrece una reejecución explícita y auditada. **Excepción:** el handler que despachó escribe su resultado válido aunque su lease haya vencido, mientras la ejecución siga `dispatched` con su token de despacho; el token garantiza que se escribe una vez y nada terminal se sobrescribe, y descartar una respuesta ya pagada solo obligaría a pagar otra (EVL-D8).
 
+### Operación de la cola (2026-12-23)
+- **Una consulta por vuelta.** El worker pregunta primero, en una sentencia, qué tipos tienen algo pendiente (`dueKinds`: un job vencido, una lease caducada o un fallo por entregar) y solo reclama y concilia esos. Una vuelta sin trabajo son 1 sentencia en lugar de 109. Es solo una pista: `claim` y `reconcileFailures` vuelven a decidir.
+- **Carriles.** Cada carril ejecuta un job a la vez: `accounts` (los correos, el ban de Auth, los eventos pendientes de `platform` y las copias de eventos de acceso), `documents` (biblioteca, corpus, informes) y `evaluations`. Un correo de seguridad ya no espera detrás de una extracción. La extracción sigue siendo una a la vez, por memoria.
+- **Reintentos por tipo.** La espera por defecto es 2, 4, 8… 512 s y después 15 min. Lo que depende de un servicio externo aguanta alrededor de una hora caído (13 intentos, 62 min de espera, `HOUR_OF_ATTEMPTS`); agotada, el fallo visible y «Reintentar» siguen igual.
+
+| Tipo | Intentos | Por qué |
+|---|---|---|
+| `identity.recovery_mail`, `identity.enroll_mail`, `identity.locked_mail`, `organizations.invitation_mail`, `organizations.lock_notice` | 13 (~1 h) | Dependen del proveedor de correo y no tienen `onFailure`: agotados, solo queda el log. Un 4xx distinto de 429 (`mail_rejected`) no se reintenta. |
+| `identity.pending_events`, `identity.access_event` | 13 (~1 h) | Solo dependen de la base, pero nadie vería su fallo, y un bloqueo largo de la cabeza de `platform` agotaría 5 intentos. Son idempotentes. |
+| `identity.sync_ban` | 60 (~12 h) | Sin cambios (IDN-D5). |
+| `documents.scan`, `corpus.scan` | 13 (~1 h) | clamd y Storage. |
+| `documents.extract`, `corpus.extract`, `exports.render` | 13 (~1 h) | Storage. Lo que el documento o el render no admiten falla a la primera. |
+| `documents.index`, `corpus.index` | 5 (30 s) | Dependen del proveedor de IA, que ya se reintenta dentro de cada llamada (AI-D5), y su fallo se ve y se reintenta a mano. |
+| `documents.upload_expiry`, `corpus.upload_cleanup`, `corpus.date_check`, `reviews.approved` | 5 (30 s) | Su `onFailure` ya insiste sin límite: la conciliación lo aplaza y lo repite, o encola otro. |
+| `evaluations.run` | 3 | Sin cambios (EVL-D8). |
+| `evaluations.reconcile` | 5 (30 s) | Solo base; lo que deje sin conciliar sale en `pnpm ai:stale-calls`. |
+
+- **Límite aceptado:** tras una caída larga del correo, varios envíos pendientes de la misma recuperación o invitación salen seguidos, y cada uno anula el enlace del anterior: solo vale el último correo recibido (IDN-D8, ORG-D5).
+- **Log.** Un error inesperado deja una línea con tipo, id del job, intento y código (`job error …`), y todo job que termina `failed` o `dead`, también por `lease_expired`, otra (`job failed|dead …`). Nunca el mensaje.
+
 ### Consequences
 * Good: sin dependencia ni esquema ajeno; idempotencia en el dominio.
 * Bad: leases y concurrencia propias, que exigen tests contra Postgres real.

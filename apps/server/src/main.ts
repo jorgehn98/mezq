@@ -12,12 +12,12 @@ import { authConfigFromEnv, createIdentity, loginFloorFromEnv } from './cores/id
 import { createOrganizations } from './cores/organizations/index.ts';
 import { createReviews } from './cores/reviews/index.ts';
 import { createApp, DEV_ORIGINS } from './http/app.ts';
-import { jobHandlers } from './http/jobs.ts';
+import { accountJobs, documentJobs } from './http/jobs.ts';
 import { drainHttp } from './http/lifecycle.ts';
 import { loadWebBuild } from './http/static.ts';
 import { assertVerifiedTls, createPool, DatabaseRoleError, type ExpectedRole } from './kernel/db.ts';
 import { errorCode } from './kernel/error-code.ts';
-import { startJobWorker } from './kernel/jobs/worker.ts';
+import { startJobWorker, type JobHandler, type JobKind } from './kernel/jobs/worker.ts';
 import type { Mailer } from './kernel/mail/mailer.ts';
 import { createObjectStore } from './kernel/storage.ts';
 import { mailpitMailer } from './kernel/mail/mailpit.ts';
@@ -162,11 +162,14 @@ function createMailer(): Mailer | undefined {
 const mailer = createMailer();
 if (!mailer) console.warn('MEZQ_MAILPIT_URL not set: mail jobs stay queued');
 
-// Job kinds and their handlers, one set per core. A kind without a handler stays queued.
-const worker = pool ? startJobWorker(pool, jobHandlers({ identity, organizations, documents, corpus, reports, mailer })) : undefined;
-// Evaluations on a lane of their own: a run holds its worker for minutes (AI-D1), and the scans, the
-// extraction and the mail never wait behind it.
-const evaluationWorker = pool && evaluations?.aiAvailable ? startJobWorker(pool, evaluations.jobKinds()) : undefined;
+// The job workers, a lane each (http/jobs.ts): security mail never waits behind a document, nor a
+// document behind an evaluation, which holds its worker for minutes (AI-D1).
+const lanes: Record<string, Record<string, JobHandler | JobKind>> = {
+  accounts: accountJobs({ identity, organizations, mailer }),
+  documents: documentJobs({ documents, corpus, reports }),
+  ...(evaluations?.aiAvailable ? { evaluations: evaluations.jobKinds() } : {}),
+};
+const workers = pool ? Object.entries(lanes).map(([lane, kinds]) => ({ lane, worker: startJobWorker(pool, kinds) })) : [];
 
 const server = serve({ fetch: createApp({ web, pool, operatorPool, identity, organizations, origins, clientIpHeader, documents, ai, corpus, cases, evaluations, terms, reviews, reports }).fetch, port }, (info) => {
   console.log(`mezq server listening on :${info.port}`);
@@ -181,17 +184,15 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     console.error('shutdown deadline passed: exiting');
     process.exit(1);
   }, HARD_EXIT_MS).unref();
-  // A job still running at the deadline is released, so another instance can take it at once.
-  const [drained, workerOutcome, evaluationOutcome] = await Promise.all([
+  // A job still running at the deadline is released, so another instance can take it at once. An
+  // evaluation still dispatched then ends outcome_unknown on its next claim (SC-12).
+  const [drained, ...outcomes] = await Promise.all([
     drainHttp(server, SHUTDOWN_TIMEOUT_MS),
-    worker?.stop(SHUTDOWN_TIMEOUT_MS) ?? 'stopped',
-    // A run still dispatched at the deadline ends outcome_unknown on its next claim (SC-12).
-    evaluationWorker?.stop(SHUTDOWN_TIMEOUT_MS) ?? 'stopped',
+    ...workers.map(async ({ lane, worker }) => ({ lane, outcome: await worker.stop(SHUTDOWN_TIMEOUT_MS) })),
   ]);
   if (!drained) console.log('requests still running at the deadline were cut');
   // Outcome codes only: `released`, `release_lost` (another claim owned it) or `release_failed`.
-  if (workerOutcome !== 'stopped') console.log(`job still running at the deadline: ${workerOutcome}`);
-  if (evaluationOutcome !== 'stopped') console.log(`evaluation still running at the deadline: ${evaluationOutcome}`);
+  for (const { lane, outcome } of outcomes) if (outcome !== 'stopped') console.log(`job of ${lane} still running at the deadline: ${outcome}`);
   await Promise.all([pool?.end(), operatorPool?.end()]);
   console.log('stopped');
   process.exit(0);

@@ -24,6 +24,7 @@ import {
 import { ENROLL_MAIL_JOB, signerStillValid } from '../cores/identity/index.ts';
 import { mailpitMailer } from '../kernel/mail/mailpit.ts';
 import { mailpitUrl, queuedJobs, urls } from '../kernel/testing/db.ts';
+import { jobsOf } from '../kernel/testing/jobs.ts';
 import { browser, enrolledUser, harness, mailsTo, newUser, ORIGIN, randomIp, signIn, type Browser } from './auth-testing.ts';
 import { SESSION_COOKIE } from './session.ts';
 
@@ -383,6 +384,8 @@ describe('the enrollment link (IDN-D14)', () => {
     for (let i = 0; i < 3; i++) answers.push((await b.call('POST', '/api/auth/mfa/link', {})).status);
     expect(answers).toEqual([202, 429, 429]);
     expect((await queuedJobs(ENROLL_MAIL_JOB, user.id)).filter((key) => key.includes(':requested:'))).toHaveLength(1);
+    // An hour without the mail provider loses neither the first link nor this one.
+    expect((await jobsOf(signerPool, ENROLL_MAIL_JOB, user.id)).map((j) => j.maxAttempts)).toEqual([13, 13]);
   });
   it('is not replaced while it is live: another mail job mints and sends nothing', async () => {
     const user = await newUser(h);
