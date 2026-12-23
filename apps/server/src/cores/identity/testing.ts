@@ -214,6 +214,10 @@ export const ageIpGuard = (ip: string | null, minutes: number) =>
 export const ipFailures = (ip: string | null) =>
   asOwner(async (db) => (await db.selectFrom('login_guards').select('failures').where('key', '=', ipGuardKey(ip)).executeTakeFirst())?.failures ?? 0);
 
+/** When the network of `ip` was last refused, or null: another attempt giving its own count back never takes this one's. */
+export const ipRefusedAt = (ip: string | null) =>
+  asOwner(async (db) => (await db.selectFrom('login_guards').select('last_failure_at').where('key', '=', ipGuardKey(ip)).executeTakeFirst())?.last_failure_at ?? null);
+
 /** Holds a transaction open as the owner after running `statements`, until `end()` commits it. */
 async function holding(statements: [string, unknown[]][]) {
   const client = new pg.Client({ connectionString: urls.admin });
