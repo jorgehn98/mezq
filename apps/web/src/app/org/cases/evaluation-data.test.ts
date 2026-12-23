@@ -2,7 +2,7 @@ import { POLL_HEADER } from '@mezq/contracts/auth';
 import type { EvaluationState, EvaluationView } from '@mezq/contracts/evaluations';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
-import { caseDisagrees, decisionsState, endedSince, listEvaluations, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
+import { caseDisagrees, currentEvaluation, decisionsState, endedSince, listEvaluations, notRerunnable, outsideEvaluations, readEvaluation, statesOf } from './evaluation-data.ts';
 
 const view = (id: string, state: EvaluationState) => ({ id, state }) as EvaluationView;
 
@@ -48,8 +48,31 @@ describe('when the case is read again', () => {
   });
 });
 
+describe('which evaluation the case is on, and which can be run again', () => {
+  const at = (id: string, state: EvaluationState, requestedAt: string) => ({ id, state, requestedAt }) as EvaluationView;
+  const monday = at('monday', 'failed', '2026-12-14T09:00:00.000Z');
+  const tuesday = at('tuesday', 'completed', '2026-12-15T09:00:00.000Z');
+  const wednesday = at('wednesday', 'outcome_unknown', '2026-12-16T09:00:00.000Z');
+  const history = [wednesday, tuesday, monday];
+
+  it('is the last completed one, not the last asked for; none once the case is a draft or waits for an evaluation', () => {
+    expect(currentEvaluation('evaluated', history)?.id).toBe('tuesday');
+    expect(currentEvaluation('in_approval', history)?.id).toBe('tuesday');
+    expect(currentEvaluation('draft', history)).toBeUndefined();
+    expect(currentEvaluation('ready_for_evaluation', history)).toBeUndefined();
+  });
+
+  it('refuses to run an older one over a later completed one, and one of an earlier submission', () => {
+    const submitted = '2026-12-13T09:00:00.000Z';
+    expect(notRerunnable(wednesday, submitted, history)).toBeUndefined();
+    expect(notRerunnable(monday, submitted, history)).toBe('later_completed');
+    expect(notRerunnable(wednesday, '2026-12-17T09:00:00.000Z', history)).toBe('earlier_submission');
+  });
+});
+
 describe('the decisions «Evaluate with AI» warns about', () => {
-  const tab = (decisions: number, evaluationId = 'e1') => ({ evaluationId: 'e1', review: { evaluationId, state: 'open', decisions: Array.from({ length: decisions }) } }) as unknown as ReviewTabView;
+  const tab = (decisions: number, evaluationId = 'e1', manualFindings: { retracted: object | null }[] = []) =>
+    ({ evaluationId: 'e1', review: { evaluationId, state: 'open', decisions: Array.from({ length: decisions }), manualFindings } }) as unknown as ReviewTabView;
   const read = (data: ReviewTabView | undefined, isError = false, isFetching = false) => decisionsState({ data, isError, isFetching });
   it('are unknown when the last read of the review failed, even after a read with none', () => {
     expect(read(tab(0), true)).toBe('unknown');
@@ -58,6 +81,10 @@ describe('the decisions «Evaluate with AI» warns about', () => {
     expect(read(tab(0))).toBe('no');
     expect(read(tab(2))).toBe('yes');
     expect(read(tab(2, 'e0'))).toBe('no');
+  });
+  it('count the manual findings that stand, not the retracted ones', () => {
+    expect(read(tab(0, 'e1', [{ retracted: null }]))).toBe('yes');
+    expect(read(tab(0, 'e1', [{ retracted: {} }]))).toBe('no');
   });
   it('are not known while the review is read again: an older answer, with or without decisions, may be stale', () => {
     expect(read(tab(0), false, true)).toBe('loading');

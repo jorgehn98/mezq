@@ -237,6 +237,19 @@ export function createEvaluations(options: EvaluationsOptions) {
           // The case was submitted again since (reopened and resubmitted: another rule run). Its rules
           // are not this evaluation's: a new evaluation evaluates that submission (EVL-D8).
           if ((start.ruleRun?.id ?? null) !== evaluation.rule_run_id) throw new Refused('stale');
+          // A later evaluation of this submission completed: this one, completing now, would take the
+          // case back to an older request and supersede the QA review of the newer (EVL-D8).
+          const newer = await trx
+            .selectFrom('evaluations')
+            .select('id')
+            .where('organization_id', '=', organizationId)
+            .where('case_id', '=', evaluation.case_id)
+            .where('rule_run_id', '=', evaluation.rule_run_id)
+            .where('state', '=', 'completed')
+            .where('requested_at', '>', evaluation.requested_at)
+            .limit(1)
+            .executeTakeFirst();
+          if (newer) throw new Refused('not_rerunnable');
           const last = await trx.selectFrom('runs').select((eb) => eb.fn.max('number').as('n')).where('evaluation_id', '=', evaluationId).executeTakeFirstOrThrow();
           const runId = randomUUID();
           const number = (last.n ?? 0) + 1;

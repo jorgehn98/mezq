@@ -933,6 +933,24 @@ describe('a rerun', () => {
     if (typeof fresh === 'object') await settle(evaluations, w.org, fresh.evaluationId);
   });
 
+  it('is refused once a later evaluation of the same submission completed: the case does not go back to the older one', async () => {
+    const w = await world();
+    const failing = setup({ reader: corpusReader(null).reader }).evaluations;
+    const older = await failing.request(w.request());
+    if (typeof older === 'string') throw new Error(older);
+    expect(await settle(failing, w.org, older.evaluationId)).toMatchObject({ state: 'failed' });
+    const rerun = () => failing.rerun({ organizationId: w.org, evaluationId: older.evaluationId, idempotencyKey: randomUUID(), reason: 'Otra vez', actor: w.actor, ctx });
+    const { evaluations, fake } = setup();
+    fake.next({}, { content: answer('es', { classification: [{ statement: 'Apoyada.', citations: [{ ref: 'P004', quote: DESCRIPTION_QUOTE }] }] }) });
+    const newer = await evaluations.request(w.request());
+    if (typeof newer === 'string') throw new Error(newer);
+    expect(await settle(evaluations, w.org, newer.evaluationId)).toMatchObject({ state: 'completed' });
+    expect(await rerun()).toBe('not_rerunnable');
+    expect(await caseState(w)).toEqual({ state: 'evaluated', evaluationInProgress: false });
+    expect(await evaluationRow(older.evaluationId)).toMatchObject({ state: 'failed' });
+    expect((await owner.query('select count(*)::int as n from evaluations.runs where evaluation_id = $1', [older.evaluationId])).rows[0]).toEqual({ n: 1 });
+  });
+
   it('fails pseudonym_terms_changed without calling the model when the terms changed since the snapshot froze', async () => {
     const w = await world();
     const { requested } = await unknownEvaluation(w);

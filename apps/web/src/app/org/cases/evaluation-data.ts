@@ -1,4 +1,5 @@
 import { TERMINAL_STATES, type EvaluationDetail, type EvaluationEstimateView, type EvaluationRequested, type EvaluationState, type EvaluationView } from '@mezq/contracts/evaluations';
+import type { CaseState } from '@mezq/contracts/cases';
 import type { ReviewTabView } from '@mezq/contracts/reviews';
 import { api, query } from '../../api.ts';
 import { caseBase } from './data.ts';
@@ -52,15 +53,35 @@ export function endedSince(previous: ReadonlyMap<string, EvaluationState> | unde
 export const caseDisagrees = (caseEvaluating: boolean, items: readonly EvaluationView[]) => caseEvaluating !== items.some((e) => !isTerminal(e.state));
 
 /**
- * What «Evaluate with AI» knows of the decisions on the current evaluation's QA review, which stay
- * there when a new evaluation supersedes it (stage E5): `loading` before the review was read and
- * while it is read again (the older answer may be stale); `unknown` when its last read failed,
- * whatever an older read said; else `yes` or `no`. No new evaluation is confirmed but on `yes` or `no`.
+ * The evaluation the case is on, of its head revision's history (newest first): the last completed
+ * one, while the case stands on one. A failed or running one after it changes nothing yet, and an
+ * older one is never run again over it (EVL-D8).
+ */
+export const currentEvaluation = (caseState: CaseState, items: readonly EvaluationView[]) =>
+  caseState === 'evaluated' || caseState === 'in_approval' || caseState === 'review_approved' ? items.find((e) => e.state === 'completed') : undefined;
+
+/**
+ * Why an ended evaluation is not offered «Run again», as the server would refuse it (EVL-D8): the case
+ * was submitted again after it, or a later one completed; undefined when it can be.
+ */
+export function notRerunnable(evaluation: EvaluationView, submittedAt: string | null, items: readonly EvaluationView[]): 'earlier_submission' | 'later_completed' | undefined {
+  const at = (iso: string) => Date.parse(iso);
+  if (submittedAt !== null && at(evaluation.requestedAt) < at(submittedAt)) return 'earlier_submission';
+  return items.some((e) => e.state === 'completed' && at(e.requestedAt) > at(evaluation.requestedAt)) ? 'later_completed' : undefined;
+}
+
+/**
+ * What asking for an evaluation, or running one again, knows of the work on the current evaluation's
+ * QA review (decisions, manual findings not retracted), which stays there when the next one supersedes
+ * it (stage E5): `loading` before the review was read and while it is read again (the older answer may
+ * be stale); `unknown` when its last read failed, whatever an older read said; else `yes` or `no`.
+ * Nothing is confirmed but on `yes` or `no`.
  */
 export function decisionsState(read: { data: ReviewTabView | undefined; isError: boolean; isFetching: boolean }): 'loading' | 'yes' | 'no' | 'unknown' {
   if (read.isFetching) return 'loading';
   if (read.isError) return 'unknown';
   if (!read.data) return 'loading';
   const review = read.data.review;
-  return review && review.evaluationId === read.data.evaluationId && review.state === 'open' && review.decisions.length > 0 ? 'yes' : 'no';
+  if (!review || review.evaluationId !== read.data.evaluationId || review.state !== 'open') return 'no';
+  return review.decisions.length > 0 || review.manualFindings.some((f) => f.retracted === null) ? 'yes' : 'no';
 }

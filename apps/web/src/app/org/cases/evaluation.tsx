@@ -4,17 +4,16 @@ import { ScanSearch } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { EmptyState } from '~/components/empty-state';
 import { FormMessage } from '~/components/field';
-import { ContentSkeleton } from '~/components/page-skeleton';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
 import { fill, useLocale, useMessages } from '~/i18n';
 import { useAccountKey } from '../../account.ts';
 import { formatDateTime } from '../../format.ts';
 import { say } from '../../live.ts';
-import { LoadError } from '../../load-error.tsx';
-import { PageError } from '../page-error.tsx';
+import { LoadError, RefreshFailed } from '../../load-error.tsx';
+import { ReadPending } from '../page-error.tsx';
 import { useCaseContext } from './data.ts';
-import { budgetCovers, caseDisagrees, decisionsState, endedSince, isTerminal, listEvaluations, outsideEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
+import { budgetCovers, caseDisagrees, currentEvaluation, decisionsState, endedSince, notRerunnable, isTerminal, listEvaluations, outsideEvaluations, POLL_MS, readEstimate, readEvaluation, statesOf } from './evaluation-data.ts';
 import { LaunchEvaluation, RerunEvaluation } from './evaluation-launch.tsx';
 import { EvaluationProgress, EvaluationResult, EvaluationStateBadge } from './evaluation-result.tsx';
 import { runErrorText } from './evaluation-text.ts';
@@ -36,6 +35,7 @@ export default function CaseEvaluation() {
   const { org, detail, refresh } = useCaseContext();
   const m = useMessages();
   const t = m.app.evaluation;
+  const locale = useLocale();
   const queryClient = useQueryClient();
   const accountKey = useAccountKey();
   const key = [...accountKey, 'org', org.slug, 'cases', 'evaluations', detail.id];
@@ -53,7 +53,11 @@ export default function CaseEvaluation() {
   const decisions = decisionsState(review);
   const [chosen, setChosen] = useState<string>();
   const items = list.data?.items ?? [];
-  const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : items[0]?.id;
+  // What the case stands on, unless one is running: the QA review is of that one, whatever was asked for later and failed.
+  const current = currentEvaluation(detail.state, items);
+  const first = items.find((e) => !isTerminal(e.state)) ?? current ?? items[0];
+  const shownId = chosen && items.some((e) => e.id === chosen) ? chosen : first?.id;
+  const failedSince = current && shownId === current.id && items[0] !== current && items[0] && isTerminal(items[0].state) ? items[0] : undefined;
   const shown = useQuery({
     queryKey: [...key, 'detail', shownId],
     queryFn: () => readEvaluation(org.slug, detail.id, shownId as string),
@@ -104,8 +108,7 @@ export default function CaseEvaluation() {
     }
   });
 
-  if (list.isPending) return <ContentSkeleton />;
-  if (!list.data) return <PageError error={list.error} onRetry={() => void list.refetch()} />;
+  if (!list.data) return <ReadPending query={list} resource="case" />;
 
   const asked = (evaluationId: string, text: string) => {
     setChosen(evaluationId);
@@ -124,10 +127,16 @@ export default function CaseEvaluation() {
   const noticeId = notices.length > 0 || estimateFailed || decisionsFailed ? NOTICE_ID : undefined;
   const submitted = detail.state === 'ready_for_evaluation' || detail.state === 'evaluated';
   const s = shown.data?.evaluation;
-  // Failures a rerun cannot fix are not offered one: their text says to ask for a new evaluation or change the case.
+  // Failures a rerun cannot fix are not offered one: their text says to ask for a new evaluation or
+  // change the case. Nor is one the server would refuse: the page says why instead.
+  const refused = s && notRerunnable(s, detail.submittedAt, items);
   const next =
     canEvaluate && s && (s.state === 'failed' || s.state === 'outcome_unknown') && !NO_RERUN.includes(s.currentRun.errorCode) ? (
-      <RerunEvaluation slug={org.slug} estimate={e} noticeId={noticeId} caseId={detail.id} evaluationId={s.id} frozen={s.frozen} onDone={() => asked(s.id, t.announce.rerun)} />
+      refused ? (
+        <p>{t.notRerunnable[refused]}</p>
+      ) : (
+        <RerunEvaluation slug={org.slug} estimate={e} noticeId={noticeId} decisions={decisions} caseId={detail.id} evaluationId={s.id} frozen={s.frozen} onDone={() => asked(s.id, t.announce.rerun)} />
+      )
     ) : undefined;
 
   return (
@@ -153,12 +162,25 @@ export default function CaseEvaluation() {
           ))}
         </div>
       )}
-      {list.error && <LoadError text={t.refreshFailed} onRetry={() => void list.refetch()} />}
+      <RefreshFailed query={list} />
       {items.length === 0 ? (
         <EmptyState icon={ScanSearch} title={t.emptyTitle} text={submitted ? fill(t.emptyText, { number: detail.head.number }) : t.notSubmitted} />
       ) : (
         <>
-          {shown.error && <LoadError text={t.refreshFailed} onRetry={() => void shown.refetch()} />}
+          <RefreshFailed query={shown} />
+          {failedSince && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info-border bg-info-surface px-3 py-2 text-sm text-info">
+              <span>{fill(t.failedSince, { date: formatDateTime(locale, failedSince.requestedAt) })}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setChosen(failedSince.id)}>
+                {t.showFailed}
+              </Button>
+            </div>
+          )}
+          {current && shown.data && shown.data.evaluation.id !== current.id && (
+            <FormMessage tone="info" live={false}>
+              {t.notCurrent}
+            </FormMessage>
+          )}
           {shown.data ? (
             isTerminal(shown.data.evaluation.state) ? (
               <EvaluationResult detail={shown.data} caseDetail={detail} slug={org.slug} next={next} />
@@ -166,9 +188,9 @@ export default function CaseEvaluation() {
               <EvaluationProgress ref={progress} state={shown.data.evaluation.state} />
             )
           ) : (
-            !shown.error && <ContentSkeleton />
+            <ReadPending query={shown} />
           )}
-          <History items={items} shownId={shownId} runs={shown.data?.runs} number={detail.head.number} onShow={setChosen} />
+          <History items={items} shownId={shownId} currentId={current?.id} runs={shown.data?.runs} number={detail.head.number} onShow={setChosen} />
         </>
       )}
     </section>
@@ -178,7 +200,7 @@ export default function CaseEvaluation() {
 type RunLine = { id: string; number: number; state: EvaluationState; reason: string | null; errorCode: Parameters<typeof runErrorText>[1] };
 
 /** Every evaluation of the revision, newest first, with the runs of the one shown (stage E4: all of them stay visible). */
-function History({ items, shownId, runs, number, onShow }: { items: EvaluationView[]; shownId: string | undefined; runs: RunLine[] | undefined; number: number; onShow: (id: string) => void }) {
+function History({ items, shownId, currentId, runs, number, onShow }: { items: EvaluationView[]; shownId: string | undefined; /** The one the case is on. */ currentId: string | undefined; runs: RunLine[] | undefined; number: number; onShow: (id: string) => void }) {
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
@@ -198,6 +220,7 @@ function History({ items, shownId, runs, number, onShow }: { items: EvaluationVi
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="flex flex-wrap items-center gap-2">
                   <EvaluationStateBadge state={e.state} />
+                  {e.id === currentId && <Badge variant="outline">{t.current}</Badge>}
                   <span className="text-muted-foreground">{fill(t.requestedBy, { name: e.requestedBy.displayName ?? t.none, date })}</span>
                 </span>
                 {e.id === shownId ? (

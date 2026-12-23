@@ -1,11 +1,11 @@
 import { FINDING_SECTIONS, type CitationView, type CitedPassageView, type EvaluationDetail, type EvaluationState, type FindingKind, type FindingSection, type FindingView } from '@mezq/contracts/evaluations';
-import type { CaseDetail } from '@mezq/contracts/cases';
+import type { CaseDetail, RevisionView } from '@mezq/contracts/cases';
 import { Check, Circle, CircleDot } from 'lucide-react';
 import { useId, useState, type ReactNode, type Ref } from 'react';
 import { FormMessage } from '~/components/field';
 import { Badge } from '~/components/ui/badge';
 import { Button } from '~/components/ui/button';
-import { fill, useLocale, useMessages, type Messages } from '~/i18n';
+import { fill, useLocale, useMessages, type Locale, type Messages } from '~/i18n';
 import { formatUsd } from '../../format.ts';
 import { runErrorText } from './evaluation-text.ts';
 import { pathLabel } from './fields.ts';
@@ -93,10 +93,9 @@ export function EvaluationResult({ detail, caseDetail, slug, next }: { detail: E
   return <Completed detail={detail} caseDetail={caseDetail} slug={slug} />;
 }
 
-/** The name of a linked document's version, for the rules' targets: the library's name and its version number. */
-export function useDocumentName(slug: string, caseDetail: CaseDetail): (versionId: string) => string {
+/** The name of a linked document's version, for the rules' targets: the library's name and its version number. `links` are those of the revision that was evaluated. */
+export function useDocumentName(slug: string, links: RevisionView['documents']): (versionId: string) => string {
   const m = useMessages();
-  const links = caseDetail.head.documents;
   const docs = useLinkedDocuments(slug, links.map((l) => l.documentId));
   return (versionId: string) => versionName(m, docs, links.find((l) => l.versionId === versionId));
 }
@@ -107,7 +106,7 @@ function Completed({ detail, caseDetail, slug }: { detail: EvaluationDetail; cas
   const locale = useLocale();
   const { evaluation, versions } = detail;
   const counts = evaluation.currentRun.counts;
-  const documentName = useDocumentName(slug, caseDetail);
+  const documentName = useDocumentName(slug, caseDetail.head.documents);
   const passages = new Map(detail.passages.map((p) => [p.handle, p]));
   return (
     <div className="grid gap-6">
@@ -249,6 +248,11 @@ function Finding({
   );
 }
 
+/** What a finding says: the rule's text from the catalog, or the model's statement. */
+export function findingText(m: Messages, locale: Locale, f: FindingView, documentName: (versionId: string) => string): string {
+  return f.origin === 'rule' && f.ruleRef ? ruleText(m, locale, { ruleId: f.ruleRef.ruleId, outcome: 'failed', params: f.params ?? {}, target: f.ruleRef.target }, documentName) : (f.statement ?? '');
+}
+
 /**
  * A finding that stands on verified text (not downgraded), as E4 shows it and E5's review reuses it:
  * «Regla» or «IA» with its kind and severity, the rule's text from the catalog or the model's
@@ -271,7 +275,6 @@ export function FindingContent({
   const m = useMessages();
   const t = m.app.evaluation;
   const locale = useLocale();
-  const rule = f.origin === 'rule' && f.ruleRef;
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -279,7 +282,7 @@ export function FindingContent({
         <Badge variant={KIND_VARIANT[f.kind]}>{t.kinds[f.kind]}</Badge>
         <span className="text-xs text-muted-foreground">{t.severities[f.severity]}</span>
       </div>
-      {rule ? <p>{ruleText(m, locale, { ruleId: rule.ruleId, outcome: 'failed', params: f.params ?? {}, target: rule.target }, documentName)}</p> : <p lang={language}>{f.statement}</p>}
+      <p lang={f.origin === 'rule' ? undefined : language}>{findingText(m, locale, f, documentName)}</p>
       {f.citations
         .filter((c) => c.verified)
         .map((c) => (
