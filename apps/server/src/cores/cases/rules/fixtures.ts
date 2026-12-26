@@ -3,7 +3,7 @@ import type { LinkedVersion, RuleInput } from './rules.ts';
 
 /**
  * Synthetic cases for the readiness rules (CAS-D6): six written for Mezq, in Spanish and English,
- * and two adapted from the legacy golden dataset (`mezq-legacy/evals/golden/dataset-v2.json`,
+ * and two adapted from the legacy golden dataset (an earlier private prototype of Mezq,
  * `mezq-golden-v2.6`, synthetic only). Every name, product, lot and date is invented. T18's database
  * tests and T19's end-to-end tests can reuse them.
  */

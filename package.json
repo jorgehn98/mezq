@@ -1,5 +1,6 @@
 {
   "name": "mezq",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
@@ -17,7 +18,7 @@
     "test:dist": "vitest run --project dist",
     "test:e2e": "playwright test",
     "test:image": "node scripts/image.mjs",
-    "guardians": "vitest run --project guardians",
+    "guardians": "pnpm --filter @mezq/web typegen && vitest run --project guardians",
     "db:start": "node scripts/db.mjs start",
     "db:reset": "node scripts/db.mjs reset",
     "db:types": "node scripts/db.mjs types",

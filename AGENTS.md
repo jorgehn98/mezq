@@ -2,11 +2,11 @@
 
 ## Product
 
-Mezq is a multi-tenant decision-support SaaS for EU pharmaceutical QA. It reviews already drafted deviations, investigations and proposed CAPA. It never closes a deviation, releases a batch or replaces human QA responsibility. Product context and every technical decision live in [docs/decisions/](docs/decisions/README.md); read the relevant decision before changing its area.
+Mezq is a prototype (not deployed, not validated) of a multi-tenant decision-support SaaS for EU pharmaceutical QA. It reviews already drafted deviations, investigations and proposed CAPA. It never closes a deviation, releases a batch or replaces human QA responsibility. Product context and every technical decision live in [docs/decisions/](docs/decisions/README.md); read the relevant decision before changing its area.
 
 ## Commands
 
-Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.34.10).
+Install with `pnpm install --frozen-lockfile` (Node 24.x, pnpm 10.34.10). `README.md` is the public presentation, in English; [docs/guides/desarrollo.md](docs/guides/desarrollo.md) is the full command and environment guide, in Spanish.
 
 - `pnpm dev`: web (Vite) on http://localhost:5173 with `/api` forwarded to the server on port 3000 (`PORT` moves both).
 - `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
@@ -51,11 +51,13 @@ Pin dependency versions exactly. Do not add dependencies without the owner's app
 - Migrations never grant access on Mezq schemas to `anon` or `authenticated`; the Data API exposes no Mezq schema.
 - Job rows and error codes hold identifiers only.
 
-- Real customer data exists only in production. Development and tests use synthetic data.
+- Real customer data may exist only in production, and nothing is deployed yet. Development and tests use synthetic data.
 - Secrets live only on the server and in the environment; never commit them. `.env.example` lists names with example values.
 - Never log customer content: documents, prompts, model outputs or personal data. Log identifiers only.
 
 ## Workflow
+
+- The repository is public under AGPL-3.0: never commit names of people or companies, business information, personal paths or third-party text without a licence. Record third-party material in `THIRD_PARTY_NOTICES.md`. No text may suggest that Mezq is in service, validated or compliant with GxP, Annex 11 or Part 11.
 
 - Active work lives in `work/<name>/` (PRD and plan) and execution in `worktrees/<branch>`; both stay untracked.
 - Conventional commits, without AI signatures or `Co-Authored-By` lines.

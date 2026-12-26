@@ -28,7 +28,7 @@ export const en: Messages = {
       lede: 'Mezq reads the records your team has already drafted and flags gaps, contradictions and missing evidence. Every finding says whether a rule or the AI raised it, and what it stands on; if the AI does not support it with real text, it says that too. QA reviews, decides and signs.',
       primary: 'See how it works',
       secondary: 'Sign in',
-      note: 'Closed pilot with QA teams in the European Union.',
+      note: 'Open-source prototype: not deployed and not validated.',
     },
     sample: {
       label: 'Sample review',
@@ -73,7 +73,7 @@ export const en: Messages = {
         },
         {
           title: 'Mezq cross-checks it',
-          text: 'It applies deterministic rules and an assisted review against your procedures and the applicable regulations. Every finding states whether it comes from a rule or from the AI.',
+          text: 'It applies deterministic rules and an assisted review against your procedures and the regulations loaded in its corpus. Every finding states whether it comes from a rule or from the AI.',
         },
         {
           title: 'QA decides',
@@ -99,7 +99,7 @@ export const en: Messages = {
         },
         {
           title: 'Data in the EU',
-          text: 'Documents and their processing stay in the European Union, separated by organisation.',
+          text: 'Designed so that documents and their processing stay in the European Union, separated by organisation.',
         },
       ],
     },
@@ -115,8 +115,8 @@ export const en: Messages = {
       ],
     },
     closing: {
-      title: 'Closed pilot',
-      text: 'We work with a small number of pharmaceutical QA teams in the EU. Access requests will open on this page.',
+      title: 'Prototype',
+      text: 'Mezq is not in service, has not been validated and has not been tested with a real AI model. Do not use it for real quality decisions.',
       action: 'Sign in',
     },
     footer: {
@@ -127,7 +127,7 @@ export const en: Messages = {
       subprocessors: 'Subprocessors',
       security: 'Security',
       soon: 'Coming soon',
-      rights: '© 2026 Mezq',
+      rights: '© 2026 Jorge Hernández · AGPL-3.0',
     },
   },
   app: {
