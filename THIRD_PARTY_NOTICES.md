@@ -13,7 +13,7 @@ Copyright © 2017 IBM Corp. with Reserved Font Name "Plex". SIL Open Font Licens
 
 ## ICH Q9(R1)
 
-One sentence used as test data in `apps/server/src/cores/evaluations/testing.ts` is adapted from the ICH guideline Q9(R1), Quality Risk Management. © ICH. ICH allows reuse and adaptation with acknowledgement of its copyright and a note that the text was changed. No other regulatory text is included: Mezq's corpus is loaded separately.
+One sentence used as test data in `apps/server/src/cores/evaluations/testing.ts` is quoted from the ICH guideline Q9(R1), Quality Risk Management. © ICH. ICH allows reuse with acknowledgement of its copyright. No other regulatory text is included: Mezq's corpus is loaded separately.
 
 ## shadcn/ui
 

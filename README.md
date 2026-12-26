@@ -16,7 +16,7 @@ The interface is in Spanish and English. The code and this file are in English; 
 
 **The audit log is a hash chain.** Each event carries the SHA-256 of its content and of the previous event, per organization. The database rejects updates and deletes, and `pnpm audit:verify` walks each chain and reports the first broken event. The limit: someone with owner access to the database could rebuild a whole chain, because the external anchor that would expose it is designed but not built. → [`chain.ts`](apps/server/src/cores/audit/chain.ts), [`audit.md`](docs/decisions/audit.md)
 
-**Organizations are separated in the database.** The server connects with a role that cannot bypass row level security, and the organization is set per transaction, so a query that forgets it returns no rows. A test compares every grant and policy of the live database with the ones declared in [`owners.json`](owners.json) and fails on any difference, in either direction. → [`tenant.ts`](apps/server/src/kernel/tenant.ts), [`tools/guardians`](tools/guardians)
+**Organizations are separated in the database.** The server connects with a role that cannot bypass row level security, and the organization is set per transaction. A query on cases, documents, evaluations or reviews that forgets it returns no rows. Five tables stay outside row level security (accounts, sessions, login counters, invitations and the job queue), each with its reason in [`ratchet.json`](ratchet.json); there, the code does the filtering. A test compares every grant and policy of the live database with the ones declared in [`owners.json`](owners.json) and fails on any difference, in either direction. → [`tenant.ts`](apps/server/src/kernel/tenant.ts), [`tools/guardians`](tools/guardians)
 
 Also in the repository: electronic signatures that ask for the password and a one-time code again and are bound to the hash of the signed record, uploads that are inspected in a separate process and scanned with ClamAV, and a PDF writer without dependencies that produces the same bytes for the same report.
 
@@ -36,11 +36,11 @@ Also in the repository: electronic signatures that ask for the password and a on
 | [`supabase/migrations`](supabase/migrations) | Postgres with row level security and pgvector, in plain SQL |
 | [`infra/clamav`](infra/clamav) | The antivirus service |
 
-The server is split by domain into cores (`cases`, `evaluations`, `reviews`, `audit`…), each with its own database schema. `pnpm guardians` fails when one core reaches into another's code or tables. Model calls go through OpenRouter's EU endpoint with a fixed model and provider and no fallback.
+One developer built it with AI coding agents, and the decision records say what was decided and why. The server is split by domain into cores (`cases`, `evaluations`, `reviews`, `audit`…), each with its own database schema. `pnpm guardians` fails when one core reaches into another's code or tables. Model calls go through OpenRouter's EU endpoint with a fixed model and provider and no fallback.
 
 ## Run it locally
 
-You need Node 24, pnpm 10.34, Docker and the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) (the project is tested with 3.6.0). No account or API key is required.
+You need Linux (files are read in a child process limited with `prlimit`, from util-linux), Node 24, pnpm 10.34, Docker and the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) (the project is tested with 3.6.0). No account or API key is required.
 
 ```sh
 git clone https://github.com/jorgehn98/mezq.git
