@@ -66,7 +66,7 @@ const SEEDED = {
   },
 } as const;
 
-/** A synthetic passage of ICH Q9(R1), with the attribution CRP-D2 gives ICH's sources (an adapted extract). */
+/** A short passage adapted from ICH Q9(R1), with the attribution CRP-D2 gives ICH's sources (an adapted extract). */
 export const SEEDED_CORPUS = {
   content: 'The level of effort, formality and documentation of the quality risk management process should be commensurate with the level of risk.',
   quote: 'should be commensurate with the level of risk',

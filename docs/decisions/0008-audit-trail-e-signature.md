@@ -17,7 +17,7 @@ Annex 11 (borrador 2025, §12–13) y 21 CFR Part 11 (§11.10(e), §11.50, §11.
 - Exportación de la auditoría, del registro de accesos y del informe de usuarios y roles.
 
 ### Consequences
-* Good: cubre las expectativas de Annex 11 y Part 11 para un sistema asesor.
+* Good: parte de las expectativas de Annex 11 y Part 11 para un sistema asesor. Es un objetivo de diseño, sin validar.
 * Bad: más fricción al firmar; los límites de tasa de Supabase Auth obligan a un bloqueo propio.
 
 ## More information

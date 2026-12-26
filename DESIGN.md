@@ -180,7 +180,7 @@ Para añadir un componente: `pnpm dlx shadcn@4.24.1 add <nombre>` desde `apps/we
 - Nunca: "aprobado", "validado", "cumple" como obra de Mezq. Sí: "señala", "propone", "QA decide".
 - Roles y funciones con sustantivos de función, neutros y con la misma forma en ES y EN: Administración / Administration, Auditoría (solo lectura) / Audit (read-only), Revisión QA / QA review, Aprobación QA / QA approval; la sección se llama «Registro de auditoría» / «Audit trail» para no confundirse con el rol. El operador de plataforma es «Operación de plataforma» / «Platform operations».
 - Glosario: desviación / deviation; investigación / investigation; CAPA; expediente / record; hallazgo / finding; omisión / gap (el tipo de hallazgo; nunca «hueco»); contradicción / contradiction; evidencia ausente / missing evidence; evidencia / evidence; cita / citation; decisión de QA / QA decision; asistido por IA / AI-assisted (todo contenido generado por IA se marca así; la franja del resultado de una evaluación dice «Contenido generado por IA» / «AI-generated content», como exige el art. 50 del AI Act); quien revisa / the reviewer (en español, «quien revisa», no «el revisor»).
-- La portada actual es provisional (E0): su texto y las afirmaciones sobre datos en la UE están pendientes de revisión del propietario, y las páginas legales llegan en E6.
+- La portada actual es provisional (E0) y dice que Mezq es un prototipo sin desplegar y sin validar. No puede hablar de clientes, de un piloto en marcha ni de cumplimiento. Las páginas legales llegan en E6.
 
 ## 13. Dónde vive cada cosa
 

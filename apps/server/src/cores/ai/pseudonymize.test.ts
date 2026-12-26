@@ -174,8 +174,8 @@ describe('createPseudonymizer', () => {
     ['PF210-26-117', 'Lote №PF210-26-117', 'Lote №[[TERM-001]]'],
     ['García', 'DªGarcía firmó', 'Dª[[TERM-001]] firmó'],
     ['Acme Pharma', 'Acme Pharmaª y Acme Pharmaᵃ', '[[TERM-001]]ª y [[TERM-001]]ᵃ'],
-    ['Pfizer', 'Proveedor Pﬁzer', 'Proveedor [[TERM-001]]'],
-    ['Sanofi', 'planta de Sanoﬁ.', 'planta de [[TERM-001]].'],
+    ['Alfizan', 'Proveedor Alﬁzan', 'Proveedor [[TERM-001]]'],
+    ['Merofi', 'planta de Meroﬁ.', 'planta de [[TERM-001]].'],
     ['Griffith', 'Dr. Griﬃth', 'Dr. [[TERM-001]]'],
     ['Acme Pharma', 'ＡＣＭＥ Ｐｈａｒｍａ', '[[TERM-001]]'],
     ['PF210-26-117', 'PF２１０-26-117', '[[TERM-001]]'],
@@ -195,7 +195,7 @@ describe('createPseudonymizer', () => {
     ['Peña', 'PEN\u0303A, peña, pena, PENA', '[[TERM-001]], [[TERM-001]], pena, PENA'],
     // Left alone: a letter or digit that goes on, and look-alikes of another script (EVL-D7).
     ['Acme', 'Acmetech, Acme２, ＸAcme, ﬁAcme, 由Acme', 'Acmetech, Acme２, ＸAcme, ﬁAcme, 由Acme'],
-    ['Sanof', 'Sanoﬁ', 'Sanoﬁ'],
+    ['Merof', 'Meroﬁ', 'Meroﬁ'],
     ['Acme', '\u0410cme', '\u0410cme'],
   ];
   it.each(TABLE)('sends «%s» in %j as a marker, whole characters only', (term, text, sent) => {
@@ -206,7 +206,7 @@ describe('createPseudonymizer', () => {
   it('leaves no term in clear and touches nothing else, against texts whose answer is known by how they are made', () => {
     // The reference is the construction: how each character may be written, and what each neighbour is,
     // are listed here by hand. Nothing of the folding or its boundaries is used.
-    const terms = ['María García-López', "O'Brien & Hijos", 'Muñoz Peña', 'PF210-26-117', 'Ångström Việt', 'Zürich', 'Griffith Straße', 'Sanofi', 'Lab "Norte"', 'Işık'];
+    const terms = ['María García-López', "O'Brien & Hijos", 'Muñoz Peña', 'PF210-26-117', 'Ångström Việt', 'Zürich', 'Griffith Straße', 'Merofi', 'Lab "Norte"', 'Işık'];
     const p = createPseudonymizer(terms);
     const ordered = [...terms].sort((a, b) => [...b].length - [...a].length || (a.toLowerCase() < b.toLowerCase() ? -1 : 1));
     let seed = 20261223;

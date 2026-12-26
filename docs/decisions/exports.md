@@ -51,7 +51,7 @@ Log del core `exports` (nivel 9, decisión 0012). Desarrolla la decisión [0017]
 
 ## EXP-D3. PDF/A-2u construido, sin declarar
 
-- **Se cumple ya**: fuentes incrustadas con `ToUnicode`, XMP sincronizado con `/Info`, `OutputIntent` `GTS_PDFA1` con un perfil sRGB incrustado, `/ID`, colores solo en `DeviceRGB` y nada de cifrado, JavaScript, adjuntos, transparencias ni acciones.
+- **Construido, sin validar**: fuentes incrustadas con `ToUnicode`, XMP sincronizado con `/Info`, `OutputIntent` `GTS_PDFA1` con un perfil sRGB incrustado, `/ID`, colores solo en `DeviceRGB` y nada de cifrado, JavaScript, adjuntos, transparencias ni acciones.
 - **Perfil ICC**: `sRGB2014.icc` del International Color Consortium (v2, 3 024 bytes). Su licencia, copiada en `pdf/fonts/SOURCE.txt`, permite copiarlo, distribuirlo e incrustarlo sin restricción si no se altera; va sin alterar.
 - **Detalles** (T29): `OutputIntent` `GTS_PDFA1` con `sRGB IEC61966-2.1`; `/Lang` y `dc:language` `es-ES` o `en-GB`; el flujo XMP va sin comprimir y lleva un esquema de extensión PDF/A que describe las propiedades `mezq:` (espacio de nombres `urn:mezq:report:1/`), como pide PDF/A-2 para cualquier propiedad propia. Las fechas de `/Info` van con `+00'00'` y las del XMP con `Z`, al segundo.
 - **Declaración** (decisión del propietario): `PDFA_DECLARED = false` (`pdf/xmp.ts`, el único interruptor). El XMP no lleva `pdfaid:part` ni `pdfaid:conformance` y ningún texto llama PDF/A al fichero. Se activa en E7 tras validar con veraPDF (`carry/07.md`); activarla cambia los bytes y exige la versión de plantilla `report-1.1.0`.

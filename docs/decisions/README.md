@@ -1,5 +1,11 @@
 # Decisiones de Mezq
 
+Estas decisiones describen el diseño de un prototipo sin desplegar y sin validar. Citar Annex 11 o 21 CFR Part 11 indica de dónde sale un requisito, no que se cumpla.
+
+- La «auditoría de diciembre de 2026» fue una revisión interna del código, no una auditoría externa ni GxP.
+- El «orquestador» es el agente de IA que coordinó el desarrollo; las decisiones de producto son del propietario.
+- `work/` es documentación de trabajo que no se versiona, así que los enlaces a ella no están en el repositorio.
+
 | # | Título | Estado |
 |---|---|---|
 | 00 | [Brief de Mezq V1](00-brief.md) | accepted |

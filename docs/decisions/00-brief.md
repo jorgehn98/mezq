@@ -5,6 +5,8 @@ decision-makers: [Jorge Hernández (producto y técnica)]
 ---
 # 00. Brief de Mezq V1
 
+> Este documento describe el objetivo de V1, no lo que existe. A 2026-12-26 Mezq es un prototipo sin desplegar, sin usuarios y sin validar. En las demás decisiones, «el piloto» es ese primer uso previsto, que no ha empezado.
+
 ## Propósito
 
 Mezq ayuda a los equipos de QA farmacéutico de la UE a revisar desviaciones, investigaciones y CAPA ya redactadas: detecta omisiones, contradicciones y evidencias ausentes con reglas deterministas, recuperación sobre normativa UE y SOP del cliente, y una evaluación asistida por IA con citas verificables. La decisión y la firma son siempre humanas.
@@ -16,7 +18,7 @@ Mezq ayuda a los equipos de QA farmacéutico de la UE a revisar desviaciones, in
 ## Usuarios, escala y dispositivos
 
 - Usuarios de una organización: QA officers (revisores), QA managers (aprobadores), auditores de solo lectura y un administrador de organización. Además, un operador de plataforma (Mezq) que da de alta organizaciones y gestiona el corpus regulatorio.
-- Primer uso real: el piloto de un conocido del propietario en una compañía farmacéutica UE, con datos reales.
+- Primer uso real previsto: una primera organización farmacéutica de la UE, con datos reales.
 - Escala a 12–18 meses: 1–10 organizaciones, menos de 200 usuarios, del orden de cientos de expedientes al mes. `[NEED: confirmar con el propietario]`
 - Dispositivos: escritorio corporativo (Windows, Edge/Chrome), red corporativa con proxy y posibles bloqueos de dominios desconocidos. Móvil no prioritario, pero responsive.
 
@@ -26,7 +28,7 @@ Mezq ayuda a los equipos de QA farmacéutico de la UE a revisar desviaciones, in
 - Corpus regulatorio público UE (Directiva 2001/83/CE, EudraLex Vol. 4, ICH Q9(R1)/Q10…), versionado por fuente y fecha efectiva.
 - Resultados: hallazgos de IA, decisiones de revisión, firmas electrónicas, auditoría e informes PDF exportados.
 - Escriben los usuarios de la organización y los workers del sistema; leen solo los miembros de esa organización. El operador de plataforma no lee expedientes de clientes salvo soporte temporal, explícito y auditado.
-- Retención: la decide cada cliente según su sistema de calidad; V1 necesita controles de retención y borrado por organización. `[NEED: política por defecto con el piloto]`
+- Retención: la decide cada cliente según su sistema de calidad; V1 necesita controles de retención y borrado por organización. `[NEED: política por defecto con la primera organización]`
 
 ## Funciones que condicionan la arquitectura
 
@@ -52,9 +54,9 @@ Un desarrollador (el propietario) con agentes de IA. TypeScript en todo el stack
 
 ## Activos existentes
 
-- Legacy: `~/Dev/Personal/mezq-legacy` (repo `jorgehn98/mezq`, SHA `2d34d52`). Referencia de dominio y de lo que funcionó (RLS por membresía, colas idempotentes en SQL, evidencia congelada, búsqueda híbrida con RRF, validación de citas, evals). No se reutiliza código por defecto. Revisión en Engram (`architecture/rebuild-review`).
+- Legacy: una versión anterior del propietario, en un repositorio aparte y privado. Referencia de dominio y de lo que funcionó (RLS por membresía, colas idempotentes en SQL, evidencia congelada, búsqueda híbrida con RRF, validación de citas, evals). No se reutiliza código por defecto.
 - Marca: se conservan el nombre Mezq y su logo; el resto de la identidad visual es nuevo.
-- Cuentas que el propietario ya usa: Railway (BubbleChat), GitHub, Supabase, Vercel y OpenRouter.
+- Cuentas que el propietario ya usa: Railway, GitHub, Supabase, Vercel y OpenRouter.
 
 ## Desconocidos y responsables
 
@@ -63,9 +65,9 @@ Un desarrollador (el propietario) con agentes de IA. TypeScript en todo el stack
 | Presupuesto mensual máximo | Propietario |
 | Dominio definitivo (correo de Auth, landing, cookies) | Propietario |
 | DPA firmados con Supabase, Railway, OpenRouter y el proveedor de correo | Propietario |
-| Contrato y DPA con la compañía piloto (Mezq como encargado) | Propietario `[NEED: legal review]` |
-| Política de retención por defecto y formato de exportación que espera el piloto | Propietario con el piloto |
-| Uso previsto: solo asesor fuera de GxP o dentro de un proceso validado | Propietario con el piloto |
+| Contrato y DPA con la primera organización (Mezq como encargado) | Propietario `[NEED: legal review]` |
+| Política de retención por defecto y formato de exportación que espera la primera organización | Propietario con esa organización |
+| Uso previsto: solo asesor fuera de GxP o dentro de un proceso validado | Propietario con la primera organización |
 
 ## Triage de fases
 

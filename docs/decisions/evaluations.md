@@ -89,7 +89,7 @@ Log del core `evaluations` (nivel 7, decisión 0012). Desarrolla la decisión [0
 - **Orden y marcador.** Los términos se ordenan por longitud descendente, luego por su forma en minúsculas y luego tal cual; el índice en ese orden da el marcador `[[TERM-001]]`, estable para una lista.
 - **Solapes.** Donde los términos se solapan se sustituye todo lo que cubre cualquiera de ellos, con el marcador del más largo: «Acme Pharma» antes que «Acme», y «Laboratorios Pérez Hermanos S.A.» entero si la lista tiene «Laboratorios Pérez» y «Pérez Hermanos S.A.». Ningún trozo de un nombre sale en claro. **Límite:** ese tramo se restaura como el término más largo, no con el texto original, y una cita que lo cruza se verifica, porque se compara tal como la escribió el modelo (EVL-D5), pero sin posición (`match` nulo).
 - **Coincidencia: un solo plegado** (`cores/ai/fold.ts`, 2026-12-23), que guarda de qué caracteres del texto sale cada unidad. Dos escrituras son la misma si coinciden tras:
-  - descomponer por compatibilidad (NFKD): ligaduras (`Pﬁzer`), ancho completo, letras matemáticas, superíndices, `№`, `ª`, `º`;
+  - descomponer por compatibilidad (NFKD): ligaduras (`Alﬁzan`), ancho completo, letras matemáticas, superíndices, `№`, `ª`, `º`;
   - quitar las marcas (`GARCIA` es `García`), salvo la tilde de la ñ, que es otra letra (`Peña` no es `pena`);
   - plegar mayúsculas, también `ß`/`SS`, `ı`/`I`/`İ` y las dos sigmas;
   - quitar los caracteres invisibles, unificar todas las comillas y todos los guiones, tratar cualquier racha de espacios, saltos de línea o `_` como un espacio, y quitar los que rodean a un guion (`PF210 - 26 - 117`, `PF210-⏎26-117`).

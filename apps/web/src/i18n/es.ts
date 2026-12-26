@@ -27,7 +27,7 @@ export const es = {
       lede: 'Mezq lee los expedientes que tu equipo ya ha redactado y señala omisiones, contradicciones y evidencias ausentes. Cada hallazgo dice si lo da una regla o la IA, y en qué se apoya; si la IA no lo apoya con texto real, también lo dice. QA revisa, decide y firma.',
       primary: 'Ver cómo funciona',
       secondary: 'Entrar',
-      note: 'Piloto cerrado con equipos de QA en la Unión Europea.',
+      note: 'Prototipo de código abierto: sin desplegar y sin validar.',
     },
     sample: {
       label: 'Ejemplo de revisión',
@@ -72,7 +72,7 @@ export const es = {
         },
         {
           title: 'Mezq lo contrasta',
-          text: 'Aplica reglas deterministas y una revisión asistida frente a tus procedimientos y a la normativa aplicable. Cada hallazgo indica si viene de una regla o de la IA.',
+          text: 'Aplica reglas deterministas y una revisión asistida frente a tus procedimientos y a la normativa cargada en su corpus. Cada hallazgo indica si viene de una regla o de la IA.',
         },
         {
           title: 'QA decide',
@@ -98,7 +98,7 @@ export const es = {
         },
         {
           title: 'Datos en la UE',
-          text: 'Los documentos y su procesamiento permanecen en la Unión Europea, separados por organización.',
+          text: 'Diseñado para que los documentos y su procesamiento permanezcan en la Unión Europea, separados por organización.',
         },
       ],
     },
@@ -114,8 +114,8 @@ export const es = {
       ],
     },
     closing: {
-      title: 'Piloto cerrado',
-      text: 'Trabajamos con un número reducido de equipos de QA farmacéutico en la UE. La solicitud de acceso se abrirá en esta página.',
+      title: 'Prototipo',
+      text: 'Mezq no está en servicio, no se ha validado ni se ha probado con un modelo de IA real. No lo uses para decisiones reales de calidad.',
       action: 'Entrar',
     },
     footer: {
@@ -126,7 +126,7 @@ export const es = {
       subprocessors: 'Subencargados',
       security: 'Seguridad',
       soon: 'Próximamente',
-      rights: '© 2026 Mezq',
+      rights: '© 2026 Jorge Hernández · AGPL-3.0',
     },
   },
   app: {
